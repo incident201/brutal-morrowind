@@ -150,10 +150,15 @@ namespace MWMechanics
                 const float oldMod = fatigue.getModifier();
                 const float oldMax = fatigue.getModified();
                 const float newBase = std::max(0.f, strength + willpower + agility + endurance);
-                const float newMod = (oldBase > 0.f && oldMod > 0.f) ? newBase * (oldMod / oldBase) : oldMod;
+                const float externalMod = oldMod - mBrutalFortifyFatigueBonus;
+                const float newBrutalBonus = (oldBase > 0.f && mBrutalFortifyFatigueBonus > 0.f)
+                    ? newBase * (mBrutalFortifyFatigueBonus / oldBase)
+                    : mBrutalFortifyFatigueBonus;
+                const float newMod = externalMod + newBrutalBonus;
+                mBrutalFortifyFatigueBonus = newBrutalBonus;
                 fatigue.setBase(newBase);
                 fatigue.setModifier(newMod);
-                if (oldMod > 0.f && oldMax > 0.f)
+                if (mBrutalFortifyFatigueBonus > 0.f && oldMax > 0.f)
                 {
                     const float newMax = fatigue.getModified();
                     const float ratio = fatigue.getCurrent() / oldMax;
@@ -566,6 +571,14 @@ namespace MWMechanics
         state.mAdrenalineEffectActive = mBrutalAdrenalineEffectActive;
         state.mWristWound = mWristWound;
         state.mBrutalFleeUntil = mBrutalFleeUntil;
+        state.mBrutalFortifyFatigueBonus = mBrutalFortifyFatigueBonus;
+        state.mBrutalStaminaExhausted = mBrutalStamina.mExhausted;
+        state.mBrutalInstantBurstMagnitude = mBrutalStamina.mInstantBurstMagnitude;
+        state.mBrutalInstantBurstTimeLeft = mBrutalStamina.mInstantBurstTimeLeft;
+        state.mBrutalDroppedGear.clear();
+        state.mBrutalDroppedGear.reserve(mBrutalDroppedGear.size());
+        for (const auto& entry : mBrutalDroppedGear)
+            state.mBrutalDroppedGear.push_back({ entry.mItem, static_cast<int32_t>(entry.mSlot), entry.mDroppedAt });
         state.mAttacked = mAttacked;
         // TODO: rewrite. does this really need 3 separate bools?
         state.mKnockdown = mKnockdown;
@@ -768,6 +781,14 @@ namespace MWMechanics
         if (mWristWound.active() && !mDead)
             mBrutalExternalControlLock = 3;
         mBrutalFleeUntil = state.mBrutalFleeUntil;
+        mBrutalFortifyFatigueBonus = state.mBrutalFortifyFatigueBonus;
+        mBrutalStamina.mExhausted = state.mBrutalStaminaExhausted;
+        mBrutalStamina.mInstantBurstMagnitude = state.mBrutalInstantBurstMagnitude;
+        mBrutalStamina.mInstantBurstTimeLeft = state.mBrutalInstantBurstTimeLeft;
+        mBrutalDroppedGear.clear();
+        mBrutalDroppedGear.reserve(state.mBrutalDroppedGear.size());
+        for (const auto& entry : state.mBrutalDroppedGear)
+            mBrutalDroppedGear.push_back({ entry.mItem, static_cast<int>(entry.mSlot), entry.mDroppedAt });
         // TODO: rewrite. does this really need 3 separate bools?
         mKnockdown = state.mKnockdown;
         mKnockdownOneFrame = state.mKnockdownOneFrame;

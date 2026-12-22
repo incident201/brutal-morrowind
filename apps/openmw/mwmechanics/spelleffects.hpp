@@ -40,7 +40,7 @@ namespace MWMechanics
 
     bool usesBrutalStaminaPool(const MWWorld::Ptr& target);
     bool usesBrutalStaminaRegen(const MWWorld::Ptr& target);
-    void syncBrutalFortifyFatigue(const MWWorld::Ptr& target);
+    void syncBrutalFortifyFatigue(const MWWorld::Ptr& target, const ESM::ActiveEffect* excludeEffect = nullptr);
 }
 
 #endif

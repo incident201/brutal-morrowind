@@ -1077,7 +1077,7 @@ namespace MWPhysics
         return hasTrackedDynamics()
             && (mActivationTracker->activeRagdolls() > 0 || mActivationTracker->activeProps() > 0
                 || mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) > 0
-                || !mSuperKicks.empty() || !mFlyingObjects.empty());
+                || hasActiveSuperKicks() || !mFlyingObjects.empty());
     }
 
     void PhysicsTaskScheduler::applyQueuedMovements(float frameDt, float& timeAccum,
@@ -1186,8 +1186,10 @@ namespace MWPhysics
                         // actor tick instead of 2-4 full Jolt updates in the same frame.
                         if (stepsLeft == 1)
                         {
+                            const float maxDynDt = mDefaultPhysicsDt * 2.0f;
+                            const float minDynDt = std::min(dt, maxDynDt);
                             const float totalToConsume = std::max(0.f, mDynamicsTimeAccum - timeAccum);
-                            dynDt = std::clamp(totalToConsume, dt, mDefaultPhysicsDt * 2.0f);
+                            dynDt = std::clamp(totalToConsume, minDynDt, maxDynDt);
                             mDynamicsTimeAccum = timeAccum;
                         }
                         else
@@ -1365,9 +1367,10 @@ namespace MWPhysics
 
         const std::size_t activeRagdollBodies = mActivationTracker->activeRagdolls();
         const std::size_t activePropBodies = mActivationTracker->activeProps();
+        const bool activeSuperKicks = hasActiveSuperKicks();
         if (activeRagdollBodies == 0 && activePropBodies == 0
             && mWorld.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0
-            && mSuperKicks.empty() && mFlyingObjects.empty())
+            && !activeSuperKicks && mFlyingObjects.empty())
         {
             if (mHeavySolverTier != 0 || mHeavyPileSleep)
             {
@@ -1435,7 +1438,7 @@ namespace MWPhysics
         // Use Jolt's native collisionSteps inside a single Update() for normal fixed steps.
         // Under heavy crowd load (>120 active bodies), keep a single outer step and skip
         // global rotating-link substep escalation so 100-ragdoll falls stay fast.
-        const int maxOuterSteps = (heavyLoad || (activeRagdollBodies == 0 && mSuperKicks.empty())) ? 1
+        const int maxOuterSteps = (heavyLoad || (activeRagdollBodies == 0 && !activeSuperKicks)) ? 1
             : (dt > mDefaultPhysicsDt * 1.5f ? 4 : 1);
         const int steps = std::clamp(static_cast<int>(std::ceil(dt / mDefaultPhysicsDt)), 1, maxOuterSteps);
         const float subDt = dt / steps;

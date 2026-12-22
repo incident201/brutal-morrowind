@@ -1,8 +1,23 @@
 #include "statemanagerimp.hpp"
 
+#include <atomic>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <SDL_clipboard.h>
 
@@ -207,6 +222,173 @@ void MWState::StateManager::resumeGame()
     MWBase::Environment::get().getLuaManager()->gameLoaded();
 }
 
+namespace MWState
+{
+    void writeFileAtomically(const std::filesystem::path& targetPath, std::string_view data)
+    {
+        static std::atomic<std::uint64_t> tempCounter{ 0 };
+        const std::filesystem::path parentDir = targetPath.parent_path();
+        if (!parentDir.empty())
+            std::filesystem::create_directories(parentDir);
+
+        std::filesystem::path tempPath;
+        auto removeTemp = [&]() {
+            if (!tempPath.empty())
+            {
+                std::error_code ec;
+                std::filesystem::remove(tempPath, ec);
+            }
+        };
+
+#ifdef _WIN32
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 1024; ++attempt)
+        {
+            const std::uint64_t seq = tempCounter.fetch_add(1, std::memory_order_relaxed);
+            std::filesystem::path candidate = targetPath;
+            candidate += ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
+            handle = CreateFileW(candidate.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle != INVALID_HANDLE_VALUE)
+            {
+                tempPath = std::move(candidate);
+                break;
+            }
+            if (GetLastError() != ERROR_FILE_EXISTS)
+                throw std::runtime_error(
+                    "Write operation failed (create temp file): Windows error " + std::to_string(GetLastError()));
+        }
+        if (handle == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Write operation failed (could not allocate temp file)");
+
+        try
+        {
+            std::size_t writtenTotal = 0;
+            while (writtenTotal < data.size())
+            {
+                const std::size_t remaining = data.size() - writtenTotal;
+                const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 0x40000000u));
+                DWORD written = 0;
+                if (!WriteFile(handle, data.data() + writtenTotal, chunk, &written, nullptr) || written == 0)
+                    throw std::runtime_error(
+                        "Write operation failed (file write): Windows error " + std::to_string(GetLastError()));
+                writtenTotal += written;
+            }
+            if (!FlushFileBuffers(handle))
+                throw std::runtime_error(
+                    "Write operation failed (file flush): Windows error " + std::to_string(GetLastError()));
+            if (!CloseHandle(handle))
+            {
+                handle = INVALID_HANDLE_VALUE;
+                throw std::runtime_error(
+                    "Write operation failed (file close): Windows error " + std::to_string(GetLastError()));
+            }
+            handle = INVALID_HANDLE_VALUE;
+
+            std::error_code sizeEc;
+            const auto actualSize = std::filesystem::file_size(tempPath, sizeEc);
+            if (sizeEc || actualSize != data.size())
+                throw std::runtime_error("Write operation failed (truncated file)");
+
+            if (!MoveFileExW(tempPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                throw std::runtime_error(
+                    "Write operation failed (atomic rename): Windows error " + std::to_string(GetLastError()));
+        }
+        catch (...)
+        {
+            if (handle != INVALID_HANDLE_VALUE)
+                CloseHandle(handle);
+            removeTemp();
+            throw;
+        }
+#else
+        int fd = -1;
+        for (int attempt = 0; attempt < 1024; ++attempt)
+        {
+            const std::uint64_t seq = tempCounter.fetch_add(1, std::memory_order_relaxed);
+            std::filesystem::path candidate = targetPath;
+            candidate += ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq);
+            fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+            if (fd >= 0)
+            {
+                tempPath = std::move(candidate);
+                break;
+            }
+            if (errno != EEXIST)
+                throw std::runtime_error(
+                    "Write operation failed (create temp file): " + std::generic_category().message(errno));
+        }
+        if (fd < 0)
+            throw std::runtime_error("Write operation failed (could not allocate temp file)");
+
+        try
+        {
+            std::size_t writtenTotal = 0;
+            while (writtenTotal < data.size())
+            {
+                const ssize_t n = ::write(fd, data.data() + writtenTotal, data.size() - writtenTotal);
+                if (n < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    throw std::runtime_error(
+                        "Write operation failed (file write): " + std::generic_category().message(errno));
+                }
+                if (n == 0)
+                    throw std::runtime_error("Write operation failed (short write)");
+                writtenTotal += static_cast<std::size_t>(n);
+            }
+            while (::fsync(fd) < 0)
+            {
+                if (errno == EINTR)
+                    continue;
+                if (errno == EINVAL || errno == EROFS)
+                    break;
+                throw std::runtime_error(
+                    "Write operation failed (file sync): " + std::generic_category().message(errno));
+            }
+            if (::close(fd) < 0)
+            {
+                const int err = errno;
+                fd = -1;
+                throw std::runtime_error(
+                    "Write operation failed (file close): " + std::generic_category().message(err));
+            }
+            fd = -1;
+
+            std::error_code sizeEc;
+            const auto actualSize = std::filesystem::file_size(tempPath, sizeEc);
+            if (sizeEc || actualSize != data.size())
+                throw std::runtime_error("Write operation failed (truncated file)");
+
+            std::error_code renameEc;
+            std::filesystem::rename(tempPath, targetPath, renameEc);
+            if (renameEc)
+                throw std::runtime_error("Write operation failed (atomic rename): " + renameEc.message());
+
+            // Best-effort directory sync so the renamed entry survives power loss.
+            if (!parentDir.empty())
+            {
+                const int dirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY);
+                if (dirFd >= 0)
+                {
+                    while (::fsync(dirFd) < 0 && errno == EINTR)
+                    {
+                    }
+                    ::close(dirFd);
+                }
+            }
+        }
+        catch (...)
+        {
+            if (fd >= 0)
+                ::close(fd);
+            removeTemp();
+            throw;
+        }
+#endif
+    }
+}
+
 void MWState::StateManager::saveGame(std::string_view description, const Slot* slot)
 {
     MWBase::Environment::get().getLuaManager()->applyDelayedActions();
@@ -258,10 +440,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         Log(Debug::Info) << "Making a screenshot for saved game '" << description << "'";
         writeScreenshot(profile.mScreenshot);
 
-        if (!slot)
-            slot = character->createSlot(profile);
-        else
-            slot = character->updateSlot(slot, profile);
+        const std::filesystem::path targetPath = slot ? slot->mPath : character->getNewSlotPath(profile);
 
         // Make sure the animation state held by references is up to date before saving the game.
         MWBase::Environment::get().getMechanicsManager()->persistAnimationStates();
@@ -306,7 +485,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         Loading::ScopedLoad load(&listener);
 
         writer.startRecord(ESM::REC_SAVE);
-        slot->mProfile.save(writer);
+        profile.save(writer);
         writer.endRecord(ESM::REC_SAVE);
 
         MWBase::Environment::get().getJournal()->write(writer, listener);
@@ -331,12 +510,14 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
             throw std::runtime_error(
                 "Write operation failed (memory stream): " + std::generic_category().message(errno));
 
-        // All good, write to file
-        std::ofstream filestream(slot->mPath, std::ios::binary);
-        filestream << stream.rdbuf();
+        // All good, atomically write to disk before publishing slot metadata.
+        const std::string data = stream.str();
+        writeFileAtomically(targetPath, data);
 
-        if (filestream.fail())
-            throw std::runtime_error("Write operation failed (file stream): " + std::generic_category().message(errno));
+        if (!slot)
+            slot = character->createSlot(profile, targetPath);
+        else
+            slot = character->updateSlot(slot, profile);
 
         Settings::saves().mCharacter.set(Files::pathToUnicodeString(slot->mPath.parent_path().filename()));
         mLastSavegame = slot->mPath;
@@ -358,12 +539,9 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         buttons.emplace_back("#{Interface:OK}");
         MWBase::Environment::get().getWindowManager()->interactiveMessageBox(error.str(), buttons);
 
-        // If no file was written, clean up the slot
-        if (character && slot && !std::filesystem::exists(slot->mPath))
-        {
-            character->deleteSlot(slot);
+        // If a newly created character has no slots, remove its empty directory.
+        if (character)
             character->cleanup();
-        }
     }
 }
 

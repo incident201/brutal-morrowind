@@ -11,6 +11,8 @@
 
 namespace MWState
 {
+    void writeFileAtomically(const std::filesystem::path& targetPath, std::string_view data);
+
     class StateManager : public MWBase::StateManager
     {
     private:

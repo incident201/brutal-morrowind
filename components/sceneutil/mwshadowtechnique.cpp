@@ -870,6 +870,7 @@ void MWShadowTechnique::init()
 void MWShadowTechnique::cleanSceneGraph()
 {
     OSG_INFO<<"MWShadowTechnique::cleanSceneGraph()"<<std::endl;
+    _shadowCullCapture.releaseUnused();
 }
 
 void MWShadowTechnique::enableShadows()
@@ -1074,6 +1075,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
     if (!_enableShadows)
     {
+        _shadowCullCapture.releaseUnused();
         if (mSetDummyStateWhenDisabled)
         {
             osg::ref_ptr<osg::StateSet> dummyState = new osg::StateSet();

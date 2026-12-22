@@ -476,9 +476,16 @@ local function tryKick()
         })
         if nativeKickSweep then
             local superKickId = 0
+            local superKickReady = false
+            if I.BrutalAdrenaline then
+                if type(I.BrutalAdrenaline.canSuperKick) == 'function' then
+                    superKickReady = I.BrutalAdrenaline.canSuperKick() == true
+                else
+                    superKickReady = I.BrutalAdrenaline.status().ready == true
+                end
+            end
             if superKickAvailable and settings.get('superKickEnabled') and settings.get('adrenalineEnabled')
-                and settings.get('ragdollEnabled') and I.BrutalAdrenaline
-                and I.BrutalAdrenaline.status().ready then
+                and settings.get('ragdollEnabled') and superKickReady then
                 superKickSerial = superKickSerial + 1
                 superKickId = math.floor(core.getRealTime() * 1000) * 256 + superKickSerial % 256
             end
@@ -534,9 +541,12 @@ local function strikeActor(target, direction, slide, chargeStamina)
         hitPos = target.position + util.vector3(0, 0, slide and 20 or 45),
     })
     if superKickId then
+        local vel = direction * settings.get('superKickSpeed')
+            + util.vector3(0, 0, settings.get('superKickSpeed') * C.superKickLift)
+        local speed = vel:length()
+        if speed > 999.5 then vel = vel * (999.5 / speed) end
         core.sendGlobalEvent('BrutalNpcKick', {actor=target,attacker=self,superKickId=superKickId,
-            velocity=direction*settings.get('superKickSpeed')
-                +util.vector3(0,0,settings.get('superKickSpeed')*C.superKickLift)})
+            velocity=vel})
     elseif not slide then
         target:sendEvent('BrutalImpulse', {attacker = self, direction = direction, kick = true})
     end
@@ -822,9 +832,14 @@ return {
         end,
         BrutalPlayerBashResolved = function(data)
             if not settings.get('shieldBashEnabled') then return end
-            bashes = bashes + 1
-            lastResult = data.result
-            lastKickContact, lastKickDirection = data.hitPos, data.direction
+            if not data.secondary then
+                bashes = bashes + 1
+                lastResult = data.result
+                lastKickContact, lastKickDirection = data.hitPos, data.direction
+            elseif data.result == 'bash-hit' then
+                lastResult = data.result
+                lastKickContact, lastKickDirection = data.hitPos, data.direction
+            end
             local target = data.target
             if data.result == 'bash-hit' and target and target:isValid() then
                 -- The engine has already applied the impulse at the shield contact.
@@ -835,23 +850,28 @@ return {
                     hitPos = data.hitPos,
                 })
                 target:sendEvent('BrutalKickImpactTrack', {attacker = self, speed = C.bashPushSpeed})
-            elseif data.result ~= 'bash-miss' and settings.get('combatSounds') then
+            elseif not data.secondary and data.result ~= 'bash-miss' and settings.get('combatSounds') then
                 core.sound.playSound3d(shieldSound() or 'Brutal Shield Wood', self)
             end
         end,
         BrutalPlayerKickResolved = function(data)
             if not settings.get('kickEnabled') then return end
-            lastResult = data.result or 'miss'
-            strikes = strikes + 1
-            lastKickContact = data.hitPos
-            lastKickDirection = data.direction
+            if not data.secondary then
+                lastResult = data.result or 'miss'
+                strikes = strikes + 1
+                lastKickContact = data.hitPos
+                lastKickDirection = data.direction
+            elseif data.result == 'hit' then
+                lastResult = data.result
+                lastKickContact = data.hitPos
+                lastKickDirection = data.direction
+            end
             if data.superKickId and data.superKickId > 0 and I.BrutalAdrenaline then
-                if I.BrutalAdrenaline.reserveSuperKick(data.superKickId) then
-                    self:sendEvent('BrutalSuperKickResolved', {
-                        kickId = data.superKickId,
-                        accepted = data.superKickAccepted == true,
-                    })
-                end
+                self:sendEvent('BrutalSuperKickResolved', {
+                    kickId = data.superKickId,
+                    accepted = data.superKickAccepted == true,
+                    native = true,
+                })
             end
         end,
         -- The engine confirmed that this kick struck a ragdoll corpse or severed head.

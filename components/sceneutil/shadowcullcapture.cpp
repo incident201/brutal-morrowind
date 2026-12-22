@@ -35,8 +35,34 @@ namespace SceneUtil
         const std::size_t shrinkTarget = std::max<std::size_t>(mRenderLeafPoolUsed * 2, 1024);
         while (mRenderLeafPool.size() > shrinkTarget && mRenderLeafPool.back()->referenceCount() == 1)
             mRenderLeafPool.pop_back();
+        if (mRenderLeafPoolUsed == 0)
+            mHasPooledRefs = std::any_of(mRenderLeafPool.begin(), mRenderLeafPool.end(),
+                [](const osg::ref_ptr<osgUtil::RenderLeaf>& leaf) { return leaf->referenceCount() > 1; });
         mCaptured = false;
         mActive = false;
+    }
+
+    void ShadowCullCapture::releaseUnused()
+    {
+        if (!mHasPooledRefs && mSharedLeaves.get().empty())
+            return;
+        mSharedLeaves.clear();
+        mDiscardedStage->reset();
+        bool anyInFlight = false;
+        for (auto& leaf : mRenderLeafPool)
+        {
+            if (leaf->referenceCount() == 1)
+                leaf->reset();
+            else
+                anyInFlight = true;
+        }
+        if (!anyInFlight)
+        {
+            if (mRenderLeafPool.size() > 1024)
+                mRenderLeafPool.resize(1024);
+            mRenderLeafPoolUsed = 0;
+            mHasPooledRefs = false;
+        }
     }
 
     bool ShadowCullCapture::cullInto(
@@ -140,11 +166,13 @@ namespace SceneUtil
         {
             osgUtil::RenderLeaf* leaf = mRenderLeafPool[mRenderLeafPoolUsed++].get();
             leaf->set(drawable, projection, captured._modelview.get(), captured._depth);
+            mHasPooledRefs = true;
             return leaf;
         }
         mRenderLeafPool.push_back(
             new osgUtil::RenderLeaf(drawable, projection, captured._modelview.get(), captured._depth));
         ++mRenderLeafPoolUsed;
+        mHasPooledRefs = true;
         return mRenderLeafPool.back().get();
     }
 

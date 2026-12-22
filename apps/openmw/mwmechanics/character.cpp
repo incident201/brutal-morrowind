@@ -7402,6 +7402,26 @@ namespace MWMechanics
             && hasPickupClip(*mAnimation, BrutalPickupGroup);
     }
 
+    bool CharacterController::hasClearBrutalPickupLine(const MWWorld::Ptr& item) const
+    {
+        if (item.isEmpty() || !item.isInCell() || !mPtr.isInCell())
+            return false;
+        const auto world = MWBase::Environment::get().getWorld();
+        const osg::Vec3f itemPos = world->getLooseEquipmentPosition(item);
+        const osg::Vec3f from = getMeleeAim(mPtr).first;
+        const osg::Vec3f to = itemPos + osg::Vec3f(0.f, 0.f, 2.f);
+        const auto* rays = world->getRayCasting();
+        const auto obstruction = rays->castRay(from, to, { mPtr, item }, {}, sBackstabObstruction);
+        if (!obstruction.mHit)
+            return true;
+        // Some loose items rest on a tabletop with their origin slightly below its surface.
+        // Allow reaching just above that support, while still tracing against cover on the way.
+        if (obstruction.mHitNormal.z() < .7f || (obstruction.mHitPos - itemPos).length2() > 8.f * 8.f)
+            return false;
+        const osg::Vec3f aboveSupport(itemPos.x(), itemPos.y(), obstruction.mHitPos.z() + 2.f);
+        return !rays->castRay(from, aboveSupport, { mPtr, item }, {}, sBackstabObstruction).mHit;
+    }
+
     bool CharacterController::hasClearBrutalPickupReach(const MWWorld::Ptr& item) const
     {
         if (item.isEmpty() || !item.isInCell() || !mPtr.isInCell())
@@ -7417,18 +7437,7 @@ namespace MWMechanics
         const float height = itemPos.z() - actorPos.z();
         if (!canReachBrutalPickupHeight(height) || (itemPos - actorPos).length2() > 160.f * 160.f)
             return false;
-        const osg::Vec3f from = getMeleeAim(mPtr).first;
-        const osg::Vec3f to = itemPos + osg::Vec3f(0.f, 0.f, 2.f);
-        const auto* rays = world->getRayCasting();
-        const auto obstruction = rays->castRay(from, to, { mPtr, item }, {}, sBackstabObstruction);
-        if (!obstruction.mHit)
-            return true;
-        // Some loose items rest on a tabletop with their origin slightly below its surface.
-        // Allow reaching just above that support, while still tracing against cover on the way.
-        if (obstruction.mHitNormal.z() < .7f || (obstruction.mHitPos - itemPos).length2() > 8.f * 8.f)
-            return false;
-        const osg::Vec3f aboveSupport(itemPos.x(), itemPos.y(), obstruction.mHitPos.z() + 2.f);
-        return !rays->castRay(from, aboveSupport, { mPtr, item }, {}, sBackstabObstruction).mHit;
+        return hasClearBrutalPickupLine(item);
     }
 
     bool CharacterController::isBrutalPickingUp() const
@@ -8429,7 +8438,8 @@ namespace MWMechanics
             {
                 const osg::Vec3f delta = world->getLooseEquipmentPosition(item) - mPtr.getRefData().getPosition().asVec3();
                 const float horiz2 = delta.x() * delta.x() + delta.y() * delta.y();
-                reachable = horiz2 <= 125.f * 125.f && std::abs(delta.z()) <= 165.f && delta.length2() <= 185.f * 185.f;
+                reachable = horiz2 <= 125.f * 125.f && std::abs(delta.z()) <= 165.f && delta.length2() <= 185.f * 185.f
+                    && hasClearBrutalPickupLine(item);
             }
         }
         else

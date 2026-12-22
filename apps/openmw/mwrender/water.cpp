@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include <osg/ClipNode>
+#include <osg/ContextData>
 #include <osg/Depth>
 #include <osg/Fog>
 #include <osg/FrontFace>
@@ -416,6 +417,49 @@ namespace MWRender
         osg::Vec3d mPrevLook;
     };
 
+    namespace
+    {
+        class WaterOcclusionQueries final : public osg::GraphicsObjectManager
+        {
+        public:
+            static constexpr int kRingSize = 4;
+
+            GLuint ids[kRingSize]{};
+            unsigned int frames[kRingSize]{};
+            bool inFlight[kRingSize]{};
+            int next = 0;
+            GLenum target = 0;
+            bool initialized = false;
+
+            explicit WaterOcclusionQueries(unsigned int context)
+                : osg::GraphicsObjectManager("MWRender water occlusion queries", context)
+            {
+            }
+
+            void flushDeletedGLObjects(double, double&) override {}
+            void flushAllDeletedGLObjects() override {}
+            void discardAllGLObjects() override
+            {
+                for (int i = 0; i < kRingSize; ++i)
+                {
+                    ids[i] = 0;
+                    frames[i] = 0;
+                    inFlight[i] = false;
+                }
+                next = 0;
+                target = 0;
+                initialized = false;
+            }
+            void deleteAllGLObjects() override
+            {
+                auto* gl = osg::GLExtensions::Get(getContextID(), false);
+                if (gl && gl->glDeleteQueries && target != 0)
+                    gl->glDeleteQueries(kRingSize, ids);
+                discardAllGLObjects();
+            }
+        };
+    }
+
     /// DepthClampCallback enables GL_DEPTH_CLAMP for the current draw, if supported,
     /// and runs a non-blocking GPU occlusion query on the main scene camera so
     /// completely occluded city water can skip its Reflection RTT pass.
@@ -444,14 +488,15 @@ namespace MWRender
             osg::GLExtensions* ext = trackOcclusion ? state->get<osg::GLExtensions>() : nullptr;
             GLuint activeQuery = 0;
             GLenum activeTarget = 0;
-            if (trackOcclusion && ext && ext->glGenQueries && ext->glBeginQuery && ext->glEndQuery
-                && ext->glGetQueryObjectuiv)
+            if (trackOcclusion && ext && ext->glGenQueries && ext->glDeleteQueries && ext->glBeginQuery
+                && ext->glEndQuery && ext->glGetQueryObjectuiv)
             {
                 constexpr GLenum kAnySamplesPassed = 0x8C2F; // GL_ANY_SAMPLES_PASSED
                 constexpr GLenum kSamplesPassed = 0x8914; // GL_SAMPLES_PASSED
                 constexpr GLenum kQueryResult = 0x8866; // GL_QUERY_RESULT
                 constexpr GLenum kQueryResultAvailable = 0x8867; // GL_QUERY_RESULT_AVAILABLE
-                auto& ctx = mContexts[contextID];
+                constexpr int kRingSize = WaterOcclusionQueries::kRingSize;
+                auto& ctx = *osg::get<WaterOcclusionQueries>(contextID);
                 if (!ctx.initialized)
                 {
                     ctx.initialized = true;
@@ -528,18 +573,7 @@ namespace MWRender
         }
 
     private:
-        static constexpr int kRingSize = 4;
-        struct ContextQueries
-        {
-            GLuint ids[kRingSize]{};
-            unsigned int frames[kRingSize]{};
-            bool inFlight[kRingSize]{};
-            int next = 0;
-            GLenum target = 0;
-            bool initialized = false;
-        };
         std::shared_ptr<WaterOcclusionState> mOcclusion;
-        mutable std::unordered_map<unsigned int, ContextQueries> mContexts;
     };
 
     Water::Water(osg::Group* parent, osg::Group* sceneRoot, Resource::ResourceSystem* resourceSystem,

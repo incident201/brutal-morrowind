@@ -48,6 +48,7 @@ namespace SceneUtil
 
         void begin(const osg::Polytope& unionOfShadowMapVolumes);
         void end();
+        void releaseUnused();
 
         bool isActive() const { return mActive; }
 
@@ -87,6 +88,7 @@ namespace SceneUtil
         std::vector<osgUtil::RenderLeaf*> mShadowMapLeaves;
         std::vector<osg::ref_ptr<osgUtil::RenderLeaf>> mRenderLeafPool;
         std::size_t mRenderLeafPoolUsed = 0;
+        bool mHasPooledRefs = false;
     };
 }
 

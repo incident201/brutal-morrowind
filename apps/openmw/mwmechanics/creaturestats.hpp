@@ -254,6 +254,7 @@ namespace MWMechanics
         double mBrutalLastBlockedByTargetAt = -1e9;
         bool mBrutalBlockAttackBracing = false; // Active shield brace window inside brutal_npc_block_attack.
         BrutalStamina::State mBrutalStamina;
+        float mBrutalFortifyFatigueBonus = 0.f;
         BrutalHitReaction::State mBrutalHitReaction;
         BrutalNpcCombat::State mBrutalNpcCombat;
         // A windup, launch and recovery belong to the transient animation.

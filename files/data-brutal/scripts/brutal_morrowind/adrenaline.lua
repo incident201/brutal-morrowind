@@ -76,6 +76,7 @@ local pendingThrow, loadingThrow
 local superKicks,rejectedKicks,lastKickId=0,0,nil
 local seen,seenOrder={},{}
 local seenFinishers,finisherOrder={},{}
+local seenSuperKicks,superKickOrder={},{}
 local seenKills,killOrder={},{}
 local arm,cancel,query
 local arrestEffectState
@@ -443,13 +444,16 @@ local function update(dt)
     end
     if query(self)~=reservation then arm(self,reservation,C.MULTIPLIER,C.MIN_STRENGTH) end
 end
+local function canSuperKick()
+    return settings.get('superKickEnabled') and settings.get('adrenalineEnabled') and settings.get('ragdollEnabled')
+        and not pendingKick and not pendingThrow and not reservationSpent() and meter>=C.CAPACITY and visible()
+        and types.Actor.canMove(self) and not types.Actor.isSwimming(self)
+end
 -- Reserve at the actual foot contact, cancelling the charged sword channel.
 -- A native receipt spends only after a real ragdoll handoff. Rejected targets
 -- retain the charge; a miss never reserves it in the first place.
 local function reserveSuperKick(id)
-    if not settings.get('superKickEnabled') or not settings.get('adrenalineEnabled') or not settings.get('ragdollEnabled')
-        or pendingKick or pendingThrow or reservationSpent() or meter<C.CAPACITY or not visible() or not types.Actor.canMove(self)
-        or types.Actor.isSwimming(self) or type(id)~='number' or id<1 or id%1~=0
+    if not canSuperKick() or type(id)~='number' or id<1 or id%1~=0
         or id>9007199254740991 then return false end
     clearReservation()
     pendingKick=id
@@ -457,13 +461,31 @@ local function reserveSuperKick(id)
 end
 local function superKickResolved(e)
     if not settings.get('adrenalineEnabled') or not settings.get('superKickEnabled') then pendingKick=nil;return end
-    if not pendingKick or e.kickId~=pendingKick then return end
-    lastKickId,pendingKick=e.kickId,nil
+    local id=e and e.kickId
+    if type(id)~='number' or id<1 then return end
+    if e.native==true then
+        if seenSuperKicks[id] then return end
+        seenSuperKicks[id]=true;superKickOrder[#superKickOrder+1]=id
+        if #superKickOrder>64 then seenSuperKicks[table.remove(superKickOrder,1)]=nil end
+        if pendingKick==id then pendingKick=nil end
+        lastKickId=id
+        if e.accepted~=true then rejectedKicks=rejectedKicks+1;return end
+        meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0
+        spent,superKicks=spent+1,superKicks+1
+        clearReservation()
+        self:sendEvent('BrutalAdrenalineSpent',{kickId=id,superKick=true})
+        return
+    end
+    if not pendingKick or id~=pendingKick then return end
+    if seenSuperKicks[id] then pendingKick=nil;return end
+    seenSuperKicks[id]=true;superKickOrder[#superKickOrder+1]=id
+    if #superKickOrder>64 then seenSuperKicks[table.remove(superKickOrder,1)]=nil end
+    lastKickId,pendingKick=id,nil
     if e.accepted~=true then rejectedKicks=rejectedKicks+1;return end
     meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0
     spent,superKicks=spent+1,superKicks+1
     clearReservation()
-    self:sendEvent('BrutalAdrenalineSpent',{kickId=e.kickId,superKick=true})
+    self:sendEvent('BrutalAdrenalineSpent',{kickId=id,superKick=true})
 end
 local perfectBlocks=0
 local function add(amount,ignoreLockout)
@@ -678,7 +700,7 @@ end
 return {
     interfaceName='BrutalAdrenaline',
     interface={version=10,bonus=function() self:sendEvent('BrutalAdrenalineBonus',{}) end,fill=fill,
-        reserveSuperKick=reserveSuperKick,spendThrow=spendThrow,reserveThrow=reserveThrow,
+        canSuperKick=canSuperKick,reserveSuperKick=reserveSuperKick,spendThrow=spendThrow,reserveThrow=reserveThrow,
         cancelThrow=function(id) throwResolved({throwId=id,released=false}) end,status=function()
         local now=core.getSimulationTime()
         local aggressive=isAggressive()
@@ -812,6 +834,7 @@ return {
             seen,seenOrder={},{}
             seenBlocks,blockOrder,perfectBlocks={},{},0
             seenFinishers,finisherOrder={},{}
+            seenSuperKicks,superKickOrder={},{}
             seenKills,killOrder={},{}
             hud.destroy()
             fx.destroy()

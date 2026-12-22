@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -652,6 +653,7 @@ namespace MWPhysics
         // Accepted nonces remain consumed when a source recovers or is removed;
         // replaying the queued action must never create another powered launch.
         std::unordered_set<std::uint64_t> mSuperKickIds;
+        std::deque<std::uint64_t> mSuperKickIdOrder;
         struct KickWatch { MWWorld::Ptr actor, attacker; osg::Vec3f direction; float age=0.f; float lift=0.f; };
         std::unordered_map<const MWWorld::LiveCellRefBase*, KickWatch> mKickWatches;
         ObjectMap mObjects;

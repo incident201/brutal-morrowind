@@ -61,10 +61,8 @@ void MWState::Character::addSlot(const std::filesystem::path& path, const std::s
     mSlots.push_back(std::move(slot));
 }
 
-void MWState::Character::addSlot(const ESM::SavedGame& profile)
+std::filesystem::path MWState::Character::getNewSlotPath(const ESM::SavedGame& profile) const
 {
-    Slot slot;
-
     std::ostringstream stream;
 
     // The profile description is user-supplied, so we need to escape the path
@@ -79,20 +77,22 @@ void MWState::Character::addSlot(const ESM::SavedGame& profile)
     }
 
     const std::string ext = ".omwsave";
-    slot.mPath = mPath / (stream.str() + ext);
+    std::filesystem::path path = mPath / (stream.str() + ext);
 
     // Append an index if necessary to ensure a unique file
     int i = 0;
-    while (std::filesystem::exists(slot.mPath))
+    while (std::filesystem::exists(path))
     {
         const std::string test = stream.str() + " - " + std::to_string(++i);
-        slot.mPath = mPath / (test + ext);
+        path = mPath / (test + ext);
     }
 
-    slot.mProfile = profile;
-    slot.mTimeStamp = std::filesystem::file_time_type::clock::now();
+    return path;
+}
 
-    mSlots.push_back(std::move(slot));
+void MWState::Character::addSlot(const ESM::SavedGame& profile)
+{
+    createSlot(profile, getNewSlotPath(profile));
 }
 
 MWState::Character::Character(const std::filesystem::path& saves, const std::string& game)
@@ -138,7 +138,17 @@ void MWState::Character::cleanup()
 
 const MWState::Slot* MWState::Character::createSlot(const ESM::SavedGame& profile)
 {
-    addSlot(profile);
+    return createSlot(profile, getNewSlotPath(profile));
+}
+
+const MWState::Slot* MWState::Character::createSlot(const ESM::SavedGame& profile, std::filesystem::path path)
+{
+    Slot slot;
+    slot.mPath = std::move(path);
+    slot.mProfile = profile;
+    slot.mTimeStamp = std::filesystem::file_time_type::clock::now();
+
+    mSlots.push_back(std::move(slot));
 
     return &mSlots.back();
 }

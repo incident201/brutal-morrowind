@@ -79,6 +79,17 @@ namespace ESM
         bool mAdrenalineEffectActive = false;
         WristWound mWristWound;
         double mBrutalFleeUntil = 0.0; // Deadline on the saved simulation clock (LUAM/LUAW).
+        float mBrutalFortifyFatigueBonus = 0.f;
+        bool mBrutalStaminaExhausted = false;
+        float mBrutalInstantBurstMagnitude = 0.f;
+        float mBrutalInstantBurstTimeLeft = 0.f;
+        struct DroppedGear
+        {
+            RefNum mItem;
+            int32_t mSlot = -1;
+            double mDroppedAt = 0.0;
+        };
+        std::vector<DroppedGear> mBrutalDroppedGear;
         bool mAttacked;
         bool mKnockdown;
         bool mKnockdownOneFrame;

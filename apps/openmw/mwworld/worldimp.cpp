@@ -1071,6 +1071,8 @@ namespace MWWorld
                 mLocalScripts.remove(ptr);
                 removeContainerScripts(ptr);
             }
+            if (!ptr.getCellRef().hasContentFile())
+                ptr.getRefData().setReleasedEquipment(nullptr);
         }
     }
 
@@ -2337,7 +2339,22 @@ namespace MWWorld
         {
             const osg::Vec3f seg = to - from;
             const osg::Vec3f pad(radius, radius, radius);
-            constexpr float range2 = 115.f * 115.f;
+            constexpr float range = 115.f;
+            constexpr float range2 = range * range;
+            osg::Vec3f pathsMin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max());
+            osg::Vec3f pathsMax(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                std::numeric_limits<float>::lowest());
+            for (const auto& path : items.mPaths)
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    pathsMin[axis] = std::min(pathsMin[axis], path.mTo[axis]);
+                    pathsMax[axis] = std::max(pathsMax[axis], path.mTo[axis]);
+                }
+            }
+            const osg::Vec3f queryMin = pathsMin - osg::Vec3f(range, range, range);
+            const osg::Vec3f queryMax = pathsMax + osg::Vec3f(range, range, range);
             const auto testItem = [&](const Ptr& item, const osg::BoundingBox& bounds) {
                 const osg::Vec3f bmin = bounds._min - pad;
                 const osg::Vec3f bmax = bounds._max + pad;
@@ -2382,6 +2399,10 @@ namespace MWWorld
                     || !item.getRefData().getBaseNode())
                     return true;
                 const osg::Vec3f approx = item.getRefData().getPosition().asVec3();
+                if (approx.x() < queryMin.x() || approx.x() > queryMax.x()
+                    || approx.y() < queryMin.y() || approx.y() > queryMax.y()
+                    || approx.z() < queryMin.z() || approx.z() > queryMax.z())
+                    return true;
                 if (std::ranges::none_of(items.mPaths,
                         [&](const auto& path) { return (approx - path.mTo).length2() <= range2; }))
                     return true;
@@ -2401,8 +2422,18 @@ namespace MWWorld
             };
             if (!items.mReady)
             {
+                constexpr float cellMargin = 256.f;
+                const float cellSize = static_cast<float>(Constants::CellSizeInUnits);
                 for (CellStore* cell : mWorldScene->getActiveCells())
                 {
+                    if (cell->isExterior())
+                    {
+                        const float cellMinX = static_cast<float>(cell->getCell()->getGridX()) * cellSize;
+                        const float cellMinY = static_cast<float>(cell->getCell()->getGridY()) * cellSize;
+                        if (pathsMax.x() + cellMargin < cellMinX || pathsMin.x() - cellMargin > cellMinX + cellSize
+                            || pathsMax.y() + cellMargin < cellMinY || pathsMin.y() - cellMargin > cellMinY + cellSize)
+                            continue;
+                    }
                     cell->forEachType<ESM::Book>(visitItem);
                     cell->forEachType<ESM::Miscellaneous>(visitItem);
                     cell->forEachType<ESM::Potion>(visitItem);
@@ -2713,9 +2744,10 @@ namespace MWWorld
         if (winner == Winner::Actor)
         {
             bool superAccepted = false;
-            if (!secondary && input.mSuperKickId != 0)
+            if (!bash && input.mSuperKickId != 0)
             {
-                const osg::Vec3f superVel = direction * (input.mSuperKickSpeed * strength);
+                const float superSpeed = std::min(input.mSuperKickSpeed * strength, 999.5f);
+                const osg::Vec3f superVel = direction * superSpeed;
                 superAccepted = applyNpcSuperKick(target, superVel, player, input.mSuperKickId, contact);
                 if (superAccepted)
                 {
@@ -2724,7 +2756,7 @@ namespace MWWorld
                         lua->playerKickActorHit(player, target, contact, superVel,
                             input.mSuperKickHealthDamage, input.mFatigueDamage, true, true);
                         lua->playerKickResolved(player, "hit", target, contact, direction,
-                            input.mSuperKickId, true, false);
+                            input.mSuperKickId, true, false, secondary);
                     }
                     return true;
                 }
@@ -2748,9 +2780,9 @@ namespace MWWorld
                 if (!bash)
                     lua->playerKickActorHit(player, target, contact, kickVel,
                         input.mHealthDamage, input.mFatigueDamage, false, ragdolled);
-                if (!secondary)
+                if (!secondary || bash || input.mSuperKickId != 0)
                     lua->playerKickResolved(player, bash ? "bash-hit" : "hit", target, contact, direction,
-                        input.mSuperKickId, false, false);
+                        input.mSuperKickId, false, false, secondary);
             }
             return true;
         }

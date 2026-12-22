@@ -1957,9 +1957,10 @@ namespace MWMechanics
         const float horizDist = toItem.length();
         const bool actorSwimming = world->isSwimming(actor) || world->isUnderwater(MWWorld::ConstPtr(actor), 0.5f);
         const bool itemInWater = world->isUnderwater(MWWorld::ConstPtr(item), 0.1f);
-        const bool waterPickupReady = (actorSwimming && horizDist <= 105.f && std::abs(dz) <= 155.f
-                                          && delta.length() <= 175.f)
-            || (!actorSwimming && itemInWater && horizDist <= 95.f && dz >= -105.f && dz <= 45.f);
+        const bool waterPickupReady = ((actorSwimming && horizDist <= 105.f && std::abs(dz) <= 155.f
+                                           && delta.length() <= 175.f)
+            || (!actorSwimming && itemInWater && horizDist <= 95.f && dz >= -105.f && dz <= 45.f))
+            && characterController.hasClearBrutalPickupLine(item);
 
         const bool table = dz > sBrutalPickupTableHeight;
         const float reach = (actorSwimming || itemInWater) ? 90.f : (table ? BrutalPickupTableReach : BrutalPickupReach);

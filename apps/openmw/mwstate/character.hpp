@@ -36,7 +36,10 @@ namespace MWState
         void cleanup();
         ///< Delete the directory we used, if it is empty
 
+        std::filesystem::path getNewSlotPath(const ESM::SavedGame& profile) const;
+
         const Slot* createSlot(const ESM::SavedGame& profile);
+        const Slot* createSlot(const ESM::SavedGame& profile, std::filesystem::path path);
         ///< Create new slot.
         ///
         /// \attention The ownership of the slot is not transferred.

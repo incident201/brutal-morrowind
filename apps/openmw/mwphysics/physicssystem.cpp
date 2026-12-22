@@ -1927,7 +1927,16 @@ namespace MWPhysics
         auto& body = *mRagdolls.at(ptr.mRef);
         const auto* source = attacker.isEmpty() ? nullptr : getActor(attacker);
         if (!body.startSuperKick(kickId, kickId, velocity, source ? source->getCollisionObject() : nullptr)) return false;
-        mSuperKickIds.insert(kickId);
+        if (mSuperKickIds.insert(kickId).second)
+        {
+            mSuperKickIdOrder.push_back(kickId);
+            constexpr std::size_t maxTrackedSuperKickIds = 2048;
+            while (mSuperKickIdOrder.size() > maxTrackedSuperKickIds)
+            {
+                mSuperKickIds.erase(mSuperKickIdOrder.front());
+                mSuperKickIdOrder.pop_front();
+            }
+        }
         mSuperKickSources.emplace(ptr.mRef, SuperKickSource{ attacker, kickId });
         mSuperKickVictims.erase(ptr.mRef);
         if (auto push = mPushRagdolls.find(ptr.mRef); push != mPushRagdolls.end())

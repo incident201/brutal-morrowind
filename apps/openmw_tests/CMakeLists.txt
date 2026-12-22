@@ -16,6 +16,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwworld/testpositioncellgrid.cpp
 
     mwmechanics/testactiontiming.cpp
+    mwmechanics/testbrutalreviewfixes.cpp
 
     mwrender/testbrutalblood.cpp
     mwrender/testcutsurface.cpp

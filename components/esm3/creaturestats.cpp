@@ -4,6 +4,7 @@
 
 #include <components/esm3/loadmgef.hpp>
 
+#include <cmath>
 #include <limits>
 
 namespace ESM
@@ -216,6 +217,41 @@ namespace ESM
             if (!(duration > 0 && duration <= 11) || !mWristWound.active())
                 mWristWound = {};
         }
+        mBrutalFortifyFatigueBonus = 0.f;
+        esm.getHNOT(mBrutalFortifyFatigueBonus, "BFFB");
+        if (!std::isfinite(mBrutalFortifyFatigueBonus) || mBrutalFortifyFatigueBonus < 0.f)
+            mBrutalFortifyFatigueBonus = 0.f;
+
+        mBrutalStaminaExhausted = false;
+        esm.getHNOT(mBrutalStaminaExhausted, "BSXE");
+
+        mBrutalInstantBurstMagnitude = 0.f;
+        mBrutalInstantBurstTimeLeft = 0.f;
+        if (esm.isNextSub("BSBM"))
+        {
+            esm.getHT(mBrutalInstantBurstMagnitude);
+            esm.getHNT(mBrutalInstantBurstTimeLeft, "BSBT");
+            if (!std::isfinite(mBrutalInstantBurstMagnitude) || !std::isfinite(mBrutalInstantBurstTimeLeft)
+                || mBrutalInstantBurstMagnitude <= 0.f || mBrutalInstantBurstTimeLeft <= 0.f)
+            {
+                mBrutalInstantBurstMagnitude = 0.f;
+                mBrutalInstantBurstTimeLeft = 0.f;
+            }
+        }
+
+        mBrutalDroppedGear.clear();
+        while (esm.isNextSub("BDRP"))
+        {
+            DroppedGear entry;
+            esm.getHT(entry.mItem.mIndex, entry.mItem.mContentFile);
+            esm.getHNT(entry.mSlot, "BDSL");
+            esm.getHNT(entry.mDroppedAt, "BDTM");
+            if (esm.applyContentFileMapping(entry.mItem) && entry.mItem.isSet() && entry.mSlot >= 0
+                && std::isfinite(entry.mDroppedAt) && mBrutalDroppedGear.size() < 8)
+            {
+                mBrutalDroppedGear.push_back(entry);
+            }
+        }
     }
 
     void CreatureStats::save(ESMWriter& esm) const
@@ -338,11 +374,33 @@ namespace ESM
             esm.writeHNT("BWHN", mWristWound.mHands);
             esm.writeHNT("BWMK", static_cast<std::uint8_t>(mWristWound.resolvedMask()));
         }
+        if (mBrutalFortifyFatigueBonus > 0.f)
+            esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
+        if (mBrutalStaminaExhausted)
+            esm.writeHNT("BSXE", mBrutalStaminaExhausted);
+        if (mBrutalInstantBurstMagnitude > 0.f && mBrutalInstantBurstTimeLeft > 0.f)
+        {
+            esm.writeHNT("BSBM", mBrutalInstantBurstMagnitude);
+            esm.writeHNT("BSBT", mBrutalInstantBurstTimeLeft);
+        }
+        for (const auto& entry : mBrutalDroppedGear)
+        {
+            if (!entry.mItem.isSet() || entry.mSlot < 0)
+                continue;
+            esm.writeFormId(entry.mItem, true, "BDRP");
+            esm.writeHNT("BDSL", entry.mSlot);
+            esm.writeHNT("BDTM", entry.mDroppedAt);
+        }
     }
 
     void CreatureStats::blank()
     {
         mWristWound = {};
+        mBrutalFortifyFatigueBonus = 0.f;
+        mBrutalStaminaExhausted = false;
+        mBrutalInstantBurstMagnitude = 0.f;
+        mBrutalInstantBurstTimeLeft = 0.f;
+        mBrutalDroppedGear.clear();
         mTradeTime.mHour = 0;
         mTradeTime.mDay = 0;
         mGoldPool = 0;

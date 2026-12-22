@@ -173,18 +173,20 @@ namespace MWMechanics::BrutalStamina
     }
 
     // Synchronize the F2 fortified fatigue modifier and scale current fatigue safely:
+    // - Adjusts only Brutal's own contribution (appliedBonus), preserving any independent modifier.
     // - Keeps 0% at 0% and never raises current while exhausted (no equip/unequip refill or exhaustion bypass).
     // - Preserves 100% fill when buffing at full stamina and shrinks smoothly on expiry (no negative-fatigue knockout).
-    inline bool syncFortifyPool(
-        float baseFatigue, float& modifier, float& current, bool isExhausted, float fortifyMagnitude, bool enabled)
+    inline bool syncFortifyPool(float baseFatigue, float& modifier, float& appliedBonus, float& current,
+        bool isExhausted, float fortifyMagnitude, bool enabled)
     {
         const float base = std::max(0.f, baseFatigue);
-        const float desiredMod = enabled ? fortifyPoolModifier(base, fortifyMagnitude) : 0.f;
-        if (std::abs(desiredMod - modifier) <= 1e-4f)
+        const float desiredBonus = enabled ? fortifyPoolModifier(base, fortifyMagnitude) : 0.f;
+        if (std::abs(desiredBonus - appliedBonus) <= 1e-4f)
             return false;
         const float oldMax = std::max(0.f, base + modifier);
-        const float newMax = std::max(0.f, base + desiredMod);
-        modifier = desiredMod;
+        modifier += desiredBonus - appliedBonus;
+        appliedBonus = desiredBonus;
+        const float newMax = std::max(0.f, base + modifier);
         if (current > 0.f)
         {
             if (isExhausted)

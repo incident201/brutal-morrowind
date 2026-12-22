@@ -1296,7 +1296,7 @@ namespace MWLua
 
     void LuaManager::playerKickResolved(const MWWorld::Ptr& player, std::string_view result,
         const MWWorld::Ptr& target, const osg::Vec3f& hitPos, const osg::Vec3f& direction,
-        std::uint64_t superKickId, bool superKickAccepted, bool head)
+        std::uint64_t superKickId, bool superKickAccepted, bool head, bool secondary)
     {
         if (player.isEmpty())
             return;
@@ -1313,6 +1313,7 @@ namespace MWLua
                 data["superKickAccepted"] = superKickAccepted;
             }
             data["head"] = head;
+            data["secondary"] = secondary;
             sendLocalEvent(player, result.starts_with("bash-") ? "BrutalPlayerBashResolved" : "BrutalPlayerKickResolved", data);
         });
     }
