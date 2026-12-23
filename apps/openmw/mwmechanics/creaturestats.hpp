@@ -42,6 +42,16 @@ namespace MWMechanics
         MWWorld::TimeStamp mNextWorsening;
     };
 
+    enum class BrutalAdrenalineCounterKind : std::uint8_t
+    {
+        None,
+        ShieldBash,
+        WeaponCheck,
+        MeleeKick,
+        Grab,
+        SwordClinch,
+    };
+
     /// \brief Common creature stats
     ///
     ///
@@ -120,8 +130,22 @@ namespace MWMechanics
         };
         PowerStrike mPowerStrike;
         std::string mLastConsumedPowerStrikeToken;
-        std::string mBrutalResistedPowerToken;
-        MWWorld::SafePtr mBrutalResistedPowerTarget;
+        struct BrutalPowerCounter
+        {
+            enum class Outcome : std::uint8_t
+            {
+                Unchecked,
+                None,
+                Resisted,
+                Countered,
+            };
+            std::string token;
+            MWWorld::SafePtr target;
+            MWWorld::SafePtr weapon;
+            Outcome outcome = Outcome::Unchecked;
+            BrutalAdrenalineCounterKind kind = BrutalAdrenalineCounterKind::None;
+        };
+        BrutalPowerCounter mBrutalPowerCounter;
         // Transient Lua presentation state: defer automatic arrest while adrenaline is visible.
         bool mBrutalAdrenalineEffectActive = false;
         // Transient: this guard left an arrest to fight an adrenaline-charged player who was
@@ -209,6 +233,7 @@ namespace MWMechanics
         std::string mBrutalClinchLastResult;
         std::string mBrutalClinchLastReason;
         osg::Vec3f mBrutalClinchVelocity; // World-space collision-resolved alignment only.
+        osg::Vec3f mBrutalGrabVelocity; // World-space collision-resolved step-in during counter-grab reach.
         bool mBrutalParried = false; // NPC: the player timed a parry of this actor's blow; recoil next update.
         bool mBrutalGuardBreakRecoil = false; // Short NPC guard break, separate from a timed parry punish.
         bool mBrutalInterruptMelee = false; // Authenticated NPC kick/bash contact, consumed by the player controller.

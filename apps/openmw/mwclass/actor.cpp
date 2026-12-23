@@ -106,6 +106,8 @@ namespace MWClass
             armed = {}; // Consumed even if the charged swing misses, is blocked, or hits cover.
         }
         struct Receipt { std::function<void()> send; ~Receipt() { send(); } } receipt{ [&] {
+            if (!brutalToken.empty() && getCreatureStats(ptr).mBrutalPowerCounter.token == brutalToken)
+                getCreatureStats(ptr).mBrutalPowerCounter = {};
             MWBase::Environment::get().getLuaManager()->meleeResolved(ptr, victim, weapon, brutalAttackId,
                 brutalToken, brutalPowered, brutalSuccessful, brutalBlocked, damage, attackStrength, hitPosition);
         } };
@@ -206,17 +208,67 @@ namespace MWClass
             damage *= MWMechanics::BrutalStamina::ExhaustedDamageMultiplier;
 
         MWMechanics::WeaponGuardContact guard;
+        osg::Vec3f contactPos = hitPosition;
+        // Resolve any pre-committed in-flight adrenaline counter (or fallback for an
+        // unpredicted target) BEFORE guard-contact handling so a countering defender's
+        // advancing shield/weapon is never guard-broken or disarmed by the blow it is countering.
+        bool brutalPoweredResisted = false;
+        bool adrenalineCountered = false;
+        MWMechanics::BrutalAdrenalineCounterKind counterKind = MWMechanics::BrutalAdrenalineCounterKind::None;
+        if (!groundFinisher && brutalPowered && ptr == MWMechanics::getPlayer()
+            && victim != MWMechanics::getPlayer())
+        {
+            MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
+            auto& attackerStats = getCreatureStats(ptr);
+            auto& pending = attackerStats.mBrutalPowerCounter;
+            if (!brutalToken.empty() && pending.token == brutalToken && pending.target.ptrOrEmpty() == victim
+                && pending.outcome != MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Unchecked)
+            {
+                const auto outcome = pending.outcome;
+                const auto kind = pending.kind;
+                pending = {};
+                if (outcome == MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Countered)
+                {
+                    if (MWMechanics::isBrutalAdrenalineCounterActive(victim, kind))
+                    {
+                        counter = MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
+                        counterKind = kind;
+                    }
+                    else
+                        counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+                }
+                else if (outcome == MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Resisted)
+                    counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+            }
+            else
+            {
+                if (!brutalToken.empty() && pending.token == brutalToken)
+                    pending = {};
+                counter = MWMechanics::tryCounterBrutalAdrenalineMelee(
+                    ptr, victim, weapon, hitPosition, false, false, &counterKind);
+            }
+            adrenalineCountered = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
+            brutalPoweredResisted = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+        }
+
         if (!bodyInReach)
         {
             // The extended blade/shield can receive an impact while its owner
             // remains beyond body reach. Opening that guard cannot damage the
             // distant body or apply on-strike enchantments through the item.
-            brutalBlocked = MWMechanics::blockMeleeAttack(
-                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
+            if (adrenalineCountered)
+            {
+                MWMechanics::applyBrutalAdrenalineCounterContact(
+                    ptr, victim, weapon, contactPos, guard, counterKind);
+                brutalBlocked = true;
+            }
+            else
+                brutalBlocked = MWMechanics::blockMeleeAttack(
+                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
             damage = 0.f;
             brutalSuccessful = true;
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
-                attackWindUp, damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee,
+                attackWindUp, damage, healthdmg, contactPos, true, MWMechanics::DamageSourceType::Melee,
                 brutalAttackId, brutalPowered, brutalBlocked, contactPart, false, nullptr, false, false, false, &guard);
             return;
         }
@@ -252,32 +304,16 @@ namespace MWClass
             damage *= store.find("fCombatKODamageMult")->mValue.getFloat();
 
         const bool hadWeaponParry = othercls.getCreatureStats(victim).mBrutalParry;
-        // Give a strong defender a chance to counter before the ordinary
-        // adrenaline guard break can disarm it and lock out the response.
-        bool brutalPoweredResisted = false;
-        bool adrenalineCountered = false;
-        if (!groundFinisher && brutalPowered && ptr == MWMechanics::getPlayer()
-            && victim != MWMechanics::getPlayer())
+        if (adrenalineCountered)
         {
-            MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
-            auto& attackerStats = getCreatureStats(ptr);
-            if (!brutalToken.empty() && attackerStats.mBrutalResistedPowerToken == brutalToken
-                && attackerStats.mBrutalResistedPowerTarget.ptrOrEmpty() == victim)
-            {
-                attackerStats.mBrutalResistedPowerToken.clear();
-                attackerStats.mBrutalResistedPowerTarget = {};
-                counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
-            }
-            else
-            {
-                counter = MWMechanics::tryCounterBrutalAdrenalineMelee(ptr, victim, weapon, hitPosition, false);
-            }
-            adrenalineCountered = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
-            brutalPoweredResisted = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+            MWMechanics::applyBrutalAdrenalineCounterContact(
+                ptr, victim, weapon, contactPos, guard, counterKind);
+            brutalBlocked = true;
         }
-        brutalBlocked = adrenalineCountered || (!groundFinisher
-            && MWMechanics::blockMeleeAttack(
-                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered));
+        else
+            brutalBlocked = !groundFinisher
+                && MWMechanics::blockMeleeAttack(
+                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
         if (brutalBlocked)
         {
             damage = 0.f;
@@ -307,7 +343,7 @@ namespace MWClass
 
         brutalSuccessful = true;
         MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
-            attackWindUp, damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, brutalAttackId,
+            attackWindUp, damage, healthdmg, contactPos, true, MWMechanics::DamageSourceType::Melee, brutalAttackId,
             brutalPowered, brutalBlocked, contactPart, groundFinisher, nullptr,
             MWMechanics::isBrutalChargedAttack(ptr, attackStrength), appliedOnStrikeMagic, false, &guard, nullptr,
             brutalPoweredResisted);

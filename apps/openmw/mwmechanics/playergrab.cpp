@@ -434,8 +434,9 @@ namespace MWMechanics
             ctrl.playPairedAnimation(grabGroup);
             return;
         }
+        const float maxDrift = 64.f + g.stepDistance;
         if (!animation || !canContinueGrab(npc, ctrl, held, g.counterGrab, g.forced) || !animation->isPlaying(grabGroup)
-            || (space.base - g.attackerStart).length2() > 64.f * 64.f)
+            || (space.base - g.attackerStart).length2() > maxDrift * maxDrift)
         {
             // If interrupted in the air let gravity take over at the visible
             // pose. Never pull the player back up to their standing origin.
@@ -454,9 +455,34 @@ namespace MWMechanics
         {
             const float yaw = npc.getRefData().getPosition().rot[2];
             const float limit = (relaxed ? 16.f : 5.f) * duration;
+            osg::Vec3f liveDelta = pos - space.base;
+            liveDelta.z() = 0.f;
+            const float liveDist = liveDelta.length();
+            if (g.counterGrab && liveDist > 1e-3f)
+                g.approachYaw = yawOf(liveDelta);
             world->rotateObject(npc, { 0.f, 0.f, std::clamp(angle(g.approachYaw - yaw), -limit, limit) }, true);
             if (t < g.contact)
+            {
+                attackerStats.mBrutalGrabVelocity = {};
+                if (g.stepSpeed > 0.f && liveDist > space.arm * 1.12f)
+                {
+                    const osg::Vec3f stepDir = liveDelta / liveDist;
+                    const float gap = liveDist - space.arm * 1.10f;
+                    const float stepAhead = std::min(gap, g.stepSpeed * std::max(duration, 0.016f)) + space.radius;
+                    const osg::Vec3f foot = space.base + stepDir * stepAhead;
+                    const auto floor = world->getRayCasting()->castRay(
+                        foot + up(std::max(24.f, space.halfHeight * 0.75f)), foot - up(48.f), surfaces);
+                    if (floor.mHit && floor.mHitNormal.z() >= .5f
+                        && !world->isUnderwater(npc.getCell(), floor.mHitPos + up(space.halfHeight)))
+                        attackerStats.mBrutalGrabVelocity
+                            = stepDir * std::min(g.stepSpeed, gap / std::max(duration, 0.016f));
+                }
                 return;
+            }
+            attackerStats.mBrutalGrabVelocity = {};
+            g.attackerStart = space.base;
+            g.stepDistance = 0.f;
+            g.stepSpeed = 0.f;
             // Once the hand starts reaching, deliberate sidesteps, retreats,
             // or turning away can still evade, but minor slope/combat jitter
             // and nearby bystanders must not abort an already-committed grab.
@@ -483,6 +509,8 @@ namespace MWMechanics
             }
             if (stats.mBrutalCarryingObject)
                 world->forceDropHeldObject();
+            animation->adjustSpeedMult(std::string(grabGroup), 1.f);
+            consumeInterruptedAdrenalineCounter(player, npc);
             MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
             body->preparePlayerDeathPose();
             if (!body->hasAnimation(heldGroup))
@@ -558,8 +586,9 @@ namespace MWMechanics
         const double now = world->getTimeManager()->getSimulationTime();
         if (now < mNextGrabCheck)
             return false;
+        const bool interruptDodge = ctrl.isBrutalNpcDodging();
         if (!hasGrabRig(npc, ctrl) || !canGrab(npc, player, ctrl, now, true)
-            || ctrl.isBrutalNpcActionActive() || ctrl.isCastingSpell()
+            || (ctrl.isBrutalNpcActionActive() && !interruptDodge) || ctrl.isCastingSpell()
             || ctrl.isBrutalBowKicking() || world->isFlying(npc) || world->isSwimming(npc)
             || !world->isOnGround(npc) || !world->getLOS(npc, player))
             return false;
@@ -571,49 +600,80 @@ namespace MWMechanics
         const auto pos = player.getRefData().getPosition().asVec3();
         const auto half = world->getHalfExtents(player, true);
         const auto size = world->getHalfExtents(npc, true);
-        const ThrowSpace space{ *world->getRayCasting(), player, { player, npc },
-            npc.getRefData().getPosition().asVec3(), std::clamp(half.x(), 14.f, 24.f), std::max(40.f, half.z()),
-            BrutalGrab::armLength(size.z()) };
+        const float grabRadius = std::clamp(half.x(), 14.f, 24.f);
+        const float grabHalfHeight = std::max(40.f, half.z());
+        const float grabArm = BrutalGrab::armLength(size.z());
+        const osg::Vec3f npcBase = npc.getRefData().getPosition().asVec3();
 
-        const auto delta = pos - space.base;
-        const float distance = delta.length();
-        if (distance < 18.f || distance > space.arm * 1.65f || std::abs(delta.z()) > 36.f)
+        const auto delta = pos - npcBase;
+        const float horizDist = std::hypot(delta.x(), delta.y());
+        constexpr float maxStep = 68.f;
+        if (horizDist < 18.f || horizDist > grabArm * 1.65f + maxStep || std::abs(delta.z()) > 44.f)
             return false;
+
+        const float yaw = yawOf(delta);
+        const osg::Vec3f dir = forward(yaw);
+        float stepDist = std::clamp(horizDist - grabArm * 1.15f, 0.f, maxStep);
+        osg::Vec3f planBase = npcBase;
+        if (stepDist > 1.f)
+        {
+            const auto* rays = world->getRayCasting();
+            const osg::Vec3f dest = npcBase + dir * stepDist;
+            const auto floor = rays->castRay(
+                dest + up(std::max(24.f, grabHalfHeight * 0.75f)), dest - up(48.f), surfaces);
+            if (!floor.mHit || floor.mHitNormal.z() < .55f
+                || world->isUnderwater(npc.getCell(), floor.mHitPos + up(grabHalfHeight)))
+                return false;
+            const std::array<MWWorld::ConstPtr, 2> ignore{ player, npc };
+            for (float h : { .65f, 1.35f })
+                if (rays->castSphere(npcBase + up(grabHalfHeight * h), dest + up(grabHalfHeight * h),
+                        grabRadius * .85f, surfaces, 0xff, ignore).mHit)
+                    return false;
+            planBase = dest;
+            planBase.z() = floor.mHitPos.z();
+        }
+        const ThrowSpace space{ *world->getRayCasting(), player, { player, npc },
+            planBase, grabRadius, grabHalfHeight, grabArm };
 
         const float start = animation->getTextKeyTime("brutal_npc_grab: start");
         const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
         const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
-        const float yaw = yawOf(delta);
         const auto turn = space.chooseTurn(yaw);
         if (!turn || contact <= 0.f || release <= contact + .55f)
             return false;
 
+        if (interruptDodge)
+            ctrl.cancelBrutalNpcAction();
         auto& attackerStats = npc.getClass().getCreatureStats(npc);
         attackerStats.mBrutalNpcGuardRequested = false;
         attackerStats.mBrutalBlockRaised = false;
         attackerStats.mBrutalParry = false;
         attackerStats.setAttackingOrSpell(false);
         attackerStats.setHitRecovery(false);
+        attackerStats.mBrutalGrabVelocity = {};
 
         world->rotateObject(npc, { 0.f, 0.f, yaw });
-        cancelPlayerAttackForKick(player);
 
+        const float grabSpeed = contact > 0.34f ? std::clamp(contact / 0.34f, 1.f, 1.50f) : 1.f;
+        const float reachTime = contact / grabSpeed;
         auto& g = mPlayerGrab.emplace();
         g.player = player;
         g.attacker = npc;
-        g.attackerStart = space.base;
+        g.attackerStart = npcBase;
         g.approachYaw = yaw;
         g.turn = *turn;
         g.contact = contact;
         g.release = release;
         g.elapsed = 0.f;
+        g.stepDistance = stepDist;
+        g.stepSpeed = stepDist > 1.f ? std::min(stepDist / std::max(reachTime * 0.85f, 0.12f), 260.f) : 0.f;
         g.holding = false;
         g.counterGrab = true;
 
         player.getClass().getCreatureStats(player).mBrutalStamina.mGrabAttempted = true;
         mNextGrabCheck = now + BrutalGrab::Cooldown;
         attackerStats.mBrutalGrab = Phase::Reach;
-        ctrl.playPairedAnimation(grabGroup);
+        ctrl.playPairedAnimation(grabGroup, grabSpeed);
         return true;
     }
 
@@ -779,6 +839,7 @@ namespace MWMechanics
         {
             auto& stats = g.attacker.getClass().getCreatureStats(g.attacker);
             stats.mBrutalGrab = Phase::None;
+            stats.mBrutalGrabVelocity = {};
             npc->second->getCharacterController().finishPairedAnimation(launch && launch->z() > 0.f && !stats.isDead());
         }
         const auto player = mIndex.find(g.player.mRef);

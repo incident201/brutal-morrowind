@@ -487,6 +487,7 @@ namespace MWMechanics
         std::string_view getDesiredAttackType() const;
 
         void prepareHit();
+        void tryBeginInFlightAdrenalineCounter();
         void resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough = nullptr);
         void applyMeleeImpact(int attackType, const std::string* swordKey = nullptr);
         bool canPlayGroundFinisher() const;

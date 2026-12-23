@@ -93,6 +93,8 @@ namespace MWMechanics
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered = false);
 
+    enum class BrutalAdrenalineCounterKind : std::uint8_t;
+
     enum class BrutalAdrenalineCounterOutcome
     {
         None,
@@ -103,7 +105,13 @@ namespace MWMechanics
     float getBrutalStrongEnemyTier(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     BrutalAdrenalineCounterOutcome tryCounterBrutalAdrenalineMelee(const MWWorld::Ptr& attacker,
-        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& hitPosition, bool pairedFinisher);
+        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& hitPosition, bool pairedFinisher,
+        bool inFlight = false, BrutalAdrenalineCounterKind* outKind = nullptr);
+    bool isBrutalAdrenalineCounterActive(const MWWorld::Ptr& victim, BrutalAdrenalineCounterKind kind);
+    void applyBrutalAdrenalineCounterContact(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const MWWorld::Ptr& weapon, osg::Vec3f& contactPosition, WeaponGuardContact& guard,
+        BrutalAdrenalineCounterKind kind);
+    void consumeInterruptedAdrenalineCounter(const MWWorld::Ptr& player, const MWWorld::Ptr& defender);
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
         const osg::Vec3f& projectilePos, const osg::Vec3f& projectileDir);
 

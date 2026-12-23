@@ -649,8 +649,7 @@ namespace MWMechanics
         mBrutalBackstabEyeLift = 0.f;
         mPowerStrike = {};
         mLastConsumedPowerStrikeToken.clear();
-        mBrutalResistedPowerToken.clear();
-        mBrutalResistedPowerTarget = {};
+        mBrutalPowerCounter = {};
         mBrutalAdrenalineEffectActive = false;
         // Paired actions and their receipts belong to the old live scene, never
         // to a saved actor. Lua reconfigures the supported player rig after load.
@@ -668,6 +667,7 @@ namespace MWMechanics
         mBrutalClinchApplyingLossDamage = false;
         mBrutalClinchCooldownUntil = -1e9;
         mBrutalClinchVelocity = {};
+        mBrutalGrabVelocity = {};
         mBrutalAdrenalineArrestCombat = false;
         mBrutalActiveHealed = 0.0;
         mBrutalStrikeCommitted = mBrutalCombatAction = false;

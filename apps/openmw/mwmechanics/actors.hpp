@@ -199,6 +199,8 @@ namespace MWMechanics
             float approachYaw = 0.f, turn = 0.f;
             float contact = 0.f, release = 0.f;
             float elapsed = 0.f;
+            float stepDistance = 0.f;
+            float stepSpeed = 0.f;
             bool holding = false;
             bool counterGrab = false;
             bool forced = false;

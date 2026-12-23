@@ -2405,6 +2405,12 @@ namespace MWMechanics
             && stats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon)
             mAttackStrength = 1.f;
         ESM::WeaponType::Class weapclass = getWeaponType(mWeaponTypeId)->mWeaponClass;
+        if (mPtr == getPlayer() && weapclass == ESM::WeaponType::Melee && !mWeapon.isEmpty()
+            && !stats.mPowerStrike.token.empty() && stats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon
+            && !stats.mBrutalFastStrike && !stats.mBrutalOffhandStrike
+            && mAttackStrength >= stats.mPowerStrike.minimumStrength
+            && stats.mBrutalPowerCounter.token != stats.mPowerStrike.token)
+            tryBeginInFlightAdrenalineCounter();
         if (weapclass != ESM::WeaponType::Ranged)
         {
             if (!Settings::game().mBrutalMeleeGeometry && weapclass != ESM::WeaponType::Thrown)
@@ -2422,6 +2428,38 @@ namespace MWMechanics
         }
 
         mReadyToHit = true;
+    }
+
+    void CharacterController::tryBeginInFlightAdrenalineCounter()
+    {
+        if (mPtr != getPlayer() || mWeapon.isEmpty())
+            return;
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const auto& armed = stats.mPowerStrike;
+        if (armed.token.empty() || armed.weapon.ptrOrEmpty() != mWeapon)
+            return;
+        const float reach = getMeleeWeaponReach(mPtr, mWeapon);
+        const std::string_view swing = mAttackType == "slash" || mAttackType == "chop" || mAttackType == "thrust"
+            ? std::string_view(mAttackType) : std::string_view("any");
+        int contactPart = -1;
+        const auto [victim, hitPos] = getHitContact(mPtr, reach + 24.f, &contactPart, swing);
+        if (victim.isEmpty() || victim == mPtr || !victim.getClass().isActor()
+            || victim.getClass().getCreatureStats(victim).isDead())
+            return;
+
+        BrutalAdrenalineCounterKind kind = BrutalAdrenalineCounterKind::None;
+        const auto outcome = tryCounterBrutalAdrenalineMelee(
+            mPtr, victim, mWeapon, hitPos, false, true, &kind);
+        stats.mBrutalPowerCounter = {};
+        stats.mBrutalPowerCounter.token = armed.token;
+        stats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
+        stats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(mWeapon);
+        stats.mBrutalPowerCounter.kind = kind;
+        stats.mBrutalPowerCounter.outcome = outcome == BrutalAdrenalineCounterOutcome::Countered
+            ? CreatureStats::BrutalPowerCounter::Outcome::Countered
+            : outcome == BrutalAdrenalineCounterOutcome::Resisted
+                ? CreatureStats::BrutalPowerCounter::Outcome::Resisted
+                : CreatureStats::BrutalPowerCounter::Outcome::None;
     }
 
     void CharacterController::resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough)
@@ -3663,29 +3701,32 @@ namespace MWMechanics
         osg::Vec3f outward = -forward;
         const osg::Vec3f reportPos = adrenalineFinisherContact(
             victim, kind == BrutalAdrenalineFinisherKind::DaggerThrow ? "Bip01 Neck" : "Bip01 Spine1", outward);
-        const auto counter
-            = MWMechanics::tryCounterBrutalAdrenalineMelee(mPtr, victim, rightWeapon, reportPos, true);
+        MWMechanics::BrutalAdrenalineCounterKind counterKind = MWMechanics::BrutalAdrenalineCounterKind::None;
+        const auto counter = MWMechanics::tryCounterBrutalAdrenalineMelee(
+            mPtr, victim, rightWeapon, reportPos, true, true, &counterKind);
         if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
         {
-            playerStats.mLastConsumedPowerStrikeToken = token;
-            playerStats.mPowerStrike = {};
-            const uint64_t attackId = MWMechanics::nextCombatAttackId();
-            MWBase::Environment::get().getLuaManager()->meleeResolved(
-                mPtr, victim, rightWeapon, attackId, token, true, true, true, 0.f, 1.f, reportPos);
-            if (!mCurrentWeapon.empty())
-                mAnimation->disable(mCurrentWeapon);
-            mReadyToHit = false;
-            mBrutalChargedHold = false;
-            mUpperBodyState = UpperBodyState::WeaponEquipped;
-            return true;
+            // Let the player's charged swing actually release and fly straight
+            // into the already-countering defender so clash and counter feel
+            // like one continuous combat event rather than a vanished attack.
+            playerStats.mBrutalPowerCounter = {};
+            playerStats.mBrutalPowerCounter.token = token;
+            playerStats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
+            playerStats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(rightWeapon);
+            playerStats.mBrutalPowerCounter.kind = counterKind;
+            playerStats.mBrutalPowerCounter.outcome = CreatureStats::BrutalPowerCounter::Outcome::Countered;
+            return false;
         }
         if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted)
         {
             // Strong target resists the cutscene instant-kill (e.g. undetected stealth or
             // external-AI suppression): fall through to an ordinary powered melee hit and
             // preserve this roll so Actor::hit applies the empowered critical without re-rolling.
-            playerStats.mBrutalResistedPowerToken = token;
-            playerStats.mBrutalResistedPowerTarget = MWWorld::SafePtr(victim);
+            playerStats.mBrutalPowerCounter = {};
+            playerStats.mBrutalPowerCounter.token = token;
+            playerStats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
+            playerStats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(rightWeapon);
+            playerStats.mBrutalPowerCounter.outcome = CreatureStats::BrutalPowerCounter::Outcome::Resisted;
             return false;
         }
 
@@ -5320,7 +5361,12 @@ namespace MWMechanics
                 return false;
             if (!getAttackingOrSpell() && fullyCharged && startAdrenalineFinisher())
                 return false;
-            if (!getAttackingOrSpell() && fullyCharged && startBrutalRush())
+            const auto& releasePowerCounter = mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter;
+            const bool pendingAdrenalineCounter = mPtr == getPlayer()
+                && releasePowerCounter.outcome == CreatureStats::BrutalPowerCounter::Outcome::Countered
+                && !releasePowerCounter.token.empty()
+                && releasePowerCounter.token == mPtr.getClass().getCreatureStats(mPtr).mPowerStrike.token;
+            if (!getAttackingOrSpell() && fullyCharged && !pendingAdrenalineCounter && startBrutalRush())
                 return false;
             if (!getAttackingOrSpell() && canPlayBackstab(false))
             {
@@ -7309,6 +7355,8 @@ namespace MWMechanics
         osg::Vec3f velocity;
         if (stats.mBrutalClinchActive)
             velocity = osg::Quat(yaw, osg::Vec3f(0, 0, 1)) * stats.mBrutalClinchVelocity;
+        else if (stats.mBrutalGrab == CreatureStats::GrabPhase::Reach)
+            velocity = osg::Quat(yaw, osg::Vec3f(0, 0, 1)) * stats.mBrutalGrabVelocity;
         // Preserve authored exit root motion through the usual collision solver.
         if (stats.mBrutalClinchActive && stats.mBrutalClinchPhase >= 3 && mPtr != getPlayer() && duration > 0.f)
             velocity += rootMotion / duration * mPtr.getCellRef().getScale();
@@ -8218,6 +8266,16 @@ namespace MWMechanics
             if (fatigue.getCurrent() < fatigue.getBase() * .15f)
                 stats.mBrutalNpcCombat.mLowReserveCounterUsed = true;
         }
+        float actionSpeed = 1.f;
+        if (adrenalineCounter && breaker)
+        {
+            const float contact
+                = mAnimation->getTextKeyTime(group, "hit") - mAnimation->getTextKeyTime(group, "start");
+            // Accelerate only the windup into the incoming adrenaline swing (~0.335s to impact);
+            // handleBrutalNpcActionKey restores 1.0x at the hit key for natural recovery.
+            if (contact > 0.335f)
+                actionSpeed = std::clamp(contact / 0.335f, 1.f, 1.55f);
+        }
         if ((intent == BrutalNpcCombat::Intent::Counter || intent == BrutalNpcCombat::Intent::KickDodge
                 || adrenalineCounter) && !dodge)
         {
@@ -8225,13 +8283,13 @@ namespace MWMechanics
             const float contact = mAnimation->getTextKeyTime(std::string(group) + key)
                 - mAnimation->getTextKeyTime(std::string(group) + ": start");
             stats.mBrutalHitReaction.mCounterUntil = brutalSimulationTime()
-                + std::clamp<double>(contact, 0., BrutalNpcCombat::CounterPoise);
+                + std::clamp<double>(contact / actionSpeed, 0., BrutalNpcCombat::CounterPoise);
         }
 
         const int mask = twoHandedKick ? MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso
                                        : MWRender::BlendMask_All;
         playBlendedAnimation(mBrutalNpcActionGroup, Priority_Weapon, mask,
-            true, 1.f, "start", "stop", 0.f, 0);
+            true, actionSpeed, "start", "stop", 0.f, 0);
         return true;
     }
 
@@ -8326,6 +8384,7 @@ namespace MWMechanics
             if (action == "hit" && !mBrutalNpcActionHit1Done)
             {
                 mBrutalNpcActionHit1Done = true;
+                mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, 1.f);
                 mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
                 hitBrutalNpcGuardBreaker();
             }
