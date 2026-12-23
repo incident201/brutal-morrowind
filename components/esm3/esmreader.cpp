@@ -42,7 +42,8 @@ namespace ESM
         // Copy the data
         mCtx = rc;
 
-        // Make sure we seek to the right place
+        // Recovery may rewind a failed optional read to an independently bounded record.
+        mEsm->clear();
         mEsm->seekg(mCtx.filePos);
     }
 
@@ -339,7 +340,10 @@ namespace ESM
         getUint(mCtx.leftSub);
         mCtx.leftRec -= sizeof(mCtx.leftSub);
 
-        // Adjust number of record bytes left; may go negative
+        // Content files have historical exceptions. Save subrecords must stay
+        // inside their owner, including before allocating strings or screenshots.
+        if (mHeader.mFormatVersion >= MinSupportedSaveGameFormatVersion && mCtx.leftSub > mCtx.leftRec)
+            fail("Save subrecord exceeds its parent record");
         mCtx.leftRec -= mCtx.leftSub;
     }
 

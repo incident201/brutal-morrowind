@@ -197,7 +197,8 @@ return {eventHandlers = {
         ragdollPose = data and type(data.ragdollPose) == 'string' and #data.ragdollPose <= maxPoseBytes
             and data.ragdollPose or ''
         wallPin = (data and type(data.wallPin) == 'table' and type(data.wallPin.data) == 'string'
-            and #data.wallPin.data > 0 and data.wallPin.weapon) and data.wallPin or nil
+            and #data.wallPin.data <= 512 and data.wallPin.data:sub(1,4) == 'WPN1'
+            and data.wallPin.weapon) and data.wallPin or nil
         poseWait, poseStableCount = 0, 0
         announceSavedPose = ragdollPose ~= ''
         scheduleRestore()

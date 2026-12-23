@@ -8,6 +8,7 @@
 
 #include "esmreader.hpp"
 #include "esmwriter.hpp"
+#include "saverecovery.hpp"
 
 namespace ESM
 {
@@ -48,48 +49,67 @@ namespace ESM
         }
     }
 
+    namespace
+    {
+        ReleasedEquipmentMotion checkedMotion(ReleasedEquipmentMotion motion)
+        {
+            using State = ReleasedEquipmentMotion::State;
+            if (motion.mState == State::Moving)
+            {
+                for (int i = 0; i < 3; ++i)
+                    if (!std::isfinite(motion.mLinear[i]) || !std::isfinite(motion.mAngular[i])
+                        || std::abs(motion.mLinear[i]) > 1e6f || std::abs(motion.mAngular[i]) > 1e6f)
+                    {
+                        SaveRecovery::discard("invalid released equipment velocity");
+                        return { State::Asleep };
+                    }
+            }
+            const auto& v = motion.mBend;
+            if (std::ranges::any_of(v, [](float f) { return !std::isfinite(f) || std::abs(f) > 200.f; })
+                || v[0]*v[0] + v[1]*v[1] + v[2]*v[2] > .25f)
+            {
+                SaveRecovery::discard("invalid prop joint motion");
+                motion.mBend = {};
+            }
+            return motion;
+        }
+    }
+
     void ReleasedEquipmentMotion::load(ESMReader& esm)
     {
         *this = {};
         if (!esm.peekNextSub("RMOT"))
             return;
-        uint8_t active;
-        esm.getHNT("RMOT", active);
-        if (active > 1)
-            esm.fail("Invalid released equipment activation state");
-        mState = active ? State::Moving : State::Asleep;
-        if (active)
-        {
-            esm.getHNT("RVEC", mLinear);
-            esm.getHNT("RANG", mAngular);
-            for (int i = 0; i < 3; ++i)
-                if (!std::isfinite(mLinear[i]) || !std::isfinite(mAngular[i]) || std::abs(mLinear[i]) > 1e6f
-                    || std::abs(mAngular[i]) > 1e6f)
-                    esm.fail("Invalid released equipment velocity");
-        }
-        if (esm.peekNextSub("RBND"))
-        {
-            esm.getHNT("RBND", mBend);
-            for (float v : mBend)
-                if (!std::isfinite(v) || std::abs(v) > 200.f)
-                    esm.fail("Invalid prop joint motion");
-            if (mBend[0] * mBend[0] + mBend[1] * mBend[1] + mBend[2] * mBend[2] > .25f)
-                esm.fail("Invalid prop joint bend");
-        }
+        ReleasedEquipmentMotion motion;
+        const bool ok = SaveRecovery::readOptional(esm, "RMOT", [&] {
+            std::uint8_t active;
+            esm.getHNT("RMOT", active);
+            if (active > 1)
+                esm.fail("Invalid released equipment activation state");
+            motion.mState = active ? State::Moving : State::Asleep;
+            if (active)
+            {
+                esm.getHNT("RVEC", motion.mLinear);
+                esm.getHNT("RANG", motion.mAngular);
+            }
+            esm.getHNOT("RBND", motion.mBend);
+        });
+        *this = ok ? checkedMotion(motion) : ReleasedEquipmentMotion{ State::Asleep };
     }
 
     void ReleasedEquipmentMotion::save(ESMWriter& esm) const
     {
         if (mState == State::Unknown)
             return;
-        esm.writeHNT("RMOT", static_cast<uint8_t>(mState == State::Moving));
-        if (mState == State::Moving)
+        const auto motion = checkedMotion(*this);
+        esm.writeHNT("RMOT", static_cast<uint8_t>(motion.mState == State::Moving));
+        if (motion.mState == State::Moving)
         {
-            esm.writeHNT("RVEC", mLinear);
-            esm.writeHNT("RANG", mAngular);
+            esm.writeHNT("RVEC", motion.mLinear);
+            esm.writeHNT("RANG", motion.mAngular);
         }
-        if (mBend != std::array<float, 6>{})
-            esm.writeHNT("RBND", mBend);
+        if (motion.mBend != std::array<float, 6>{})
+            esm.writeHNT("RBND", motion.mBend);
     }
 
     bool ReleasedEquipmentState::valid() const
@@ -167,7 +187,10 @@ namespace ESM
     void ReleasedEquipmentState::save(ESMWriter& esm) const
     {
         if (!valid())
-            throw std::runtime_error("Cannot save invalid released equipment snapshot");
+        {
+            SaveRecovery::discard("omitted invalid released equipment snapshot");
+            return;
+        }
         esm.writeHNT("RELS", uint32_t(1));
         esm.writeHNString("RMDL", mModel);
         esm.writeHNT("RMS_", mMass);
@@ -232,8 +255,11 @@ namespace ESM
         if (esm.peekNextSub("RELS"))
         {
             auto state = std::make_shared<ReleasedEquipmentState>();
-            state->load(esm);
-            mReleasedEquipment = std::move(state);
+            if (SaveRecovery::readOptional(esm, "RELS", [&] { state->load(esm); }))
+            {
+                state->mFromSave = true;
+                mReleasedEquipment = std::move(state);
+            }
         }
         // Moved scenery and loose props can have motion without a mesh
         // snapshot. Old saves omit both optional records.

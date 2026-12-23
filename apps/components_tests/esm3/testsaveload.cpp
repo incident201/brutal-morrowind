@@ -309,16 +309,18 @@ namespace ESM
             roundTrip(CurrentSaveGameFormatVersion, true);
         }
 
-        TEST_F(Esm3SaveLoadRecordTest, releasedEquipmentRejectsInvalidMotion)
+        TEST_F(Esm3SaveLoadRecordTest, releasedEquipmentSleepsAfterInvalidMotion)
         {
             ReleasedEquipmentMotion motion;
             motion.mState = ReleasedEquipmentMotion::State::Moving;
             ReleasedEquipmentMotion result;
             motion.mLinear[0] = std::numeric_limits<float>::quiet_NaN();
-            EXPECT_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result), std::runtime_error);
+            EXPECT_NO_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result));
+            EXPECT_EQ(result.mState, ReleasedEquipmentMotion::State::Asleep);
             motion.mLinear[0] = 0.f;
             motion.mAngular[1] = std::numeric_limits<float>::max();
-            EXPECT_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result), std::runtime_error);
+            EXPECT_NO_THROW(saveAndLoadRecord(motion, CurrentSaveGameFormatVersion, result));
+            EXPECT_EQ(result.mState, ReleasedEquipmentMotion::State::Asleep);
         }
 
         TEST_F(Esm3SaveLoadRecordTest, brutalProjectileSurvivesWindUpMigration)

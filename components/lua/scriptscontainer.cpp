@@ -1,3 +1,4 @@
+#include <components/esm3/saverecovery.hpp>
 #include "scriptscontainer.hpp"
 
 #include <cmath>
@@ -457,6 +458,7 @@ namespace LuaUtil
                 catch (std::exception& e)
                 {
                     printError(scriptId, "onSave failed", e);
+                    ESM::SaveRecovery::scriptError("Lua onSave failed");
                 }
             }
             auto timersIt = timers.find(scriptId);
@@ -511,6 +513,7 @@ namespace LuaUtil
                     catch (std::exception& e)
                     {
                         printError(scriptId, "onLoad failed", e);
+                        ESM::SaveRecovery::scriptError("Lua onLoad failed");
                         script.mData.clear();
                     }
                 }
@@ -586,6 +589,7 @@ namespace LuaUtil
                     catch (std::exception& e)
                     {
                         printError(scriptId, "onLoad failed", e);
+                        ESM::SaveRecovery::scriptError("Lua onLoad failed");
                     }
                 }
                 for (const ESM::LuaTimer& savedTimer : scriptInfo.mSavedData->mTimers)

@@ -54,6 +54,8 @@ namespace ESM
         std::string mModel;
         float mMass = 1.f;
         std::vector<Drawable> mDrawables;
+        // Runtime provenance only. A live equipment transfer must still roll back on failure.
+        bool mFromSave = false;
 
         bool valid() const;
         void load(ESMReader& esm);

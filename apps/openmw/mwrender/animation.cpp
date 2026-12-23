@@ -1,4 +1,6 @@
 #include "animation.hpp"
+
+#include <components/esm3/saverecovery.hpp>
 #include "corpsebatcher.hpp"
 #include "npcweaponpreload.hpp"
 
@@ -4836,10 +4838,27 @@ namespace MWRender
         const auto* released = ptr.getRefData().getReleasedEquipment();
         if (released || !model.empty())
         {
-            setObjectRoot(released ? released->mModel : model, false, false, false);
+            osg::ref_ptr<osg::Group> snapshot;
             if (released)
             {
-                auto snapshot = restoreReleasedEquipment(*mObjectRoot, *released, ptr, allowLight);
+                try
+                {
+                    setObjectRoot(released->mModel, false, false, false);
+                    snapshot = restoreReleasedEquipment(*mObjectRoot, *released, ptr, allowLight);
+                }
+                catch (const std::runtime_error& error)
+                {
+                    if (!released->mFromSave || model.empty())
+                        throw;
+                    ESM::SaveRecovery::discard(error.what());
+                    ptr.getRefData().setReleasedEquipment(nullptr);
+                    released = nullptr;
+                }
+            }
+            if (!released)
+                setObjectRoot(model, false, false, false);
+            else
+            {
                 mInsert->removeChild(mObjectRoot);
                 mObjectRoot = std::move(snapshot);
                 mSkeleton = nullptr;

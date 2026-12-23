@@ -5,9 +5,29 @@
 
 #include "esmreader.hpp"
 #include "esmwriter.hpp"
+#include "saverecovery.hpp"
 
 namespace ESM
 {
+    namespace
+    {
+        bool valid(const auto& projectile)
+        {
+            if constexpr (requires { projectile.mBone; })
+                if (projectile.mBone.empty())
+                    return false;
+            if constexpr (requires { projectile.mReference; })
+            {
+                if (!projectile.mReference.isSet())
+                    return false;
+            }
+            else if (projectile.mItem.empty())
+                return false;
+            return std::ranges::all_of(projectile.mTransform,
+                [](float value) { return std::isfinite(value) && std::abs(value) < 1e8f; });
+        }
+    }
+
     bool AnimationState::empty() const
     {
         return mScriptedAnims.empty() && mBodyProjectiles.empty() && mEquippedShieldProjectiles.empty()
@@ -30,45 +50,37 @@ namespace ESM
             mScriptedAnims.push_back(std::move(anim));
         }
 
-        const auto checkTransform = [](const auto& transform) {
-            return std::ranges::all_of(transform, [](float value) { return std::isfinite(value); });
+        auto readList = [&](auto& out, NAME tag, const auto& read) {
+            out.clear();
+            while (esm.peekNextSub(tag))
+            {
+                typename std::decay_t<decltype(out)>::value_type entry;
+                if (!SaveRecovery::readOptional(esm, tag, [&] { read(entry); }))
+                    continue;
+                if (out.size() >= MaxStuckProjectiles || !valid(entry))
+                {
+                    SaveRecovery::discard("invalid or excess embedded projectile");
+                    continue;
+                }
+                if constexpr (requires { entry.mReference; })
+                    if (!esm.applyContentFileMapping(entry.mReference))
+                        continue;
+                out.push_back(std::move(entry));
+            }
         };
-        mBodyProjectiles.clear();
-        while (esm.isNextSub("BPRJ"))
-        {
-            BodyProjectile projectile;
-            projectile.mBone = esm.getHString();
-            projectile.mItem = esm.getHNRefId("BPID");
-            esm.getHNT("BPMT", projectile.mTransform);
-            if (mBodyProjectiles.size() >= MaxStuckProjectiles || projectile.mBone.empty()
-                || projectile.mItem.empty() || !checkTransform(projectile.mTransform))
-                esm.fail("Invalid embedded body projectile");
-            mBodyProjectiles.push_back(std::move(projectile));
-        }
-        mEquippedShieldProjectiles.clear();
-        while (esm.peekNextSub("ESPI"))
-        {
-            EquippedShieldProjectile projectile;
-            projectile.mItem = esm.getHNRefId("ESPI");
-            esm.getHNT("ESPM", projectile.mTransform);
-            if (mEquippedShieldProjectiles.size() >= MaxStuckProjectiles || projectile.mItem.empty()
-                || !checkTransform(projectile.mTransform))
-                esm.fail("Invalid equipped shield projectile");
-            mEquippedShieldProjectiles.push_back(std::move(projectile));
-        }
-        mShieldProjectiles.clear();
-        while (esm.peekNextSub("SPRF"))
-        {
-            ShieldProjectile projectile;
-            projectile.mReference = esm.getFormId(true, "SPRF");
-            esm.getHNT("SPTM", projectile.mTransform);
-            if (mShieldProjectiles.size() >= MaxStuckProjectiles || !projectile.mReference.isSet()
-                || !checkTransform(projectile.mTransform))
-                esm.fail("Invalid embedded shield projectile");
-            if (!esm.applyContentFileMapping(projectile.mReference))
-                continue;
-            mShieldProjectiles.push_back(projectile);
-        }
+        readList(mBodyProjectiles, "BPRJ", [&](auto& p) {
+            p.mBone = esm.getHNString("BPRJ");
+            p.mItem = esm.getHNRefId("BPID");
+            esm.getHNT("BPMT", p.mTransform);
+        });
+        readList(mEquippedShieldProjectiles, "ESPI", [&](auto& p) {
+            p.mItem = esm.getHNRefId("ESPI");
+            esm.getHNT("ESPM", p.mTransform);
+        });
+        readList(mShieldProjectiles, "SPRF", [&](auto& p) {
+            p.mReference = esm.getFormId(true, "SPRF");
+            esm.getHNT("SPTM", p.mTransform);
+        });
     }
 
     void AnimationState::save(ESMWriter& esm) const
@@ -82,21 +94,31 @@ namespace ESM
                 esm.writeHNT("ABST", iter->mAbsolute);
             esm.writeHNT("COUN", iter->mLoopCount);
         }
-        for (const auto& projectile : mBodyProjectiles)
-        {
-            esm.writeHNString("BPRJ", projectile.mBone);
-            esm.writeHNRefId("BPID", projectile.mItem);
-            esm.writeHNT("BPMT", projectile.mTransform);
-        }
-        for (const auto& projectile : mEquippedShieldProjectiles)
-        {
-            esm.writeHNRefId("ESPI", projectile.mItem);
-            esm.writeHNT("ESPM", projectile.mTransform);
-        }
-        for (const auto& projectile : mShieldProjectiles)
-        {
-            esm.writeFormId(projectile.mReference, true, "SPRF");
-            esm.writeHNT("SPTM", projectile.mTransform);
-        }
+        const auto writeList = [&](const auto& entries, const auto& write) {
+            std::size_t written = 0;
+            for (const auto& projectile : entries)
+            {
+                if (written >= MaxStuckProjectiles || !valid(projectile))
+                {
+                    SaveRecovery::discard("omitted invalid or excess projectile");
+                    continue;
+                }
+                write(projectile);
+                ++written;
+            }
+        };
+        writeList(mBodyProjectiles, [&](const auto& p) {
+            esm.writeHNString("BPRJ", p.mBone);
+            esm.writeHNRefId("BPID", p.mItem);
+            esm.writeHNT("BPMT", p.mTransform);
+        });
+        writeList(mEquippedShieldProjectiles, [&](const auto& p) {
+            esm.writeHNRefId("ESPI", p.mItem);
+            esm.writeHNT("ESPM", p.mTransform);
+        });
+        writeList(mShieldProjectiles, [&](const auto& p) {
+            esm.writeFormId(p.mReference, true, "SPRF");
+            esm.writeHNT("SPTM", p.mTransform);
+        });
     }
 }

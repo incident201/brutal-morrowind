@@ -1,5 +1,7 @@
 #include "projectilemanager.hpp"
 
+#include <components/esm3/saverecovery.hpp>
+
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -1694,12 +1696,33 @@ namespace MWWorld
         mPhysics->setProjectileShields(nullptr);
     }
 
+    namespace
+    {
+        bool validProjectile(const ESM::BaseProjectileState& state)
+        {
+            return !state.mId.empty() && std::ranges::all_of(state.mPosition.mValues,
+                [](float value) { return std::abs(value) < 1.e8f; })
+                && std::abs(osg::Quat(state.mOrientation).length2() - 1.) < .01;
+        }
+
+        bool validSnapshot(const ESM::ProjectileState& state)
+        {
+            return validProjectile(state) && std::ranges::all_of(state.mVelocity.mValues,
+                [](float value) { return std::abs(value) < 1.e8f; })
+                && std::isfinite(state.mAttackStrength) && std::isfinite(state.mAttackWindUp)
+                && std::isfinite(state.mAirLaunchSpeed);
+        }
+
+        bool validSnapshot(const ESM::MagicBoltState& state)
+        {
+            return validProjectile(state) && std::isfinite(state.mSpeed);
+        }
+    }
+
     void ProjectileManager::write(ESM::ESMWriter& writer, Loading::Listener& progress) const
     {
         for (const ProjectileState& projectile : mProjectiles)
         {
-            writer.startRecord(ESM::REC_PROJ);
-
             ESM::ProjectileState state;
             state.mId = projectile.mIdArrow;
             state.mPosition = ESM::Vector3(osg::Vec3f(projectile.mNode->getPosition()));
@@ -1724,15 +1747,18 @@ namespace MWWorld
                 state.mFinisherTimeLeft = projectile.mFinisher->mTimeLeft;
             }
 
+            if (!validSnapshot(state))
+            {
+                ESM::SaveRecovery::discard("Invalid projectile on save");
+                continue;
+            }
+            writer.startRecord(ESM::REC_PROJ);
             state.save(writer);
-
             writer.endRecord(ESM::REC_PROJ);
         }
 
         for (const MagicBoltState& bolt : mMagicBolts)
         {
-            writer.startRecord(ESM::REC_MPRJ);
-
             ESM::MagicBoltState state;
             state.mId = bolt.mIdMagic.at(0);
             state.mPosition = ESM::Vector3(osg::Vec3f(bolt.mNode->getPosition()));
@@ -1742,8 +1768,13 @@ namespace MWWorld
             state.mSpellId = bolt.mSpellId;
             state.mSpeed = bolt.mSpeed;
 
+            if (!validSnapshot(state))
+            {
+                ESM::SaveRecovery::discard("Invalid projectile on save");
+                continue;
+            }
+            writer.startRecord(ESM::REC_MPRJ);
             state.save(writer);
-
             writer.endRecord(ESM::REC_MPRJ);
         }
     }
@@ -1753,7 +1784,12 @@ namespace MWWorld
         if (type == ESM::REC_PROJ)
         {
             ESM::ProjectileState esm;
-            esm.load(reader);
+            if (!ESM::SaveRecovery::readTransient(reader, [&] {
+                    esm.load(reader);
+                    if (!validSnapshot(esm) || reader.hasMoreSubs())
+                        reader.fail("Invalid saved projectile");
+                }))
+                return true;
 
             ProjectileState state;
             state.mCaster = esm.mCaster;
@@ -1810,7 +1846,16 @@ namespace MWWorld
 
             const osg::Quat attitude = state.mModelFacesBackward
                 ? lookAt(state.mVelocity, true) : osg::Quat(esm.mOrientation);
-            createModel(state, model, osg::Vec3f(esm.mPosition), attitude, false, false, osg::Vec4(0, 0, 0, 0));
+            try
+            {
+                createModel(state, model, osg::Vec3f(esm.mPosition), attitude, false, false, osg::Vec4(0, 0, 0, 0));
+            }
+            catch (const std::runtime_error& error)
+            {
+                cleanupProjectile(state);
+                ESM::SaveRecovery::discard(error.what());
+                return true;
+            }
 
             mProjectiles.push_back(std::move(state));
             return true;
@@ -1818,7 +1863,12 @@ namespace MWWorld
         if (type == ESM::REC_MPRJ)
         {
             ESM::MagicBoltState esm;
-            esm.load(reader);
+            if (!ESM::SaveRecovery::readTransient(reader, [&] {
+                    esm.load(reader);
+                    if (!validSnapshot(esm) || reader.hasMoreSubs())
+                        reader.fail("Invalid saved projectile");
+                }))
+                return true;
 
             MagicBoltState state;
             state.mIdMagic.push_back(esm.mId);
@@ -1860,9 +1910,19 @@ namespace MWWorld
             }
 
             osg::Vec4 lightDiffuseColor = getMagicBoltLightDiffuseColor(state.mEffects);
-            createModel(state, model, osg::Vec3f(esm.mPosition), osg::Quat(esm.mOrientation), true, true,
-                lightDiffuseColor, texture);
-            state.mProjectileId = mPhysics->addProjectile(state.getCaster(), osg::Vec3f(esm.mPosition), model, true);
+            try
+            {
+                createModel(state, model, osg::Vec3f(esm.mPosition), osg::Quat(esm.mOrientation), true, true,
+                    lightDiffuseColor, texture);
+                state.mProjectileId = mPhysics->addProjectile(state.getCaster(), osg::Vec3f(esm.mPosition), model, true);
+            }
+            catch (const std::runtime_error& error)
+            {
+                if (state.mNode)
+                    mParent->removeChild(state.mNode);
+                ESM::SaveRecovery::discard(error.what());
+                return true;
+            }
 
             MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
             for (const auto& soundid : state.mSoundIds)

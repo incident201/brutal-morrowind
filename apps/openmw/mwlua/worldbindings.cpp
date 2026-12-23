@@ -1,4 +1,5 @@
 #include "worldbindings.hpp"
+#include <components/esm3/saverecovery.hpp>
 #include "../mwrender/sackskin.hpp"
 #include "../mwphysics/creaturerig.hpp"
 #include "../mwphysics/limbsevering.hpp"
@@ -518,8 +519,8 @@ namespace MWLua
             const auto* mapping = restoring ? context.mLuaManager->getGlobalSaveFileMapping() : nullptr;
             context.mLuaManager->addAction(
                 [data = std::move(data), mapping] {
-                    if (auto* store = MWRender::BrutalBlood::get())
-                        store->load(data, mapping);
+                    if (auto* store = MWRender::BrutalBlood::get(); store && !store->load(data, mapping))
+                        ESM::SaveRecovery::discard("Could not decode saved world blood");
                 },
                 "SetBrutalBloodData");
         };
@@ -648,10 +649,17 @@ namespace MWLua
         api["restoreNpcCutState"] = [context](const GObject& object, std::string state) {
             if (state.empty() || state.size() > MWPhysics::Ragdoll::MaxPoseBytes)
                 throw std::runtime_error("Invalid saved cut state size");
-            context.mLuaManager->addAction([object, state=std::move(state)] {
+            context.mLuaManager->addAction([context, object, state=std::move(state)] {
                 const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->restoreNpcCutState(ptr, state);
+                if (ptr.isEmpty())
+                    return;
+                auto world = MWBase::Environment::get().getWorld();
+                if (world->canStartNpcRagdoll(ptr) && !world->restoreNpcCutState(ptr, state))
+                    context.mLua->protectedCall([&](LuaUtil::LuaView& view) {
+                        auto receipt = view.newTable();
+                        receipt["snapshot"] = state;
+                        context.mLuaManager->sendLocalEvent(ptr, "BrutalCutSnapshotRejected", receipt);
+                    });
             }, "RestoreNpcCutState");
         };
         api["restoreNpcWallPin"] = [context](const GObject& object, std::string data, const GObject& weapon,

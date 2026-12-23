@@ -13,6 +13,7 @@ namespace MWState
         std::filesystem::path mPath;
         ESM::SavedGame mProfile;
         std::filesystem::file_time_type mTimeStamp;
+        mutable bool mProtected = false;
     };
 
     std::string_view getFirstGameFile(const std::vector<std::string>& contentFiles);

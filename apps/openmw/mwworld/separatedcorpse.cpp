@@ -8,6 +8,7 @@
 #include <components/esm/util.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/saverecovery.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/settings/values.hpp>
 
@@ -41,6 +42,35 @@ namespace MWWorld
         unsigned maskOf(std::string_view layout)
         {
             return layout.size() < 5 ? 0u : static_cast<unsigned char>(layout[4]);
+        }
+
+        bool validPose(const std::array<float, 7>& pose)
+        {
+            const float norm = pose[3] * pose[3] + pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6];
+            return std::abs(norm - 1.f) <= .001f
+                && std::all_of(pose.begin(), pose.begin() + 3, [](float p) { return std::abs(p) < 1.e8f; });
+        }
+
+        bool validMotion(const std::array<float, 6>& motion)
+        {
+            return std::all_of(motion.begin(), motion.end(), [](float v) { return std::abs(v) < 1.e8f; });
+        }
+
+        bool validSnapshot(const SeparatedCorpse& record, ESM::FormId id)
+        {
+            const auto cut = record.limbs | (record.headCut.empty() ? 0u : head)
+                | (maskOf(record.layout) & CutLayout::Waist);
+            return id.isSet() && !record.ownerCell.empty() && !(record.limbs & ~limbBits)
+                && record.assemblyPose.size() >= 36 && record.assemblyPose.size() <= MWPhysics::Ragdoll::MaxPoseBytes
+                && isAssemblyPose(record.assemblyPose)
+                && (record.headCut.empty() || (record.headCut.size() == 68 && record.headCut.starts_with("HCP1")))
+                && (record.layout.empty() || CutLayout::decode(record.layout, cut))
+                && !record.bodies.empty() && record.bodies.size() <= 64 && !record.destinations.empty()
+                && std::all_of(record.bodies.begin(), record.bodies.end(), [](const auto& b) { return validPose(b.pose); })
+                && std::all_of(record.destinations.begin(), record.destinations.end(), [&](const auto& entry) {
+                    const auto& [bit, cell] = entry;
+                    return (bit & cut) && !(bit & (bit - 1)) && !cell.empty() && cell != record.ownerCell;
+                });
         }
 
         bool isCorpse(const Ptr& owner)
@@ -122,7 +152,10 @@ namespace MWWorld
             || ptr.getRefData().mBrutalCorpsePositionRepaired || !canStartNpcRagdoll(ptr))
             return false;
         const auto record = SeparatedCorpse::decodeLocal(bytes);
-        return record && restoreSeparatedCorpse(ptr, *record);
+        if (record && restoreSeparatedCorpse(ptr, *record))
+            return true;
+        ESM::SaveRecovery::discard("Rejected local cut snapshot, retrying from the dead actor");
+        return false;
     }
 
     bool World::captureSeparatedCorpse(const Ptr& owner, SeparatedCorpse& record) const
@@ -361,13 +394,36 @@ namespace MWWorld
                     record.displayOnly = true;
                 }
                 const bool rebuilding = !mPhysics->hasRagdoll(owner);
-                if (rebuilding && !restoreSeparatedCorpse(owner, record))
+                if (rebuilding)
                 {
-                    Log(Debug::Warning) << "Could not restore separated corpse " << id;
-                    mPhysics->stopNpcRagdoll(owner);
-                    removeFragmentDisplay(owner, record);
-                    ++it;
-                    continue;
+                    if (!canStartNpcRagdoll(owner))
+                    {
+                        // Defer while the model is unavailable. A missing rig is not evidence of bad data.
+                        removeFragmentDisplay(owner, record);
+                        ++it;
+                        continue;
+                    }
+                    bool restored = false;
+                    try
+                    {
+                        restored = restoreSeparatedCorpse(owner, record);
+                    }
+                    catch (const std::runtime_error& error)
+                    {
+                        Log(Debug::Warning) << "Could not restore separated corpse " << id << ": " << error.what();
+                    }
+                    if (!restored)
+                    {
+                        ESM::SaveRecovery::discard("Rejected separated pose, keeping the original dead actor");
+                        if (auto* animation = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(owner)))
+                            animation->clearCuts();
+                        mPhysics->stopNpcRagdoll(owner);
+                        removeFragmentDisplay(owner, record);
+                        it = mSeparatedCorpses.erase(it);
+                        if (present)
+                            startNpcRagdollImpl(owner, {}, std::nullopt, {}, true, true, 0);
+                        continue;
+                    }
                 }
                 mPhysics->setResidentFragments(owner, present, absent, record, rebuilding);
                 if (const auto bit = std::exchange(record.resumeGrip, 0u))
@@ -413,8 +469,13 @@ namespace MWWorld
             auto record = previous;
             captureSeparatedCorpse(mWorldModel.getPtr(id), record);
             std::erase_if(record.destinations, [&](const auto& entry) { return entry.second == record.ownerCell; });
-            if (record.destinations.empty() || record.bodies.empty() || record.assemblyPose.empty())
+            if (record.destinations.empty())
                 continue;
+            if (!validSnapshot(record, id))
+            {
+                ESM::SaveRecovery::discard("Invalid separated corpse snapshot on save");
+                continue;
+            }
             record.save(writer, id);
         }
     }
@@ -438,8 +499,10 @@ namespace MWWorld
         for (const auto& body : bodies)
         {
             writer.writeHNT("BODY", body.pose);
-            if (body.motion)
+            if (body.motion && validMotion(*body.motion))
                 writer.writeHNT("MOTN", *body.motion);
+            else if (body.motion)
+                ESM::SaveRecovery::discard("Invalid separated body velocity on save");
         }
         writer.endRecord(sRecord);
     }
@@ -480,18 +543,17 @@ namespace MWWorld
         std::array<float, 7> pose;
         while (reader.getHNOT("BODY", pose))
         {
-            const float norm = pose[3] * pose[3] + pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6];
-            if (bodies.size() >= 64 || !std::isfinite(norm) || std::abs(norm - 1.f) > .001f
-                || !std::all_of(pose.begin(), pose.begin() + 3, [](float p) { return std::abs(p) < 1.e8f; }))
+            if (bodies.size() >= 64 || !validPose(pose))
                 reader.fail("Invalid separated body pose");
             Body& body = bodies.emplace_back();
             body.pose = pose;
             std::array<float, 6> motion;
             if (reader.getHNOT("MOTN", motion))
             {
-                if (!std::all_of(motion.begin(), motion.end(), [](float v) { return std::abs(v) < 1.e8f; }))
-                    reader.fail("Invalid separated body velocity");
-                body.motion = motion;
+                if (validMotion(motion))
+                    body.motion = motion;
+                else
+                    ESM::SaveRecovery::discard("Invalid separated body velocity");
             }
         }
         if (bodies.empty() || destinations.empty() || reader.hasMoreSubs())
@@ -502,11 +564,11 @@ namespace MWWorld
     void World::readSeparatedCorpse(ESM::ESMReader& reader)
     {
         SeparatedCorpse record;
-        const auto id = record.load(reader);
-        if (!id)
+        std::optional<ESM::FormId> id;
+        if (!ESM::SaveRecovery::readTransient(reader, [&] { id = record.load(reader); }) || !id)
             return;
         if (!mSeparatedCorpses.emplace(*id, std::move(record)).second)
-            reader.fail("Duplicate separated corpse data");
+            ESM::SaveRecovery::discard("Duplicate separated corpse data, keeping the first valid snapshot");
         mFragmentCellsChanged = true;
     }
 }

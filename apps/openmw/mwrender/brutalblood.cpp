@@ -1,4 +1,5 @@
 #include "brutalblood.hpp"
+#include "bloodrecords.hpp"
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
@@ -1772,15 +1773,13 @@ namespace MWRender
 
     std::string BrutalBlood::save() const
     {
-        Writer world;
-        // The world sections have fixed entry limits. Reserve their actual encoded size before
-        // selecting weapon marks, whose meshes can vary by thousands of vertices per hit.
-        world.u32(std::count_if(mSplats.begin(), mSplats.end(),
-            [](const Splat& s) { return s.worldspace.size() <= MaxBloodString; }));
+        std::string encoded = "BWB4";
+        // Reserve the encoded world sections before selecting variable-size weapon marks.
         for (const auto& s : mSplats)
         {
             if (s.worldspace.size() > MaxBloodString)
                 continue;
+            Writer world;
             world.string(s.worldspace);
             world.u32(s.exterior);
             world.vec(s.position);
@@ -1796,10 +1795,11 @@ namespace MWRender
             world.u32(s.seed);
             world.u32(s.porous);
             world.f32(std::clamp(mRealTime - s.started, 0.f, PoolGrowthSeconds));
+            BloodRecords::append(encoded, BloodRecords::Splat, world.data);
         }
-        world.u32(mShoes.size());
         for (const auto& [id, soles] : mShoes)
         {
+            Writer world;
             world.u32(id.mIndex);
             world.u32(std::uint32_t(id.mContentFile));
             for (const auto& sole : soles)
@@ -1808,11 +1808,12 @@ namespace MWRender
                 world.f32(std::clamp(sole.driesAt - mRealTime, 0.f, SoleDrySeconds));
                 world.f64(sole.stainedHour);
             }
+            BloodRecords::append(encoded, BloodRecords::Shoes, world.data);
         }
-        world.u32(mPoolSources.size());
         for (const auto& [key, source] : mPoolSources)
         {
             const auto [id, outlet] = key;
+            Writer world;
             world.u32(id.mIndex);
             world.u32(std::uint32_t(id.mContentFile));
             world.string(source.bone);
@@ -1821,8 +1822,8 @@ namespace MWRender
             const float lifetime = outlet == BloodPoolOutlet::Impact ? PoolSourceSeconds : CutPoolSourceSeconds;
             world.f32(std::clamp(source.expires - mRealTime, 0.f, lifetime));
             world.u32(std::uint32_t(outlet));
+            BloodRecords::append(encoded, BloodRecords::Pool, world.data);
         }
-        Writer out{ "BWB3" };
         struct Candidate
         {
             ESM::RefNum item;
@@ -1837,7 +1838,7 @@ namespace MWRender
             [](const Candidate& a, const Candidate& b) { return a.mark->hour > b.mark->hour; });
 
         std::map<ESM::RefNum, std::bitset<MaxWeaponMarks>> selected;
-        const std::size_t usedBytes = world.data.size() + out.data.size() + sizeof(std::uint32_t);
+        const std::size_t usedBytes = encoded.size();
         std::size_t remaining = usedBytes < MaxSaveBytes ? MaxSaveBytes - usedBytes : 0;
         for (const Candidate& c : candidates)
         {
@@ -1846,25 +1847,25 @@ namespace MWRender
                 continue;
             // Fixed fields in an item header and a mark, plus the two variable length fields.
             const bool newItem = selected.find(c.item) == selected.end();
-            const std::size_t bytes = (newItem ? 20 : 0) + 32 + m.model.size() + AnchorBytes * m.anchors->size();
+            const std::size_t bytes = BloodRecords::HeaderBytes + 20 + 32 + m.model.size() + AnchorBytes * m.anchors->size();
             if (bytes > remaining || (newItem && selected.size() >= MaxSavedItems))
                 continue;
             selected[c.item].set(c.index);
             remaining -= bytes;
         }
-        out.u32(selected.size());
         for (const auto& [key, mask] : selected)
         {
             const auto& blood = mItems.at(key);
-            out.u32(key.mIndex);
-            out.u32(std::uint32_t(key.mContentFile));
-            out.f64(blood.wash);
-            out.u32(mask.count());
             for (std::size_t i = 0; i < blood.marks.size(); ++i)
             {
                 if (!mask[i])
                     continue;
                 const auto& m = blood.marks[i];
+                Writer out;
+                out.u32(key.mIndex);
+                out.u32(std::uint32_t(key.mContentFile));
+                out.f64(blood.wash);
+                out.u32(1);
                 out.u32(m.style);
                 out.string(m.model);
                 out.u32(m.ordinal);
@@ -1881,10 +1882,10 @@ namespace MWRender
                     out.f32(a.uv.x());
                     out.f32(a.uv.y());
                 }
+                BloodRecords::append(encoded, BloodRecords::Weapon, out.data);
             }
         }
-        out.data += world.data;
-        return out.data;
+        return encoded;
     }
 
     bool BrutalBlood::load(std::string_view data, const std::map<int, int>* contentFiles)
@@ -1892,6 +1893,14 @@ namespace MWRender
         clear();
         if (data.empty())
             return true;
+        std::string unpacked;
+        if (data.starts_with("BWB4"))
+        {
+            if (data.size() > MaxSaveBytes)
+                return false;
+            unpacked = BloodRecords::unpack(data, false);
+            data = unpacked;
+        }
         const auto version = data.substr(0, 4);
         const bool legacy = version == "BWB1";
         const bool hasCutOutlets = version == "BWB3";
@@ -1941,7 +1950,7 @@ namespace MWRender
                     const std::size_t bytes = size * AnchorBytes;
                     if (bytes > data.size() - in.p)
                         return false;
-                    if (!key.isSet() || bytes > remainingGeometry || items.size() >= MaxSavedItems)
+                    if (!key.isSet() || bytes > remainingGeometry || (items.size() >= MaxSavedItems && !items.contains(key)))
                     {
                         in.p += bytes;
                         continue;
@@ -1968,7 +1977,13 @@ namespace MWRender
                     blood.marks.push_back(std::move(m));
                 }
                 if (!blood.marks.empty())
-                    items[key] = std::move(blood);
+                {
+                    auto& target = items[key];
+                    target.wash = blood.wash;
+                    for (auto& mark : blood.marks)
+                        if (target.marks.size() < MaxWeaponMarks)
+                            target.marks.push_back(std::move(mark));
+                }
             }
             std::deque<Splat> splats;
             std::array<std::size_t, 4> markCounts{};
@@ -1991,22 +2006,30 @@ namespace MWRender
                 if (!legacy)
                 {
                     const auto mark = in.u32();
-                    if (mark > std::uint32_t(Mark::Footprint))
-                        return false;
-                    s.mark = Mark(mark);
+
                     s.height = in.f32();
                     s.opacity = in.f32();
                     s.seed = in.u32();
                     s.porous = in.u32() != 0;
                     s.started = mRealTime - std::clamp(in.f32(), 0.f, PoolGrowthSeconds);
+                    if (mark > std::uint32_t(Mark::Footprint))
+                    {
+                        ESM::SaveRecovery::discard("Unknown blood mark type");
+                        continue;
+                    }
+                    s.mark = Mark(mark);
                 }
                 const auto group = budgetGroup(s.mark);
-                if (++markCounts[unsigned(group)] > markLimit(group) || !(s.width > 0.f && s.width < 1000.f)
+                if (markCounts[unsigned(group)] >= markLimit(group) || !(s.width > 0.f && s.width < 1000.f)
                     || !(s.height > 0.f && s.height < 1000.f) || s.opacity < 0.f || s.opacity > 1.f
                     || s.normal.length2() < .5f || s.tangent.length2() < .5f
                     || (s.mark == Mark::Imported && (s.style < Style_World || s.style >= Style_Count))
                     || (s.mark == Mark::Footprint && s.style > ArmouredBoot))
-                    return false;
+                {
+                    ESM::SaveRecovery::discard("Invalid blood splat");
+                    continue;
+                }
+                ++markCounts[unsigned(group)];
                 s.id = mNextId++;
                 splats.push_back(std::move(s));
             }
@@ -2044,7 +2067,10 @@ namespace MWRender
                     const auto outlet = hasCutOutlets ? in.u32() : std::uint32_t(BloodPoolOutlet::Impact);
                     if (!(source.width > 0.f && source.width <= 200.f)
                         || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
-                        return false;
+                    {
+                        ESM::SaveRecovery::discard("Invalid pool source");
+                        continue;
+                    }
                     const float lifetime = outlet == std::uint32_t(BloodPoolOutlet::Impact)
                         ? PoolSourceSeconds : CutPoolSourceSeconds;
                     source.expires = mRealTime + std::clamp(remaining, 0.f, lifetime);

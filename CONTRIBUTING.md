@@ -15,6 +15,9 @@ Other non-coding options include:
 Coding
 ========
 
+For Brutal Morrowind changes that persist engine or Lua state, follow the
+[save recovery rules and regression checks](docs/save-recovery.md).
+
 To contribute code to OpenMW:
 
 1. Create a GitLab account so you can open a merge request (MR). You can do this when you're ready to submit one.

@@ -29,6 +29,8 @@ namespace MWState
         CharacterManager mCharacterManager;
         double mTimePlayed;
         std::filesystem::path mLastSavegame;
+        bool mSaveAsNew = false;
+        void loadSlot(const Character* character, const std::filesystem::path& filepath, bool backup);
 
         void cleanup(bool force = false);
 

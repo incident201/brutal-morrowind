@@ -137,7 +137,7 @@ namespace
         EXPECT_TRUE(restored.destinations.empty());
     }
 
-    TEST(SeparatedCorpseTest, RejectsInvalidBodyOrVelocity)
+    TEST(SeparatedCorpseTest, RejectsInvalidBodyAndDropsOnlyInvalidVelocity)
     {
         auto reject = [](const auto& record) {
             SeparatedCorpse restored;
@@ -151,7 +151,10 @@ namespace
         reject(invalid);
         invalid = example();
         (*invalid.bodies[1].motion)[5] = std::numeric_limits<float>::infinity();
-        reject(invalid);
+        SeparatedCorpse restored;
+        EXPECT_TRUE(roundTrip(invalid, restored));
+        ASSERT_EQ(restored.bodies.size(), invalid.bodies.size());
+        EXPECT_FALSE(restored.bodies[1].motion);
         invalid = example();
         invalid.bodies.resize(65, invalid.bodies.front());
         reject(invalid);

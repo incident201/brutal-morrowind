@@ -406,6 +406,10 @@ end
 return {
     interfaceName = 'Combat', interface = interface,
     eventHandlers = {
+        BrutalCutSnapshotRejected = function(rejected)
+            -- Ignore late replies if a fresh native snapshot is already available.
+            if cutState == rejected.snapshot then cutState = nil end
+        end,
         BrutalBloodDecalsStored = function(data)
             if not data.restored or type(data.data) ~= 'string' then return end
             if bloodRestoreRequest and data.requestId == bloodRestoreRequest then
@@ -729,6 +733,8 @@ return {
         end,
         onLoad = function(data)
             bloodDecalData = data and type(data.bloodDecals) == 'string' and data.bloodDecals or ''
+            -- Validate saved decals even if this actor is currently invisible or decals are disabled.
+            if bloodDecalData ~= '' then bloodDecalData = types.Actor._mergeBloodDecalData(bloodDecalData, '') end
             restoreBloodDecals, bloodRestoreWait, bloodRestoreAttempts = bloodDecalData ~= '', 0, 0
             bloodRestoreSerial, bloodRestoreRequest = data and data.bloodRestoreSerial or 0, nil
             available, requestAvailability = false, true

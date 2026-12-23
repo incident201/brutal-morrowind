@@ -1,6 +1,7 @@
 #include "creaturestats.hpp"
 #include "esmreader.hpp"
 #include "esmwriter.hpp"
+#include "saverecovery.hpp"
 
 #include <components/esm3/loadmgef.hpp>
 
@@ -202,13 +203,14 @@ namespace ESM
             esm.getHNOT(mMissingACDT, "NOAC");
         }
         mBrutalFleeUntil = 0.0;
-        esm.getHNOT(mBrutalFleeUntil, "BFLE");
+        SaveRecovery::readOptional(esm, "BFLE", [&] { esm.getHNT(mBrutalFleeUntil, "BFLE"); });
+        if (!std::isfinite(mBrutalFleeUntil))
+            mBrutalFleeUntil = 0;
         mHasSavedCorpsePosition = false;
-        esm.getHNOT(mHasSavedCorpsePosition, "BCPS");
+        SaveRecovery::readOptional(esm, "BCPS", [&] { esm.getHNT(mHasSavedCorpsePosition, "BCPS"); });
         mWristWound = {};
-        if (esm.isNextSub("BWST"))
-        {
-            esm.getHT(mWristWound.mStart);
+        if (!SaveRecovery::readOptional(esm, "BWST", [&] {
+            esm.getHNT(mWristWound.mStart, "BWST");
             esm.getHNT(mWristWound.mDeadline, "BWDL");
             esm.getHNT(mWristWound.mPowered, "BWPO");
             esm.getHNT(mWristWound.mHands, "BWHN");
@@ -223,42 +225,43 @@ namespace ESM
             const double duration = mWristWound.mDeadline - mWristWound.mStart;
             if (!(duration > 0 && duration <= 11) || !mWristWound.active())
                 mWristWound = {};
-        }
+        }))
+            mWristWound = {};
         mBrutalFortifyFatigueBonus = 0.f;
-        esm.getHNOT(mBrutalFortifyFatigueBonus, "BFFB");
+        SaveRecovery::readOptional(esm, "BFFB", [&] { esm.getHNT(mBrutalFortifyFatigueBonus, "BFFB"); });
         if (!std::isfinite(mBrutalFortifyFatigueBonus) || mBrutalFortifyFatigueBonus < 0.f)
             mBrutalFortifyFatigueBonus = 0.f;
 
         mBrutalStaminaExhausted = false;
-        esm.getHNOT(mBrutalStaminaExhausted, "BSXE");
+        SaveRecovery::readOptional(esm, "BSXE", [&] { esm.getHNT(mBrutalStaminaExhausted, "BSXE"); });
 
         mBrutalInstantRestores.clear();
         // A single pair also reads the original one-window format.
-        while (esm.isNextSub("BSBM"))
-        {
-            InstantRestore restore;
-            esm.getHT(restore.mMagnitude);
-            esm.getHNT(restore.mTimeLeft, "BSBT");
-            if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
-                && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f && mBrutalInstantRestores.size() < 64)
-                mBrutalInstantRestores.push_back(restore);
-        }
+        while (esm.peekNextSub("BSBM"))
+            SaveRecovery::readOptional(esm, "BSBM", [&] {
+                InstantRestore restore;
+                esm.getHNT("BSBM", restore.mMagnitude);
+                esm.getHNT(restore.mTimeLeft, "BSBT");
+                if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
+                    && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f && mBrutalInstantRestores.size() < 64)
+                    mBrutalInstantRestores.push_back(restore);
+            });
         std::sort(mBrutalInstantRestores.begin(), mBrutalInstantRestores.end(),
             [](const auto& a, const auto& b) { return a.mTimeLeft < b.mTimeLeft; });
 
         mBrutalDroppedGear.clear();
-        while (esm.isNextSub("BDRP"))
-        {
-            DroppedGear entry;
-            esm.getHT(entry.mItem.mIndex, entry.mItem.mContentFile);
-            esm.getHNT(entry.mSlot, "BDSL");
-            esm.getHNT(entry.mDroppedAt, "BDTM");
-            if (esm.applyContentFileMapping(entry.mItem) && entry.mItem.isSet() && entry.mSlot >= 0
-                && std::isfinite(entry.mDroppedAt) && mBrutalDroppedGear.size() < 8)
-            {
-                mBrutalDroppedGear.push_back(entry);
-            }
-        }
+        while (esm.peekNextSub("BDRP"))
+            SaveRecovery::readOptional(esm, "BDRP", [&] {
+                DroppedGear entry;
+                esm.getHNT("BDRP", entry.mItem.mIndex, entry.mItem.mContentFile);
+                esm.getHNT(entry.mSlot, "BDSL");
+                esm.getHNT(entry.mDroppedAt, "BDTM");
+                if (esm.applyContentFileMapping(entry.mItem) && entry.mItem.isSet() && entry.mSlot >= 0
+                    && std::isfinite(entry.mDroppedAt) && mBrutalDroppedGear.size() < 8)
+                {
+                    mBrutalDroppedGear.push_back(entry);
+                }
+            });
     }
 
     void CreatureStats::save(ESMWriter& esm) const

@@ -11,6 +11,7 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm/defs.hpp>
 #include <components/esm3/esmreader.hpp>
+#include <components/esm3/saverecovery.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/misc/utf8stream.hpp>
 
@@ -60,6 +61,7 @@ void MWState::Character::addSlot(const std::filesystem::path& path, const std::s
 {
     Slot slot;
     slot.mPath = path;
+    slot.mProtected = std::filesystem::exists(ESM::SaveRecovery::protectionPath(path));
     slot.mTimeStamp = std::filesystem::last_write_time(path);
 
     ESM::ESMReader reader;
@@ -98,7 +100,7 @@ std::filesystem::path MWState::Character::getNewSlotPath(const ESM::SavedGame& p
 
     // Append an index if necessary to ensure a unique file
     int i = 0;
-    while (std::filesystem::exists(path))
+    while (std::filesystem::exists(path) || std::filesystem::exists(ESM::SaveRecovery::backupPath(path)))
     {
         const std::string test = stream.str() + " - " + std::to_string(++i);
         path = mPath / (test + ext);
@@ -126,7 +128,7 @@ MWState::Character::Character(const std::filesystem::path& saves, const std::str
             try
             {
                 // An interrupted atomic write can leave a complete but uncommitted slot.
-                if (isTemporarySave(iter.path().filename().u8string()))
+                if (!iter.is_regular_file() || isTemporarySave(iter.path().filename().u8string()))
                     continue;
                 addSlot(iter, game);
             }
@@ -137,6 +139,29 @@ MWState::Character::Character(const std::filesystem::path& saves, const std::str
             }
         }
 
+        // A bad SAVE header must not make the last good copy unreachable from the menu.
+        std::error_code ec;
+        for (const auto& backup : std::filesystem::directory_iterator(mPath / ".recovery", ec))
+        {
+            const auto primary = mPath / backup.path().filename();
+            if (!backup.is_regular_file(ec) || isTemporarySave(backup.path().filename().u8string())
+                || std::ranges::any_of(mSlots, [&](const Slot& s) { return s.mPath == primary; }))
+                continue;
+            try
+            {
+                const auto size = mSlots.size();
+                addSlot(backup.path(), game);
+                if (size != mSlots.size())
+                {
+                    mSlots.back().mPath = primary;
+                    mSlots.back().mProtected = true;
+                }
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Warning) << "Cannot read backup profile " << backup.path() << ": " << e.what();
+            }
+        }
         std::sort(mSlots.begin(), mSlots.end());
     }
 }
@@ -184,6 +209,10 @@ void MWState::Character::deleteSlot(const Slot* slot)
     }
 
     std::filesystem::remove(slot->mPath);
+    // Explicit deletion owns both generations of this slot. Never scan or erase other saves.
+    std::error_code ec;
+    std::filesystem::remove(ESM::SaveRecovery::backupPath(slot->mPath), ec);
+    std::filesystem::remove(ESM::SaveRecovery::protectionPath(slot->mPath), ec);
 
     mSlots.erase(mSlots.begin() + index);
 }

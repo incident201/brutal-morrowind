@@ -1,4 +1,5 @@
 #include "npcblood.hpp"
+#include "bloodrecords.hpp"
 
 #include "../mwmechanics/weapontype.hpp"
 #include "brutalblood.hpp"
@@ -283,7 +284,7 @@ namespace MWRender
 
         struct Writer
         {
-            std::string data = "BMD1";
+            std::string data;
             void u32(std::uint32_t n)
             {
                 for (unsigned i = 0; i < 4; ++i)
@@ -338,10 +339,10 @@ namespace MWRender
         {
             if (records.empty())
                 return {};
-            Writer out;
-            out.u32(records.size());
+            std::string encoded = "BMD2";
             for (const auto& record : records)
             {
+                Writer out;
                 out.u32(record.part);
                 out.u32(record.ordinal);
                 out.u32(record.style);
@@ -358,8 +359,9 @@ namespace MWRender
                     out.f32(anchor.uv.x());
                     out.f32(anchor.uv.y());
                 }
+                BloodRecords::append(encoded, BloodRecords::Decal, out.data);
             }
-            return out.data;
+            return encoded;
         }
 
         std::optional<std::vector<BloodDecalRecord>> readBloodDecalData(std::string_view data)
@@ -367,7 +369,15 @@ namespace MWRender
             std::vector<BloodDecalRecord> records;
             if (data.empty())
                 return records;
-            if (data.size() > MaxSaveBytes || data.substr(0, 4) != "BMD1")
+            if (data.size() > MaxSaveBytes)
+                return std::nullopt;
+            std::string unpacked;
+            if (data.starts_with("BMD2"))
+            {
+                unpacked = BloodRecords::unpack(data, true);
+                data = unpacked;
+            }
+            if (!data.starts_with("BMD1"))
                 return std::nullopt;
             try
             {
@@ -452,7 +462,10 @@ namespace MWRender
         auto oldRecords = readBloodDecalData(saved);
         const auto recentRecords = readBloodDecalData(recent);
         if (!oldRecords)
-            return recentRecords ? std::string(recent) : std::string();
+        {
+            ESM::SaveRecovery::discard("Invalid NPC blood decals");
+            return recentRecords ? writeBloodDecalData(*recentRecords) : std::string();
+        }
         if (recentRecords)
             mergeBloodDecalRecords(*oldRecords, *recentRecords);
         return writeBloodDecalData(*oldRecords);

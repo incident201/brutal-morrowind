@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,16 +25,21 @@
 #include <components/debug/debuglog.hpp>
 
 #include <components/esm3/actoridconverter.hpp>
+#include <components/esm3/saverecovery.hpp>
+#include <components/esm3/player.hpp>
+#include <components/misc/timeconvert.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadclas.hpp>
+#include <components/esm3/loadglob.hpp>
 
 #include <components/l10n/manager.hpp>
 
 #include <components/loadinglistener/loadinglistener.hpp>
 
 #include <components/files/conversion.hpp>
+#include <components/files/memorystream.hpp>
 #include <components/misc/algorithm.hpp>
 #include <components/settings/values.hpp>
 
@@ -66,6 +72,7 @@
 
 void MWState::StateManager::cleanup(bool force)
 {
+    mSaveAsNew = false;
     if (mState != State_NoGame || force)
     {
         MWBase::Environment::get().getSoundManager()->clear();
@@ -387,6 +394,159 @@ namespace MWState
     }
 }
 
+struct SaveFormatVersionError : public std::exception
+{
+    using std::exception::exception;
+
+    SaveFormatVersionError(ESM::FormatVersion savegameFormat, const std::string& message)
+        : mSavegameFormat(savegameFormat)
+        , mErrorMessage(message)
+    {
+    }
+
+    const char* what() const noexcept override { return mErrorMessage.c_str(); }
+    ESM::FormatVersion getFormatVersion() const { return mSavegameFormat; }
+
+protected:
+    ESM::FormatVersion mSavegameFormat = ESM::DefaultFormatVersion;
+    std::string mErrorMessage;
+};
+
+struct SaveVersionTooOldError : SaveFormatVersionError
+{
+    SaveVersionTooOldError(ESM::FormatVersion savegameFormat)
+        : SaveFormatVersionError(savegameFormat, "format version " + std::to_string(savegameFormat) + " is too old")
+    {
+    }
+};
+
+struct SaveVersionTooNewError : SaveFormatVersionError
+{
+    SaveVersionTooNewError(ESM::FormatVersion savegameFormat)
+        : SaveFormatVersionError(savegameFormat, "format version " + std::to_string(savegameFormat) + " is too new")
+    {
+    }
+};
+
+namespace
+{
+    namespace Recovery = ESM::SaveRecovery;
+
+    // Run before destroying the active world. The same bytes (including any locally
+    // repaired extensions) are then consumed by the ordinary ESM loader.
+    struct CheckedSave
+    {
+        std::string mBytes;
+        ESM::SavedGame mProfile;
+    };
+
+    CheckedSave checkSave(std::string data, const std::filesystem::path& path, bool publishing = false)
+    {
+        const auto version = Recovery::format(data);
+        if (version > ESM::CurrentSaveGameFormatVersion)
+            throw SaveVersionTooNewError(version);
+        if (version < ESM::MinSupportedSaveGameFormatVersion)
+            throw SaveVersionTooOldError(version);
+        Recovery::prepare(data);
+        ESM::ESMReader reader;
+        reader.open(std::make_unique<Files::IMemStream>(data.data(), data.size()), path);
+        if (reader.getRecName() != ESM::REC_SAVE)
+            reader.fail("Missing save profile");
+        reader.getRecHeader();
+        ESM::SavedGame profile;
+        profile.load(reader);
+        if (version > ESM::MaxLuaScriptPathFormatVersion)
+        {
+            int count = 1;
+            ESM::RefId playerCell;
+            std::set<ESM::RefId> cells, globals;
+            while (reader.hasMoreRecs())
+            {
+                ++count;
+                const auto type = reader.getRecName().toInt();
+                reader.getRecHeader();
+                if (type == ESM::REC_PLAY)
+                {
+                    ESM::Player player;
+                    player.load(reader);
+                    playerCell = player.mCellId;
+                }
+                else if (type == ESM::REC_GLOB)
+                {
+                    ESM::Global global;
+                    bool deleted = false;
+                    global.load(reader, deleted);
+                    if (deleted || global.mId.empty() || !globals.insert(global.mId).second)
+                        reader.fail("Invalid or duplicate global variable");
+                }
+                else
+                {
+                    if (type == ESM::REC_CSTA)
+                        cells.insert(reader.getCellId());
+                    reader.skipRecord();
+                }
+            }
+            // Older headers contain estimates. Require corroborating evidence of
+            // data loss, and never infer missing globals from a changed mod list.
+            const bool shortLegacy = version < Recovery::IndexedVersion && count < reader.getRecordCount();
+            if (shortLegacy && !cells.contains(playerCell))
+                throw std::runtime_error("Missing player cell in incomplete save");
+            auto& env = MWBase::Environment::get();
+            if (publishing || (shortLegacy && profile.mContentFiles == env.getWorld()->getContentFiles()))
+                for (const auto& global : env.getESMStore()->get<ESM::Global>())
+                    if (!globals.contains(global.mId))
+                        throw std::runtime_error("Missing global variable: " + global.mId.toString());
+        }
+        return { std::move(data), std::move(profile) };
+    }
+
+    void protectSlot(const MWState::Character* character, const std::filesystem::path& path)
+    {
+        if (!character)
+            return;
+        for (const auto& slot : *character)
+            if (slot.mPath == path)
+            {
+                slot.mProtected = true;
+                try
+                {
+                    auto marker = Recovery::protectionPath(path);
+                    std::filesystem::create_directories(marker.parent_path());
+                    MWState::writeFileAtomically(marker, "Recovered save. Keep the original.\n");
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Warning) << "Could not persist save protection: " << e.what();
+                }
+                return;
+            }
+    }
+
+    bool backUpSlot(const MWState::Slot& slot)
+    {
+        const auto& path = slot.mPath;
+        try
+        {
+            Recovery::Report previous;
+            const auto original = Recovery::readFile(path);
+            checkSave(original, path);
+            if (previous.mDiscarded || previous.mScriptErrors)
+                return false;
+            const auto backup = Recovery::backupPath(path);
+            const auto time = std::filesystem::last_write_time(path);
+            std::filesystem::create_directories(backup.parent_path());
+            MWState::writeFileAtomically(backup, original);
+            std::filesystem::last_write_time(backup, time);
+            return true;
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Keeping original slot " << path << ": " << e.what();
+            return false;
+        }
+    }
+}
+
 void MWState::StateManager::saveGame(std::string_view description, const Slot* slot)
 {
     MWBase::Environment::get().getLuaManager()->applyDelayedActions();
@@ -438,7 +598,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         Log(Debug::Info) << "Making a screenshot for saved game '" << description << "'";
         writeScreenshot(profile.mScreenshot);
 
-        const std::filesystem::path targetPath = slot ? slot->mPath : character->getNewSlotPath(profile);
+        Recovery::Report report;
 
         // Make sure the animation state held by references is up to date before saving the game.
         MWBase::Environment::get().getMechanicsManager()->persistAnimationStates();
@@ -509,7 +669,18 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
                 "Write operation failed (memory stream): " + std::generic_category().message(errno));
 
         // All good, atomically write to disk before publishing slot metadata.
-        const std::string data = std::move(stream).str();
+        auto data = std::move(stream).str();
+        Recovery::seal(data);
+        checkSave(data, "save buffer", true);
+        const bool degraded = report.mScriptErrors || report.mDiscarded;
+        const bool redirect = mSaveAsNew || degraded || (slot && (slot->mProtected || !backUpSlot(*slot)));
+        if (redirect)
+        {
+            if (slot && !slot->mProtected && !mSaveAsNew)
+                protectSlot(character, slot->mPath);
+            slot = nullptr;
+        }
+        const auto targetPath = slot ? slot->mPath : character->getNewSlotPath(profile);
         writeFileAtomically(targetPath, data);
 
         if (!slot)
@@ -519,10 +690,18 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
 
         Settings::saves().mCharacter.set(Files::pathToUnicodeString(slot->mPath.parent_path().filename()));
         mLastSavegame = slot->mPath;
+        mSaveAsNew = false;
+        if (redirect)
+        {
+            if (degraded)
+                protectSlot(character, targetPath);
+            MWBase::Environment::get().getWindowManager()->messageBox(
+                report.mScriptErrors ? "#{OMWEngine:SaveLuaRecovery}" : "#{OMWEngine:SaveSeparateSlot}");
+        }
 
         const auto finish = std::chrono::steady_clock::now();
 
-        Log(Debug::Info) << '\'' << description << "' is saved in "
+        Log(Debug::Info) << '\'' << profile.mDescription << "' is saved in "
                          << std::chrono::duration_cast<std::chrono::duration<float, std::milli>>(finish - start).count()
                          << "ms";
     }
@@ -577,7 +756,8 @@ void MWState::StateManager::loadGame(const std::filesystem::path& filepath)
     {
         for (const auto& slot : character)
         {
-            if (std::filesystem::equivalent(slot.mPath, filepath))
+            std::error_code ec;
+            if (slot.mPath == filepath || std::filesystem::equivalent(slot.mPath, filepath, ec))
             {
                 loadGame(&character, slot.mPath);
                 return;
@@ -589,57 +769,35 @@ void MWState::StateManager::loadGame(const std::filesystem::path& filepath)
     loadGame(character, filepath);
 }
 
-struct SaveFormatVersionError : public std::exception
-{
-    using std::exception::exception;
-
-    SaveFormatVersionError(ESM::FormatVersion savegameFormat, const std::string& message)
-        : mSavegameFormat(savegameFormat)
-        , mErrorMessage(message)
-    {
-    }
-
-    const char* what() const noexcept override { return mErrorMessage.c_str(); }
-    ESM::FormatVersion getFormatVersion() const { return mSavegameFormat; }
-
-protected:
-    ESM::FormatVersion mSavegameFormat = ESM::DefaultFormatVersion;
-    std::string mErrorMessage;
-};
-
-struct SaveVersionTooOldError : SaveFormatVersionError
-{
-    SaveVersionTooOldError(ESM::FormatVersion savegameFormat)
-        : SaveFormatVersionError(savegameFormat, "format version " + std::to_string(savegameFormat) + " is too old")
-    {
-    }
-};
-
-struct SaveVersionTooNewError : SaveFormatVersionError
-{
-    SaveVersionTooNewError(ESM::FormatVersion savegameFormat)
-        : SaveFormatVersionError(savegameFormat, "format version " + std::to_string(savegameFormat) + " is too new")
-    {
-    }
-};
-
 void MWState::StateManager::loadGame(const Character* character, const std::filesystem::path& filepath)
 {
+    loadSlot(character, filepath, false);
+}
+
+void MWState::StateManager::loadSlot(const Character* character, const std::filesystem::path& filepath, bool backup)
+{
+    bool cleared = false;
+    auto window = MWBase::Environment::get().getWindowManager();
+    const auto source = backup ? Recovery::backupPath(filepath) : filepath;
     try
     {
-        cleanup();
-
-        Log(Debug::Info) << "Reading save file " << filepath.filename();
-
+        Log(Debug::Info) << "Reading save file " << source.filename();
+        Recovery::Report report;
+        auto [data, profile] = checkSave(Recovery::readFile(source), source);
+        const auto& selectedContentFiles = MWBase::Environment::get().getWorld()->getContentFiles();
+        const auto missingFiles = profile.getMissingContentFiles(selectedContentFiles);
+        if (!missingFiles.empty() && !confirmLoading(missingFiles))
+        {
+            if (mState == State_NoGame)
+                window->pushGuiMode(MWGui::GM_MainMenu);
+            return;
+        }
         ESM::ESMReader reader;
-        reader.open(filepath);
+        reader.open(std::make_unique<Files::IMemStream>(data.data(), data.size()), source);
 
         ESM::FormatVersion version = reader.getFormatVersion();
-        if (version > ESM::CurrentSaveGameFormatVersion)
-            throw SaveVersionTooNewError(version);
-        else if (version < ESM::MinSupportedSaveGameFormatVersion)
-            throw SaveVersionTooOldError(version);
-
+        cleared = true;
+        cleanup();
         std::map<int, int> contentFileMap = buildContentFileIndexMap(reader);
         reader.setContentFileMapping(&contentFileMap);
         MWBase::Environment::get().getLuaManager()->setContentFileMapping(contentFileMap);
@@ -668,16 +826,7 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
             {
                 case ESM::REC_SAVE:
                 {
-                    ESM::SavedGame profile;
-                    profile.load(reader);
-                    const auto& selectedContentFiles = MWBase::Environment::get().getWorld()->getContentFiles();
-                    auto missingFiles = profile.getMissingContentFiles(selectedContentFiles);
-                    if (!missingFiles.empty() && !confirmLoading(missingFiles))
-                    {
-                        cleanup(true);
-                        MWBase::Environment::get().getWindowManager()->pushGuiMode(MWGui::GM_MainMenu);
-                        return;
-                    }
+                    reader.skipRecord(); // Already decoded and confirmed before cleanup.
                     mTimePlayed = profile.mTimePlayed;
                     Log(Debug::Info) << "Loading saved game '" << profile.mDescription << "' for character '"
                                      << profile.mPlayerName << "'";
@@ -836,6 +985,12 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
             if (mapped != actorIdConverter.mMappings.end())
                 MWBase::Environment::get().getMechanicsManager()->cleanupSummonedCreature(mapped->second);
         }
+        if (backup || report.mDiscarded || report.mScriptErrors)
+        {
+            mSaveAsNew = true;
+            protectSlot(character, filepath);
+            window->messageBox(backup ? "#{OMWEngine:SaveBackupLoaded}" : "#{OMWEngine:SaveRecovered}");
+        }
     }
     catch (const SaveVersionTooNewError& e)
     {
@@ -860,8 +1015,44 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
     }
     catch (const std::exception& e)
     {
-        std::string error = "#{OMWEngine:LoadingFailed}: " + std::string(e.what());
-        printSavegameFormatError(e.what(), error);
+        Log(Debug::Error) << "Failed to load saved game: " << e.what();
+        if (cleared)
+            cleanup(true);
+        // Opening the main menu here would leave a successfully restored
+        // backup paused behind it on startup.
+        protectSlot(character, filepath);
+        const auto copy = Recovery::backupPath(filepath);
+        std::error_code ec;
+        if (!backup && std::filesystem::is_regular_file(copy, ec))
+        {
+            bool verified = false;
+            std::string stamp;
+            try
+            {
+                Recovery::Report previous;
+                checkSave(Recovery::readFile(copy), copy);
+                verified = !previous.mDiscarded && !previous.mScriptErrors;
+                stamp = Misc::fileTimeToString(std::filesystem::last_write_time(copy), "%Y-%m-%d %H:%M:%S");
+            }
+            catch (const std::exception& error)
+            {
+                Log(Debug::Warning) << "Backup failed verification: " << error.what();
+            }
+            if (verified && !stamp.empty())
+            {
+                Log(Debug::Info) << "Offering verified backup from " << stamp;
+                window->interactiveMessageBox("#{OMWEngine:SaveOfferBackup}\n" + stamp + "\n" + e.what(),
+                    { "#{Interface:Yes}", "#{Interface:No}" }, true);
+                if (window->readPressedButton() == 0)
+                    loadSlot(character, filepath, true);
+                else if (mState == State_NoGame)
+                    window->pushGuiMode(MWGui::GM_MainMenu);
+                return;
+            }
+        }
+        if (mState == State_NoGame)
+            window->pushGuiMode(MWGui::GM_MainMenu);
+        window->interactiveMessageBox("#{OMWEngine:SaveMissingCore}\n" + std::string(e.what()), { "#{Interface:OK}" });
     }
 }
 
@@ -870,9 +1061,8 @@ void MWState::StateManager::printSavegameFormatError(
 {
     Log(Debug::Error) << "Failed to load saved game: " << exceptionText;
 
-    cleanup(true);
-
-    MWBase::Environment::get().getWindowManager()->pushGuiMode(MWGui::GM_MainMenu);
+    if (mState == State_NoGame)
+        MWBase::Environment::get().getWindowManager()->pushGuiMode(MWGui::GM_MainMenu);
 
     std::vector<std::string> buttons;
     buttons.emplace_back("#{Interface:OK}");
@@ -933,7 +1123,7 @@ void MWState::StateManager::update(float duration)
             mAskLoadRecent = false;
             // Load last saved game for current character
             // loadGame resets the game state along with mLastSavegame so we want to preserve it
-            const std::filesystem::path filePath = std::move(mLastSavegame);
+            const std::filesystem::path filePath = mLastSavegame;
             loadGame(curCharacter, filePath);
         }
         else if (iButton == 1)

@@ -10,7 +10,7 @@ MWState::QuickSaveManager::QuickSaveManager(std::string& saveName, unsigned int 
 
 void MWState::QuickSaveManager::visitSave(const Slot* saveSlot)
 {
-    if (mSaveName == saveSlot->mProfile.mDescription)
+    if (!saveSlot->mProtected && mSaveName == saveSlot->mProfile.mDescription)
     {
         ++mSlotsVisited;
         if (isOldestSave(saveSlot))
