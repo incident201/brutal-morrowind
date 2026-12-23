@@ -144,15 +144,17 @@ namespace MWRender
     void RippleSimulation::update(float dt)
     {
         const MWBase::World* world = MWBase::Environment::get().getWorld();
+        const MWWorld::ConstPtr player = MWMechanics::getPlayer();
         for (Emitter& emitter : mEmitters)
         {
             emitter.mTimer -= dt;
             MWWorld::ConstPtr& ptr = emitter.mPtr;
-            if (ptr == MWBase::Environment::get().getWorld()->getPlayerPtr())
+            const bool isPlayer = ptr == player;
+            if (isPlayer)
             {
                 // fetch a new ptr (to handle cell change etc)
                 // for non-player actors this is done in updateObjectCell
-                ptr = MWBase::Environment::get().getWorld()->getPlayerPtr();
+                ptr = player;
             }
 
             osg::Vec3f currentPos(ptr.getRefData().getPosition().asVec3());
@@ -163,12 +165,22 @@ namespace MWRender
             if (!shouldEmit)
             {
                 emitter.mTimer = 0.f;
+                emitter.mPlayerInWater = false;
             }
             else if (mRipples)
             {
-                // Ripple simulation needs to continously apply impulses to keep simulation alive.
-                // Adding a timer delay will introduce many smaller ripples around actor instead of a smooth wake
                 currentPos.z() = static_cast<float>(mParticleNode->getPosition().z());
+                if (isPlayer)
+                {
+                    // A continuous impulse at rest digs a permanent ring around the player.
+                    // Emit on entry and accumulate small movements from the last impulse.
+                    constexpr float minTravel = 0.5f;
+                    if (emitter.mPlayerInWater
+                        && (currentPos - emitter.mLastEmitPosition).length2() < minTravel * minTravel)
+                        continue;
+                    emitter.mPlayerInWater = true;
+                    emitter.mLastEmitPosition = currentPos;
+                }
                 emitRipple(currentPos);
             }
             else if (emitter.mTimer <= 0.f || (currentPos - emitter.mLastEmitPosition).length() > 10)
@@ -269,6 +281,8 @@ namespace MWRender
 
     void RippleSimulation::clear()
     {
+        for (Emitter& emitter : mEmitters)
+            emitter.mPlayerInWater = false;
         osgParticle::ParticleSystem::ScopedWriteLock lock(*mParticleSystem->getReadWriteMutex());
         for (int i = 0; i < mParticleSystem->numParticles(); ++i)
             mParticleSystem->destroyParticle(i);

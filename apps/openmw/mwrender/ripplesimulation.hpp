@@ -38,6 +38,7 @@ namespace MWRender
         float mScale;
         float mForce;
         float mTimer;
+        bool mPlayerInWater = false;
     };
 
     class RippleSimulation
