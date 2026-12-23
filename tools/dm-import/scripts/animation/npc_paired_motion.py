@@ -115,11 +115,12 @@ def left_overhand(family):
                 Beat(2, 37, 1, 3, -3, 54, 24, 20, -1, -11),
                 Beat(22, 18, -14, 66, -46, 62, 54, 27, -1, -11),
                 Beat(18, 19, -10, 46, -8, 66, 27, 16, 5, -11))
-    # Hoist the hammer in front of the head. Pull the butt down first
-    # and drop the weight between the feet before lifting it to the hip.
-    return (Beat(-8, 26, 15, -42, 65, 72, -21, 2, 7, -11, tuck=.35),
-            Beat(-7, 18, 47, 61, 164, 67, -32, -13, 11, -11),
-            Beat(-6, 27, 30, 16, 104, 79, -8, 4, 9, -11),
+    # Lift beside the left shoulder with the right hand nearer the head
+    # of the hammer. Keep the haft steep so the forearms stay apart.
+    # Draw the lower hand down first, then let the head fall through.
+    return (Beat(-7, 23, 16, -24, 69, 72, -22, 1, 6, -11, tuck=.3),
+            Beat(-15, 2, 50, 38, 127, 81, -14, -14, 6, -10),
+            Beat(-6, 29, 30, 8, 78, 87, 1, 8, 5, -11),
             Beat(1, 34, 2, 1, -5, 85, 19, 27, 0, -11),
             Beat(6, 26, -24, 9, -55, 89, 28, 41, -1, -11),
             Beat(13, 21, -15, 22, -24, 74, 16, 25, 5, -11))
