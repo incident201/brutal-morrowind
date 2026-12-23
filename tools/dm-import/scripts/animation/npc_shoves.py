@@ -6,63 +6,103 @@ from npc_paired_rig import (X, Y, Z, frame, leg, mix, mv, rotate,
                             solve_leg, tr, unit)
 
 
+def shoulder_step(baker, pose, t, curve):
+    """Push off the right toe, catch the weight on the left, then step back."""
+    rig, idle = baker.rig, baker.neutral
+    world = rig.world(pose)
+    # The engine closes as much of the gap as is free during the split
+    # step. Both footprints below are relative to that final position.
+    step = curve((.14, 0.), (.25, .48), (.35, 1.))
+    catch = curve((.83, 0.), (1.14, 1.))
+    trail = curve((.20, 0.), (.31, .68), (.39, 1.))
+    gather = curve((.58, 0.), (.81, 1.))
+    heel = curve((.13, 0.), (.23, 18.), (.36, 32.), (.46, 24.), (.58, 23.), (.80, 0.))
+    for side in 'LR':
+        thigh, _, foot, _ = leg(side)
+        boot = idle[foot][0]
+        if side == 'L':
+            # Turn the knee with the boot in flight. Once down, the foot
+            # stays still while the knee advances and the hips sink.
+            stride = step-catch
+            pivot = 5.*stride
+            sole = rotate(Z, pivot) @ boot[:3, :3]
+            ankle = boot[:3, 3] + stride[:, None]*np.array([1., 18., 0.])
+            ankle += (9.*np.sin(np.pi*step)+5.*np.sin(np.pi*catch))[:, None]*Z
+        else:
+            # Rotate around the tip of the sole so the heel can rise
+            # without pushing the toe through the ground.
+            stride = trail-gather
+            pivot = 16.*stride
+            tip = np.array([6.35, 15.3, 0.])
+            sole = rotate(Z, pivot) @ boot[:3, :3] @ rotate(Z, -heel)
+            toe = boot[:3, 3]+boot[:3, :3] @ tip + stride[:, None]*np.array([-6., -25., 0.])
+            toe += (3.*np.sin(np.pi*trail)+6.*np.sin(np.pi*gather))[:, None]*Z
+            ankle = toe-mv(sole, tip)
+        axis = mv(rotate(Z, pivot), idle[thigh][:, :3, 2])
+        solve_leg(rig, pose, side, world[thigh][:, :3, 3], ankle, axis, sole)
+
+
 def body(baker, t, shoulder):
     rig, idle = baker.rig, baker.neutral
     pose = {key: np.repeat(value, len(t), axis=0) for key, value in baker.idle.items()}
-    # Unweight the front foot, drive through the plant, then bring the
-    # trailing foot under the hips. Match sampleBrutalNpcActionPos in the
-    # engine so that the planted boot stays in world space during the step.
-    hit, advance = (.44, 28.) if shoulder else (.36, 16.)
 
     def curve(*points):
         return sample(t, [(at, [value]) for at, value in points])[:, 0]
 
-    root = np.interp(t, [0., .14, hit-.11, hit, hit+.10], [0., 0., advance*.46, advance, advance])
-    load = curve((0., 0.), (.14, 1.), (hit, 0.))
     if shoulder:
-        # Load the rear leg, then drive the hips through the planted knee.
-        # Carry the shoulder past contact before rising out of the lunge.
-        drive = curve((0., 0.), (.14, .04), (hit-.10, .63), (hit+.02, 1.),
-                      (hit+.13, .94), (.87, .32), (t[-1], 0.))
+        # Load the rear hip. Carry the pelvis forward past the foot plant
+        # and through contact (.44), then let the leading knee straighten.
+        right, forward, drop, turn, lean = sample(t, [
+            (0., (0., 0., 0., 0., 0.)),
+            (.15, (5., -7., 9., -15., 3.)),
+            (.25, (2., -2., 7., -4., 12.)),
+            (.35, (-3., 9., 11., 23., 32.)),
+            (.44, (-7., 18., 17., 49., 49.)),
+            (.50, (-7.5, 20., 18., 51., 50.)),
+            (.61, (-7., 18., 16., 46., 45.)),
+            (.82, (-4., 9., 9., 24., 22.)),
+            (1.08, (1., 0., 3., -4., 4.)),
+            (t[-1], (0., 0., 0., 0., 0.))]).T
+        offset = np.column_stack((right, forward, -drop))
     else:
+        hit = .36
+        load = curve((0., 0.), (.14, 1.), (hit, 0.))
         drive = curve((0., 0.), (.13, .08), (hit-.09, .66), (hit+.035, 1.), (hit+.16, .91), (t[-1], 0.))
-    left = curve((.06, 0.), (hit-.055, 1.))
-    rear = curve((hit-(.10 if shoulder else .045), 0.), (hit+.32, 1.))
-    height = 4.*load+(10. if shoulder else 6.5)*drive
+        turn = -22.*drive-9.*load
+        lean = 15.*drive-5.*load
+        offset = np.column_stack((2.*load-3.*drive, -2.*load+3.*drive, -4.*load-6.5*drive))
+
     # Tilt the trunk in the direction of travel independently of yaw.
-    # Head counter-turn keeps the opponent in view over the lead shoulder.
-    turn = (45. if shoulder else -22.)*drive-9.*load
-    lean = (36. if shoulder else 15.)*drive-5.*load
-    shift = -1. if shoulder else -3.
-    forward = 7. if shoulder else 3.
-    offset = np.column_stack((2.*load+shift*drive, -2.*load+forward*drive, -height))
-    for name, yaw, pitch in [('Pelvis', .38, .36 if shoulder else 0.), ('Spine', .52, .62 if shoulder else .48),
-                             ('Spine1', .76, .83), ('Spine2', 1., 1.),
-                             ('Neck', 1., .48 if shoulder else .86), ('Head', .14, .12)]:
+    for name, yaw, pitch in [('Pelvis', .38, .52 if shoulder else 0.), ('Spine', .52, .78 if shoulder else .48),
+                             ('Spine1', .76, .93 if shoulder else .83), ('Spine2', 1., 1.),
+                             ('Neck', 1., .42 if shoulder else .86), ('Head', .14, .12)]:
         key = 'Bip01 '+name
         parent = rig.parents[key]
         world = rig.world(pose)
         target = rotate(X, -lean*pitch) @ rotate(Z, -turn*yaw) @ idle[key][0, :3, :3]
         if shoulder and name not in ('Pelvis', 'Head'):
-            # Tilt away from the contact side. The head stays beside and
-            # behind the pauldron, including at point-blank range.
+            # Keep the head beside the leading pauldron.
             bank = 26. if name == 'Neck' else 11.*pitch
-            target = rotate(Y, bank*drive) @ target
+            target = rotate(Y, bank*lean/50.) @ target
         pose[key][:, :3, :3] = tr(world[parent][..., :3, :3]) @ target
         if name == 'Pelvis':
             pose[key][:, :3, 3] += offset @ world[parent][:3, :3]
 
+    if shoulder:
+        shoulder_step(baker, pose, t, curve)
+        return pose
+
+    # Compensate for the palm shove's travel in sampleBrutalNpcActionPos.
+    advance = 16.
+    root = np.interp(t, [0., .14, hit-.11, hit, hit+.10], [0., 0., advance*.46, advance, advance])
+    left = curve((.06, 0.), (hit-.055, 1.))
+    rear = curve((hit-.045, 0.), (hit+.32, 1.))
     world = rig.world(pose)
     for side, progress in [('L', left), ('R', rear)]:
         thigh, _, foot, _ = leg(side)
         ankle = idle[foot][:, :3, 3]+(progress*advance-root)[:, None]*Y
         ankle += (np.sin(np.pi*progress)*6.)[:, None]*Z
-        if shoulder and side == 'L':
-            # A longer stance without increasing gameplay range. Lift the
-            # lead foot back to guard only once the rear boot has landed.
-            recover = curve((hit+.34, 0.), (t[-1]-.12, 1.))
-            ankle += (8.*(left-recover))[:, None]*Y + (4.*np.sin(np.pi*recover))[:, None]*Z
-        pivot = (-9.*drive if shoulder else 3.*drive) if side == 'L' else -5.*drive
+        pivot = (3. if side == 'L' else -5.)*drive
         sole = rotate(Z, pivot) @ idle[foot][:, :3, :3]
         axis = mv(rotate(Z, pivot), idle[thigh][:, :3, 2])
         solve_leg(rig, pose, side, world[thigh][:, :3, 3], ankle, axis, sole)

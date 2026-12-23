@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 67**. For
+The nextgen engine and launcher expect **Dark Messiah recipe 68**. For
 older imports, select **Import and play** once to generate the new NPC
 animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
@@ -510,9 +510,11 @@ with a two-handed weapon keeps both hands on the grip.
   without drawing a weapon.
   The shove hits at 0.36 s for 3 base damage and costs 8% of base fatigue.
 * At 75 modified Strength or above, unarmed fighters and melee fighters
-  with weapons other than daggers can step out with the left foot and
-  lean over the front knee to drive the left shoulder forward. Contact
-  at 0.44 s deals 6 base damage. The move costs 12% of base fatigue.
+  with weapons other than daggers can drive the left shoulder forward.
+  The fighter loads the rear leg, closes up to 28 units of free space
+  and plants the left foot at 0.35 s. The hips continue over the bent
+  front knee even when the opponent is already close. Contact at 0.44 s
+  deals 6 base damage. The move costs 12% of base fatigue.
 
 In melee the shove shares a kick opportunity and its cooldown. At short
 range the initial chance is 60% for hands and 55% for the shoulder.

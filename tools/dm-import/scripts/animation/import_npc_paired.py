@@ -486,7 +486,12 @@ class Baker:
             # hand again before loading the head for the follow-up.
             free = np.interp(t, [.07, .36, .51, .91], [0., 1., 1., 0.])
             free = free*free*(3.-2.*free)
-        poses = self.arms(source, t, clock, beats, free=free, base_pose=base)
+        weight = .80
+        if move == 'shoulder_bash':
+            # Keep the whole lunge through the plant and impact. Fit both
+            # hands to it, blending the weapon stance back in on recovery.
+            weight = np.interp(t, [0., .35, .63, end], [.80, 0., 0., .80])
+        poses = self.arms(source, t, clock, beats, free=free, base_pose=base, weight=weight)
         events = [(v, k) for k, v in marks.items()]+[(0., 'brutal paired')]
         if free is not None:
             events += [(.15, 'release support'), (.86, 'grip support')]

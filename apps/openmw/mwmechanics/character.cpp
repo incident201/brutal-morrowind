@@ -201,12 +201,14 @@ namespace
             { 0.f, 0.f, 0.f }, { 0.450f, 0.f, 28.0f }, { 0.850f, 0.f, 28.0f },
             { 1.375f, 0.f, 22.0f }
         };
-        // The two foot plants are baked against these curves in npc_shoves.py.
+        // The palm shove compensates for this step in npc_shoves.py.
         static constexpr BrutalNpcWaypoint kShove[] = {
             { 0.14f, 0.f, 0.f }, { .25f, 0.f, 7.36f }, { .36f, 0.f, 16.f }
         };
+        // Close the gap during the split step. The left foot lands at .35
+        // and stays put through impact, even if proximity cut the step short.
         static constexpr BrutalNpcWaypoint kShoulder[] = {
-            { 0.14f, 0.f, 0.f }, { .33f, 0.f, 12.88f }, { .44f, 0.f, 28.f }
+            { .18f, 0.f, 0.f }, { .22f, 0.f, 4.f }, { .30f, 0.f, 24.f }, { .35f, 0.f, 28.f }
         };
         static constexpr BrutalNpcWaypoint kBlockAttack[] = {
             { 0.f, 0.f, 0.f }, { 0.292f, 4.1f, -12.0f }, { 0.583f, 5.2f, -11.2f },
