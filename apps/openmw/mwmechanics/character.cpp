@@ -5642,8 +5642,11 @@ namespace MWMechanics
             }
         }
 
+        // The normal equipment refresh restores the current item after
+        // either completion or interruption of an open-palm shove.
         if (mUpperBodyState == UpperBodyState::WeaponEquipped && isWeaponOrToolType(mWeaponTypeId) && weaponTypeId == mWeaponTypeId
-            && !stats.mBrutalCarryingObject && !mAnimation->getWeaponsShown())
+            && !stats.mBrutalCarryingObject && !mAnimation->getWeaponsShown()
+            && mBrutalNpcActionGroup != brutalNpcActionGroupName(BrutalNpcAction::Shove))
         {
             mAnimation->showWeapons(true);
             mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
@@ -7625,13 +7628,13 @@ namespace MWMechanics
                 return "brutal_npc_shove";
             if (type == ESM::WeaponType::MarksmanThrown && weapon.getType() == ESM::Weapon::sRecordId)
             {
-                // Use the same mesh classification as ThrownWeaponMount. A
-                // knife pinched by the blade sits across a different axis.
+                // A knife pinched by its blade cannot stay between open
+                // fingers. Use the same mesh classification as the thrower.
                 const auto model = Misc::ResourceHelpers::correctMeshPath(
                     weapon.get<ESM::Weapon>()->mBase->mModel.getNormalized());
                 const auto* mount = MWRender::getThrownWeaponModel(model);
                 if (mount && mount->mKind == MWRender::ThrownWeaponModel::Grip::Blade)
-                    return "brutal_npc_shove_knife";
+                    return "brutal_npc_shove";
             }
             return "brutal_npc_shove_armed";
         }
@@ -8374,6 +8377,8 @@ namespace MWMechanics
             stats.setFatigue(fatigue);
         }
 
+        if (thrownShove && group == brutalNpcActionGroupName(BrutalNpcAction::Shove))
+            mAnimation->showWeapons(false);
         mBrutalNpcAction = action;
         mBrutalSpellShove = spellShove;
         if (kick)

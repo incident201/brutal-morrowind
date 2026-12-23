@@ -503,9 +503,10 @@ occupied left hand, including a shield, rules out both moves. A fighter
 with a two-handed weapon keeps both hands on the grip.
 
 * A fist fighter below 75 modified Strength can push with both palms.
-  A dagger stays in the fist with its point turned outward. A thrower
-  pinches a knife by the blade with the handle down and to the side.
-  Casters can push between spells without drawing a weapon.
+  A dagger stays in the fist with its point turned outward. Throwing
+  knives are hidden during the open-palm shove and stay equipped with
+  their stack intact. Casters can push between spells without drawing
+  a weapon.
   The shove hits at 0.36 s for 3 base damage and costs 8% of base fatigue.
 * At 75 modified Strength or above, unarmed fighters and melee fighters
   with weapons other than daggers can lead with the left shoulder. Contact
