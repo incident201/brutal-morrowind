@@ -1919,7 +1919,12 @@ namespace MWRender
             else if (hasPolearmViewmodel())
             {
                 loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_staff.nif"), smodel);
-                if (mViewmodelSet == BrutalViewmodel_Spear)
+                if (mViewmodelSet == BrutalViewmodel_Halberd)
+                {
+                    addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_strikes/halberd_carry.kf"), smodel);
+                    addSingleAnimSource(VFS::Path::NormalizedView("animations/brutal_strikes/halberd.kf"), smodel);
+                }
+                else if (mViewmodelSet == BrutalViewmodel_Spear)
                     loadAdditionalAnimations(VFS::Path::NormalizedView("meshes/brutal_fp_spear.nif"), smodel);
             }
             else if (mViewmodelSet == BrutalViewmodel_Dagger)
@@ -3442,9 +3447,20 @@ namespace MWRender
             ? weapon->get<ESM::Weapon>()->mBase->mData.mType : ESM::RefId{};
         // OpenMW keeps a shield equipped while a two-handed weapon hides it. Its
         // inventory slot must not override the weapon's animation set.
-        if (type == ESM::WeaponType::SpearTwoWide
-            && mResourceSystem->getVFS()->exists(VFS::Path::NormalizedView("animations/brutal_fp_spear/weapononehand.kf")))
-            return BrutalViewmodel_Spear;
+        if (type == ESM::WeaponType::SpearTwoWide)
+        {
+            // Enchanted variants such as Stormforge share the halberd mesh.
+            // Damage ranges also overlap ordinary spears and names are localised.
+            const auto& base = *weapon->get<ESM::Weapon>()->mBase;
+            const auto& vfs = *mResourceSystem->getVFS();
+            if ((base.mModel.getNormalized().value().find("halberd") != std::string_view::npos
+                    || base.mId.contains("halberd"))
+                && vfs.exists(VFS::Path::NormalizedView("animations/brutal_strikes/halberd.kf"))
+                && vfs.exists(VFS::Path::NormalizedView("animations/brutal_strikes/halberd_carry.kf")))
+                return BrutalViewmodel_Halberd;
+            if (vfs.exists(VFS::Path::NormalizedView("animations/brutal_fp_spear/weapononehand.kf")))
+                return BrutalViewmodel_Spear;
+        }
         if (MWMechanics::brutalStaffWeapon(type))
             return BrutalViewmodel_Staff;
         if (MWMechanics::brutalPairedWeapon(type))

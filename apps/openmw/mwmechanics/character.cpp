@@ -2515,8 +2515,9 @@ namespace MWMechanics
         if (mPtr == getPlayer() && !mWeapon.isEmpty() && brutalDmFirstPerson() && Settings::game().mBrutalMeleeGeometry)
         {
             const bool sidewaysSpear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && mAttackType == "slash"
-                && (mBrutalFast == BrutalFast::Attack ? mBrutalFastClip.starts_with("faststrafe")
-                                                     : brutalActiveKey("brutal spear grip"));
+                && (brutalActiveKey("brutal halberd grip")
+                    || (mBrutalFast == BrutalFast::Attack ? mBrutalFastClip.starts_with("faststrafe")
+                                                         : brutalActiveKey("brutal spear grip")));
             sweep = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || sidewaysSpear;
         }
         const MWWorld::Ptr weapon = mWeapon;
@@ -9509,7 +9510,8 @@ namespace MWMechanics
     bool CharacterController::isBrutalWallWeapon() const
     {
         return mWeaponTypeId == ESM::WeaponType::LongBladeOneHand || mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand
-            || usesBrutalPairedWeapon() || isBrutalChainStaff();
+            || usesBrutalPairedWeapon() || isBrutalChainStaff()
+            || (mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal halberd grip"));
     }
 
     void CharacterController::startBrutalFastClip(const std::string& key, BrutalFast phase)

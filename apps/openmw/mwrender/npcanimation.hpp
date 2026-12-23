@@ -464,6 +464,7 @@ namespace MWRender
             BrutalViewmodel_Shield,
             BrutalViewmodel_Staff,
             BrutalViewmodel_Spear,
+            BrutalViewmodel_Halberd,
             BrutalViewmodel_Dagger,
             BrutalViewmodel_Paired,
             BrutalViewmodel_BattleAxe,
@@ -521,7 +522,8 @@ namespace MWRender
         void fitBowstring();
         bool hasPolearmViewmodel() const
         {
-            return mViewmodelSet == BrutalViewmodel_Staff || mViewmodelSet == BrutalViewmodel_Spear;
+            return mViewmodelSet == BrutalViewmodel_Staff || mViewmodelSet == BrutalViewmodel_Spear
+                || mViewmodelSet == BrutalViewmodel_Halberd;
         }
         bool hasPairedViewmodel() const
         {

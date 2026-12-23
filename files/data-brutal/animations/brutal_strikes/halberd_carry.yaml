@@ -1,0 +1,85 @@
+blending_rules:
+  - from: '*'
+    to: 'idle1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'idlesneak1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'walkforward1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'walkback1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'walkleft1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'walkright1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'sneakforward1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'sneakback1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'sneakleft1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'sneakright1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'runforward1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'runback1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'runleft1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'runright1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'brutal_sprint1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'jump1h'
+    easing: sineInOut
+    duration: 0.18
+  - from: '*'
+    to: 'weapononehand'
+    easing: sineInOut
+    duration: 0.16
+  - from: '*'
+    to: 'brutal_block'
+    easing: sineInOut
+    duration: 0.12
+  - from: '*'
+    to: 'brutal_blockhit1'
+    easing: sineInOut
+    duration: 0.06
+  - from: '*'
+    to: 'brutal_blockhit2'
+    easing: sineInOut
+    duration: 0.06
+  - from: '*'
+    to: 'brutal_blockhit3'
+    easing: sineInOut
+    duration: 0.06

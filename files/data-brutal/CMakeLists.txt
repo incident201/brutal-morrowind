@@ -19,6 +19,10 @@ set(BRUTAL_DATA_FILES
     animations/brutal_strikes/axe.yaml
     animations/brutal_strikes/claymore.kf
     animations/brutal_strikes/claymore.yaml
+    animations/brutal_strikes/halberd.kf
+    animations/brutal_strikes/halberd.yaml
+    animations/brutal_strikes/halberd_carry.kf
+    animations/brutal_strikes/halberd_carry.yaml
     animations/brutal_strikes/hammer.kf
     animations/brutal_strikes/hammer.yaml
     animations/brutal_strikes/shortblade.kf
