@@ -404,30 +404,35 @@ namespace
         const float dist = std::hypot(delta.x(), delta.y());
         if (dist >= 64.f)
             return from;
-        if (dist < 44.f)
+        if (dist < 24.f)
             return std::nullopt;
 
         const osg::Vec3f extent = world.getHalfExtents(victim);
         const auto* rays = world.getRayCasting();
         const osg::Vec3f side(forward.y(), -forward.x(), 0.f);
-        osg::Vec3f nudged = playerPos + forward * 66.f;
-        nudged.z() = from.z();
-        bool groundOk = true;
-        for (float lateral : { 0.f, -.55f, .55f })
+        for (float targetDist : { 66.f, 54.f })
         {
-            const osg::Vec3f foot = nudged + side * (extent.x() * lateral);
-            const auto ground = rays->castRay(foot + osg::Vec3f(0.f, 0.f, 14.f),
-                foot - osg::Vec3f(0.f, 0.f, 16.f), sFinisherGround);
-            if (!ground.mHit || ground.mHitNormal.z() < .7f)
+            if (targetDist <= dist + 2.f)
+                continue;
+            osg::Vec3f nudged = playerPos + forward * targetDist;
+            nudged.z() = from.z();
+            bool groundOk = true;
+            for (float lateral : { 0.f, -.55f, .55f })
             {
-                groundOk = false;
-                break;
+                const osg::Vec3f foot = nudged + side * (extent.x() * lateral);
+                const auto ground = rays->castRay(foot + osg::Vec3f(0.f, 0.f, 26.f),
+                    foot - osg::Vec3f(0.f, 0.f, 28.f), sFinisherGround);
+                if (!ground.mHit || ground.mHitNormal.z() < .58f)
+                {
+                    groundOk = false;
+                    break;
+                }
+                if (lateral == 0.f)
+                    nudged.z() = ground.mHitPos.z() + 1.f;
             }
-            if (lateral == 0.f)
-                nudged.z() = ground.mHitPos.z() + 1.f;
+            if (groundOk && backstabPathClear(world, from, nudged, extent, sFinisherGround))
+                return nudged;
         }
-        if (groundOk && backstabPathClear(world, from, nudged, extent))
-            return nudged;
         return from;
     }
 
@@ -3477,8 +3482,12 @@ namespace MWMechanics
             if (stats.mPowerStrike.token.empty() || stats.mPowerStrike.weapon.ptrOrEmpty() != mWeapon)
                 return false;
             // Forward-step charged swings map to non-neutral "chop", backward-step swings map to "thrust".
+            // Also accept live W/S held at release (e.g. dagger TransitionHold, sprint-hold, or stepping mid-hold).
+            const float* move = mPtr.getClass().getMovementSettings(mPtr).mPosition;
+            const bool liveForwardOrBack = std::abs(move[1]) > 0.2f && std::abs(move[0]) <= 0.2f;
             const bool forwardOrBack = mAttackType == "thrust"
-                || (mAttackType == "chop" && !mBrutalNeutralAttack);
+                || (mAttackType == "chop" && !mBrutalNeutralAttack)
+                || liveForwardOrBack;
             if (!forwardOrBack)
                 return false;
             if (isBrutalPlayerKicking() || isBrutalComboActive() || isBrutalShieldBlocking())
@@ -3508,7 +3517,7 @@ namespace MWMechanics
         const auto world = MWBase::Environment::get().getWorld();
         const auto [eyeOrigin, aimDir] = getMeleeAim(mPtr);
         const osg::Vec3f playerPos = mPtr.getRefData().getPosition().asVec3();
-        const float minDist = dualDaggers ? 44.f : 24.f;
+        const float minDist = 24.f;
         const float maxDist = dualDaggers ? 340.f : 175.f;
         const float maxDeltaZ = dualDaggers ? 95.f : 52.f;
 
@@ -3603,8 +3612,9 @@ namespace MWMechanics
             const float zFrac = (samplePoint.z() - feetZ) / height;
             if (dualDaggers)
             {
-                // Dual daggers adrenaline throw: aimed at neck / throat / upper chest.
-                if (zFrac < .55f || zFrac > .98f)
+                // Dual daggers adrenaline throw: accept anywhere on the torso, neck, or head;
+                // the throw animation aligns onto Bip01 Neck automatically.
+                if (zFrac < .25f || zFrac > 1.05f)
                     continue;
                 osg::Vec3f neckPos = vPos + osg::Vec3f(0.f, 0.f, height * .78f);
                 if (const auto neck = vAnim->getBoneWorldMatrix("Bip01 Neck"))
@@ -9575,7 +9585,17 @@ namespace MWMechanics
                         refresh();
                         return;
                     }
-                    if (mBrutalFast == BrutalFast::TransitionHold && startBrutalRush())
+                    if (mBrutalFast == BrutalFast::TransitionHold && startAdrenalineFinisher())
+                    {
+                        refresh();
+                        return;
+                    }
+                    const auto& releasePowerCounter = mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter;
+                    const bool pendingAdrenalineCounter = mPtr == getPlayer()
+                        && releasePowerCounter.outcome == CreatureStats::BrutalPowerCounter::Outcome::Countered
+                        && !releasePowerCounter.token.empty()
+                        && releasePowerCounter.token == mPtr.getClass().getCreatureStats(mPtr).mPowerStrike.token;
+                    if (mBrutalFast == BrutalFast::TransitionHold && !pendingAdrenalineCounter && startBrutalRush())
                     {
                         refresh();
                         return;
