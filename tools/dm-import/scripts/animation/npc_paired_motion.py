@@ -110,26 +110,37 @@ def overhand(family):
                 Beat(-10, 34, 2, 9, -3, 91, -24, 9, -1, -21),
                 Beat(-12, 31, -8, -6, -25, 99, -34, 12, 1, -20),
                 Beat(0, 22, -9, 14, -2, 44, -15, 7, 4, -19))
-    heavy = family == 'hammer'
-    blade = family == 'claymore'
-    # Slide the power hand towards the other fist during the downswing.
-    reach = -1 if blade else 10 if heavy else 7
-    tail = -9 if blade else -11
-    return (Beat(17, 18, 10, 35, 75, 58, 12, -4, reach*.6, tail),
-            Beat(12 if not blade else 9, 8, 31, 7, 142 if heavy else 126, 85,
-                 19 if heavy else 13, -11, reach, tail),
-            Beat(6, 26, 25, 4, 83, 87, -4, 1, reach*.7, tail),
-            Beat(0, 39, 2 if not heavy else 1, -1, -4, 90, -18, 16, -1, tail),
-            Beat(-9 if blade else -5, 30, -15, -23 if blade else -6, -48 if heavy else -35,
-                 102, -32, 24 if heavy else 15, -1, tail),
-            Beat(-7, 23, -13, -22, -19 if heavy else -3, 96, -26, 12, reach*.4, tail))
+    if family == 'claymore':
+        # Close hands over the crown. Fold the point back, then send
+        # the edge through the target and past the forward knee.
+        return (Beat(15, 16, 21, -19, 86, 85, 23, -5),
+                Beat(3, 4, 44, -33, 161, 98, 36, -12),
+                Beat(6, 27, 32, -12, 88, 98, 2, 4),
+                Beat(1, 39, 3, -2, -3, 94, -24, 21),
+                Beat(-11, 29, -19, -31, -42, 106, -45, 28),
+                Beat(-10, 22, -15, -38, -7, 94, -29, 13))
+    if family == 'axe':
+        # Load outside the right shoulder and let the upper hand run
+        # down the haft as the head crosses towards the other thigh.
+        return (Beat(24, 11, 12, 22, 75, 68, 34, -1, 7, -11),
+                Beat(24, 1, 36, -34, 148, 115, 64, -9, 8, -11),
+                Beat(16, 26, 22, 42, 59, 129, 22, 7, 4, -11),
+                Beat(-1, 38, 2, -2, -4, 126, -26, 22, -1, -11),
+                Beat(-20, 20, -17, -61, -42, 117, -56, 32, -1, -11),
+                Beat(-11, 21, -13, -38, -18, 98, -32, 19, 3, -11))
+    # Lift the hammer with a wide grip. Drop straight down and sit
+    # into the blow before levering the heavy head back off the ground.
+    return (Beat(17, 15, 19, 48, 76, 62, 16, -8, 8, -11),
+            Beat(0, 6, 43, -61, 164, 113, 15, -16, 11, -11),
+            Beat(3, 23, 33, -14, 95, 98, -3, 8, 8, -11),
+            Beat(0, 34, 3, 0, -6, 90, -15, 29, -1, -11),
+            Beat(-3, 28, -22, -3, -52, 94, -22, 43, -1, -11),
+            Beat(6, 23, -19, 12, -32, 82, -4, 26, 4, -11))
 
 
 def cut(family, reverse=False):
     """A wide cut from the right, or the return cut from the opposite shoulder."""
     side = -1 if reverse else 1
-    blade = family == 'claymore'
-    hammer = family == 'hammer'
     if family in ('spear', 'staff'):
         # Sweep with the head; on a reverse sweep strike with the butt.
         # At contact the striking end points at the target, with the other
@@ -147,36 +158,49 @@ def cut(family, reverse=False):
                 Beat(-9, 34, 1, 8, -2, 27, -29, 11, -2, -22),
                 Beat(-11, 32, -6, -4, -14, 44, -36, 12, -3, -23),
                 Beat(-8, 24, -10, 21, -3, 30, -25, 9, 4, -20))
-    if family == 'axe' and reverse:
-        # Keep the second swing level while the hips change direction.
-        return (Beat(-12, 24, 1, -48, 34, 41, -11, 0, 4, -11),
-                Beat(-14, 19, 2, -90, 19, 8, -34, 1, 5, -11),
-                Beat(-12, 29, 3, -60, 5, 6, -18, 5, 2.5, -11),
-                Beat(1, 38, 0, 2, 0, 3, 18, 9, -1, -11),
-                Beat(16, 20, -4, 82, -4, 10, 46, 13, -1, -11),
-                Beat(15, 18, -10, 57, -14, 33, 25, 8, 3, -11))
-    slope = 12 if blade else 17 if hammer else 32
-    edge = 180-slope if not reverse else slope
-    lead = -1 if blade else 8 if hammer else 6
-    tail = -9 if blade else -11
-    return (Beat(side*13, 21, 2, side*46, 49, (edge+75)*.5, side*12, 0, lead*.5, tail),
-            Beat(side*(17 if hammer else 20), 11, 9 if hammer else 12, side*(123 if blade else 116),
-                 32 if hammer else 35, edge, side*42, -4, lead, tail),
-            Beat(side*17, 26, 7, side*66, 13 if hammer else 19, edge, side*19, 3, lead*.5, tail),
-            Beat(-side*2, 38, -1, -side*2, -1, edge, -side*17, 11, -1, tail),
-            Beat(-side*12, 31, -8, -side*(73 if hammer else 65),
-                 -29 if blade else -36, edge, -side*42, 16, -1, tail),
-            Beat(-side*9, 28, -6, -side*31, -15, (edge+78)*.5, -side*27, 8, lead*.3, tail))
+    if family == 'claymore':
+        # Wrap around the shoulder, then unwind in a flat arc all
+        # the way to the far side. Keep the point up on the exit.
+        edge = 8 if reverse else 172
+        return (Beat(side*18, 22, 8, side*93, 43, (edge+75)*.5, side*29, 0),
+                Beat(side*28, -1, 13, side*221, 7, edge, side*76, -5),
+                Beat(side*23, 26, 9, side*104, 7, edge, side*26, 6),
+                Beat(-side*2, 39, 1, -side*2, 0, edge, -side*27, 14),
+                Beat(-side*22, 26, 4, -side*90, 3, edge, -side*64, 16),
+                Beat(-side*11, 28, -3, -side*32, -8, (edge+78)*.5, -side*31, 8))
+    if family == 'axe':
+        # Shorter descending hook. Set the cutting edge into the arc
+        # early and carry the head low past the opposite hip.
+        edge = 31 if reverse else 149
+        return (Beat(side*21, 15, 3, side*71, 51, (edge+65)*.5, side*32, 1, 6, -11),
+                Beat(side*26, 2, 12, side*139, 34, edge, side*65, -7, 8, -11),
+                Beat(side*21, 27, 8, side*71, 22, edge, side*23, 8, 4, -11),
+                Beat(-side*1, 38, 0, -side*2, -3, edge, -side*25, 18, -1, -11),
+                Beat(-side*21, 21, -13, -side*77, -34, edge, -side*61, 26, -1, -11),
+                Beat(-side*11, 25, -10, -side*47, -16, (edge+72)*.5, -side*31, 14, 3, -11))
+    # Start below the waist. Rise across the target and absorb the
+    # momentum by catching the head high on the far side.
+    edge = -18 if reverse else 198
+    # On the reverse, pass the pommel beyond the crossed wrists
+    # before bringing the head behind the hip.
+    gather = (Beat(-17, 26, -12, -85, 10, 20, -31, 12, 6, -11) if reverse
+              else Beat(21, 17, -8, 73, 15, 128, 31, 12, 6, -11))
+    return (gather,
+            Beat(side*25, 9, -12, side*124, -22, edge, side*64, 15, 8, -11),
+            Beat(side*22, 25, -8, side*74, -12, edge, side*26, 17, 4, -11),
+            Beat(-side*1, 38, -2, -side*1, 2, edge, -side*28, 12, -1, -11),
+            Beat(-side*24, 17, 12, -side*93, 26, edge, -side*74, -3, 1, -11),
+            Beat(-side*16, 21, 10, -side*64, 34, (edge+68)*.5, -side*49, 2, 6, -11))
 
 
 def thrust(family):
     if family == 'claymore':
-        return (Beat(9, 22, -2, 5, 26, 79, -8, 0),
-                Beat(15, 16, -6, -10, 2, 85, 23, -4),
-                Beat(9, 26, -3, -8, 2, 86, 5, 2),
-                Beat(2, 41, 1, -2, 2, 93, -20, 15),
-                Beat(2, 42, 0, -2, 1, 93, -23, 16),
-                Beat(8, 23, -10, -11, 11, 82, -4, 9))
+        return (Beat(14, 17, -6, -4, 21, 79, 16, 1),
+                Beat(20, 6, -11, -16, 7, 86, 49, -6),
+                Beat(12, 23, -6, -11, 4, 88, 11, 6),
+                Beat(1, 38, 2, -1, 2, 93, -28, 22),
+                Beat(0, 39, 1, 0, 1, 93, -33, 25),
+                Beat(12, 19, -12, -12, 9, 82, 6, 10))
     if family in ('spear', 'staff'):
         # A long thrust slides the spear through the leading hand. Leave
         # enough wood behind the other fist even on a short iron halberd.
@@ -187,14 +211,20 @@ def thrust(family):
                 Beat(-8 - slide*.16, 43 + slide, -1, 9, 3, 39, -33, 16, -8 - slide, -28 - slide),
                 Beat(-9 - slide*.16, 45 + slide, -1, 9, 3, 38, -34, 17, -9 - slide, -29 - slide),
                 Beat(-12, 22, -7, 15, 6, 34, -16, 8, 4, -18))
-    # Broad iron heads have no sword point. Drive the head forward from
-    # a short brace instead of winding up for a second diagonal cut.
-    return (Beat(14, 18, -5, 41, 29, 68, 8, 3, 6, -10),
-            Beat(15, 15, -5, 24, 9, 81, 19, -6, 8, -11),
-            Beat(11, 22, -2, 19, 4, 82, 1, 4, 6, -11),
-            Beat(2, 36, 0, -3, 2, 83, -23, 15, 2, -11),
-            Beat(1, 37, -2, -6, -4, 88, -24, 18, 2, -11),
-            Beat(12, 21, -11, 21, 15, 66, 3, 7, 6, -11))
+    if family == 'axe':
+        return (Beat(19, 16, -5, 47, 24, 68, 23, 4, 6, -11),
+                Beat(21, 8, -12, 27, 4, 78, 41, 1, 8, -11),
+                Beat(12, 23, -7, 13, 1, 81, 8, 8, 6, -11),
+                Beat(1, 36, 0, -2, 5, 84, -23, 19, 2, -11),
+                Beat(-6, 34, 3, -10, 11, 89, -34, 21, 2, -11),
+                Beat(6, 22, -6, 16, 21, 66, 0, 11, 6, -11))
+    # Brace the hammer across the chest and drive the head out first.
+    return (Beat(8, 19, 2, 64, 27, 52, 8, 5, 8, -11),
+            Beat(0, 17, 5, 82, 4, 66, 18, -6, 10, -11),
+            Beat(4, 26, 5, 43, 3, 75, -4, 9, 8, -11),
+            Beat(0, 34, 2, 1, 0, 88, -25, 24, 4, -11),
+            Beat(-2, 35, -3, -7, -10, 93, -31, 28, 4, -11),
+            Beat(9, 19, -13, 35, 3, 73, -6, 16, 7, -11))
 
 
 def stroke(family, kind, wind, contact, end, reverse=False, wounded=False):
@@ -289,7 +319,9 @@ def combo(family, first, second, end):
     _, back, return_drive, second_hit, over, recover = cut(family, True)
     if family == 'claymore':
         # The back edge cuts on the return. No half-turn of the hilt.
-        peak = peak._replace(heading=92, elevation=25)
+        gather = gather._replace(heading=61)
+        peak = peak._replace(x=27, y=12, z=15, heading=129, turn=56)
+        drive = drive._replace(heading=86)
         back = back._replace(x=-11, y=24, z=3, heading=-70, elevation=-16, edge=hit.edge)
         return_drive = return_drive._replace(x=-10, y=29, z=-2, heading=-38, elevation=-8, edge=hit.edge)
         second_hit = second_hit._replace(edge=hit.edge, elevation=6)
@@ -368,7 +400,8 @@ def attack(family, move, marks):
     elif move == 'weapon_counter':
         # Begin in a high cover and riposte from there after a real parry.
         beats[0] = (0., home._replace(z=6, y=27, elevation=59, turn=0))
-        beats[1] = (wind*.5, beats[1][1]._replace(z=7))
+        lift = beats[1][1]
+        beats[1] = (wind*.5, lift._replace(y=21, z=12) if kind == 'chop' else lift._replace(z=7))
     return beats, kind
 
 
@@ -404,23 +437,42 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
     heavy = family in ('axe', 'hammer')
     passing = (heavy and kind == 'chop') or (kind == 'thrust' and family in ('spear', 'staff'))
     right = (passing or reverse) and not wounded
-    stride = 33. if passing else 19. if kind == 'thrust' else 14. if kind == 'chop' else 11.
     side = 1 if right else -1
-    load = 6. if heavy else 4.
-    drive = 14. if kind == 'thrust' else 11. if kind == 'chop' else 8.
-    depth = 11. if heavy else 8. if kind == 'thrust' else 6.
+    swing = family in ('claymore', 'axe', 'hammer') and kind in ('chop', 'slash', 'thrust')
+    if swing:
+        # The sword steps into a long point. The axe passes with the
+        # cutting shoulder. The hammer drops deepest on the downstroke
+        # but drives up from bent knees on a sweep.
+        stride, load, drive, depth = {
+            'claymore': {'chop': (18., 5., 13., 9.), 'slash': (15., 7., 11., 7.), 'thrust': (23., 6., 15., 11.)},
+            'axe': {'chop': (36., 7., 14., 12.), 'slash': (17., 7., 12., 10.), 'thrust': (17., 5., 12., 9.)},
+            'hammer': {'chop': (38., 6., 15., 16.), 'slash': (19., 8., 13., 6.), 'thrust': (15., 5., 12., 10.)},
+        }[family][kind]
+    else:
+        stride = 33. if passing else 19. if kind == 'thrust' else 14. if kind == 'chop' else 11.
+        load = 6. if heavy else 4.
+        drive = 14. if kind == 'thrust' else 11. if kind == 'chop' else 8.
+        depth = 11. if heavy else 8. if kind == 'thrust' else 6.
     if wounded:
         stride, load, drive, depth = 7., 2.5, 5., 5.
     lag = end-hit
     plant = hit - min(.065, (hit-wind)*.3)
-    lift = wind*(.48 if passing else .68)
     back = hit+lag*(.32 if passing else .42)
     settle = hit+lag*.93
+    if swing:
+        lift = wind*(.56 if passing else .74)
+        squat = load*1.35 if family == 'hammer' and kind == 'slash' else load*.68
+        coil = (-side*load*.8, -load, -squat)
+        step = (-side*load, -.6*load, -squat)
+    else:
+        lift = wind*(.48 if passing else .68)
+        coil = (-side*load*.64, -1.5, -load*.68)
+        step = (-side*load, 1., -load*.74)
     # Relative translation of the pelvis, step progress and toe clearance.
     shift = sample(t, [
         (0., (0., 0., 0., 0., 0.)),
-        (lift, (-side*load*.64, -1.5, -load*.68, 0., 0.)),
-        (lift+(plant-lift)*.47, (-side*load, 1., -load*.74, .44, min(8., stride*.4))),
+        (lift, (*coil, 0., 0.)),
+        (lift+(plant-lift)*.47, (*step, .44, min(8., stride*.4))),
         (plant, (side*1.5, drive*.72, -depth*.7, 1., 0.)),
         (hit+lag*.16, (side*load, drive, -depth, 1., 0.)),
         (back, (side*load*.48, drive*.84, -depth*.93, 1., 0.)),

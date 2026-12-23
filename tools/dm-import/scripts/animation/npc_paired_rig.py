@@ -329,13 +329,15 @@ def solve_leg(rig, pose, side, hip, ankle, axis, sole, rising=False):
     pose[foot] = matrix(tr(calf_rot) @ sole, rig.nodes[foot].translation)
 
 
-def step_pose(rig, idle, turn, motion):
+def step_pose(rig, idle, turn, motion, pitch=None):
     """Plant one sole. Turn the hips from the moving foot into the blow."""
     moving, shift, travel, progress = motion
     pose = {name: np.repeat(m, len(shift), axis=0) for name, m in idle.items()}
     neutral = rig.world(idle)
     parent = rig.parents['Bip01 Pelvis']
     yaw = rotate(Z, -.52*(turn-turn[0]))
+    if pitch is not None:
+        yaw = rotate(X, -pitch) @ yaw
     pelvis = neutral['Bip01 Pelvis']
     pose['Bip01 Pelvis'] = np.linalg.inv(neutral[parent]) @ matrix(
         yaw @ pelvis[:, :3, :3], pelvis[:, :3, 3]+shift)

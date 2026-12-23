@@ -386,6 +386,16 @@ class Baker:
             beast.append((offset, t, lower))
         pack(self.beast_rig, folder/'beast', group, beast, events, blend, attacks)
 
+    def plant(self, t, beats, idle, kind, wind, hit, end, wounded=False, reverse=False):
+        motion = footwork(t, self.family, kind, wind, hit, end, wounded, reverse)
+        if self.wide or kind is None:
+            return step_pose(self.rig, idle, sample(t, beats)[:, 6], motion)
+        # Lead the hands with the hips as the foot lands. Keep the
+        # original stance at each end, including the wounded idle.
+        lead = np.interp(t, [0., wind*.65, wind, hit, end], [0., 0., .08, .045, 0.])
+        turn, lean = sample(t+lead, beats)[:, 6:8].T
+        return step_pose(self.rig, idle, turn, motion, .45*(lean-lean[0]))
+
     def weapon(self, folder, group, wounded):
         self.group = group
         source = Clip((self.hurt if wounded else self.source)/'weapononehand.kf')
@@ -414,9 +424,8 @@ class Baker:
             end = hit+recovery
             t = times(end)
             beats = stroke(self.family, kind, wind, hit, end, wounded=wounded)
-            base = step_pose(self.rig, self.wounded_idle if wounded else self.idle,
-                             sample(t, beats)[:, 6],
-                             footwork(t, self.family, kind, wind, hit, end, wounded))
+            base = self.plant(t, beats, self.wounded_idle if wounded else self.idle,
+                              kind, wind, hit, end, wounded)
             poses = self.arms(source, t, t, beats, base_pose=base)
             parts.append((offset, t, poses))
             for at, label in ((0., 'start'), (wind*.42, 'min attack'), (wind, 'max attack'),
@@ -463,8 +472,7 @@ class Baker:
         base = source.read(self.rig.nodes, clock)
         if move in ('weapon_counter', 'weapon_check', 'attack_right'):
             hit = marks['hit']
-            motion = footwork(t, self.family, kind, hit*.55, hit, end, reverse=move == 'attack_right')
-            base = step_pose(self.rig, self.idle, sample(t, beats)[:, 6], motion)
+            base = self.plant(t, beats, self.idle, kind, hit*.55, hit, end, reverse=move == 'attack_right')
         if move == 'kick_swing':
             # Plant the kicking foot before transferring weight to the axe.
             finish = Clip(self.source/'brutal_npc_attack_right.kf')

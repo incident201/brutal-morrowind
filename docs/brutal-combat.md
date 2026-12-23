@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 68**. For
+The nextgen engine and launcher expect **Dark Messiah recipe 69**. For
 older imports, select **Import and play** once to generate the new NPC
 animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
@@ -324,13 +324,13 @@ and one-handed NPC attacks alone.
 
 | Weapon | Distinctive moves |
 | --- | --- |
-| Claymore and dai-katana | Diagonal guard, stepping cut, thrust, return cut and riposte |
-| Two-handed axe and pick | Sliding grip, overhead chop, wide cut, kick followed by a chop |
-| Warhammer | Shoulder windup, heavy follow-through, short shove and overhead counter |
+| Claymore and dai-katana | Overhead cut with both hands above the head, shoulder-to-shoulder sweep and lunging thrust |
+| Two-handed axe and pick | Sliding grip, diagonal chop across the body, descending hook and kick into a chop |
+| Warhammer | Wide overhead lift, deep downward slam, rising sweep from the hip and short shove |
 | Spear and halberd | Thrust, double jab, lunge, retreating thrust, butt strike and hook |
 | Staff | Alternating ends, low-to-high strike, sweep and thrust |
 
-[Recipe 56](../tools/dm-import/scripts/animation/import_npc_paired.py) combines
+[The animation importer](../tools/dm-import/scripts/animation/import_npc_paired.py) combines
 locally imported motion with authored weapon paths. It solves the two arms
 offline and writes the result in Morrowind's keyframe format. At runtime the
 engine fits the model to the hands and measures the tip. The supporting hand

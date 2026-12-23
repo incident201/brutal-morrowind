@@ -1,11 +1,11 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 68.
+    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 69.
     NPCs and compatible humanoid creatures can push with both hands or drive a shoulder into a nearby opponent. Their equipment, stance and Strength determine which move they can use.
     Argonian and Khajiit players now take half-steps, move diagonally and turn their torsos independently in first person. Their native gait follows running and sprint speed, including with a weapon drawn.
     Fixed guards sliding or snapping their legs when pursuing a retreating player, especially with spears.
-    NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Argonians and Khajiit use their own footwork.
+    NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Swords wind back past the shoulder, axes cut diagonally and warhammers sweep up from the hip. Argonians and Khajiit use their own footwork.
     Golden Saints, Dremora and other armed creatures with a matching humanoid skeleton use NPC melee attacks, blocks and tactics. They keep their own spells and ranged attacks. Goblins keep their original moves.
     NPCs raise each two-handed weapon into a distinct guard. Blocked blows turn one-handed and two-handed weapons aside, or push a raised shield back.
     NPCs and humanoid creatures flinch where a blow lands while they keep moving and attacking. Ordinary strikes push the upper body in the direction of the blow. Charged swings bend the torso farther, with a slower, continuous return to the fighting stance. Other creatures with a suitable skeleton can recoil at the head and neck. This procedural pose reaction can be toggled independently on the Brutal Morrowind settings page.
