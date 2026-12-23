@@ -28,19 +28,26 @@ def body(baker, t, shoulder):
         drive = curve((0., 0.), (.13, .08), (hit-.09, .66), (hit+.035, 1.), (hit+.16, .91), (t[-1], 0.))
     left = curve((.06, 0.), (hit-.055, 1.))
     rear = curve((hit-(.10 if shoulder else .045), 0.), (hit+.32, 1.))
-    height = 4.*load+(12.5 if shoulder else 6.5)*drive
+    height = 4.*load+(10. if shoulder else 6.5)*drive
     # Tilt the trunk in the direction of travel independently of yaw.
     # Head counter-turn keeps the opponent in view over the lead shoulder.
-    turn = (48. if shoulder else -22.)*drive-9.*load
-    lean = (43. if shoulder else 15.)*drive-5.*load
-    offset = np.column_stack((2.*load-3.*drive, -2.*load+(10. if shoulder else 3.)*drive, -height))
+    turn = (45. if shoulder else -22.)*drive-9.*load
+    lean = (36. if shoulder else 15.)*drive-5.*load
+    shift = -1. if shoulder else -3.
+    forward = 7. if shoulder else 3.
+    offset = np.column_stack((2.*load+shift*drive, -2.*load+forward*drive, -height))
     for name, yaw, pitch in [('Pelvis', .38, .36 if shoulder else 0.), ('Spine', .52, .62 if shoulder else .48),
                              ('Spine1', .76, .83), ('Spine2', 1., 1.),
-                             ('Neck', 1., .86), ('Head', .14, .12)]:
+                             ('Neck', 1., .48 if shoulder else .86), ('Head', .14, .12)]:
         key = 'Bip01 '+name
         parent = rig.parents[key]
         world = rig.world(pose)
         target = rotate(X, -lean*pitch) @ rotate(Z, -turn*yaw) @ idle[key][0, :3, :3]
+        if shoulder and name not in ('Pelvis', 'Head'):
+            # Tilt away from the contact side. The head stays beside and
+            # behind the pauldron, including at point-blank range.
+            bank = 26. if name == 'Neck' else 11.*pitch
+            target = rotate(Y, bank*drive) @ target
         pose[key][:, :3, :3] = tr(world[parent][..., :3, :3]) @ target
         if name == 'Pelvis':
             pose[key][:, :3, 3] += offset @ world[parent][:3, :3]
@@ -80,7 +87,7 @@ def arms(baker, pose, t, shoulder, armed):
         # into the hand shove, or raise only the tucked leading shoulder.
         lift = (30 if sign < 0 else -5) if shoulder else 18
         protract = (-12 if shoulder and sign > 0 else 13)
-        collar = (rotate(X, (49. if shoulder and sign < 0 else 0.)*drive)
+        collar = (rotate(X, (45. if shoulder and sign < 0 else 0.)*drive)
                   @ rotate(Z, sign*protract*drive) @ rotate(Y, -sign*lift*drive)
                   @ world[clav][:, :3, :3])
         pose[clav][:, :3, :3] = tr(neck[:, :3, :3]) @ collar

@@ -332,9 +332,9 @@ def attack(family, move, marks):
     if move == 'shoulder_bash':
         # Tuck the common grip down beside the right hip. Both hands
         # remain on the weapon as the left shoulder comes around.
-        brace = home._replace(x=17, y=12, z=-12, heading=64, elevation=38, turn=68, lean=41)
+        brace = home._replace(x=17, y=12, z=-12, heading=64, elevation=38, turn=68, lean=36)
         return [(0., home), (.15, home._replace(turn=9, lean=4)),
-                (hit+.02, brace), (hit+.14, brace._replace(z=-14, turn=64, lean=37)),
+                (hit+.02, brace), (hit+.14, brace._replace(z=-14, turn=64, lean=32)),
                 (.85, home._replace(turn=23, lean=10)), (end, home)], None
     if move == 'kick':
         return kick(family, hit, end), None
