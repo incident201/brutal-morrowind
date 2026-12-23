@@ -19,16 +19,22 @@ def body(baker, t, shoulder):
 
     root = np.interp(t, [0., .14, hit-.11, hit, hit+.10], [0., 0., advance*.46, advance, advance])
     load = curve((0., 0.), (.14, 1.), (hit, 0.))
-    drive = curve((0., 0.), (.13, .08), (hit-.09, .66), (hit+.035, 1.), (hit+.16, .91), (t[-1], 0.))
+    if shoulder:
+        # Load the rear leg, then drive the hips through the planted knee.
+        # Carry the shoulder past contact before rising out of the lunge.
+        drive = curve((0., 0.), (.14, .04), (hit-.10, .63), (hit+.02, 1.),
+                      (hit+.13, .94), (.87, .32), (t[-1], 0.))
+    else:
+        drive = curve((0., 0.), (.13, .08), (hit-.09, .66), (hit+.035, 1.), (hit+.16, .91), (t[-1], 0.))
     left = curve((.06, 0.), (hit-.055, 1.))
-    rear = curve((hit-.045, 0.), (hit+.32, 1.))
-    height = 4.*load+(9.5 if shoulder else 6.5)*drive
+    rear = curve((hit-(.10 if shoulder else .045), 0.), (hit+.32, 1.))
+    height = 4.*load+(12.5 if shoulder else 6.5)*drive
     # Tilt the trunk in the direction of travel independently of yaw.
     # Head counter-turn keeps the opponent in view over the lead shoulder.
-    turn = (41. if shoulder else -22.)*drive-9.*load
-    lean = (24. if shoulder else 15.)*drive-5.*load
-    offset = np.column_stack((2.*load-3.*drive, -2.*load+3.*drive, -height))
-    for name, yaw, pitch in [('Pelvis', .38, 0.), ('Spine', .52, .48),
+    turn = (48. if shoulder else -22.)*drive-9.*load
+    lean = (43. if shoulder else 15.)*drive-5.*load
+    offset = np.column_stack((2.*load-3.*drive, -2.*load+(10. if shoulder else 3.)*drive, -height))
+    for name, yaw, pitch in [('Pelvis', .38, .36 if shoulder else 0.), ('Spine', .52, .62 if shoulder else .48),
                              ('Spine1', .76, .83), ('Spine2', 1., 1.),
                              ('Neck', 1., .86), ('Head', .14, .12)]:
         key = 'Bip01 '+name
@@ -44,6 +50,11 @@ def body(baker, t, shoulder):
         thigh, _, foot, _ = leg(side)
         ankle = idle[foot][:, :3, 3]+(progress*advance-root)[:, None]*Y
         ankle += (np.sin(np.pi*progress)*6.)[:, None]*Z
+        if shoulder and side == 'L':
+            # A longer stance without increasing gameplay range. Lift the
+            # lead foot back to guard only once the rear boot has landed.
+            recover = curve((hit+.34, 0.), (t[-1]-.12, 1.))
+            ankle += (8.*(left-recover))[:, None]*Y + (4.*np.sin(np.pi*recover))[:, None]*Z
         pivot = (-9.*drive if shoulder else 3.*drive) if side == 'L' else -5.*drive
         sole = rotate(Z, pivot) @ idle[foot][:, :3, :3]
         axis = mv(rotate(Z, pivot), idle[thigh][:, :3, 2])
@@ -69,7 +80,7 @@ def arms(baker, pose, t, shoulder, armed):
         # into the hand shove, or raise only the tucked leading shoulder.
         lift = (30 if sign < 0 else -5) if shoulder else 18
         protract = (-12 if shoulder and sign > 0 else 13)
-        collar = (rotate(X, (33. if shoulder and sign < 0 else 0.)*drive)
+        collar = (rotate(X, (49. if shoulder and sign < 0 else 0.)*drive)
                   @ rotate(Z, sign*protract*drive) @ rotate(Y, -sign*lift*drive)
                   @ world[clav][:, :3, :3])
         pose[clav][:, :3, :3] = tr(neck[:, :3, :3]) @ collar

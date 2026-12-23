@@ -1333,6 +1333,14 @@ namespace MWLua
             }
             if (const auto* armed = dynamic_cast<const MWRender::WeaponActorAnimation*>(animation))
             {
+                // A fitted projectile can face either way on the same weapon bone.
+                if (const auto* item = armed->getPartNode(ESM::PRT_Weapon))
+                {
+                    const auto paths = item->getParentalNodePaths();
+                    if (!paths.empty())
+                        state["weaponModelAxis"]
+                            = osg::Matrixf::transform3x3(osg::Y_AXIS, osg::computeLocalToWorld(paths.front()));
+                }
                 sol::table shield(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : armed->getShieldGeometryForAudit())
                     shield[name] = value;

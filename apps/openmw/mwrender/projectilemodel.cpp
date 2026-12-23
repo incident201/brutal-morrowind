@@ -124,7 +124,9 @@ namespace MWRender
             if (model.mKind == Grip::TransverseAxe)
                 mHeld.makeRotate(osg::PI_2, osg::Y_AXIS);
             else if (knife)
-                mHeld.makeRotate(osg::PI_2, osg::Z_AXIS);
+                // The thrower's +X points down in idle1t. After the flight
+                // correction the handle must extend along -X from the pinch.
+                mHeld.makeRotate(-osg::PI_2, osg::Z_AXIS);
             else if (model.mMaxY - model.mMinY > 40.f)
                 mHeld.makeRotate(.55, osg::Z_AXIS);
         }

@@ -101,7 +101,7 @@ Settings, saves, and imported data are stored separately from stock OpenMW:
 | **macOS** | `~/Library/Preferences/brutalmorrowind` | `~/Library/Application Support/brutalmorrowind` |
 
 > [!NOTE]
-> **Upgrading from 0.5.2:** The `nextgen` branch loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe 66). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by `nextgen`.
+> **Upgrading from 0.5.2:** The `nextgen` branch loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe 67). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by `nextgen`.
 
 ---
 
