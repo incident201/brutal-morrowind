@@ -2221,6 +2221,12 @@ namespace MWWorld
             return false;
         return mPhysics->applyNpcMeleeLedgePush(ptr, velocity, attacker);
     }
+    int World::getNpcKickHazardBehind(const Ptr& ptr, const osg::Vec3f& direction) const
+    {
+        if (ptr.isEmpty() || !ptr.getClass().isActor() || MWMechanics::isPairedHitProtected(ptr))
+            return 0;
+        return mPhysics->getNpcKickHazardBehind(ptr, direction);
+    }
 
     bool World::applyNpcSuperKick(const Ptr& ptr, const osg::Vec3f& kick, const Ptr& attacker, std::uint64_t kickId,
         const std::optional<osg::Vec3f>& impactPoint)
@@ -2827,6 +2833,25 @@ namespace MWWorld
                     }
                     return true;
                 }
+            }
+
+            if (!bash && !input.mKickAlwaysRagdoll
+                && MWMechanics::tryBlockPlayerKickWithShield(player, target, direction, contact))
+            {
+                if (lua && (!secondary || input.mSuperKickId != 0))
+                    lua->playerKickResolved(player, "hit", target, contact, direction,
+                        input.mSuperKickId, false, false, secondary);
+                return true;
+            }
+            if (!bash && !input.mKickAlwaysRagdoll
+                && MWMechanics::tryBraceCounterAgainstPlayerKick(player, target, direction, contact))
+            {
+                if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(getAnimation(target)))
+                    anim->addHitImpulse(contact, direction, -1, 1.0f, player.getRefData().getPosition().asVec3());
+                if (lua && (!secondary || input.mSuperKickId != 0))
+                    lua->playerKickResolved(player, "hit", target, contact, direction,
+                        input.mSuperKickId, false, false, secondary);
+                return true;
             }
 
             const auto& stats = target.getClass().getCreatureStats(target);

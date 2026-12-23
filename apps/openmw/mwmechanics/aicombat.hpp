@@ -131,6 +131,7 @@ namespace MWMechanics
         bool mDmWatchingFlank = false;
         bool mDmSawTargetCharge = false;
         bool mDmChargeGuard = false;
+        bool mDmKickGuard = false;
         bool mDmBackstep = false; // owns the timed melee retreat, not a ranged actor's backing up
         BrutalCounter::State mDmCounter;
         MWWorld::SafePtr mDmCounterTarget;

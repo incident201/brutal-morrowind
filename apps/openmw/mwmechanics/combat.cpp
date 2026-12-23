@@ -2321,6 +2321,138 @@ namespace MWMechanics
                     nullptr, false, false, Settings::game().mBrutalCombatSounds);
     }
 
+    bool tryBlockPlayerKickWithShield(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+        const osg::Vec3f& direction, const osg::Vec3f& contactPos)
+    {
+        const auto& game = Settings::game();
+        if (!game.mBrutalEnabled || !game.mDarkMessiahNpcCombat || player.isEmpty() || target.isEmpty()
+            || target == player || !target.getClass().isActor())
+            return false;
+        if (getBrutalStrongEnemyTier(target, player) <= 0.f)
+            return false;
+
+        auto& stats = target.getClass().getCreatureStats(target);
+        auto& env = MWBase::Environment::get();
+        auto world = env.getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
+        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.inPairedAnimation()
+            || stats.mWristWound.active() || isBrutalWoundedNpc(target) || now < stats.mBrutalGuardBrokenUntil
+            || (!stats.mBrutalBlockRaised && !stats.mBrutalBlockAttackBracing)
+            || !isInFrontalGuard(player, target))
+            return false;
+        if (const auto* anim = world->getAnimation(target); anim && anim->isRagdollPose())
+            return false;
+        if (!target.getClass().hasInventoryStore(target))
+            return false;
+
+        const auto& inv = target.getClass().getInventoryStore(target);
+        const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+        const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        const bool twoHanded = stats.getDrawState() == DrawState::Weapon && right != inv.end()
+            && right->getType() == ESM::Weapon::sRecordId
+            && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
+        if (twoHanded || left == inv.end() || left->getType() != ESM::Armor::sRecordId)
+            return false;
+
+        auto fatigue = stats.getFatigue();
+        const float fatBase = fatigue.getBase();
+        const float fatCurr = fatigue.getCurrent();
+        const float minReserve = brutalCombatStaminaEnabled() ? std::max(1.f, fatBase * 0.16f) : 15.f;
+        if (fatCurr < minReserve)
+        {
+            // Exhausted shield cannot brace a kick: open the guard so the kick launches normally.
+            openBrutalGuard(target);
+            stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + 1.2);
+            return false;
+        }
+
+        const float cost = brutalCombatStaminaEnabled() ? std::max(1.f, fatBase * 0.22f) : 28.f;
+        const float nextFat = std::max(0.f, fatCurr - cost);
+        fatigue.setCurrent(nextFat);
+        stats.setFatigue(fatigue);
+        if (!stats.getAiSequence().isInCombat())
+            env.getMechanicsManager()->actorAttacked(target, player);
+
+        if (game.mBrutalCombatSounds)
+        {
+            const auto* armor = left->get<ESM::Armor>()->mBase;
+            const std::string name
+                = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
+            bool metal = false;
+            for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
+                     "adamantium", "orcish" })
+                metal = metal || name.find(family) != std::string::npos;
+            env.getSoundManager()->playSound3D(contactPos,
+                ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 0.94f);
+        }
+
+        const bool brokeAfter = brutalCombatStaminaEnabled() ? (nextFat < fatBase * 0.10f) : (nextFat <= 0.f);
+        if (brokeAfter)
+        {
+            openBrutalGuard(target);
+            stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + 1.5);
+            stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, now + 1.5);
+            stats.mBrutalGuardBreakRecoil = true;
+        }
+        else
+        {
+            stats.setBlock(true);
+            recordBrutalGuardBlock(player, target);
+        }
+
+        // Short braced pushback that absorbs the kick without tumbling off a ledge.
+        const bool hazard = world->getNpcKickHazardBehind(target, direction) > 0;
+        const float bracePush = hazard ? 45.f : 95.f;
+        osg::Vec3f flat(direction.x(), direction.y(), 0.f);
+        if (flat.normalize() > 1e-3f && world->isOnGround(target))
+            world->addActorExternalVelocity(target, flat * bracePush);
+        return true;
+    }
+
+    bool tryBraceCounterAgainstPlayerKick(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+        const osg::Vec3f& direction, const osg::Vec3f& contactPos)
+    {
+        const auto& game = Settings::game();
+        if (!game.mBrutalEnabled || !game.mDarkMessiahNpcCombat || player.isEmpty() || target.isEmpty()
+            || target == player || !target.getClass().isActor())
+            return false;
+        if (getBrutalStrongEnemyTier(target, player) <= 0.f)
+            return false;
+
+        auto& stats = target.getClass().getCreatureStats(target);
+        auto& env = MWBase::Environment::get();
+        auto world = env.getWorld();
+        const double now = world->getTimeManager()->getSimulationTime();
+        // Only hold stance when the defender is actively mid-counter (e.g. counter-kick on a narrow bridge)
+        // facing the kicker with health and stamina left.
+        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.inPairedAnimation()
+            || stats.mWristWound.active() || isBrutalWoundedNpc(target) || now < stats.mBrutalGuardBrokenUntil
+            || stats.mBrutalHitReaction.mCounterUntil <= now || !isInFrontalGuard(player, target))
+            return false;
+        if (const auto* anim = world->getAnimation(target); anim && anim->isRagdollPose())
+            return false;
+
+        auto fatigue = stats.getFatigue();
+        const float fatBase = fatigue.getBase();
+        const float fatCurr = fatigue.getCurrent();
+        const float minReserve = brutalCombatStaminaEnabled() ? std::max(1.f, fatBase * 0.12f) : 10.f;
+        if (fatCurr < minReserve)
+            return false;
+
+        const float cost = brutalCombatStaminaEnabled() ? std::max(1.f, fatBase * 0.16f) : 18.f;
+        fatigue.setCurrent(std::max(0.f, fatCurr - cost));
+        stats.setFatigue(fatigue);
+        if (!stats.getAiSequence().isInCombat())
+            env.getMechanicsManager()->actorAttacked(target, player);
+
+        if (game.mBrutalCombatSounds)
+            env.getSoundManager()->playSound3D(contactPos, ESM::RefId::stringRefId("Brutal Kick Hit"), 0.9f, 0.92f);
+        osg::Vec3f flat(direction.x(), direction.y(), 0.f);
+        if (flat.normalize() > 1e-3f && world->isOnGround(target))
+            world->addActorExternalVelocity(target, flat * 40.f);
+        return true;
+    }
+
     bool isNormalWeapon(const MWWorld::Ptr& weapon)
     {
         if (weapon.isEmpty())

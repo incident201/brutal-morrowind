@@ -525,6 +525,7 @@ namespace MWWorld
             std::uint64_t kickId, const std::optional<osg::Vec3f>& impactPoint = std::nullopt) override;
         bool executePlayerKickBootSweep(const PlayerKickSweepInput& input) override;
         bool applyNpcMeleeLedgePush(const Ptr& ptr, const osg::Vec3f& velocity, const Ptr& attacker) override;
+        int getNpcKickHazardBehind(const Ptr& ptr, const osg::Vec3f& direction) const override;
         std::map<std::string, double> getNpcSuperKickState(const Ptr& ptr) const override;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const override;
         bool isNpcGroundedRagdoll(const MWWorld::Ptr& ptr) const override;

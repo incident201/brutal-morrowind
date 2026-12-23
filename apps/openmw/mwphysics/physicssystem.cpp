@@ -1562,6 +1562,52 @@ namespace MWPhysics
         return applyNpcKickImpl(ptr, velocity, attacker, false, false, false, false, {}, nullptr, true);
     }
 
+    int PhysicsSystem::getNpcKickHazardBehind(const MWWorld::Ptr& ptr, const osg::Vec3f& dirIn) const
+    {
+        if (!Settings::game().mBrutalRagdoll || ptr.isEmpty() || !ptr.getClass().isActor())
+            return 0;
+        const auto* actor = getActor(ptr);
+        const auto world = MWBase::Environment::get().getWorld();
+        if (!actor || !actor->getOnGround() || world->isSwimming(ptr) || world->isFlying(ptr))
+            return 0;
+        if (ptr.getType() == ESM::REC_CREA)
+        {
+            const auto* rig = findCreatureRig(ptr);
+            const auto* record = ptr.get<ESM::Creature>()->mBase;
+            const bool immobile = record && !(record->mFlags
+                & (ESM::Creature::Walks | ESM::Creature::Flies | ESM::Creature::Swims | ESM::Creature::Bipedal));
+            if (!rig || immobile)
+                return 0;
+        }
+        osg::Vec3f direction(dirIn.x(), dirIn.y(), 0.f);
+        if (direction.normalize() < .01f)
+            return 0;
+        const osg::Vec3f position = ptr.getRefData().getPosition().asVec3();
+        const osg::Vec3f half = actor->getRenderingHalfExtents();
+        const float units = 2.f * half.z() / 72.f;
+        const int mask = Layers::WORLD | Layers::HEIGHTMAP | Layers::DOOR;
+        const osg::Vec3f shoulders = position + osg::Vec3f(0.f, 0.f, 1.6f * half.z());
+        if (castSphere(shoulders, shoulders + direction * (60.f * units), half.x() * .5f, mask).mHit)
+            return 0; // Wall at shoulder height: ordinary push only.
+        const osg::Vec3f chest = position + osg::Vec3f(0.f, 0.f, half.z());
+        const bool blocked = castSphere(chest, chest + direction * (60.f * units), half.x() * .8f, mask).mHit;
+        if (blocked || tripObstacleBehind(position, direction, half, units))
+            return 1; // Low obstacle / furniture / step trip behind.
+        const osg::Vec3f side(-direction.y(), direction.x(), 0.f);
+        bool dropOff = true;
+        for (float lateral : { -0.7f, 0.f, 0.7f })
+        {
+            const osg::Vec3f p = position + direction * (60.f * units) + side * (half.x() * lateral);
+            const auto support = castRay(p + osg::Vec3f(0.f, 0.f, 8.f), p - osg::Vec3f(0.f, 0.f, 40.f * units), mask);
+            if (support.mHit && support.mHitNormal.z() > .5f)
+            {
+                dropOff = false;
+                break;
+            }
+        }
+        return dropOff ? 2 : 0;
+    }
+
     bool PhysicsSystem::throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity)
     {
         // Release the already posed body with its centre of mass moving along

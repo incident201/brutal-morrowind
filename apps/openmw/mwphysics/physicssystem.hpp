@@ -493,6 +493,7 @@ namespace MWPhysics
             const std::optional<osg::Vec3f>& impactPoint = std::nullopt);
         bool applyNpcMeleeLedgePush(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity,
             const MWWorld::Ptr& attacker);
+        int getNpcKickHazardBehind(const MWWorld::Ptr& ptr, const osg::Vec3f& direction) const;
         std::map<std::string, double> getNpcSuperKickState(const MWWorld::Ptr& ptr) const;
         std::vector<osg::Vec3f> getNpcRagdollDynamics(const MWWorld::Ptr& ptr) const;
         bool hasRagdoll(const MWWorld::Ptr& ptr) const { return mRagdolls.contains(ptr.mRef); }

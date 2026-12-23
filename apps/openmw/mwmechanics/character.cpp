@@ -7801,6 +7801,11 @@ namespace MWMechanics
         mBrutalPlayerKick = {};
         mBrutalPlayerKick.mArmed = true;
         mBrutalPlayerKick.mConfig = config;
+        if (mPtr.getClass().isActor() && !mBrutalWasKicking)
+        {
+            ++mPtr.getClass().getCreatureStats(mPtr).mBrutalKickAttempt;
+            mBrutalWasKicking = true;
+        }
     }
 
     void CharacterController::cancelBrutalPlayerKick()

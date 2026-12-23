@@ -418,6 +418,14 @@ namespace MWMechanics
                     && canNpcDodgeInDirection(actor, osg::Vec3f(0.75f, 0.65f, 0.f), 86.f))
                     candidates.push_back({ BrutalNpcAction::DodgeStrikeRight, kickThreat ? 0.9f : 0.75f });
             }
+            if (allowBackstep && target == getPlayer() && !isBrutalWoundedNpc(actor)
+                && getBrutalStrongEnemyTier(actor, target) > 0.f)
+            {
+                const osg::Vec3f away
+                    = actor.getRefData().getPosition().asVec3() - target.getRefData().getPosition().asVec3();
+                if (MWBase::Environment::get().getWorld()->getNpcKickHazardBehind(actor, away) >= 1)
+                    allowBackstep = false;
+            }
             if (allowBackstep)
             {
                 if (!kickThreat && canNpcDodgeInDirection(actor, osg::Vec3f(0.f, -1.f, 0.f), 124.f)
@@ -3520,10 +3528,12 @@ namespace MWMechanics
                     const bool dropChargeGuard = mDmChargeGuard
                         && ((!incomingAttack || !aimsMeleeAt(target, actor))
                             && now - stats.mBrutalBlockRaisedAt >= 0.30);
-                    const bool dropFastGuard = !mDmChargeGuard
+                    const bool dropKickGuard = mDmKickGuard
+                        && (!isTargetKicking(target) && now - stats.mBrutalBlockRaisedAt >= 0.32);
+                    const bool dropFastGuard = !mDmChargeGuard && !mDmKickGuard
                         && (now - stats.mBrutalLastFastPressureAt > 1.2 && !incomingAttack);
                     if (mDmMissileGuard || !guardAvailable || now >= stats.mBrutalGuardUntil
-                        || dropChargeGuard || dropFastGuard)
+                        || dropChargeGuard || dropKickGuard || dropFastGuard)
                     {
                         const bool expiredAgainstHeldCharge = mDmChargeGuard && now >= stats.mBrutalGuardUntil
                             && targetStillHolding && guardAvailable;
@@ -3531,11 +3541,13 @@ namespace MWMechanics
                         const double cdScale = (target == getPlayer())
                             ? static_cast<double>(guardCooldownScale) : 1.0;
                         const double guardCooldown = mDmMissileGuard ? .25
-                            : (mDmChargeGuard ? (3.0 * cdScale) : BrutalNpcCombat::GuardDelay);
+                            : (mDmKickGuard ? (0.45 * cdScale)
+                            : (mDmChargeGuard ? (3.0 * cdScale) : BrutalNpcCombat::GuardDelay));
                         stats.mBrutalGuardCooldownUntil
                             = std::max(stats.mBrutalGuardCooldownUntil, now + guardCooldown);
                         mDmMissileGuard = false;
                         mDmChargeGuard = false;
+                        mDmKickGuard = false;
                         if (expiredAgainstHeldCharge)
                         {
                             // Never passively drop the shield into a still-held swing: sidestep or trade immediately.
@@ -3647,14 +3659,38 @@ namespace MWMechanics
         const int recentKicks = (now - stats.mBrutalLastKickTakenAt <= 20.0) ? stats.mBrutalKicksTaken : 0;
         const int precedingKicks = std::max(0, recentKicks - (targetKick && targetStats.mBrutalKickAttempt != 0
             && policy.mLastKickAttempt == targetStats.mBrutalKickAttempt ? 1 : 0));
+        const float kickDodgeFatigueMin = combatStamina ? std::max(1.f, maximumFatigue * 0.08f) : 0.f;
         const bool kickEmergency = !wounded
             || (!policy.mWoundedEscapeUsed && (policy.pressured(now) || precedingKicks >= 1));
         const bool canKickDodge = mobile && !mDmCounter.active() && kickEmergency
-            && (!exhausted || (precedingKicks >= 1 && stats.getFatigue().getCurrent() >= 0.f))
+            && ((!exhausted && stats.getFatigue().getCurrent() >= kickDodgeFatigueMin)
+                || (precedingKicks >= 1 && stats.getFatigue().getCurrent() >= kickDodgeFatigueMin))
             && hasDodgeClips && characterController.readyToDodgeBrutalKick();
         const bool canMeleeDodge = able && !stats.mBrutalNpcGuardRequested && !mDmCounter.active()
             && characterController.readyToStartAttack() && !isBrutalWoundedNpc(actor)
             && hasDodgeClips;
+
+        // Ledge & trip-obstacle awareness for strong enemies: never invisible-wall a kick or
+        // heavy strike, but react visibly (sidestep, shield-brace, or counter-kick on narrow bridges)
+        // while healthy, rested, and facing the attacker.
+        const float strongTier = (target == getPlayer()) ? getBrutalStrongEnemyTier(actor, target) : 0.f;
+        const auto& hpStat = stats.getHealth();
+        const float hpFrac = hpStat.getModified() > 0.f
+            ? std::clamp(hpStat.getCurrent() / hpStat.getModified(), 0.f, 1.f) : 0.f;
+        const float strongHpFactor = std::clamp((hpFrac - 0.30f) / 0.50f, 0.f, 1.f);
+        const bool hazardStaminaOk = !combatStamina
+            || stats.getFatigue().getCurrent() >= std::max(1.f, maximumFatigue * 0.16f);
+        const bool hazardGuardReady = strongTier > 0.f && strongHpFactor > 0.f
+            && !wounded && !exhausted && hazardStaminaOk && now >= stats.mBrutalGuardBrokenUntil
+            && !stats.mWristWound.active() && !externalMelee;
+        int hazardBehind = 0;
+        if (hazardGuardReady && distToBounds <= 190.f && (targetKick || holdingMelee || meleeAttack))
+        {
+            const osg::Vec3f awayFromTarget
+                = actor.getRefData().getPosition().asVec3() - target.getRefData().getPosition().asVec3();
+            hazardBehind = MWBase::Environment::get().getWorld()->getNpcKickHazardBehind(actor, awayFromTarget);
+        }
+        const bool allowBackDodge = !(hazardGuardReady && hazardBehind >= 1);
 
         bool dodged = false;
         // Punish repetitive charged windups early across all melee archetypes (shield, 1H, 2H, spear, unarmed).
@@ -3729,7 +3765,11 @@ namespace MWMechanics
                 }
             }
         }
-        if (targetKick && !mDmSawTargetKick && canKickDodge && mDmKickDodgeCooldown <= 0.f
+        const bool targetSuperKick
+            = targetKick && target == getPlayer() && targetStats.mBrutalAdrenalineEffectActive;
+        const bool kickHazardAlert = !targetSuperKick && hazardGuardReady && hazardBehind >= 1;
+        if (targetKick && !targetSuperKick && !mDmSawTargetKick && (canKickDodge || kickHazardAlert)
+            && (mDmKickDodgeCooldown <= (kickHazardAlert ? 0.35f : 0.f))
             && distToBounds <= 165.f && threatened(.55f))
         {
             mDmSawTargetKick = true;
@@ -3738,27 +3778,111 @@ namespace MWMechanics
             const float reactScale = reactivityScale;
             const float initChance = std::clamp(0.30f * skillScale, 0.16f, 0.55f);
             const float addChance = std::clamp(0.38f * skillScale, 0.28f, 0.58f);
-            const float kickChance = std::min(1.0f, (initChance + addChance * precedingKicks) * reactScale);
-            if (Misc::Rng::rollClosedProbability(prng) < kickChance
-                && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, true, true,
-                    BrutalNpcCombat::Intent::KickDodge))
+            float kickChance = std::min(1.0f, (initChance + addChance * precedingKicks) * reactScale);
+            if (kickHazardAlert)
+                kickChance = std::max(kickChance, std::clamp(0.45f + 0.42f * strongTier * strongHpFactor, 0.45f, 0.88f));
+            if (Misc::Rng::rollClosedProbability(prng) < kickChance)
             {
-                mDmKickDodgeCooldown = .8f * guardCooldownScale;
-                dodged = true;
+                const bool kickHasShield = carriesShield(actor) && !holdsTwoHanded(actor);
+                const bool kickTwoHanded = holdsTwoHanded(actor);
+                bool handled = false;
+                if (kickHazardAlert && kickHasShield)
+                {
+                    // Strong shield-bearer near a ledge/trip obstacle: brace shield (65%) or
+                    // sidestep if room permits (35%), holding any already-raised guard firm.
+                    const bool shieldAlreadyUp = stats.mBrutalBlockRaised || stats.mBrutalNpcGuardRequested;
+                    if (shieldAlreadyUp)
+                    {
+                        mDmKickGuard = true;
+                        stats.mBrutalGuardUntil = std::max(stats.mBrutalGuardUntil, now + 0.75);
+                        mDmKickDodgeCooldown = .6f * guardCooldownScale;
+                        handled = true;
+                    }
+                    else if (canKickDodge && Misc::Rng::rollClosedProbability(prng) < 0.35f
+                        && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, true, false,
+                            BrutalNpcCombat::Intent::KickDodge))
+                    {
+                        mDmKickDodgeCooldown = .8f * guardCooldownScale;
+                        dodged = true;
+                        handled = true;
+                    }
+                    else if (now >= stats.mBrutalGuardCooldownUntil
+                        && characterController.readyToStartBrutalGuard())
+                    {
+                        stats.mBrutalNpcGuardRequested = true;
+                        mDmMissileGuard = false;
+                        mDmChargeGuard = false;
+                        mDmKickGuard = true;
+                        mDmGuardBlocksAtStart = stats.mBrutalGuardBlocks;
+                        mDmGuardBlocksChecked = stats.mBrutalGuardBlocks;
+                        mDmGuardPauseRolled = false;
+                        mDmGuardCounterBlocks = counterBlocks();
+                        mDmGuardDamageCheckedAt = now;
+                        stats.mBrutalGuardUntil = now + 0.85;
+                        stats.mBrutalFastPressure = 0;
+                        mAttack = false;
+                        stats.setAttackingOrSpell(false);
+                        mMovement.mPosition[0] = mMovement.mPosition[1] = 0.f;
+                        stopCombatMove();
+                        mDmKickDodgeCooldown = .5f * guardCooldownScale;
+                        handled = true;
+                    }
+                }
+                if (!handled && canKickDodge
+                    && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, true, allowBackDodge,
+                        BrutalNpcCombat::Intent::KickDodge))
+                {
+                    mDmKickDodgeCooldown = .8f * guardCooldownScale;
+                    dodged = true;
+                    handled = true;
+                }
+                // Narrow bridge / cornered strong fighter without room to sidestep:
+                // prefer an immediate counter-kick (or weapon check fallback) over passively tumbling.
+                if (!handled && kickHazardAlert && distToBounds <= 95.f
+                    && characterController.readyToStartAttack())
+                {
+                    if (characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick)
+                        && characterController.startBrutalNpcAction(
+                            BrutalNpcAction::MeleeKick, target, BrutalNpcCombat::Intent::Counter))
+                    {
+                        mDmMeleeKickCooldown = 2.5f * attackCadenceScale;
+                        mDmKickDodgeCooldown = .8f * guardCooldownScale;
+                        mAttackCooldown = .35f * attackCadenceScale;
+                        stopAttack();
+                        stopCombatMove();
+                        handled = true;
+                    }
+                    else if (kickTwoHanded && distToBounds <= 72.f
+                        && characterController.hasPairedNpcAction(BrutalNpcAction::WeaponCheck)
+                        && characterController.startBrutalNpcAction(
+                            BrutalNpcAction::WeaponCheck, target, BrutalNpcCombat::Intent::Counter))
+                    {
+                        mDmKickDodgeCooldown = .8f * guardCooldownScale;
+                        mAttackCooldown = .35f * attackCadenceScale;
+                        stopAttack();
+                        stopCombatMove();
+                        handled = true;
+                    }
+                }
             }
         }
         else if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
-            && mDmTargetAttackHoldTime >= mDmChargeReactThreshold && !mDmSawTargetCharge
+            && mDmTargetAttackHoldTime >= (hazardGuardReady && hazardBehind >= 2
+                ? std::min(mDmChargeReactThreshold, 0.24f) : mDmChargeReactThreshold)
+            && !mDmSawTargetCharge
             && distToBounds <= targetMeleeRange + 64.f && aimsMeleeAt(target, actor)
             && (characterController.readyToStartBrutalGuard() || characterController.readyToStartAttack()))
         {
             mDmSawTargetCharge = true;
+            const bool ledgeChargeAlert = hazardGuardReady && hazardBehind >= 2;
             const int recentHeavy = (now - stats.mBrutalLastHeavyPressureAt <= 6.0) ? stats.mBrutalHeavyPressure : 0;
             const float blockSkill = std::clamp(actor.getClass().getSkill(actor, ESM::Skill::Block), 0.f, 100.f);
             const float blkFactor = 0.55f + 0.65f * (blockSkill / 100.f);
             float reactChance = std::min(0.90f,
                 (0.50f * blkFactor + 0.18f * static_cast<float>(std::min(2, recentHeavy)))
                     * reactivityScale);
+            if (ledgeChargeAlert)
+                reactChance = std::max(reactChance, std::clamp(0.50f + 0.40f * strongTier * strongHpFactor, 0.50f, 0.90f));
             const bool chargeWounded = isBrutalWoundedNpc(actor);
             if (chargeWounded)
                 reactChance *= 0.35f;
@@ -3851,11 +3975,22 @@ namespace MWMechanics
                         {
                             const float dodgeCd = DmDodgeDelay * dodgeCdScale * guardCooldownScale;
                             mDmPreventiveTimer = dodgeCd;
-                            if (tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true))
+                            if (tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, allowBackDodge))
                             {
                                 mDmDodgeCooldown = dodgeCd;
                                 mDmLastMove = 10;
                                 dodged = true;
+                            }
+                            else if (ledgeChargeAlert && distToBounds <= 95.f
+                                && characterController.hasBrutalNpcAction(BrutalNpcAction::MeleeKick)
+                                && characterController.startBrutalNpcAction(
+                                    BrutalNpcAction::MeleeKick, target, BrutalNpcCombat::Intent::Counter))
+                            {
+                                mDmMeleeKickCooldown = 2.5f * cadenceScale;
+                                mDmLastMove = 7;
+                                mAttackCooldown = .35f * cadenceScale;
+                                stopAttack();
+                                stopCombatMove();
                             }
                         }
                         else if (picked.moveId == 9)
@@ -3890,7 +4025,7 @@ namespace MWMechanics
             const float dodgeChance = std::clamp(
                 DmDodgeChance * (unarmed ? 1.25f : 1.f) * skillScale * reactivityScale, 0.22f, unarmed ? 0.82f : 0.78f);
             if (Misc::Rng::rollClosedProbability(prng) < dodgeChance
-                && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, true))
+                && tryStartBrutalNpcDodge(actor, target, characterController, mDmBerserk, false, allowBackDodge))
             {
                 mDmDodgeCooldown = DmDodgeDelay * dodgeCdScale * guardCooldownScale;
                 dodged = true;
