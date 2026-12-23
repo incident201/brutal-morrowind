@@ -35,6 +35,7 @@ const float SPEC_BUMPINESS = 5.0;                  // surface bumpiness boost fo
 const float SPEC_BRIGHTNESS = 1.5;                 // boosts the brightness of the specular highlights
 
 const float VISIBILITY = 2500.0;
+const float CLOSE_REFRACTION = 0.14;              // fraction of wave distortion at the eye
 const float BUMP_SUPPRESS_DEPTH = 300.0;           // at what water depth bumpmap will be suppressed for reflections and refractions (prevents artifacts at shores)
 const float REFR_FOG_DISTORT_DISTANCE = 3000.0;    // at what distance refraction fog will be calculated using real water depth instead of distorted depth (prevents splotchy shores)
 
@@ -84,19 +85,28 @@ uniform vec2 screenRes;
 #include "shadows_fragment.glsl"
 #include "fog.glsl"
 
-bool hasOpaqueGeometry(vec2 coords)
-{
 #if @reverseZ
-    const float clearDepth = 0.0;
+const float clearDepth = 0.0;
 #else
-    const float clearDepth = 1.0;
+const float clearDepth = 1.0;
 #endif
+
+// The color texture is bilinear, but depth uses nearest filtering. Reuse the
+// existing background test to catch a foreground texel in the color footprint.
+bool hasOpaqueGeometry(vec2 coords, out vec2 depthRange)
+{
     vec2 texel = vec2(1.0) / screenRes;
     float backgroundDepth = 1.0;
+    float foregroundDepth = 0.0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
-            backgroundDepth = min(backgroundDepth,
-                abs(sampleOpaqueDepthTex(coords + vec2(float(x), float(y)) * texel).r - clearDepth));
+        {
+            float depth = abs(sampleOpaqueDepthTex(coords + vec2(float(x), float(y)) * texel).r - clearDepth);
+            backgroundDepth = min(backgroundDepth, depth);
+            foregroundDepth = max(foregroundDepth, depth);
+        }
+    depthRange = vec2(linearizeDepth(abs(clearDepth - foregroundDepth), near, far),
+                      linearizeDepth(abs(clearDepth - backgroundDepth), near, far));
     return backgroundDepth > 0.0;
 }
 
@@ -163,33 +173,43 @@ void main(void)
 
     vec2 reflectionCoordsOffset = normal.xy * REFL_BUMP;
     vec2 refractionCoordsOffset = vec2(0.0);
-    float depthSample = linearizeDepth(sampleOpaqueDepthTex(screenCoords).r, near, far);
+    float opaqueDepth = sampleOpaqueDepthTex(screenCoords).r;
+    float depthSample = linearizeDepth(opaqueDepth, near, far);
     float surfaceDepth = linearizeDepth(gl_FragCoord.z, near, far);
-    float realWaterDepth = depthSample - surfaceDepth;  // undistorted water depth in view direction, independent of frustum
+    float realWaterDepth = depthSample - surfaceDepth;
+    float waterDepth = realWaterDepth;
 
 #if @waterRefraction
-    // Limit distortion on both sides of shallow foreground geometry, including the submerged player.
+    // With the eye just above water, even adjacent rays can hit a hand and
+    // the distant bottom. Give them one continuous displacement so that the
+    // silhouette moves once instead of being refracted at two different scales.
+    float closeSurface = cameraPos.z > 0.0 ? 1.0 - smoothstep(8.0, 64.0, surfaceDepth) : 0.0;
     float minDepth = max(realWaterDepth, 0.0);
-    refractionCoordsOffset = reflectionCoordsOffset * clamp(minDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
+    float sampledDepth = minDepth;
     for (int i = 0; i < 3; ++i)
     {
-        float sampledDepth = linearizeDepth(sampleOpaqueDepthTex(screenCoords - refractionCoordsOffset).r, near, far)
+        float strength = mix(clamp(minDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0), CLOSE_REFRACTION, closeSurface);
+        refractionCoordsOffset = reflectionCoordsOffset * strength;
+        sampledDepth = linearizeDepth(sampleOpaqueDepthTex(screenCoords - refractionCoordsOffset).r, near, far)
             - surfaceDepth;
         if (sampledDepth <= 0.0)
         {
             refractionCoordsOffset = vec2(0.0);
+            sampledDepth = realWaterDepth;
             break;
         }
-        if (cameraPos.z <= 0.0)
+        if (cameraPos.z <= 0.0 || closeSurface == 1.0)
             break;
         if (sampledDepth < minDepth && i < 2)
         {
             minDepth = sampledDepth;
-            refractionCoordsOffset = reflectionCoordsOffset * clamp(minDepth / BUMP_SUPPRESS_DEPTH, 0.0, 1.0);
             continue;
         }
         if ((realWaterDepth <= VISIBILITY * 1.5) != (sampledDepth <= VISIBILITY * 1.5))
+        {
             refractionCoordsOffset = vec2(0.0);
+            sampledDepth = realWaterDepth;
+        }
         break;
     }
 #endif
@@ -220,6 +240,26 @@ void main(void)
     vec3 rawRefraction = refraction;
 
     vec2 refractionCoords = screenCoords - refractionCoordsOffset;
+    bool hasGeometry = true;
+    if (cameraPos.z >= 0.0)
+    {
+        vec2 depthRange;
+        hasGeometry = hasOpaqueGeometry(refractionCoords, depthRange);
+#if @waterRefraction
+        // A bilinear tap must never pull in a dry foreground object. Where
+        // distortion depends on depth, also reject crossings of a shallow edge.
+        float depthGap = max(depthSample - depthRange.x, depthRange.y - depthSample);
+        bool shallowEdge = min(depthRange.x, depthSample) - surfaceDepth < BUMP_SUPPRESS_DEPTH
+            && depthGap > max(8.0, 0.5 * abs(realWaterDepth));
+        if (depthRange.x <= surfaceDepth || (closeSurface < 1.0 && shallowEdge))
+        {
+            refractionCoords = screenCoords;
+            hasGeometry = opaqueDepth != clearDepth;
+        }
+        else
+            waterDepth = mix(realWaterDepth, sampledDepth, closeSurface);
+#endif
+    }
     refraction = sampleOpaqueColorTex(refractionCoords).rgb;
     rawRefraction = refraction;
 
@@ -230,10 +270,10 @@ void main(void)
     if (cameraPos.z >= 0)
     {
         vec3 deepWaterColor = waterColor * fogScale + fogOffset;
-        if (!hasOpaqueGeometry(refractionCoords))
+        if (!hasGeometry)
             refraction = deepWaterColor;
         else
-            refraction = mix(refraction, deepWaterColor, clamp(realWaterDepth / VISIBILITY - 1.0, 0.0, 1.0));
+            refraction = mix(refraction, deepWaterColor, clamp(waterDepth / VISIBILITY - 1.0, 0.0, 1.0));
     }
 
 #if @sunlightScattering
@@ -263,7 +303,7 @@ void main(void)
     vec3 normalShoreRippleRain = texture2D(normalMap,normalCoords(UV, 2.0, 2.7, -1.0*waterTimer,  0.05,  0.1,  normal3)).rgb - 0.5
                                + texture2D(normalMap,normalCoords(UV, 2.0, 2.7,      waterTimer,  0.04, -0.13, normal4)).rgb - 0.5;
     float viewFactor = mix(abs(viewDir.z), 1.0, 0.2);
-    float verticalWaterDepth = realWaterDepth * viewFactor; // an estimate
+    float verticalWaterDepth = waterDepth * viewFactor; // an estimate
     float shoreOffset = verticalWaterDepth - (normal2.r + mix(0.0, normalShoreRippleRain.r, rainIntensity) + 0.15)*8.0;
     float fuzzFactor = min(1.0, 1000.0 / surfaceDepth) * viewFactor;
     shoreOffset *= fuzzFactor;

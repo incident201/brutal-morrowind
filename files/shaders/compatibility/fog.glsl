@@ -50,9 +50,12 @@ void computeFog(vec3 pos, float euclideanDist, float linearDist, float near, flo
                 const float visibility = 2500.0;
                 const float depthFade = 0.25;
                 waterDepth = dist * clamp((waterHeight - worldPos.z) / (cameraPos.z - worldPos.z), 0.0, 1.0);
+                // Slightly increase absorption for close submerged surfaces.
+                // Keep the geometric path length for the separate air fog below.
+                float opticalDepth = waterDepth * (1.0 + 0.3 * (1.0 - smoothstep(0.0, 200.0, dist)));
                 float depthCorrection = sqrt(1.0 + 4.0 * depthFade * depthFade);
                 underwaterFogFactor = depthFade * depthFade
-                    / (-0.5 * depthCorrection + 0.5 - waterDepth / visibility) + 0.5 * depthCorrection + 0.5;
+                    / (-0.5 * depthCorrection + 0.5 - opticalDepth / visibility) + 0.5 * depthCorrection + 0.5;
                 underwaterFogFactor = clamp(underwaterFogFactor, 0.0, 1.0);
             }
         }
