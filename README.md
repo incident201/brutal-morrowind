@@ -34,7 +34,7 @@ Brutal Morrowind overhauls melee, ranged, and physical combat across one-handed 
 * **Adrenaline & finishers:** Dealing physical damage fills the **Adrenaline** gauge. At full charge, unleash lethal **adrenaline weapon finishers** (with optional slow motion, or guard-breaking disarms against healthy blockers), **adrenaline super kicks**, **ground finishers** on fallen enemies, and **guided ranged headshots** with bows, crossbows, and thrown weapons.
 * **Physical projectiles & object grabbing:** Arrows, bolts, and thrown weapons fly on ballistic arcs with locational damage (head/torso/limbs), water drag, sticking in bodies/wood, and ricochets off stone/metal. Grab, carry, and throw loose props, crates, barrels, and furniture (`G`) for momentum-based damage and knockdowns.
 * **Ragdolls, blood & procedural dismemberment:** Living and lethal ragdolls for NPCs, creatures (including supported Tamriel Rebuilt creatures), and the player (on exhaustion or ledge kicks). Procedurally sever heads, torsos (waist bisection), limbs, and wrists — on adrenaline finishers, with configurable chances on regular strikes, and on corpses — alongside persistent weapon blood, wall/floor splatters, growing blood pools, and bloody footprints.
-* **Dynamic NPC combat AI:** Enemies actively guard and parry with directional IK, dodge, kick, shield-bash, chain combos, leap from ledges, lunge at retreating targets, recover dropped weapons and shields, fight wounded below 30% health, and grab/throw an exhausted, badly wounded player. Armed humanoid creatures (such as Dremora and Golden Saints) share these melee tactics alongside their spells and ranged attacks.
+* **Dynamic NPC combat AI:** Enemies actively guard and parry with directional IK, dodge, kick, shove with both hands or a shoulder, shield-bash, chain combos, leap from ledges, lunge at retreating targets, recover dropped weapons and shields, fight wounded below 30% health, and grab/throw an exhausted, badly wounded player. Armed humanoid creatures (such as Dremora and Golden Saints) share these melee tactics alongside their spells and ranged attacks.
 
 > [!TIP]
 > **Fully modular:** Every major feature (combat, stamina, adrenaline, ragdolls, dismemberment, FPV, blood, NPC AI) can be toggled independently in **Settings → Scripts → Brutal Morrowind**. Turning all features off restores vanilla Morrowind gameplay while keeping Jolt Physics for collisions and movement. Magic casting itself remains standard Morrowind, with lethal magic transitioning targets into ragdolls.
@@ -101,7 +101,7 @@ Settings, saves, and imported data are stored separately from stock OpenMW:
 | **macOS** | `~/Library/Preferences/brutalmorrowind` | `~/Library/Application Support/brutalmorrowind` |
 
 > [!NOTE]
-> **Upgrading from 0.5.2:** The `nextgen` branch loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe 65). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by `nextgen`.
+> **Upgrading from 0.5.2:** The `nextgen` branch loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe 66). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by `nextgen`.
 
 ---
 

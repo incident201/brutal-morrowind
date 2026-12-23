@@ -115,7 +115,7 @@ namespace MWMechanics
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
         const osg::Vec3f& projectilePos, const osg::Vec3f& projectileDir);
 
-    enum class GuardImpact { Shield, Kick, Haft, OpeningKick };
+    enum class GuardImpact { Shield, Kick, Haft, OpeningKick, Shove, Shoulder };
     void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
         const osg::Vec3f& pushDirection);
     // Strong NPC visual defences against ordinary player kicks (never bypasses super-kick or rear/broken-guard kicks).

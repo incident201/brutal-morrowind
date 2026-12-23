@@ -171,7 +171,8 @@ namespace MWMechanics
         std::string mBrutalPickupGroup; // the crouch from the ground or the reach to a table
         MWWorld::SafePtr mBrutalBowKickTarget;
         ESM::RefNum mBrutalBowKickWeapon;
-        double mBrutalBowKickReadyAt = 0.;
+        double mBrutalRangedDefenseReadyAt = 0.;
+        bool mBrutalSpellShove = false;
         // Dark Messiah Stage 1 NPC melee special moves (dodges without i-frames, dodgestrike,
         // shield bash, melee kick, block counterattack, attack_right, 2-hit attack_fast).
         BrutalNpcAction mBrutalNpcAction{ BrutalNpcAction::None };
@@ -588,7 +589,7 @@ namespace MWMechanics
         // The pickup clip is playing, including the rise after the item was taken.
         bool isBrutalPickingUp() const;
         bool isBrutalSprinting() const { return mBrutalSprinting; }
-        bool startBrutalBowKick(const MWWorld::Ptr& target);
+        bool startBrutalRangedDefense(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         void updateRangedSearch(bool searching);
         void cancelMissileWindup();

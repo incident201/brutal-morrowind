@@ -125,6 +125,8 @@ namespace
             case A::DodgeStrikeRight: return "brutal_npc_dodgestrike_right";
             case A::ShieldBash: return "brutal_npc_bash";
             case A::MeleeKick: return "brutal_npc_kick";
+            case A::Shove: return "brutal_npc_shove";
+            case A::ShoulderBash: return "brutal_npc_shoulder_bash";
             case A::BlockAttack: return "brutal_npc_block_attack";
             case A::AttackRight: return "brutal_npc_attack_right";
             case A::AttackFast: return "brutal_npc_attack_fast";
@@ -199,6 +201,13 @@ namespace
             { 0.f, 0.f, 0.f }, { 0.450f, 0.f, 28.0f }, { 0.850f, 0.f, 28.0f },
             { 1.375f, 0.f, 22.0f }
         };
+        // The two foot plants are baked against these curves in npc_shoves.py.
+        static constexpr BrutalNpcWaypoint kShove[] = {
+            { 0.14f, 0.f, 0.f }, { .25f, 0.f, 7.36f }, { .36f, 0.f, 16.f }
+        };
+        static constexpr BrutalNpcWaypoint kShoulder[] = {
+            { 0.14f, 0.f, 0.f }, { .33f, 0.f, 12.88f }, { .44f, 0.f, 28.f }
+        };
         static constexpr BrutalNpcWaypoint kBlockAttack[] = {
             { 0.f, 0.f, 0.f }, { 0.292f, 4.1f, -12.0f }, { 0.583f, 5.2f, -11.2f },
             { 0.875f, -1.7f, 27.0f }, { 1.167f, -4.9f, 58.8f }, { 1.458f, -2.3f, 66.5f },
@@ -236,6 +245,8 @@ namespace
             case A::BlockAttack: return sample(kBlockAttack, std::size(kBlockAttack), 0.75f);
             case A::AttackRight: return sample(kAttackRight, std::size(kAttackRight), 0.65f);
             case A::AttackFast: return sample(kAttackFast, std::size(kAttackFast), 0.75f);
+            case A::Shove: return sample(kShove, std::size(kShove), 1.f);
+            case A::ShoulderBash: return sample(kShoulder, std::size(kShoulder), 1.f);
             case A::MeleeKick: return sample(kMeleeKick, std::size(kMeleeKick), 0.80f);
             case A::None:
             default:
@@ -7570,8 +7581,60 @@ namespace MWMechanics
 
     namespace
     {
+        bool isShove(BrutalNpcAction action)
+        {
+            return action == BrutalNpcAction::Shove || action == BrutalNpcAction::ShoulderBash;
+        }
+
+        // A drawn dagger, unlike a short sword, can turn out of the way
+        // without sweeping across the target. TES3 groups both as short blades.
+        bool isShoveDagger(const MWWorld::Ptr& weapon)
+        {
+            if (weapon.isEmpty() || weapon.getType() != ESM::Weapon::sRecordId)
+                return false;
+            const auto& record = *weapon.get<ESM::Weapon>()->mBase;
+            if (record.mData.mType != ESM::WeaponType::ShortBladeOneHand)
+                return false;
+            const auto model = record.mModel.getNormalized();
+            return model.value().find("dagger") != std::string_view::npos
+                || model.value().find("tanto") != std::string_view::npos
+                || (record.mData.mWeight <= 3.f && record.mData.mSpeed >= 2.f);
+        }
+
+        BrutalNpcAction shoveFor(const MWWorld::Ptr& actor, const ESM::RefId& type, const MWWorld::Ptr& weapon)
+        {
+            if (actor.getClass().hasInventoryStore(actor))
+            {
+                const auto& inv = actor.getClass().getInventoryStore(actor);
+                if (inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) != inv.end())
+                    return BrutalNpcAction::None;
+            }
+            if (type == ESM::WeaponType::Spell || type == ESM::WeaponType::MarksmanThrown
+                || isShoveDagger(weapon))
+                return BrutalNpcAction::Shove;
+            if (type != ESM::WeaponType::HandToHand && getWeaponType(type)->mWeaponClass != ESM::WeaponType::Melee)
+                return BrutalNpcAction::None;
+            if (actor.getClass().getCreatureStats(actor).getAttribute(ESM::Attribute::Strength).getModified() >= 75.f)
+                return BrutalNpcAction::ShoulderBash;
+            return type == ESM::WeaponType::HandToHand ? BrutalNpcAction::Shove : BrutalNpcAction::None;
+        }
+
+        bool chooseShove(const CreatureStats& stats, BrutalNpcAction candidate, float chance)
+        {
+            const auto last = stats.mBrutalNpcCombat.mLastAction;
+            if (last == candidate)
+                chance *= .35f;
+            else if (last == BrutalNpcAction::MeleeKick)
+                chance = 1.f - (1.f - chance) * .35f;
+            return Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng()) < chance;
+        }
+
         float guardBreakerReach(BrutalNpcAction action)
         {
+            if (action == BrutalNpcAction::Shove)
+                return 54.f;
+            if (action == BrutalNpcAction::ShoulderBash)
+                return 42.f;
             return action == BrutalNpcAction::WeaponCheck ? 56.f : 66.f;
         }
 
@@ -7642,12 +7705,28 @@ namespace MWMechanics
         }
     }
 
-    bool CharacterController::startBrutalBowKick(const MWWorld::Ptr& target)
+    bool CharacterController::startBrutalRangedDefense(const MWWorld::Ptr& target)
     {
+        if (!Settings::game().mDarkMessiahNpcCombat || mPtr == getPlayer() || !mAnimation
+            || mHitState != CharState_None || isBrutalNpcActionActive()
+            || mUpperBodyState < UpperBodyState::WeaponEquipped || brutalSimulationTime() < mBrutalRangedDefenseReadyAt)
+            return false;
+        // Only between spells. Never consume a spell request, break a cast,
+        // or switch to the weapon which may still be in the inventory slot.
+        if (mWeaponTypeId == ESM::WeaponType::Spell)
+        {
+            const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            if (mUpperBodyState != UpperBodyState::WeaponEquipped || getAttackingOrSpell()
+                || stats.getDrawState() != DrawState::Spell || !hasBrutalNpcAction(BrutalNpcAction::Shove)
+                || stats.getFatigue().getCurrent() < stats.getFatigue().getModified() * .30f
+                || !bowKickDirection(mPtr, target, 28.f)
+                || !startBrutalNpcAction(BrutalNpcAction::Shove, target))
+                return false;
+            mBrutalRangedDefenseReadyAt = brutalSimulationTime() + 10.;
+            return true;
+        }
         const auto kick = mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow ? sCrossbowKick : sBowKick;
-        if (!Settings::game().mDarkMessiahNpcCombat || !mPtr.getClass().isNpc() || mPtr == getPlayer()
-            || !mAnimation || !mAnimation->hasAnimation(kick) || mHitState != CharState_None
-            || mUpperBodyState < UpperBodyState::WeaponEquipped || brutalSimulationTime() < mBrutalBowKickReadyAt)
+        if (!mPtr.getClass().isNpc() || !mAnimation->hasAnimation(kick))
             return false;
         const auto weaponClass = getWeaponType(mWeaponTypeId)->mWeaponClass;
         if ((weaponClass != ESM::WeaponType::Ranged && weaponClass != ESM::WeaponType::Thrown)
@@ -7668,7 +7747,17 @@ namespace MWMechanics
             return false;
         const double now = brutalSimulationTime();
         auto& pressure = target.getClass().getCreatureStats(target).mBrutalNpcCombat;
-        if ((target == getPlayer() && pressure.kickInProgress(now)) || !stagger(kick))
+        if (target == getPlayer() && pressure.kickInProgress(now))
+            return false;
+        if (weaponClass == ESM::WeaponType::Thrown && mUpperBodyState == UpperBodyState::WeaponEquipped
+            && shoveFor(mPtr, mWeaponTypeId, mWeapon) == BrutalNpcAction::Shove
+            && chooseShove(stats, BrutalNpcAction::Shove, .70f)
+            && startBrutalNpcAction(BrutalNpcAction::Shove, target))
+        {
+            mBrutalRangedDefenseReadyAt = now + 10.;
+            return true;
+        }
+        if (!stagger(kick))
             return false;
         if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
@@ -7676,9 +7765,16 @@ namespace MWMechanics
         stats.setFatigue(fatigue);
         mBrutalBowKickTarget = MWWorld::SafePtr(target);
         mBrutalBowKickWeapon = mWeapon.getCellRef().getRefNum();
-        mBrutalBowKickReadyAt = now + 10.;
+        mBrutalRangedDefenseReadyAt = now + 10.;
         if (target == getPlayer())
+        {
             pressure.mLastIncomingKick = now;
+            if (weaponClass == ESM::WeaponType::Thrown)
+            {
+                stats.mBrutalNpcCombat.mLastAction = BrutalNpcAction::MeleeKick;
+                stats.mBrutalNpcCombat.mLastActionAt = now;
+            }
+        }
         ++stats.mBrutalKickAttempt;
         return true;
     }
@@ -7724,6 +7820,11 @@ namespace MWMechanics
     {
         if (!mAnimation || action == BrutalNpcAction::None)
             return false;
+        if (action == BrutalNpcAction::ShoulderBash && !mWeapon.isEmpty()
+            && (getWeaponType(mWeaponTypeId)->mFlags & ESM::WeaponType::TwoHanded))
+            return hasPairedNpcAction(action);
+        if (action == BrutalNpcAction::Shove && mWeaponTypeId != ESM::WeaponType::Spell && !mWeapon.isEmpty())
+            return mAnimation->hasAnimation("brutal_npc_shove_armed");
         const std::string_view group = brutalNpcActionGroupName(action);
         return !group.empty() && mAnimation->hasAnimation(group);
     }
@@ -7771,6 +7872,8 @@ namespace MWMechanics
             case BrutalNpcAction::DodgeStrikeRight:
             case BrutalNpcAction::ShieldBash:
             case BrutalNpcAction::MeleeKick:
+            case BrutalNpcAction::Shove:
+            case BrutalNpcAction::ShoulderBash:
             case BrutalNpcAction::BlockAttack:
             case BrutalNpcAction::AttackRight:
             case BrutalNpcAction::AttackFast:
@@ -7934,6 +8037,7 @@ namespace MWMechanics
             mAnimation->disable(mBrutalNpcActionGroup);
         mBrutalNpcAction = BrutalNpcAction::None;
         mBrutalNpcActionGroup.clear();
+        mBrutalSpellShove = false;
         mBrutalCounterStride = 1.f;
         mBrutalNpcActionTarget = {};
         mBrutalNpcActionWeapon = {};
@@ -8031,18 +8135,36 @@ namespace MWMechanics
         if (action == BrutalNpcAction::None || !Settings::game().mDarkMessiahNpcCombat
             || (!usesNpcMeleeRig() && !(usesCreatureSpecials()
                 && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick
-                    || action == BrutalNpcAction::ShieldBash)))
+                    || action == BrutalNpcAction::ShieldBash || isShove(action))))
             || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
             || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge && !forced))
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
-        const bool kick = action == BrutalNpcAction::MeleeKick || action == BrutalNpcAction::KickSwing;
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        // Share every melee decision and its cooldown with the kick. Never
+        // substitute for a scripted move, a combo hit or an adrenaline counter.
+        if (!forced && !adrenalineCounter && action == BrutalNpcAction::MeleeKick && !target.isEmpty()
+            && !stats.mWristWound.active())
+        {
+            const auto candidate = shoveFor(mPtr, mWeaponTypeId, mWeapon);
+            const bool shoulder = candidate == BrutalNpcAction::ShoulderBash;
+            if (isShove(candidate) && getDistanceToBounds(mPtr, target) <= (shoulder ? 64.f : 66.f)
+                && hasBrutalNpcAction(candidate) && chooseShove(stats, candidate, shoulder ? .55f : .60f))
+                action = candidate;
+        }
+        const bool shove = isShove(action);
+        const bool spellShove = action == BrutalNpcAction::Shove && mWeaponTypeId == ESM::WeaponType::Spell;
+        if (shove && (shoveFor(mPtr, mWeaponTypeId, mWeapon) != action || stats.mWristWound.active()))
+            return false;
+        const bool kick = shove || action == BrutalNpcAction::MeleeKick || action == BrutalNpcAction::KickSwing;
         const bool breaker = kick || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::WeaponCheck;
         if (breaker && (target.isEmpty() || !target.getClass().isMobile(target)))
             return false;
         std::string_view group = brutalNpcActionGroupName(action);
+        if (action == BrutalNpcAction::Shove && !spellShove && !mWeapon.isEmpty())
+            group = "brutal_npc_shove_armed";
         const bool dodgeLeft = action == BrutalNpcAction::DodgeLeft;
         if (dodgeLeft || action == BrutalNpcAction::DodgeRight)
         {
@@ -8055,7 +8177,6 @@ namespace MWMechanics
         }
         if (group.empty() || !mAnimation->hasAnimation(group))
             return false;
-        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (kick && target == getPlayer()
             && target.getClass().getCreatureStats(target).mBrutalNpcCombat.kickInProgress(brutalSimulationTime()))
             return false;
@@ -8084,7 +8205,8 @@ namespace MWMechanics
             || mAnimation->isRagdollPose()
             || (mHitState != CharState_None && mHitState != CharState_Block && !minorRecovery && !forced)
             || (stats.getHitRecovery() && !minorRecovery && !forced)
-            || stats.getDrawState() != DrawState::Weapon
+            || stats.getDrawState() != (spellShove ? DrawState::Spell : DrawState::Weapon)
+            || (spellShove && (mUpperBodyState != UpperBodyState::WeaponEquipped || getAttackingOrSpell()))
             || (mUpperBodyState != UpperBodyState::WeaponEquipped && !earlyWindup && !adrenalineCounter && !forced))
             return false;
         const auto world = MWBase::Environment::get().getWorld();
@@ -8094,7 +8216,9 @@ namespace MWMechanics
         const auto* wt = getWeaponType(mWeaponTypeId);
         const bool unarmed = mWeaponTypeId == ESM::WeaponType::HandToHand && mWeapon.isEmpty();
         const bool rangedDodge = ArcherTactics::supports(mWeaponTypeId) && (dodgeLeft || action == BrutalNpcAction::DodgeRight);
-        if ((!rangedDodge && wt->mWeaponClass != ESM::WeaponType::Melee) || (!unarmed && mWeapon.isEmpty()))
+        const bool thrownShove = action == BrutalNpcAction::Shove && mWeaponTypeId == ESM::WeaponType::MarksmanThrown;
+        if (!spellShove && ((!rangedDodge && !thrownShove && wt->mWeaponClass != ESM::WeaponType::Melee)
+            || (!unarmed && mWeapon.isEmpty())))
             return false;
         const bool oneHanded = !unarmed && (wt->mFlags & ESM::WeaponType::TwoHanded) == 0;
         if (usesCreatureSpecials() && !usesNpcMeleeRig())
@@ -8115,7 +8239,8 @@ namespace MWMechanics
         if (!paired && (action == BrutalNpcAction::WeaponCounter || action == BrutalNpcAction::WeaponCheck
                 || action == BrutalNpcAction::RetreatThrust || action == BrutalNpcAction::KickSwing))
             return false;
-        if (!oneHanded && !paired && !approach && !dodge && action != BrutalNpcAction::MeleeKick)
+        if (!oneHanded && !paired && !approach && !dodge && action != BrutalNpcAction::MeleeKick
+            && !(shove && (unarmed || spellShove || thrownShove)))
             return false;
 
         ESM::RefNum shieldRef;
@@ -8123,7 +8248,7 @@ namespace MWMechanics
         if (mPtr.getClass().hasInventoryStore(mPtr))
         {
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
-            if (!unarmed)
+            if (!unarmed && !spellShove)
             {
                 const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
                 if (right == inv.end() || *right != mWeapon)
@@ -8135,7 +8260,7 @@ namespace MWMechanics
             if (hasShield)
                 shieldRef = left->getCellRef().getRefNum();
         }
-        else if (!unarmed)
+        else if (!unarmed && !spellShove)
             return false;
         if ((action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::BlockAttack) && !hasShield)
             return false;
@@ -8151,7 +8276,9 @@ namespace MWMechanics
             || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
             fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
         const bool combatCosts = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat;
-        if (paired && !dodge && action != BrutalNpcAction::MeleeKick)
+        if (shove)
+            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::Shove ? .08f : .12f));
+        else if (paired && !dodge && action != BrutalNpcAction::MeleeKick)
         {
             const float fraction = action == BrutalNpcAction::KickSwing || action == BrutalNpcAction::AttackJump
                 ? .15f : action == BrutalNpcAction::WeaponCheck ? .06f : .10f;
@@ -8231,6 +8358,7 @@ namespace MWMechanics
         }
 
         mBrutalNpcAction = action;
+        mBrutalSpellShove = spellShove;
         if (kick)
             ++stats.mBrutalKickAttempt;
         if (!dodge && (!breaker || action == BrutalNpcAction::KickSwing))
@@ -8246,7 +8374,7 @@ namespace MWMechanics
         }
         mBrutalNpcActionGroup = std::string(group);
         mBrutalNpcActionTarget = MWWorld::SafePtr(target);
-        mBrutalNpcActionWeapon = mWeapon.isEmpty() ? ESM::RefNum() : mWeapon.getCellRef().getRefNum();
+        mBrutalNpcActionWeapon = spellShove || mWeapon.isEmpty() ? ESM::RefNum() : mWeapon.getCellRef().getRefNum();
         mBrutalNpcActionShield = shieldRef;
         mBrutalNpcActionHit1Done = false;
         mBrutalNpcActionHit2Done = false;
@@ -8330,7 +8458,7 @@ namespace MWMechanics
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || mAnimation->isRagdollPose()
-            || stats.getDrawState() != DrawState::Weapon
+            || stats.getDrawState() != (mBrutalSpellShove ? DrawState::Spell : DrawState::Weapon)
             || mUpperBodyState != UpperBodyState::WeaponEquipped
             || world->isSwimming(mPtr))
         {
@@ -8394,7 +8522,7 @@ namespace MWMechanics
             return;
         }
         if (mBrutalNpcAction == BrutalNpcAction::ShieldBash || mBrutalNpcAction == BrutalNpcAction::MeleeKick
-            || mBrutalNpcAction == BrutalNpcAction::WeaponCheck)
+            || mBrutalNpcAction == BrutalNpcAction::WeaponCheck || isShove(mBrutalNpcAction))
         {
             if (action == "hit" && !mBrutalNpcActionHit1Done)
             {
@@ -8455,6 +8583,8 @@ namespace MWMechanics
     void CharacterController::hitBrutalNpcGuardBreaker()
     {
         const auto impact = mBrutalNpcAction == BrutalNpcAction::ShieldBash ? GuardImpact::Shield
+            : mBrutalNpcAction == BrutalNpcAction::Shove ? GuardImpact::Shove
+            : mBrutalNpcAction == BrutalNpcAction::ShoulderBash ? GuardImpact::Shoulder
             : mBrutalNpcAction == BrutalNpcAction::WeaponCheck ? GuardImpact::Haft
             : mBrutalNpcAction == BrutalNpcAction::KickSwing ? GuardImpact::OpeningKick : GuardImpact::Kick;
         if ((impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick) && !hasBrutalNpcActionWeapon())
@@ -8463,7 +8593,10 @@ namespace MWMechanics
         const MWWorld::Ptr target = mBrutalNpcActionTarget.ptrOrEmpty();
         if (target.isEmpty() || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
-            || stats.getDrawState() != DrawState::Weapon)
+            || stats.getDrawState() != (mBrutalSpellShove ? DrawState::Spell : DrawState::Weapon))
+            return;
+        if (isShove(mBrutalNpcAction) && (shoveFor(mPtr, mWeaponTypeId, mWeapon) != mBrutalNpcAction
+                || (mBrutalNpcActionWeapon.isSet() && !hasBrutalNpcActionWeapon())))
             return;
         if (impact == GuardImpact::Shield)
         {

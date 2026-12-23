@@ -11,6 +11,7 @@ import sys
 
 import numpy as np
 
+import npc_shoves
 from npc_paired_motion import READY, TEMPO, attack, carry, draw, evade, footwork, guard, recoil, sample, stroke
 from npc_paired_rig import X, Z, beast_legs, dot, fit, ground_boots, matrix, mix, quats, rotate, rotations, step_pose, tr
 
@@ -524,8 +525,21 @@ class Baker:
         for rig, anatomy in ((self.rig, 'human'), (self.beast_rig, 'beast')):
             pack(rig, folder/anatomy, group, [(0., t, upper)], events, .115)
 
+    def shoves(self):
+        for name, shoulder, armed in [('shove', False, False), ('shove_armed', False, True),
+                                      ('shoulder_bash', True, True)]:
+            group = 'brutal_npc_'+name
+            hit, end = (.44, 1.30) if shoulder else (.36, 1.05)
+            t = times(end)
+            pose = npc_shoves.arms(self, npc_shoves.body(self, t, shoulder), t, shoulder, armed)
+            events = [(0., 'start'), (hit, 'hit'), (end, 'stop')]
+            pack(self.rig, self.source, group, [(0., t, pose)], events, .105)
+            lower = beast_legs(pose, self.rig, self.beast_rig)
+            self.tail(lower, t)
+            pack(self.beast_rig, self.source.parent/'brutal_npc_beast', group, [(0., t, lower)], events, .105)
+
     def actions(self, folder):
-        for move in ('kick', 'attack_right', 'attack_forward', 'attack_long',
+        for move in ('kick', 'shoulder_bash', 'attack_right', 'attack_forward', 'attack_long',
                      'dodgestrike_left', 'dodgestrike_right', 'dodge_back_small',
                      'dodge_back_medium', 'dodge_left', 'dodge_right', 'weapon_check', 'weapon_counter'):
             self.special(folder, move)
@@ -588,6 +602,7 @@ def main():
     parser.add_argument('--family', choices=list(FAMILIES))
     args = parser.parse_args()
     baker = Baker(args.meshes, args.data)
+    baker.shoves()
     baker.beast_recovery()
     results = {family: baker.bake(family) for family in ([args.family] if args.family else FAMILIES)}
     (args.data/'paired-npc-import.json').write_text(json.dumps({'wrist_angles': results}, indent=2)+'\n')

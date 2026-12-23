@@ -2182,7 +2182,9 @@ namespace MWMechanics
         // A short shove or the first beat of an axe combo must not launch
         // the target beyond the follow-up. Both can still be timed-blocked.
         const bool shortPush = impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick;
-        const float damage = shortPush ? 4.f : isBash ? 7.f : 6.f;
+        const bool hands = impact == GuardImpact::Shove;
+        const bool shoulder = impact == GuardImpact::Shoulder;
+        const float damage = hands ? 3.f : shortPush ? 4.f : isBash ? 7.f : 6.f;
         auto& env = MWBase::Environment::get();
         auto world = env.getWorld();
         auto& targetStats = target.getClass().getCreatureStats(target);
@@ -2216,9 +2218,9 @@ namespace MWMechanics
             targetStats.setFatigue(fatigue);
         };
 
-        const float fullPushSpeed = shortPush ? 175.f : isBash ? 440.f : 540.f;
-        const float timedPushSpeed = shortPush ? 70.f : isBash ? 220.f : 260.f;
-        const float knockdownPushSpeed = isBash ? 340.f : 380.f;
+        const float fullPushSpeed = hands ? 320.f : shoulder ? 480.f : shortPush ? 175.f : isBash ? 440.f : 540.f;
+        const float timedPushSpeed = hands ? 160.f : shoulder ? 240.f : shortPush ? 70.f : isBash ? 220.f : 260.f;
+        const float knockdownPushSpeed = hands ? 260.f : isBash ? 340.f : 380.f;
         auto applyPlayerImpactPush = [&]() {
             const bool knockedDown = playerWasExhausted && rollExhaustedPlayerGuardBreakerKnockdown(target);
             if (knockedDown)
@@ -2228,7 +2230,7 @@ namespace MWMechanics
                 if (world->applyNpcKick(target, velocity, attacker, true))
                     return;
             }
-            if (!shortPush && !isBash && isPlayer)
+            if (impact == GuardImpact::Kick && isPlayer)
                 world->applyNpcKick(target,
                     pushDirection * fullPushSpeed + osg::Vec3f(0.f, 0.f, fullPushSpeed * .35f), attacker, false);
             else

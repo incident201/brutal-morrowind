@@ -4,10 +4,9 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 58**. When
-upgrading from 0.5.2 (recipe 51) or a development build with recipe 52–57,
-select **Import and play** once. An existing complete recipe 58 import
-already includes the animations used here. Check the installed package with
+The nextgen engine and launcher expect **Dark Messiah recipe 66**. For
+older imports, select **Import and play** once to generate the new NPC
+animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
 
@@ -497,10 +496,34 @@ including weak attacks, a held charge and recovery, rather than raw Use input.
 Ranged and spell attack cadence retains its existing rules. Shield responses to
 player missiles use the aim and reaction rules below.
 
+## Close shoves
+
+NPCs and compatible humanoid creatures can shove at close range. An
+occupied left hand, including a shield, rules out both moves. A fighter
+with a two-handed weapon keeps both hands on the grip.
+
+* A fist fighter below 75 modified Strength can push with both palms.
+  Dagger and throwing weapon users keep their grip and turn the point
+  outward. Casters can push between spells without drawing a weapon.
+  The shove hits at 0.36 s for 3 base damage and costs 8% of base fatigue.
+* At 75 modified Strength or above, unarmed fighters and melee fighters
+  with weapons other than daggers can lead with the left shoulder. Contact
+  at 0.44 s deals 6 base damage. The move costs 12% of base fatigue.
+
+In melee the shove shares a kick opportunity and its cooldown. At short
+range the initial chance is 60% for hands and 55% for the shoulder.
+Throwers can replace a defensive kick with a shove (70%). Repeating
+the same move is less likely. Both moves push along the ground. A timed
+shield block absorbs the damage and halves the push. Stepping out of
+reach before contact avoids the impact.
+
+To check the moves, select an opponent in the console and use
+`npcmove shove` or `npcmove shoulder`. Equipment and Strength still apply.
+
 ## Group responses to the player
 
-A committed melee or bow kick reserves the first 0.9 seconds of its motion
-against the player. Other NPCs exclude the kick from their choices during this
+A committed kick or shove reserves the first 0.9 seconds of its motion
+against the player. Other NPCs exclude kicks and shoves during this
 window. They can still attack, bash or reposition. No kick is queued and a
 rejected attempt spends no fatigue or personal cooldown.
 

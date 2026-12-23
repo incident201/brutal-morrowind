@@ -27,6 +27,8 @@ namespace MWMechanics
         WeaponCounter,
         KickSwing,
         RetreatThrust,
+        Shove,
+        ShoulderBash,
         Count
     };
 }

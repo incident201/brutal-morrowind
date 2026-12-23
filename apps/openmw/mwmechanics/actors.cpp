@@ -2921,8 +2921,9 @@ namespace MWMechanics
             reason = "actor must be standing on ground";
             return false;
         }
+        const bool shove = move == "shove" || move == "shoulder";
         if (!ctrl.usesNpcMeleeRig()
-            && !(ctrl.usesCreatureSpecials() && (move == "jump" || move == "kick" || move == "bash")))
+            && !(ctrl.usesCreatureSpecials() && (move == "jump" || move == "kick" || move == "bash" || shove)))
         {
             reason = "actor's rig does not support this Dark Messiah combat move";
             return false;
@@ -2933,7 +2934,8 @@ namespace MWMechanics
         if (!ai.getCombatTarget(existingTarget) || existingTarget != target)
             ai.stack(AiCombat(target), npc);
 
-        if (stats.getDrawState() != DrawState::Weapon)
+        if (stats.getDrawState() != DrawState::Weapon
+            && !(move == "shove" && stats.getDrawState() == DrawState::Spell))
         {
             stats.setDrawState(DrawState::Weapon);
             reason = "weapon not drawn yet";
@@ -3011,6 +3013,15 @@ namespace MWMechanics
             return true;
         }
 
+        if (shove)
+        {
+            const auto action = move == "shove" ? BrutalNpcAction::Shove : BrutalNpcAction::ShoulderBash;
+            if (ctrl.startBrutalNpcAction(action, target, BrutalNpcCombat::Intent::Ordinary, nullptr, true))
+                return true;
+            reason = "actor busy or incompatible stance, equipment, strength or animation";
+            return false;
+        }
+
         if (move == "kick")
         {
             if (!ctrl.hasBrutalNpcAction(BrutalNpcAction::MeleeKick))
@@ -3056,7 +3067,7 @@ namespace MWMechanics
             return true;
         }
 
-        reason = "unknown move (use grab, jump, kick, or bash)";
+        reason = "unknown move (use grab, jump, kick, bash, shove, or shoulder)";
         return false;
     }
 

@@ -319,6 +319,7 @@ namespace MWMechanics
                 return true;
             }
             for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
+                     "brutal_npc_shove", "brutal_npc_shove_armed", "brutal_npc_shoulder_bash",
                      "brutal_npc_kick", "brutal_npc_bow_kick", "brutal_npc_crossbow_kick" })
             {
                 if (anim->isPlaying(g))
@@ -1012,7 +1013,7 @@ namespace MWMechanics
             || (!blockNativeActions && !storage.isFleeing()
                 && !(luaControls && (luaControls->mBrutalExternalRanged
                     || (luaControls->mBrutalTakeCover && luaControls->mChanged)))
-                && characterController.startBrutalBowKick(target)))
+                && characterController.startBrutalRangedDefense(target)))
         {
             clearDefence();
             storage.stopAttack();
@@ -1431,7 +1432,7 @@ namespace MWMechanics
         // belongs to its controller until it hands the actor back.
         if (!luaControls.mBrutalExternalAiManaged && !luaControls.mBrutalExternalRanged
             && !luaControls.mBrutalExternalAiBlockNative
-            && characterController.startBrutalBowKick(target))
+            && characterController.startBrutalRangedDefense(target))
         {
             clearDefence();
             storage.stopAttack();

@@ -35,7 +35,7 @@ local bash, bashWindup, bashes, usePrev, guardPress = nil, nil, 0, false, nil
 local pendingNpcMove = nil
 local lastNpcMoveResult = nil
 
-local VALID_NPC_MOVES = { grab = true, jump = true, kick = true, bash = true }
+local VALID_NPC_MOVES = { grab = true, jump = true, kick = true, bash = true, shove = true, shoulder = true }
 
 local function findNearbyActorByQuery(query)
     local q = query:lower()
@@ -57,7 +57,7 @@ end
 
 local function queueNpcMove(target, move)
     if not VALID_NPC_MOVES[move] then
-        return false, 'unknown move (use grab, jump, kick, or bash)'
+        return false, 'unknown move (use grab, jump, kick, bash, shove, or shoulder)'
     end
     if not target or not target:isValid() or target == self or not types.Actor.objectIsInstance(target) then
         return false, 'select an enemy actor in console (or pass actor id, e.g. "npcjump umbra")'
@@ -85,7 +85,9 @@ local function updatePendingNpcMove(dt)
         return
     end
     req.wait = req.wait + dt
-    if req.move ~= 'grab' and types.Actor.getStance(target) ~= types.Actor.STANCE.Weapon then
+    local stance = types.Actor.getStance(target)
+    if req.move ~= 'grab' and stance ~= types.Actor.STANCE.Weapon
+        and not (req.move == 'shove' and stance == types.Actor.STANCE.Spell) then
         if not req.engaged then
             req.engaged = true
             core.sendGlobalEvent('BrutalNpcMovePrepare', { actor = target, player = self })
@@ -116,7 +118,7 @@ local function handleNpcMoveConsole(mode, command, selectedObject)
     elseif head == 'npcmove' then
         local m, q = rest:match('^(%S+)%s*(.-)$')
         if not m then
-            ui.printToConsole('Usage: npcmove <grab|jump|kick|bash> [actor_id]  (or npcgrab / npcjump / npckick / npcbash)', ui.CONSOLE_COLOR.Info)
+            ui.printToConsole('Usage: npcmove <grab|jump|kick|bash|shove|shoulder> [actor_id]  (or npcgrab / npcjump / npckick / npcbash)', ui.CONSOLE_COLOR.Info)
             return
         end
         move, query = m:lower(), q

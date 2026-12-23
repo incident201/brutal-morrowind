@@ -1,7 +1,8 @@
 Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
-    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 58.
+    Updated the engine to OpenMW 0.52 RC2. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 66.
+    NPCs and compatible humanoid creatures can push with both hands or drive a shoulder into a nearby opponent. Their equipment, stance and Strength determine which move they can use.
     Argonian and Khajiit players now take half-steps, move diagonally and turn their torsos independently in first person. Their native gait follows running and sprint speed, including with a weapon drawn.
     Fixed guards sliding or snapping their legs when pursuing a retreating player, especially with spears.
     NPCs have distinct two-handed combat animations for swords, axes, warhammers, spears and staves. Argonians and Khajiit use their own footwork.
