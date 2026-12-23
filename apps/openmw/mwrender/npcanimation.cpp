@@ -48,6 +48,7 @@
 #include <osgUtil/UpdateVisitor>
 
 #include <components/debug/debuglog.hpp>
+#include <components/nifosg/controller.hpp>
 
 #include <components/misc/rng.hpp>
 
@@ -6166,7 +6167,10 @@ namespace MWRender
         updateNpcGuardPose(timepassed);
         updateNpcTwoHandGuardPose(timepassed);
 
-        mHeadAnimationTime->update(timepassed);
+        // Script-spawned ragdolls can sleep before the death animation
+        // disables blinking. Freeze the same face that the snapshot captures.
+        if (!mRagdollAsleep)
+            mHeadAnimationTime->update(timepassed);
 
         if (mFirstPersonNeckController)
         {
@@ -8177,6 +8181,33 @@ namespace MWRender
             mPlayerShadowAnimation->showCarriedLeft(mShowCarriedLeft);
     }
 
+    struct NpcAnimation::ArcherPose final : osg::NodeCallback
+    {
+        osg::observer_ptr<NpcAnimation> mOwner;
+        explicit ArcherPose(NpcAnimation* owner) : mOwner(owner) {}
+        void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
+        {
+            traverse(node, visitor);
+            osg::ref_ptr<NpcAnimation> owner;
+            if (mOwner.lock(owner) && owner->mNpcBowEquipped)
+                owner->fitNockedArrow();
+        }
+    };
+
+    bool NpcAnimation::isDormantCorpseController(const osg::Callback& callback)
+    {
+        if (const auto* pose = dynamic_cast<const ArcherPose*>(&callback))
+        {
+            osg::ref_ptr<NpcAnimation> owner;
+            return !pose->mOwner.lock(owner) || !owner->mNpcBowEquipped;
+        }
+        if (const auto* morph = dynamic_cast<const NifOsg::GeomMorpherController*>(&callback))
+        {
+            return dynamic_cast<const HeadAnimationTime*>(morph->getSource().get()) != nullptr;
+        }
+        return false;
+    }
+
     void NpcAnimation::loadArrowMount(bool npc)
     {
         mArrowMount.reset();
@@ -8224,18 +8255,6 @@ namespace MWRender
                 getNodeMap().at("Bip01 L Hand")->addChild(bone);
                 mNodeMap.emplace(bone->getName(), bone);
                 // Both wrists and the weapon morph must have advanced before fitting.
-                struct ArcherPose final : osg::NodeCallback
-                {
-                    osg::observer_ptr<NpcAnimation> mOwner;
-                    explicit ArcherPose(NpcAnimation* owner) : mOwner(owner) {}
-                    void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
-                    {
-                        traverse(node, visitor);
-                        osg::ref_ptr<NpcAnimation> owner;
-                        if (mOwner.lock(owner) && owner->mNpcBowEquipped)
-                            owner->fitNockedArrow();
-                    }
-                };
                 mObjectRoot->addUpdateCallback(new ArcherPose(this));
             }
             mArrowMount = mount;

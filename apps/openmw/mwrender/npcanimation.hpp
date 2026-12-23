@@ -62,6 +62,7 @@ namespace MWRender
     class NpcAnimation : public WeaponActorAnimation, public MWWorld::InventoryStoreListener
     {
     public:
+        static bool isDormantCorpseController(const osg::Callback& callback);
         void equipmentChanged() override;
         void setWeaponPreloader(const std::shared_ptr<NpcWeaponPreloader>& preloader);
         void itemAdded(const MWWorld::ConstPtr& item, int count) override;
@@ -195,6 +196,7 @@ namespace MWRender
         int mPartPriorities[ESM::PRT_Count];
 
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mClinchSourcePose;
+        osg::observer_ptr<SceneUtil::Skeleton> mClinchAttackerSkeleton;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mKickSourcePose;
@@ -506,6 +508,7 @@ namespace MWRender
         osg::Vec3f mLastBowArrowForward{ 0.f, 1.f, 0.f };
         bool mHasLastBowArrowAim = false;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBowArmSourcePose;
+        struct ArcherPose;
         void loadArrowMount(bool npc = false);
         bool mNpcBowEquipped = false;
         std::optional<osg::Vec3f> getBowNockWorld() const;

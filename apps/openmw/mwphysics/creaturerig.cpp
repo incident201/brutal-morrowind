@@ -880,6 +880,8 @@ namespace MWPhysics
             std::vector<unsigned char> sides(count);
             for (const auto& v : skin)
             {
+                if (v.mIndex >= count)
+                    return false;
                 group.mPoints[v.mIndex] = v.mPosition;
                 if (Misc::StringUtils::ciEqual(v.mBoneName, left))
                     sides[v.mIndex] = 1;
@@ -3008,9 +3010,9 @@ namespace MWPhysics
                                 // down the limb. Its cross product gave the
                                 // broad swing to abduction. Paired joints give
                                 // the lateral hinge axis even on rotated rigs.
-                                const osg::Vec3f lateral = iPos - td.mBones.at(other).mBindWorld.getTrans();
-                                bend = lateral - v2 * (lateral * v2);
-                                bend.normalize();
+                                osg::Vec3f lateral = iPos - td.mBones.at(other).mBindWorld.getTrans();
+                                if (lateral.normalize() > 1e-4f)
+                                    bend = lateral - v2 * (lateral * v2);
                             }
                         }
                         const float sinA = bend.normalize();
@@ -3033,7 +3035,8 @@ namespace MWPhysics
                 // A slender tapered link still belongs to the caudal chain.
                 // The broad swing for isolated tendrils would let a single
                 // vertebra absorb the curvature of the entire tail.
-                part.mIsTail = isTail(lower);
+                // Keep articulated head frills, but do not classify them as caudal vertebrae.
+                part.mIsTail = isTail(lower) && lower.find("ponytail") == std::string::npos;
                 if (part.mIsTail && part.mParent >= 0 && rig.mParts[part.mParent].mIsTail)
                 {
                     part.mSwing1 = 30.f;

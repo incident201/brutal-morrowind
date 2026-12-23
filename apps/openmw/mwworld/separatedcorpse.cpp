@@ -461,11 +461,12 @@ namespace MWWorld
             || !isAssemblyPose(assemblyPose)
             || (!headCut.empty() && (headCut.size() != 68 || !headCut.starts_with("HCP1"))))
             reader.fail("Invalid separated corpse record");
-        const auto cut = limbs | (headCut.empty() ? 0u : head);
+        auto cut = limbs | (headCut.empty() ? 0u : head);
         if (reader.peekNextSub("CPLN"))
         {
             layout = readPose(reader, "CPLN", CutLayout::MaxBytes);
-            if (!CutLayout::decode(layout, cut | (maskOf(layout) & CutLayout::Waist)))
+            cut |= maskOf(layout) & CutLayout::Waist;
+            if (!CutLayout::decode(layout, cut))
                 reader.fail("Invalid separated cut geometry");
         }
         unsigned bit = 0;

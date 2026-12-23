@@ -179,7 +179,8 @@ namespace MWMechanics
             bool hasDamage = false;
             for (const auto& effect : spell.getEffects())
             {
-                if (isHealthDamageMagicEffect(effect.mEffectId))
+                if (!(effect.mFlags & ESM::ActiveEffect::Flag_Invalid) && effect.mMagnitude > 0.f
+                    && isHealthDamageMagicEffect(effect.mEffectId))
                 {
                     hasDamage = true;
                     break;
@@ -187,10 +188,10 @@ namespace MWMechanics
             }
             if (!hasDamage)
                 continue;
-            if (caster.getClass().isNpc() && caster.getClass().getNpcStats(caster).isWerewolf())
-                caster.getClass().getNpcStats(caster).addWerewolfKill();
             if (caster == player || playerFollowers.find(caster) != playerFollowers.end())
             {
+                if (caster.getClass().isNpc() && caster.getClass().getNpcStats(caster).isWerewolf())
+                    caster.getClass().getNpcStats(caster).addWerewolfKill();
                 MWBase::Environment::get().getMechanicsManager()->actorKilled(victim, player);
                 credited = true;
                 break;
@@ -2847,7 +2848,7 @@ namespace MWMechanics
                 applyElementalShields(attacker, victim);
             // Non-enchanted arrows shot at enemies have a chance to turn up in their inventory.
             // Physical missiles are kept by the projectile manager, which shows them stuck in the body.
-            if (victim != getPlayer() && !appliedEnchantment && !physicalProjectiles())
+            if (victim != getPlayer() && !appliedEnchantment && !physicalProjectiles() && isMissileItem(projectile))
             {
                 static const float fProjectileThrownStoreChance
                     = gmst.find("fProjectileThrownStoreChance")->mValue.getFloat();

@@ -262,6 +262,7 @@ namespace MWRender
 
         std::uint64_t mFrameCounter = 0;
         std::uint64_t mTileGeneration = 1;
+        std::size_t mNextCachePrune = 256;
         std::size_t mDeferredDropSlot = 0;
         std::array<std::vector<osg::ref_ptr<const osg::Object>>, 3> mDeferredDrops;
         std::vector<PartitionBucket*> mScratchRollbackParts;

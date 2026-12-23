@@ -2,6 +2,7 @@
 """List or selectively extract Valve VPK v1/v2 assets, checking CRC32."""
 import argparse
 import os
+import tempfile
 import time
 from pathlib import Path, PurePosixPath
 import struct
@@ -42,21 +43,26 @@ def store(path,data):
     file, and a step opening it at that moment gets "access denied". The first
     copy wins; later identical copies are dropped.
     """
-    temporary=path.with_name(f'{path.name}.{os.getpid()}.part')
-    temporary.write_bytes(data)
-    for attempt in range(100):
-        try:
-            if os.name=='nt':
-                os.rename(temporary,path)
-            else:
-                os.replace(temporary,path)
-            return
-        except FileExistsError:
-            temporary.unlink();return
-        except PermissionError:
-            # A virus scanner may still hold the new file; try again shortly.
-            time.sleep(.1)
-    os.rename(temporary,path)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, suffix='.part', delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(data)
+        for attempt in range(100):
+            try:
+                if os.name == 'nt':
+                    os.rename(temporary, path)
+                else:
+                    os.replace(temporary, path)
+                return
+            except FileExistsError:
+                return
+            except PermissionError:
+                if attempt == 99:
+                    raise
+                time.sleep(.1)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main():

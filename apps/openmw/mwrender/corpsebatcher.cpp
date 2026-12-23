@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <cmath>
 
+#include <osg/Billboard>
+#include <osg/ClipNode>
 #include <osg/FrontFace>
 #include <osg/Geode>
 #include <osg/Geometry>
 #include <osg/LOD>
 #include <osg/LightSource>
 #include <osg/MatrixTransform>
+#include <osg/OccluderNode>
 #include <osg/PrimitiveSet>
 #include <osg/Sequence>
 #include <osg/Switch>
@@ -33,6 +36,7 @@
 #include "actoranimation.hpp"
 #include "animation.hpp"
 #include "dynamicrigidbatcher.hpp"
+#include "npcanimation.hpp"
 #include "npcblood.hpp"
 #include "objectpaging.hpp"
 #include "vismask.hpp"
@@ -77,6 +81,10 @@ namespace MWRender
             }
             if (effective.empty())
                 return nullptr;
+            // The one-state result is the input itself. Caching a strong
+            // reference to it would prevent its observer from expiring.
+            if (effective.size() == 1)
+                return effective.front();
             if (cache)
             {
                 typename Cache::key_type key{ effective };
@@ -92,18 +100,9 @@ namespace MWRender
                         return it->second.merged;
                     cache->erase(it);
                 }
-                osg::ref_ptr<const osg::StateSet> result;
-                if (effective.size() == 1)
-                {
-                    result = effective.front();
-                }
-                else
-                {
-                    osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
-                    for (std::size_t i = 1; i < effective.size(); ++i)
-                        merged->merge(*effective[i]);
-                    result = merged;
-                }
+                osg::ref_ptr<osg::StateSet> result = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
+                for (std::size_t i = 1; i < effective.size(); ++i)
+                    result->merge(*effective[i]);
                 typename Cache::mapped_type cached;
                 cached.inputs.reserve(effective.size());
                 for (const osg::StateSet* ss : effective)
@@ -112,8 +111,6 @@ namespace MWRender
                 cache->emplace(std::move(key), std::move(cached));
                 return result;
             }
-            if (effective.size() == 1)
-                return effective.front();
             osg::ref_ptr<osg::StateSet> merged = new osg::StateSet(*effective.front(), osg::CopyOp::SHALLOW_COPY);
             for (std::size_t i = 1; i < effective.size(); ++i)
                 merged->merge(*effective[i]);
@@ -288,23 +285,29 @@ namespace MWRender
                 }
                 if (dynamic_cast<const osg::LightSource*>(&node) || dynamic_cast<const SceneUtil::LightSource*>(&node)
                     || dynamic_cast<const osg::Switch*>(&node) || dynamic_cast<const osg::Sequence*>(&node)
-                    || dynamic_cast<const osg::LOD*>(&node))
+                    || dynamic_cast<const osg::LOD*>(&node) || dynamic_cast<const osg::Billboard*>(&node)
+                    || dynamic_cast<const osg::ClipNode*>(&node) || dynamic_cast<const osg::OccluderNode*>(&node))
                 {
                     mValid = false;
                     return false;
                 }
-                if (mProp)
-                {
-                    for (auto* cb = node.getCullCallback(); cb; cb = cb->getNestedCallback())
-                        if (!dynamic_cast<const SceneUtil::LightListCallback*>(cb))
-                        {
-                            mValid = false;
-                            return false;
-                        }
-                }
+                for (auto* cb = node.getCullCallback(); cb; cb = cb->getNestedCallback())
+                    if (!dynamic_cast<const SceneUtil::LightListCallback*>(cb))
+                    {
+                        mValid = false;
+                        return false;
+                    }
+                // Sleeping NPCs retain the bow fitter and facial morph controller.
+                // Only skip them when they cannot change the captured pose.
+                for (auto* cb = node.getUpdateCallback(); cb; cb = cb->getNestedCallback())
+                    if (mProp || !NpcAnimation::isDormantCorpseController(*cb))
+                    {
+                        mValid = false;
+                        return false;
+                    }
                 const unsigned int visible = mProp ? Mask_Object : Mask_Actor;
                 if (!(mask & visible) || node.getEventCallback()
-                    || (mProp && (node.getUpdateCallback() || node.getNumChildrenRequiringUpdateTraversal())))
+                    || (mProp && node.getNumChildrenRequiringUpdateTraversal()))
                 {
                     mValid = false;
                     return false;
@@ -524,13 +527,18 @@ namespace MWRender
         }
     }
 
+    osg::Node::NodeMask CorpseBatcher::Entry::hiddenMask() const
+    {
+        return kind == Kind::Prop ? Mask_ObjectPickOnly : Mask_ActorPickOnly;
+    }
+
     CorpseBatcher::~CorpseBatcher()
     {
         for (auto& [_, entry] : mEntries)
         {
             if (entry.hidden)
             {
-                if (auto node = entry.baseNode.get())
+                if (auto* node = entry.baseNode.get(); node && node->getNodeMask() == entry.hiddenMask())
                     node->setNodeMask(entry.savedNodeMask);
             }
             if (auto anim = entry.animation.get())
@@ -719,7 +727,7 @@ namespace MWRender
         Entry& entry = it->second;
         if (entry.hidden)
         {
-            if (auto node = entry.baseNode.get())
+            if (auto* node = entry.baseNode.get(); node && node->getNodeMask() == entry.hiddenMask())
                 node->setNodeMask(entry.savedNodeMask);
             entry.hidden = false;
         }
@@ -884,6 +892,8 @@ namespace MWRender
         }
         for (auto& bg : bucket.groups)
         {
+            totalInitial += bg.fullIndices.size();
+            totalLive += bg.fullIndices.size() - bg.deadIndices;
             if (!bg.needsIndexPatch || !bg.geom)
                 continue;
             bg.needsIndexPatch = false;
@@ -955,10 +965,8 @@ namespace MWRender
         {
             const auto* ref = bucket.members[i - 1];
             const Entry& entry = mEntries.at(ref);
-            if (entry.hidden)
-                continue;
             const auto* node = entry.baseNode.get();
-            bool valid = node && node->getNodeMask() == entry.savedNodeMask;
+            bool valid = node && node->getNodeMask() == (entry.hidden ? entry.hiddenMask() : entry.savedNodeMask);
             if (valid && entry.kind == Kind::Corpse)
             {
                 auto* anim = entry.animation.get();
@@ -1121,7 +1129,7 @@ namespace MWRender
                 if (auto node = it->second.baseNode.get())
                 {
                     it->second.savedNodeMask = node->getNodeMask();
-                    node->setNodeMask(isProp ? Mask_ObjectPickOnly : Mask_ActorPickOnly);
+                    node->setNodeMask(it->second.hiddenMask());
                     it->second.hidden = true;
                     if (auto anim = it->second.animation.get())
                         anim->mCorpseBatchState = Animation::CorpseBatchState::Published;
@@ -1133,6 +1141,11 @@ namespace MWRender
     void CorpseBatcher::update()
     {
         mCorpseRegistrationsThisFrame = 0;
+        if (mMergedStateCache.size() >= mNextCachePrune)
+        {
+            pruneMergedStateCache();
+            mNextCachePrune = mMergedStateCache.size() + std::max<std::size_t>(256, mMergedStateCache.size() / 2);
+        }
         const bool prof = SceneUtil::RenderProfiler::enabled();
         const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
         mDropSlot = (mDropSlot + 1) % mDeferredDrops.size();

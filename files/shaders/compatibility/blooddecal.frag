@@ -1,10 +1,9 @@
 #version 120
-#if @skyBlending
 #include "lib/core/fragment.h.glsl"
 uniform vec2 screenRes;
+uniform float near;
 uniform float far;
-uniform float skyBlendingStart;
-#endif
+#include "fog.glsl"
 uniform sampler2D diffuseMap;
 uniform float bloodScale;
 uniform bool bloodFeather;
@@ -18,7 +17,7 @@ void main()
     // A growing pool uses the same projected geometry throughout.
     float scale = bloodScale > 0.0 ? bloodScale : 1.0;
     vec4 stain = texture2D(diffuseMap, vec2(0.5) + (bloodUV - vec2(0.5)) / scale);
-    stain.a *= (1.0 - clamp(heldGripFade,0.0,1.0)) * clamp(gl_FrontMaterial.diffuse.a,0.0,1.0)
+    stain.a *= (1.0 - clamp(heldGripFade,0.0,1.0)) * clamp(getMaterial().diffuse.a,0.0,1.0)
         * (1.0 - clamp(bloodParameters.r,0.0,1.0)) * bloodParameters.b;
     // DecalModulate textures can have an opaque neutral background. Ignore
     // that background (including compression noise) before tinting dry blood.
@@ -39,24 +38,9 @@ void main()
     // even when transparent edge pixels contain saturated blood colours.
     vec3 modulation = vec3(0.5) + (stain.rgb - vec3(128.0 / 255.0)) * stain.a;
     vec3 factor = 2.0 * modulation;
-#if @radialFog
-    float dist = length(bloodViewPos);
-#else
-    float dist = abs(bloodViewPos.z);
-#endif
-#if @exponentialFog
-    float fog = 1.0 - exp(-2.0 * max(0.0, dist - gl_Fog.start/2.0) / (gl_Fog.end-gl_Fog.start/2.0));
-#else
-    float fog = clamp((dist-gl_Fog.start)*gl_Fog.scale,0.0,1.0);
-#endif
-    float visibility = 1.0 - fog;
-    vec3 fogVeil = fog * gl_Fog.color.rgb;
-#if @skyBlending
-    float skyFade = clamp((far - dist) / (far - skyBlendingStart), 0.0, 1.0);
-    skyFade *= skyFade;
-    visibility *= skyFade;
-    fogVeil = mix(sampleSkyColor(gl_FragCoord.xy / screenRes), fogVeil, skyFade);
-#endif
+    float visibility;
+    vec3 fogVeil;
+    computeFog(bloodViewPos, length(bloodViewPos), bloodViewPos.z, near, far, visibility, fogVeil);
     // The framebuffer already holds DST = visibility * surface + fogVeil.
     // Pass 1 (DST_COLOR, SRC_COLOR) multiplies DST by factor, darkening both
     // the surface and the fog in front of it. Pass 2 (ONE, ONE) restores

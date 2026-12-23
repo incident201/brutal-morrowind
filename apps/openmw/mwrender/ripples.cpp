@@ -247,12 +247,13 @@ namespace MWRender
         osg::GLExtensions& ext = *state.get<osg::GLExtensions>();
         const unsigned contextID = state.getContextID();
 
+        GLint prevFbo = 0;
+        if (frameState.mClear || !mUseCompute)
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevFbo);
         if (frameState.mClear)
         {
             if (mUseCompute)
                 ext.glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
-            GLint prevFbo = 0;
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevFbo);
             GLfloat prevClearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
             glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
             GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
@@ -333,6 +334,8 @@ namespace MWRender
             osg::Geometry::drawImplementation(renderInfo);
         }
 
+        if (!mUseCompute)
+            ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(prevFbo));
         state.popStateSet();
     }
 
@@ -356,6 +359,7 @@ namespace MWRender
 
     void RipplesSurface::releaseGLObjects(osg::State* state) const
     {
+        osg::Geometry::releaseGLObjects(state);
         for (const auto& tex : mTextures)
             tex->releaseGLObjects(state);
         for (const auto& fbo : mFBOs)

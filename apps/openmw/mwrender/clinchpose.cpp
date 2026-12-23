@@ -211,6 +211,9 @@ namespace MWRender
             if (node.valid())
                 node->setMatrix(source);
         mClinchSourcePose.clear();
+        if (auto* skeleton = mClinchAttackerSkeleton.get())
+            skeleton->bumpPoseVersion();
+        mClinchAttackerSkeleton = nullptr;
         // The fitters captured the already aimed limbs. Remove their edits
         // before restoring the pre-pitch source, otherwise the fit could put
         // that additive rotation back on a bone with no animation track.
@@ -302,6 +305,7 @@ namespace MWRender
                 osg::Quat rise;
                 rise.makeRotate(arm, desired);
                 mClinchSourcePose.emplace_back(upper, upper->getMatrix());
+                mClinchAttackerSkeleton = attacker->getSkeleton();
                 attacker->setBoneWorldMatrix("Bip01 L UpperArm", *shoulder * osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(rise) * osg::Matrixf::translate(pivot));
                 if (auto* skeleton = attacker->getSkeleton())

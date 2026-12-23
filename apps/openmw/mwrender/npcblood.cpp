@@ -71,7 +71,7 @@ namespace MWRender
                     return;
                 osg::Geometry::accept(visitor);
                 if (decals)
-                    if (auto* cull = dynamic_cast<osgUtil::CullVisitor*>(&visitor))
+                    if (auto* cull = visitor.asCullVisitor())
                     {
                         visitor.pushOntoNodePath(this);
                         decals->cull(*this, *cull);

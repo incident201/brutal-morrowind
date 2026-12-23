@@ -4306,6 +4306,8 @@ namespace MWRender
     {
         if (!mGlowUpdater || (mGlowUpdater->isDone() || (mGlowUpdater->isPermanentGlowUpdater() == true)))
         {
+            if (mCorpseBatcher && hasCorpseRegistration())
+                mCorpseBatcher->unbake(mPtr.mRef);
             if (mGlowUpdater && mGlowUpdater->isDone())
                 mObjectRoot->removeUpdateCallback(mGlowUpdater);
 
@@ -4567,6 +4569,8 @@ namespace MWRender
     {
         if ((alpha == mAlpha && actorFade == mActorFade) || !mObjectRoot)
             return;
+        if (mCorpseBatcher && hasCorpseRegistration())
+            mCorpseBatcher->unbake(mPtr.mRef);
         mAlpha = alpha;
         mActorFade = actorFade;
 

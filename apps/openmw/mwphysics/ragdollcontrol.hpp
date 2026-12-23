@@ -403,16 +403,22 @@ namespace MWPhysics
             const bool shapesChanged = !mConfigured || config.enabled != mConfig.enabled;
             const bool changed = !mConfigured || config.enabled != mConfig.enabled
                 || config.softStops != mConfig.softStops || config.selfCollision != mConfig.selfCollision;
-            const bool waterAffectsBody = (config.waterEnabled != mConfig.waterEnabled
-                    || config.waterHeight != mConfig.waterHeight)
-                && config.waterEnabled
-                && std::any_of(mBodies.begin(), mBodies.end(), [&](const JPH::Body* b) {
-                    return b->GetWorldSpaceBounds().mMin.GetZ() < config.waterHeight;
-                });
+            // Losing buoyancy matters as much as gaining it. Loose meshes
+            // participate in applyWater even though they have no skeleton link.
+            if (wasConfigured && (config.waterEnabled != mConfig.waterEnabled
+                    || (config.waterEnabled && config.waterHeight != mConfig.waterHeight)))
+            {
+                for (const auto& [body, density] : mWaterBodies)
+                {
+                    const auto bottom = body->GetWorldSpaceBounds().mMin.GetZ();
+                    if ((mConfig.waterEnabled && bottom < mConfig.waterHeight)
+                        || (config.waterEnabled && bottom < config.waterHeight))
+                        activate(body);
+                }
+            }
             const bool wake = wasConfigured && (changed || config.neutralPose != mConfig.neutralPose
                 || config.limbResponse != mConfig.limbResponse || config.softStrength != mConfig.softStrength
-                || config.toneStrength != mConfig.toneStrength || config.impactStrength != mConfig.impactStrength
-                || waterAffectsBody);
+                || config.toneStrength != mConfig.toneStrength || config.impactStrength != mConfig.impactStrength);
             mConfig = config;
             if (!changed)
             {
@@ -958,7 +964,8 @@ namespace MWPhysics
 
         bool startWallPinCarry(const WallPinCarryParams& params) override
         {
-            if (!mWorld || params.part >= mBodies.size())
+            if (!mWorld || params.part >= mBodies.size() || !params.pinDir.IsNormalized()
+                || !params.targetWallNormal.IsNormalized())
                 return false;
             auto* pinned = mBodies[params.part];
             if (!pinned || !pinned->IsDynamic() || !pinned->IsInBroadPhase())
@@ -979,7 +986,7 @@ namespace MWPhysics
             const JPH::RVec3 startPos = pinned->GetCenterOfMassPosition();
             JPH::Vec3 toTarget(targetCenter - startPos);
             const float dist = toTarget.Length();
-            const JPH::Vec3 launchDir = dist > 1e-3f ? (toTarget / dist) : params.pinDir.Normalized();
+            const JPH::Vec3 launchDir = dist > 1e-3f ? (toTarget / dist) : params.pinDir;
             const float speed = std::clamp(params.carrySpeed, 400.f, 1400.f);
             // Compensate part of gravity on initial kick so the torso drives straight into the wall.
             const float flightTime = std::clamp(dist / speed, 0.02f, 0.35f);
@@ -1151,7 +1158,7 @@ namespace MWPhysics
             mWallPinCarry.age += dt;
             const auto& p = mWallPinCarry.params;
             const JPH::RVec3 cur = pinned->GetCenterOfMassPosition();
-            const JPH::Vec3 pinDir = p.pinDir.Normalized();
+            const JPH::Vec3 pinDir = p.pinDir;
 
             // Check real geometry right behind the carried part along the flight line so the
             // impaled part brakes smoothly right up to contact (zero mid-air gap, zero tunneling).
@@ -1428,6 +1435,8 @@ namespace MWPhysics
                     {
                         mCalmTime[i] = 0.f;
                         mFragActiveAge[i] = 0.f;
+                        if (peakVel[i] > 80.f)
+                            setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
                     }
                     const float buoyancy = fragMass[i] > 0.f ? fragDisplaced[i] / fragMass[i] : 1.f;
                     const bool rising = buoyancy > 1.01f && fragMaxTopZ[i] < mConfig.waterHeight - 0.5f
@@ -1451,8 +1460,6 @@ namespace MWPhysics
                         else if (peakVel[i] > waterCalmLimit + 4.f || minVelZ[i] <= -12.f)
                         {
                             mCalmTime[i] = 0.f;
-                            if (peakVel[i] > 80.f)
-                                setFragmentMotionQuality(i, JPH::EMotionQuality::LinearCast);
                         }
                     }
                 }

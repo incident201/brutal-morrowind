@@ -3241,7 +3241,12 @@ namespace MWMechanics
         if (mDmMissileAimed && mDmMissile.mAimedSince < 0.)
             reaction += (BrutalMissileGuard::ReactionMax - BrutalMissileGuard::ReactionMin)
                 * Misc::Rng::rollClosedProbability(MWBase::Environment::get().getWorld()->getPrng());
-        const bool missileThreat = mDmMissile.update(missileEligible, mDmMissileAimed, now, reaction);
+        // The paired-dagger throw uses a melee inventory slot. Keep an
+        // accepted shield counter raised while that projectile is in flight.
+        const bool incomingDagger = able && stats.mBrutalNpcGuardRequested && !stats.mBrutalAdrenalineFinisherVictim
+            && targetStats.mBrutalAdrenalineFinisherKind && targetStats.mBrutalAdrenalineFinisherTarget.ptrOrEmpty() == actor
+            && carriesShield(actor) && !holdsTwoHanded(actor);
+        const bool missileThreat = mDmMissile.update(missileEligible, mDmMissileAimed, now, reaction) || incomingDagger;
         float targetMeleeRange = mAttackRange;
         if (target.getClass().hasInventoryStore(target))
         {

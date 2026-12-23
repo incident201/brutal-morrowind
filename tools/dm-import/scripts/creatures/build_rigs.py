@@ -239,6 +239,10 @@ def main():
         if model in EXCLUDED:
             summary[model] = {'excluded': EXCLUDED[model]}
             continue
+        status = facts['models'].get(model, {})
+        if status.get('missing') or 'error' in status:
+            summary[model] = {'excluded': status.get('error', 'missing mesh')}
+            continue
         skeleton = Skeleton(scan.load_nif(vfs, scan.actor_model_path(vfs, model)))
         parts = build(skeleton)
         if not parts:

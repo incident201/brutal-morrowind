@@ -2278,6 +2278,14 @@ namespace
     TEST(CreatureRig, FitOnlyTheAxesNeededByTheAnimatedPose)
     {
         using RagdollEnhancement::fitCreatureJoint;
+        EXPECT_EQ(fitCreatureJoint(Vec3::sZero(), Quat::sIdentity()), Vec3::sZero());
+        const auto locked = fitCreatureJoint(Vec3::sZero(), Quat::sRotation(Vec3::sAxisZ(), .8f));
+        EXPECT_GE(locked.GetX(), .8f);
+        EXPECT_FLOAT_EQ(locked.GetY(), 0.f);
+        const Vec3 hingeX(.85f, 0.f, 0.f);
+        const Vec3 hingeY(0.f, .85f, 0.f);
+        EXPECT_EQ(fitCreatureJoint(hingeX, Quat::sRotation(Vec3::sAxisZ(), .8f)), hingeX);
+        EXPECT_EQ(fitCreatureJoint(hingeY, Quat::sRotation(Vec3::sAxisY(), .8f)), hingeY);
         const Vec3 limits(.85f, .4f, .25f);
         EXPECT_EQ(fitCreatureJoint(limits, Quat::sRotation(Vec3::sAxisZ(), .8f)), limits);
         const auto twist = fitCreatureJoint(limits, Quat::sRotation(Vec3::sAxisX(), -3.1f));
@@ -3659,6 +3667,43 @@ namespace
                             << "mask=" << mask << " group=" << group << " layer=" << layer;
                 }
             }
+        }
+    }
+
+    TEST_F(JoltWorld, LoweringOrDisablingWaterWakesSleepingPartsAndLooseMeshes)
+    {
+        auto body = [&](float x, float z) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(2.f), RVec3(x, 0, z), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* b = mScheduler.createPhysicsBody(settings);
+            mScheduler.addCollisionObject(b, true);
+            mBodies.push_back(b);
+            return b;
+        };
+        auto* limb = body(0, 0);
+        auto* loose = body(30, 0);
+        auto* dry = body(60, 30);
+        RagdollController rig;
+        rig.mBodies = { limb };
+        rig.mPartFragment = { 0 };
+        rig.mWaterBodies = { { limb, .9f }, { loose, .9f }, { dry, .9f } };
+        RagdollControlConfig config;
+        config.waterEnabled = true;
+        config.waterHeight = 1.f;
+        rig.configure(config, &mWorld);
+        for (bool disable : { false, true })
+        {
+            rig.configure(config, &mWorld);
+            for (auto* b : { limb, loose, dry })
+                mScheduler.bodies().DeactivateBody(b->GetID());
+            auto lowered = config;
+            lowered.waterEnabled = !disable;
+            lowered.waterHeight = -10.f;
+            rig.configure(lowered, &mWorld);
+            EXPECT_TRUE(limb->IsActive());
+            EXPECT_TRUE(loose->IsActive());
+            EXPECT_FALSE(dry->IsActive());
         }
     }
 

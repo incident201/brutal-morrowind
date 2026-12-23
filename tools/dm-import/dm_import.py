@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -64,9 +65,10 @@ class Cancelled(Exception):
 def find_bsa(path):
     """Accept the game folder or its Data Files folder."""
     for candidate in (path, path / 'Data Files'):
-        for name in ('Morrowind.bsa', 'morrowind.bsa'):
-            if (candidate / name).is_file():
-                return candidate / name
+        if candidate.is_dir():
+            for archive in candidate.iterdir():
+                if archive.name.casefold() == 'morrowind.bsa' and archive.is_file():
+                    return archive
     raise ImportError_(f'Morrowind.bsa not found in {path}')
 
 
@@ -96,7 +98,14 @@ class Importer:
         self.cancelled.set()
         with self.lock:
             for process in list(self.processes):
-                process.kill()
+                if os.name == 'posix':
+                    # Converters can spawn helpers which also own files in work.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
 
     # ---- plumbing -------------------------------------------------------------------
     def stage(self, name):
@@ -120,7 +129,8 @@ class Importer:
                 # Not the launcher's input pipe: on Windows, children inheriting it end the
                 # importer's own read of it, which looked like a cancel.
                 process = subprocess.Popen(command, cwd=ROOT, env=ENVIRONMENT, stdin=subprocess.DEVNULL,
-                                           stdout=stream, stderr=subprocess.STDOUT)
+                                           stdout=stream, stderr=subprocess.STDOUT,
+                                           start_new_session=os.name == 'posix')
                 self.processes.add(process)
             process.wait()
             with self.lock:
@@ -660,7 +670,10 @@ def main():
         for began, ended, label in sorted(importer.timings):
             print(f'{began:6.1f} {ended:6.1f} {ended - began:5.1f}  {label}')
     if not arguments.keep_work:
-        shutil.rmtree(work)
+        try:
+            shutil.rmtree(work)
+        except OSError as error:
+            print(f'dm-import: cannot remove temporary directory {work}: {error}', file=sys.stderr)
     print(f'Done: {count} files in {output} ({time.monotonic() - importer.started:.0f} s)')
     return 0
 

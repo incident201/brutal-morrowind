@@ -222,6 +222,7 @@ namespace MWClass
             auto& attackerStats = getCreatureStats(ptr);
             auto& pending = attackerStats.mBrutalPowerCounter;
             if (!brutalToken.empty() && pending.token == brutalToken && pending.target.ptrOrEmpty() == victim
+                && pending.weapon.ptrOrEmpty() == weapon
                 && pending.outcome != MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Unchecked)
             {
                 const auto outcome = pending.outcome;

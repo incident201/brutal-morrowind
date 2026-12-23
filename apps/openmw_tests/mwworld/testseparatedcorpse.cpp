@@ -92,6 +92,7 @@ namespace
             layout[bit].distance = .1f * bit;
         }
         record.layout = layout.encode();
+        record.destinations.emplace(MWRender::CutLayout::Waist, ESM::RefId::stringRefId("third room"));
         record.localPose = "FSP1";
         record.localPose.resize(12 + 3 * 28 + 1, '\0');
         const auto encoded = record.encodeLocal();

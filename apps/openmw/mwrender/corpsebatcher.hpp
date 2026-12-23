@@ -133,6 +133,7 @@ namespace MWRender
             unsigned int poseVersion = 0;
             osg::Node::NodeMask savedNodeMask = 0;
             bool hidden = false;
+            osg::Node::NodeMask hiddenMask() const;
             osg::Vec3d anchor;
             std::uint64_t bucketId = 0;
             std::vector<BakedPiece> pieces;
@@ -207,6 +208,7 @@ namespace MWRender
         DynamicRigidBatcher* mDynamicRigidBatcher = nullptr;
         std::uint64_t mNextBucketId = 1;
         MergedStateCache mMergedStateCache;
+        std::size_t mNextCachePrune = 256;
         std::unordered_map<const MWWorld::LiveCellRefBase*, Entry> mEntries;
         std::unordered_map<std::uint64_t, Bucket> mBuckets;
         std::map<BucketKey, std::uint64_t> mBucketIndex;

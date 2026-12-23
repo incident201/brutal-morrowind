@@ -1,6 +1,7 @@
 #include "debugging.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <iostream>
@@ -482,12 +483,24 @@ namespace Debug
         }
         catch (const std::exception& e)
         {
+            Log(Debug::Error) << "Fatal error: " << e.what();
 #if (defined(__APPLE__) || defined(__linux) || defined(__unix) || defined(__posix))
             if (!isatty(fileno(stdin)))
 #endif
+            {
+#ifdef __linux__
+                // SDL's Wayland dialog launches system zenity. Inheriting the
+                // bundled libraries can make it fail before it shows the error.
+                const char* path = std::getenv("LD_LIBRARY_PATH");
+                const std::string savedPath = path ? path : "";
+                const bool restorePath = path && unsetenv("LD_LIBRARY_PATH") == 0;
+#endif
                 SDL_ShowSimpleMessageBox(0, (std::string(appName) + ": Fatal error").c_str(), e.what(), nullptr);
-
-            Log(Debug::Error) << "Fatal error: " << e.what();
+#ifdef __linux__
+                if (restorePath)
+                    setenv("LD_LIBRARY_PATH", savedPath.c_str(), 1);
+#endif
+            }
 
             ret = 1;
         }

@@ -59,11 +59,23 @@ def read_bsa(path):
     return files
 
 
+def game_files(game, extension):
+    files = {path.name.casefold(): path for path in game.iterdir() if path.is_file()}
+    for plugin in PLUGINS:
+        name = f'{plugin}.{extension}'
+        path = files.get(name.casefold())
+        if path is not None:
+            yield plugin, path
+        elif plugin == 'Morrowind':
+            raise FileNotFoundError(game / name)
+
+
 def load_vfs(game):
     vfs = {}
-    for plugin in PLUGINS:
-        vfs.update(read_bsa(game / f'{plugin}.bsa'))
-    for loose in (game / 'Meshes').rglob('*') if (game / 'Meshes').exists() else ():
+    for _, archive in game_files(game, 'bsa'):
+        vfs.update(read_bsa(archive))
+    meshes = next((p for p in game.iterdir() if p.name.casefold() == 'meshes' and p.is_dir()), None)
+    for loose in meshes.rglob('*') if meshes else ():
         if loose.is_file():
             relative = norm(loose.relative_to(game).as_posix())
             vfs[relative] = (loose, 0, loose.stat().st_size)
@@ -140,8 +152,8 @@ def animation_groups(vfs, model):
 
 def scan(game):
     creatures, npcs, placed, leveled = {}, {}, collections.Counter(), collections.Counter()
-    for plugin in PLUGINS:
-        for tag, _, body in records(game / f'{plugin}.esm'):
+    for plugin, master in game_files(game, 'esm'):
+        for tag, _, body in records(master):
             if tag == 'CREA':
                 entry = {'source': plugin, 'scale': 1.0}
                 for sub, raw in subrecords(body):

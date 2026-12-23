@@ -3694,7 +3694,8 @@ namespace MWMechanics
         const auto& victimPos = victim.getRefData().getPosition();
         osg::Vec3f forward = victimPos.asVec3() - playerPos.asVec3();
         forward.z() = 0.f;
-        if (forward.normalize() < .01f)
+        const float distance = forward.normalize();
+        if (distance < .01f)
             return false;
 
         auto& inv = mPtr.getClass().getInventoryStore(mPtr);
@@ -3727,8 +3728,14 @@ namespace MWMechanics
         const osg::Vec3f reportPos = adrenalineFinisherContact(
             victim, kind == BrutalAdrenalineFinisherKind::DaggerThrow ? "Bip01 Neck" : "Bip01 Spine1", outward);
         MWMechanics::BrutalAdrenalineCounterKind counterKind = MWMechanics::BrutalAdrenalineCounterKind::None;
-        const auto counter = MWMechanics::tryCounterBrutalAdrenalineMelee(
-            mPtr, victim, rightWeapon, reportPos, true, true, &counterKind);
+        // Beyond melee contact, resistance turns the execution into a
+        // defendable projectile. Roll once, before locking either participant.
+        const bool ranged = kind == BrutalAdrenalineFinisherKind::DaggerThrow
+            && distance > getMeleeWeaponReach(mPtr, rightWeapon) + world->getHalfExtents(victim).y();
+        const float chance = ranged ? getBrutalAdrenalineCounterChance(victim, mPtr) : 0.f;
+        const bool resisted = chance >= 1.f || (chance > 0.f && Misc::Rng::rollProbability(world->getPrng()) < chance);
+        const auto counter = ranged ? BrutalAdrenalineCounterOutcome::None
+            : tryCounterBrutalAdrenalineMelee(mPtr, victim, rightWeapon, reportPos, true, true, &counterKind);
         if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
         {
             // Let the player's charged swing actually release and fly straight
@@ -3755,13 +3762,16 @@ namespace MWMechanics
             return false;
         }
 
-        // Consume the armed adrenaline power-strike token immediately and send the
-        // native melee resolution receipt so adrenaline.lua spends the full gauge.
+        // Commit the charge once. A resisted throw can still miss, so do not
+        // report a melee block before the projectile has even reached its target.
         playerStats.mLastConsumedPowerStrikeToken = token;
         playerStats.mPowerStrike = {};
         const uint64_t attackId = MWMechanics::nextCombatAttackId();
-        MWBase::Environment::get().getLuaManager()->meleeResolved(
-            mPtr, victim, rightWeapon, attackId, token, true, true, false, totalDamage, 1.f, reportPos);
+        const auto lua = MWBase::Environment::get().getLuaManager();
+        if (resisted)
+            lua->projectileFinisher(mPtr, victim, attackId, "launched", token);
+        else
+            lua->meleeResolved(mPtr, victim, rightWeapon, attackId, token, true, true, false, totalDamage, 1.f, reportPos);
 
         mAdrenalineFinisher = {};
         mAdrenalineFinisher.mKind = kind;
@@ -3776,7 +3786,8 @@ namespace MWMechanics
         mAdrenalineFinisher.mVictimYaw = victimPos.rot[2];
         mAdrenalineFinisher.mPairYaw = std::atan2(forward.x(), forward.y());
         mAdrenalineFinisher.mTotalDamage = totalDamage;
-        mAdrenalineFinisher.mLethal = true;
+        mAdrenalineFinisher.mLethal = !resisted;
+        mAdrenalineFinisher.mDaggerAttackId = attackId;
 
         if (kind == BrutalAdrenalineFinisherKind::SwordImpale)
         {
@@ -3802,15 +3813,18 @@ namespace MWMechanics
         playerStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(victim);
         playerStats.mBrutalAdrenalineFinisherEyeLift = 0.f;
 
-        victimStats.mBrutalAdrenalineFinisherVictim = true;
-        victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(kind);
-        victimStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(mPtr);
-        victimStats.mBrutalSuppressDeathCry = true;
+        if (!resisted)
+        {
+            victimStats.mBrutalAdrenalineFinisherVictim = true;
+            victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(kind);
+            victimStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(mPtr);
+            victimStats.mBrutalSuppressDeathCry = true;
+            world->queueMovement(victim, {});
+            world->clearActorExternalVelocity(victim);
+        }
         mSmoothedSpeed = osg::Vec2f();
         world->queueMovement(mPtr, {});
         world->clearActorExternalVelocity(mPtr);
-        world->queueMovement(victim, {});
-        world->clearActorExternalVelocity(victim);
 
         mReadyToHit = false;
         mBrutalChargedHold = false;
@@ -3829,8 +3843,11 @@ namespace MWMechanics
             mAnimation->disable(mCurrentWeapon);
             playBlendedAnimation(clip, Priority_Knockdown, MWRender::BlendMask_All, true, 1.f, "start", "stop", 0.f, 0);
         }
-        Log(Debug::Info) << "Brutal adrenaline finisher (" << clip << "): executing on "
-                         << victim.getCellRef().getRefId() << " (dmg=" << totalDamage << ", hp=" << victimHp << ")";
+        if (resisted)
+            Log(Debug::Info) << "Brutal adrenaline dagger throw resisted by " << victim.getCellRef().getRefId();
+        else
+            Log(Debug::Info) << "Brutal adrenaline finisher (" << clip << "): executing on "
+                             << victim.getCellRef().getRefId() << " (dmg=" << totalDamage << ", hp=" << victimHp << ")";
         return true;
     }
 
@@ -3867,7 +3884,7 @@ namespace MWMechanics
         if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             playerNpc->clearBrutalThrownDagger();
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (!victim.isEmpty() && !mAdrenalineFinisher.mReleased)
+        if (!victim.isEmpty() && mAdrenalineFinisher.mLethal && !mAdrenalineFinisher.mReleased)
         {
             // For DaggerThrow, once the dagger has hit, the victim owns their own death clip independently.
             const bool victimIndependent = mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::DaggerThrow
@@ -4073,6 +4090,9 @@ namespace MWMechanics
         if (dist < 1e-3f)
             dir = aimDir;
 
+        if (!mAdrenalineFinisher.mLethal)
+            tryCounterBrutalAdrenalineRanged(mPtr, victim, startPos, dir);
+
         mAdrenalineFinisher.mDaggerFlying = true;
         mAdrenalineFinisher.mDaggerStart = startPos;
         mAdrenalineFinisher.mDaggerTarget = targetPos;
@@ -4119,6 +4139,22 @@ namespace MWMechanics
         osg::Vec3f flight = mAdrenalineFinisher.mDaggerDir;
         if (flight.normalize() < 1e-4f)
             flight = osg::Vec3f(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
+
+        if (!mAdrenalineFinisher.mLethal)
+        {
+            // Keep the release ray fixed so a sidestep really clears it.
+            // Reuse projectile shield contact, impact and resisted damage.
+            const auto weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
+            if (weapon.isEmpty() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+                || !victim.getRefData().isEnabled())
+                return;
+            const auto target = mAdrenalineFinisher.mDaggerTarget;
+            const auto path = std::pair{ mAdrenalineFinisher.mDaggerStart, target };
+            const auto contact = victimAnim ? victimAnim->findProjectileContact(target, flight) : std::nullopt;
+            projectileHit(mPtr, victim, weapon, weapon, target, 1.f, 1.f, &path, mAdrenalineFinisher.mDaggerAttackId,
+                true, contact ? &*contact : nullptr, false, 1.f, true, true);
+            return;
+        }
 
         osg::Vec3f neckPos = mAdrenalineFinisher.mDaggerTarget;
         if (victimAnim)
@@ -4434,6 +4470,9 @@ namespace MWMechanics
                     cancelAdrenalineFinisher();
                     return false;
                 }
+            }
+            if (!mAdrenalineFinisher.mDaggerHit && mAdrenalineFinisher.mLethal)
+            {
                 const auto& victimPos = victim.getRefData().getPosition();
                 const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
                     + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * aligned;
@@ -4460,7 +4499,7 @@ namespace MWMechanics
             if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit)
             {
                 mAdrenalineFinisher.mDaggerElapsed += std::max(duration, 0.f);
-                if (!victim.isEmpty())
+                if (mAdrenalineFinisher.mLethal && !victim.isEmpty())
                 {
                     if (const auto* victimAnim = world->getAnimation(victim))
                         if (const auto neck = victimAnim->getBoneWorldMatrix("Bip01 Neck"))
@@ -4498,7 +4537,8 @@ namespace MWMechanics
         }
 
         playerStats.mBrutalAdrenalineFinisherKind = static_cast<int>(mAdrenalineFinisher.mKind);
-        playerStats.mBrutalAdrenalineFinisherTarget = mAdrenalineFinisher.mVictim;
+        playerStats.mBrutalAdrenalineFinisherTarget = !mAdrenalineFinisher.mLethal && mAdrenalineFinisher.mDaggerHit
+            ? MWWorld::SafePtr() : mAdrenalineFinisher.mVictim;
         return true;
     }
 
@@ -5102,6 +5142,9 @@ namespace MWMechanics
                     && (mAnimation->isPlaying("brutal_kick") || mAnimation->isPlaying("brutal_kick1h")
                         || mAnimation->isPlaying("brutal_kick1h_low"))))
             {
+                // A reservation can span several interrupted swings. A counter cannot.
+                if (mPtr == getPlayer())
+                    stats.mBrutalPowerCounter = {};
                 mAttackStrength = mAttackWindUp = -1.f;
                 mReadyToHit = mBrutalBoltHeld = false;
                 mBrutalChargedHold = mBrutalGuardCharge = false;
@@ -5916,6 +5959,7 @@ namespace MWMechanics
                 // A released swing keeps its authored recovery but loses all pending contacts/queue.
                 // A still-held charge has no released recovery to preserve.
                 mBrutalStrokeInterrupted = true;
+                stats.mBrutalPowerCounter = {};
                 if (mUpperBodyState == UpperBodyState::AttackWindUp)
                     cancelAttackForKick();
                 mReadyToHit = false;
@@ -7630,7 +7674,9 @@ namespace MWMechanics
             if (actor.getClass().hasInventoryStore(actor))
             {
                 const auto& inv = actor.getClass().getInventoryStore(actor);
-                if (inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) != inv.end())
+                const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                if (left != inv.end() && !(left->getType() == ESM::Armor::sRecordId
+                        && (getWeaponType(type)->mFlags & ESM::WeaponType::TwoHanded)))
                     return BrutalNpcAction::None;
             }
             if (type == ESM::WeaponType::Spell || type == ESM::WeaponType::MarksmanThrown
@@ -8886,6 +8932,7 @@ namespace MWMechanics
         if (!mAdrenalineFinisher.mImpaled)
             cancelAdrenalineFinisher();
         cancelBrutalCombo();
+        mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter = {};
         mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
@@ -9471,6 +9518,7 @@ namespace MWMechanics
         if (phase == BrutalFast::Attack)
         {
             mBrutalStrokeInterrupted = false;
+            stats.mBrutalPowerCounter = {};
             mBrutalFastClip = key;
             // Announce the authored stroke before its impact, rather than
             // leaving defenders to react to the preceding combo's hit key.

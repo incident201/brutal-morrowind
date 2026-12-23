@@ -170,7 +170,9 @@ namespace MWMechanics
                 else
                 {
                     const float currentToBaseRatio = oldBase > 0.f ? (fatigue.getCurrent() / oldBase) : 0.f;
-                    fatigue.setCurrent(newBase * currentToBaseRatio, false, true);
+                    const float scaled = newBase * currentToBaseRatio;
+                    if (!mBrutalStamina.mExhausted || scaled < fatigue.getCurrent())
+                        fatigue.setCurrent(scaled, false, true);
                 }
                 setFatigue(fatigue);
             }
@@ -226,6 +228,7 @@ namespace MWMechanics
 
             mDead = true;
             mPowerStrike = {};
+            mBrutalPowerCounter = {};
             mBrutalAdrenalineEffectActive = false;
 
             mDynamic[index].setCurrent(0);

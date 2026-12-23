@@ -114,6 +114,7 @@ namespace SceneUtil
                     return;
                 if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                     && ss->getUniformList().empty() && ss->getModeList().empty() && ss->getTextureModeList().empty()
+                    && ss->getDefineList().empty() && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
                     && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
                     return;
                 stack.push_back(ss);
@@ -634,7 +635,8 @@ namespace SceneUtil
                             ok = false;
                         return;
                     }
-                    if (dynamic_cast<const osgParticle::ParticleSystem*>(&drawable))
+                    if (BatchStateUtil::hasDynamicCallbacks(drawable.getStateSet())
+                        || dynamic_cast<const osgParticle::ParticleSystem*>(&drawable))
                     {
                         ok = false;
                         return;
@@ -792,7 +794,8 @@ namespace SceneUtil
                 {
                     if (!ok || node.getNodeMask() == 0)
                         return;
-                    if (node.getUpdateCallback() != nullptr || dynamic_cast<const osg::Switch*>(&node)
+                    if (node.getUpdateCallback() || BatchStateUtil::hasDynamicCallbacks(node.getStateSet())
+                        || dynamic_cast<const osg::Switch*>(&node)
                         || dynamic_cast<const osg::Sequence*>(&node) || dynamic_cast<const osg::LOD*>(&node))
                     {
                         ok = false;

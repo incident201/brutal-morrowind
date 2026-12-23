@@ -51,7 +51,7 @@ namespace MWRender
 {
     namespace
     {
-        // 3D room/floor-sized spatial tiles (768u XY x 448u Z, shifted by half a tile so cell
+        // 3D room/floor-sized spatial tiles (768u XY x 1024u Z, shifted by half a tile so cell
         // origin (0,0,0) stays centered in tile (0,0,0)) keep per-object point-light selection
         // accurate across rooms and multi-story interiors without splitting local piles.
         constexpr float kTileSizeXY = 768.f;
@@ -1212,16 +1212,12 @@ namespace MWRender
             it->second.corpseBatched = batched;
             if (batched)
                 applyHiddenState(it->second, false);
-            else if (!it->second.pieces.empty())
-                applyHiddenState(it->second, true);
         }
         if (auto it = mActorEntries.find(ref); it != mActorEntries.end())
         {
             it->second.corpseBatched = batched;
             if (batched)
                 applyHiddenState(it->second, false);
-            else if (!it->second.pieces.empty())
-                applyHiddenState(it->second, true);
         }
     }
 
@@ -1982,7 +1978,14 @@ namespace MWRender
         // Zero marks unpublished slots. Keep synthetic tags outside the OSG frame number range.
         const std::uint64_t frameTag = frameNumber ? frameNumber : (std::uint64_t{ 1 } << 32) + ++mFrameCounter;
         mDeferredDropSlot = (mDeferredDropSlot + 1) % mDeferredDrops.size();
+        for (auto& obj : mDeferredDrops[mDeferredDropSlot])
+            mUnrefQueue.push(std::make_shared<osg::ref_ptr<const osg::Object>>(std::move(obj)));
         mDeferredDrops[mDeferredDropSlot].clear();
+        if (mProtoCache.size() >= mNextCachePrune)
+        {
+            std::erase_if(mProtoCache, [](const auto& kv) { return kv.second.expired(); });
+            mNextCachePrune = mProtoCache.size() + std::max<std::size_t>(256, mProtoCache.size() / 2);
+        }
 
         // A single owner can span multiple partitions. On command-slot exhaustion fall
         // back as a unit so partially submitted actors never appear twice.
@@ -2013,7 +2016,8 @@ namespace MWRender
                 PartitionBucket& part = pit->second;
                 if (part.pending.empty())
                 {
-                    part.drawable->publishEmpty(frameTag);
+                    if (part.emptyFrames == 0)
+                        part.drawable->publishEmpty(frameTag);
                     if (++part.emptyFrames >= kEmptyFramesBeforeCleanup)
                     {
                         tile.group->removeChild(part.drawable);

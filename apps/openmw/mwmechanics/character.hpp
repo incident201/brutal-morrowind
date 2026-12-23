@@ -295,6 +295,7 @@ namespace MWMechanics
             bool mImpaled = false;
             bool mKickStarted = false;
             bool mReleased = false;
+            std::uint64_t mDaggerAttackId = 0;
             bool mDaggerFlying = false;
             bool mDaggerHit = false;
             osg::Vec3f mDaggerStart;

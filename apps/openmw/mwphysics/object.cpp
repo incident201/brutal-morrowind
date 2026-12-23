@@ -136,6 +136,7 @@ namespace MWPhysics
             return;
         removeSackJoint(false);
         mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+        mPhysicsBody = nullptr;
         mDynamicShape = nullptr;
         mDynamicMass = 0.f;
         mDynamicTransformReady = false;

@@ -140,7 +140,14 @@ namespace
         osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
             = new osgUtil::LineSegmentIntersector(osg::Vec3d(15, 0, 1), osg::Vec3d(15, 0, -1));
         osgUtil::IntersectionVisitor pick(ray);
+        // The rim is cosmetic. Even a query between two culls must not
+        // advance the skin's draw slot or sample a different animation pose.
+        skin->mX = 25.f;
         rim->accept(pick);
+        skin->accept(*visitor);
+        ASSERT_TRUE(visitor->mDraw);
+        EXPECT_FLOAT_EQ(visitor->mDraw->getBoundingBox().center().x(), 15.f);
+        skin->mX = 15.f;
         EXPECT_FALSE(ray->containsIntersections());
         EXPECT_TRUE(skin->hit(15.f));
     }

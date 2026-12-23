@@ -919,7 +919,11 @@ namespace MWLua
                 const auto ptr = object.ptrOrEmpty();
                 if (ptr.isEmpty()) return;
                 auto& armed = ptr.getClass().getCreatureStats(ptr).mPowerStrike;
-                if (armed.token == token) armed = {};
+                if (armed.token == token)
+                {
+                    armed = {};
+                    ptr.getClass().getCreatureStats(ptr).mBrutalPowerCounter = {};
+                }
             }, "CancelPowerStrike");
         };
         actor["getPowerStrikeToken"] = [](const SelfObject& self, sol::optional<bool> consumed) {

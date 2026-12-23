@@ -155,7 +155,9 @@ namespace MWPhysics::RagdollEnhancement
         const float y = std::abs(swing.GetY());
         const float a = std::sin(.5f * spans.GetX());
         const float b = std::sin(.5f * spans.GetY());
-        if (JPH::Ellipse(a, b).IsInside({ z, y }))
+        // With a locked axis the admissible region is a line segment.
+        if ((y == 0.f && z <= a) || (z == 0.f && y <= b)
+            || (a > 0.f && b > 0.f && JPH::Ellipse(a, b).IsInside({ z, y })))
             return spans;
 
         const float sine = std::hypot(z, y);
@@ -168,8 +170,8 @@ namespace MWPhysics::RagdollEnhancement
         // minimum is t = u/(u+v). Each radius is bounded above by one.
         const double scale = std::sin(double(half)) / std::hypot(double(z), double(y));
         const double u = z * scale, v = y * scale;
-        const double lo = std::max(u * u, 1.0 - JPH::Square(v / b));
-        const double hi = std::min(1.0 - v * v, JPH::Square(u / a));
+        const double lo = b > 0.f ? std::max(u * u, 1.0 - JPH::Square(v / b)) : u * u;
+        const double hi = a > 0.f ? std::min(1.0 - v * v, JPH::Square(u / a)) : 1.0 - v * v;
         const double t = std::clamp(u / (u + v), lo, std::max(lo, hi));
         const auto cone = [](double component, double weight) {
             if (component == 0.)

@@ -27,7 +27,6 @@
 #include <osg/BoundingBox>
 #include <osg/ColorMask>
 #include <osg/Geometry>
-#include <osg/Fog>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
 #include <osg/TexMat>
@@ -444,16 +443,34 @@ namespace MWRender
             return direction;
         }
 
+        // Read the active uniform stack, including camera overrides. A missing
+        // or ambiguous value must retain the restoration draw.
+        float bloodFogStart(const osg::State& state)
+        {
+            const auto& uniforms = state.getUniformMap();
+            const auto read = [&](const char* name, auto& value) {
+                const auto it = uniforms.find(name);
+                return it != uniforms.end() && !it->second.uniformVec.empty()
+                    && it->second.uniformVec.back().first->get(value);
+            };
+            bool water;
+            float depth, start, end;
+            if (!read("waterEnabled", water) || water || !read("fog.depth", depth) || !(depth < 0.f)
+                || !read("fog.start", start) || !read("fog.end", end) || !(end >= start))
+                return 0.f;
+            return start;
+        }
+
         // A draw can skip fog restoration only when its entire local envelope is
         // before the shader's fog onset. Use the evaluated modelview (also for
         // first-person weapons); centre depth alone misses large/rotated decals.
         bool bloodFogPassNeeded(const osg::BoundingBox& bounds, const osg::Matrix& modelview,
-            const osg::Fog* fog, bool exponential, bool radial, bool skyBlending)
+            float fogStart, bool exponential, bool radial, bool skyBlending)
         {
             // Sky colour is a separate veil; retain its pass conservatively.
-            if (skyBlending || !fog || !bounds.valid() || fog->getEnd() <= fog->getStart())
+            if (skyBlending || !(fogStart > 0.f) || !bounds.valid())
                 return true;
-            const double onset = fog->getStart() * (exponential ? .5 : 1.);
+            const double onset = fogStart * (exponential ? .5 : 1.);
             for (unsigned i = 0; i < 8; ++i)
             {
                 const osg::Vec3d point = osg::Vec3d(bounds.corner(i)) * modelview;
@@ -508,9 +525,9 @@ namespace MWRender
                         return;
                     leaf->render(renderInfo, previous);
                     previous = leaf;
-                    const auto* fog = dynamic_cast<const osg::Fog*>(state.getLastAppliedAttribute(osg::StateAttribute::FOG));
-                    if (leaf->_modelview && !bloodFogPassNeeded(leaf->_drawable->getBoundingBox(), *leaf->_modelview,
-                            fog, mExponentialFog, mRadialFog, mSkyBlending))
+                    if (!mSkyBlending && leaf->_modelview
+                        && !bloodFogPassNeeded(leaf->_drawable->getBoundingBox(), *leaf->_modelview,
+                            bloodFogStart(state), mExponentialFog, mRadialFog, mSkyBlending))
                         return;
                     const osg::StateSet* leafState = leaf->_parent ? leaf->_parent->getStateSet() : nullptr;
                     if (leafState)

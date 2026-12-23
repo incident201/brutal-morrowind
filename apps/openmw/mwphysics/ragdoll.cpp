@@ -3575,6 +3575,8 @@ namespace MWPhysics
             else if (!resting[i].empty())
                 mTaskScheduler->sleepRagdollBodies(resting[i]);
         }
+        mLastPublishedTransforms.clear();
+        getBonePosesRef(std::nullopt, false);
         return true;
     }
 
@@ -4048,6 +4050,7 @@ namespace MWPhysics
             {
                 mLastRenderedTransforms[part] = pose;
                 mLastPoses[part].second = bone;
+                mOutputPosesDirty = true;
             }
             poses.emplace_back(mParts[part]->mBone, bone);
         }
@@ -4454,6 +4457,8 @@ namespace MWPhysics
     void Ragdoll::moveBy(const osg::Vec3f& offset)
     {
         mPublishedSleep = false;
+        if ((isWallPinned() || isWallPinCarrying()) && fragmentIndex(mWallPinPart) == 0 && offset.length2() > 0.f)
+            releaseWallPin(false);
         // SetPos and MoveWorld translate the reference, not independent
         // fragments. Move the entire connected island without sweeping from
         // the old location, then let it find support at the new location.
@@ -4620,10 +4625,18 @@ namespace MWPhysics
         return {};
     }
 
+    static bool validPinDirection(const osg::Vec3f& direction)
+    {
+        const float length2 = direction.length2();
+        return std::isfinite(length2) && length2 >= 1e-8f;
+    }
+
     bool Ragdoll::startWallPinCarry(std::size_t part, const osg::Vec3f& wallPos, const osg::Vec3f& wallNormal,
         const osg::Vec3f& pinDir, float carrySpeed, float maxTime, float partClearance)
     {
         if (!mRegistered || !mController || part >= mParts.size() || !mParts[part]->mBody)
+            return false;
+        if (!validPinDirection(wallNormal) || !validPinDirection(pinDir))
             return false;
         releaseWallPin(false);
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
@@ -4667,7 +4680,8 @@ namespace MWPhysics
         if (!mRegistered || !mTaskScheduler || part >= mParts.size() || !mParts[part]->mBody)
             return false;
         auto* body = mParts[part]->mBody;
-        if (!body->IsDynamic() || !body->IsInBroadPhase())
+        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinDirection(wallNormal)
+            || !validPinDirection(pinDir))
             return false;
 
         if (mWallPinConstraint)
@@ -4755,7 +4769,8 @@ namespace MWPhysics
             || !mParts[mWallPinPart]->mBody)
             return false;
         auto* body = mParts[mWallPinPart]->mBody;
-        if (!body->IsDynamic() || !body->IsInBroadPhase())
+        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinDirection(newWallNormal)
+            || !validPinDirection(newPinDir))
             return false;
 
         if (mWallPinConstraint)
