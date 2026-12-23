@@ -319,7 +319,8 @@ namespace MWMechanics
                 return true;
             }
             for (const char* g : { "brutal_kick", "brutal_kick1h", "brutal_kick1h_low",
-                     "brutal_npc_shove", "brutal_npc_shove_armed", "brutal_npc_shoulder_bash",
+                     "brutal_npc_shove", "brutal_npc_shove_armed", "brutal_npc_shove_knife",
+                     "brutal_npc_shoulder_bash",
                      "brutal_npc_kick", "brutal_npc_bow_kick", "brutal_npc_crossbow_kick" })
             {
                 if (anim->isPlaying(g))

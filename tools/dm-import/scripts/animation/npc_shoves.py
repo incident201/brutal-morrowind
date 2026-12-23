@@ -51,7 +51,7 @@ def body(baker, t, shoulder):
     return pose
 
 
-def arms(baker, pose, t, shoulder, armed):
+def arms(baker, pose, t, shoulder, armed, knife_idle=None):
     """The striking hand has an open and an item-carrying version."""
     hit = .44 if shoulder else .36
     ready, drive = sample(t, [
@@ -65,6 +65,14 @@ def arms(baker, pose, t, shoulder, armed):
     for side, sign in [('L', -1), ('R', 1)]:
         clav, upper, fore, hand = ['Bip01 '+side+' '+part for part in ('Clavicle', 'UpperArm', 'Forearm', 'Hand')]
         grip = side == 'R' and armed
+        throwing = grip and knife_idle is not None
+        if throwing:
+            # The thrower pinches a knife by its tip. Its handle follows
+            # Weapon Bone +X (wrist -Z), unlike the dagger along +Y.
+            # Keep the mount and fingers rigid all the way through the shove.
+            for key, m in knife_idle.items():
+                if key in (clav, upper, fore, hand, 'Weapon Bone') or key.startswith('Bip01 R Finger'):
+                    pose[key][:] = m
         # The collarbones follow the turning chest. Round both shoulders
         # into the hand shove, or raise only the tucked leading shoulder.
         lift = (30 if sign < 0 else -5) if shoulder else 18
@@ -94,7 +102,9 @@ def arms(baker, pose, t, shoulder, armed):
             # +Z of the right wrist is the weapon's long axis. Keep the
             # point outside the player's silhouette, clear of the lead arm.
             aim = np.array([.78, 0., .62]) if not shoulder else np.array([.70, .12, .70])
-            if sign < 0:
+            if throwing:
+                aim = np.array([-.62, 0., .78])
+            elif sign < 0:
                 aim = -Z
             wrist = frame(b, unit(aim-b*(b @ aim)[:, None]))
         else:

@@ -7619,6 +7619,23 @@ namespace MWMechanics
             return type == ESM::WeaponType::HandToHand ? BrutalNpcAction::Shove : BrutalNpcAction::None;
         }
 
+        std::string_view handShoveGroup(const ESM::RefId& type, const MWWorld::Ptr& weapon)
+        {
+            if (type == ESM::WeaponType::Spell || weapon.isEmpty())
+                return "brutal_npc_shove";
+            if (type == ESM::WeaponType::MarksmanThrown && weapon.getType() == ESM::Weapon::sRecordId)
+            {
+                // Use the same mesh classification as ThrownWeaponMount. A
+                // knife pinched by the blade sits across a different axis.
+                const auto model = Misc::ResourceHelpers::correctMeshPath(
+                    weapon.get<ESM::Weapon>()->mBase->mModel.getNormalized());
+                const auto* mount = MWRender::getThrownWeaponModel(model);
+                if (mount && mount->mKind == MWRender::ThrownWeaponModel::Grip::Blade)
+                    return "brutal_npc_shove_knife";
+            }
+            return "brutal_npc_shove_armed";
+        }
+
         bool chooseShove(const CreatureStats& stats, BrutalNpcAction candidate, float chance)
         {
             const auto last = stats.mBrutalNpcCombat.mLastAction;
@@ -7823,8 +7840,8 @@ namespace MWMechanics
         if (action == BrutalNpcAction::ShoulderBash && !mWeapon.isEmpty()
             && (getWeaponType(mWeaponTypeId)->mFlags & ESM::WeaponType::TwoHanded))
             return hasPairedNpcAction(action);
-        if (action == BrutalNpcAction::Shove && mWeaponTypeId != ESM::WeaponType::Spell && !mWeapon.isEmpty())
-            return mAnimation->hasAnimation("brutal_npc_shove_armed");
+        if (action == BrutalNpcAction::Shove)
+            return mAnimation->hasAnimation(handShoveGroup(mWeaponTypeId, mWeapon));
         const std::string_view group = brutalNpcActionGroupName(action);
         return !group.empty() && mAnimation->hasAnimation(group);
     }
@@ -8163,8 +8180,8 @@ namespace MWMechanics
         if (breaker && (target.isEmpty() || !target.getClass().isMobile(target)))
             return false;
         std::string_view group = brutalNpcActionGroupName(action);
-        if (action == BrutalNpcAction::Shove && !spellShove && !mWeapon.isEmpty())
-            group = "brutal_npc_shove_armed";
+        if (action == BrutalNpcAction::Shove)
+            group = handShoveGroup(mWeaponTypeId, mWeapon);
         const bool dodgeLeft = action == BrutalNpcAction::DodgeLeft;
         if (dodgeLeft || action == BrutalNpcAction::DodgeRight)
         {

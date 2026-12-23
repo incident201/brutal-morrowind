@@ -454,7 +454,10 @@ namespace MWRender
             tryLoad("brutal_npc_shove", CreatureSpecial_None);
             tryLoad("brutal_npc_shoulder_bash", CreatureSpecial_None);
             if (hasWeaponSlot)
+            {
                 tryLoad("brutal_npc_shove_armed", CreatureSpecial_None);
+                tryLoad("brutal_npc_shove_knife", CreatureSpecial_None);
+            }
         }
         if (rig.canJump)
             tryLoad("brutal_npc_attack_jump", CreatureSpecial_Jump);
@@ -591,7 +594,7 @@ namespace MWRender
             || clip.starts_with("brutal_npc_attack_") || clip.starts_with("brutal_npc_dodge")
             || clip == "brutal_npc_bash.kf" || clip == "brutal_npc_block_attack.kf"
             || clip == "brutal_npc_shove.kf" || clip == "brutal_npc_shove_armed.kf"
-            || clip == "brutal_npc_shoulder_bash.kf"
+            || clip == "brutal_npc_shove_knife.kf" || clip == "brutal_npc_shoulder_bash.kf"
             || clip == "brutal_npc_kick.kf" || clip == "brutal_weapon_guard.kf"
             || clip.starts_with("hit") || clip.starts_with("brutal_hit")
             || clip.starts_with("brutal_push_") || clip.starts_with("brutal_parrybroken"));

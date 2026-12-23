@@ -527,11 +527,12 @@ class Baker:
 
     def shoves(self):
         for name, shoulder, armed in [('shove', False, False), ('shove_armed', False, True),
-                                      ('shoulder_bash', True, True)]:
+                                      ('shove_knife', False, True), ('shoulder_bash', True, True)]:
             group = 'brutal_npc_'+name
             hit, end = (.44, 1.30) if shoulder else (.36, 1.05)
             t = times(end)
-            pose = npc_shoves.arms(self, npc_shoves.body(self, t, shoulder), t, shoulder, armed)
+            knife_idle = Clip(self.source/'idle1t.kf').read(self.rig.nodes, np.zeros(1)) if name == 'shove_knife' else None
+            pose = npc_shoves.arms(self, npc_shoves.body(self, t, shoulder), t, shoulder, armed, knife_idle)
             events = [(0., 'start'), (hit, 'hit'), (end, 'stop')]
             pack(self.rig, self.source, group, [(0., t, pose)], events, .105)
             lower = beast_legs(pose, self.rig, self.beast_rig)
