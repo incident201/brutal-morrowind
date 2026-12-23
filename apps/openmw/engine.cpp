@@ -87,6 +87,7 @@
 #include "mwworld/worldimp.hpp"
 
 #include "mwrender/camera.hpp"
+#include "mwrender/renderingmanager.hpp"
 #include "mwrender/vismask.hpp"
 
 #include "mwclass/classes.hpp"
@@ -650,6 +651,8 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         mWorld->sampleNpcRagdollAnimation(frametime);
         mWorld->samplePlayerSwordWallContact(frametime, *mViewer->getFrameStamp());
         mWorld->samplePlayerObjectGrip(frametime, *mViewer->getFrameStamp());
+        // The shadow reads the final pose, including contacts and grips, before skinning.
+        mWorld->getRenderingManager()->applyPlayerShadowPose();
         if (prof)
             SceneUtil::RenderProfiler::current().postUpdateSamplesMs = SceneUtil::RenderProfiler::elapsedMs(start);
     }

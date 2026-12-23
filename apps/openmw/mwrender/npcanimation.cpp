@@ -1,4 +1,5 @@
 #include "npcanimation.hpp"
+#include "playershadow.hpp"
 #include "npcweaponpreload.hpp"
 #include "projectilemodel.hpp"
 #include "griparms.hpp"
@@ -2176,6 +2177,12 @@ namespace MWRender
 
     void NpcAnimation::resetPlayerShadow()
     {
+        mPlayerShadowPose.reset();
+        if (mPlayerShadowCullCallback)
+        {
+            mObjectRoot->removeCullCallback(mPlayerShadowCullCallback);
+            mPlayerShadowCullCallback = nullptr;
+        }
         mPlayerShadowAnimation = nullptr;
         if (mPlayerShadowRoot)
             mInsert->removeChild(mPlayerShadowRoot);
@@ -2185,8 +2192,14 @@ namespace MWRender
     void NpcAnimation::updatePlayerShadow()
     {
         const auto& shadows = Settings::shadows();
-        if (mBodyAwareness || mViewMode != VM_FirstPerson || mPtr != MWMechanics::getPlayer()
-            || !shadows.mEnableShadows || !shadows.mPlayerShadows)
+        if (mBodyAwareness || mViewMode != VM_FirstPerson || mPtr != MWMechanics::getPlayer())
+            return;
+        if (!shadows.mEnableShadows || !shadows.mPlayerShadows)
+        {
+            resetPlayerShadow();
+            return;
+        }
+        if (mPlayerShadowAnimation)
             return;
 
         mPlayerShadowRoot = new osg::MatrixTransform;
@@ -2204,8 +2217,27 @@ namespace MWRender
         }
         mPlayerShadowAnimation->showWeapons(mShowWeapons);
         mPlayerShadowAnimation->showCarriedLeft(mShowCarriedLeft);
+        if (mBodyAwarenessAnimation && MWMechanics::brutalDmFirstPerson())
+        {
+            auto pose = std::make_unique<PlayerShadowPose>();
+            if (pose->bind(mBodyAwarenessAnimation->getNodeMap(), getNodeMap(), mPlayerShadowAnimation->getNodeMap()))
+                mPlayerShadowPose = std::move(pose);
+        }
         if (useFullBodyFirstPerson())
-            mObjectRoot->addCullCallback(new FirstPersonBodyCullCallback(this, false));
+        {
+            mPlayerShadowCullCallback = new FirstPersonBodyCullCallback(this, false);
+            mObjectRoot->addCullCallback(mPlayerShadowCullCallback);
+        }
+    }
+
+    void NpcAnimation::applyPlayerShadowPose()
+    {
+        if (!mPlayerShadowPose)
+            return;
+        mPlayerShadowRoot->setMatrix(mBodyAwarenessRoot->getMatrix());
+        mPlayerShadowPose->apply(*mInsert, *this, *mPlayerShadowAnimation);
+        if (auto* skeleton = mPlayerShadowAnimation->getSkeleton())
+            skeleton->bumpPoseVersion();
     }
 
     void NpcAnimation::alignBodyAwareness(float duration)
@@ -2801,7 +2833,11 @@ namespace MWRender
             syncFirstPersonBodyPose(*mBodyAwarenessAnimation, duration);
             updateBodyEyeFollow(duration);
         }
-        if (mPlayerShadowAnimation)
+        // A bound caster gets this frame's bones after the update traversal.
+        // Keep clip playback only for views without a compatible pair of rigs.
+        if (mPlayerShadowPose)
+            mPlayerShadowAnimation->setAlpha(mActorFade, mAlpha);
+        else if (mPlayerShadowAnimation)
         {
             if (mBodyAwarenessRoot)
             {

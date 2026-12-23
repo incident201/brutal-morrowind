@@ -1962,6 +1962,12 @@ namespace MWRender
         mWater->addEmitter(player);
     }
 
+    void RenderingManager::applyPlayerShadowPose()
+    {
+        if (mPlayerAnimation)
+            mPlayerAnimation->applyPlayerShadowPose();
+    }
+
     void RenderingManager::renderPlayer(const MWWorld::Ptr& player)
     {
         mPlayerAnimation = new NpcAnimation(player, player.getRefData().getBaseNode(), mResourceSystem, 0,
@@ -2347,6 +2353,8 @@ namespace MWRender
             }
             else if (it->first == "Shadows")
             {
+                if (mPlayerAnimation && (it->second == "player shadows" || it->second == "enable shadows"))
+                    mPlayerAnimation->updatePlayerShadow();
                 mShadowManager->setupShadowSettings(
                     Settings::shadows(), mResourceSystem->getSceneManager()->getShaderManager());
                 mShadowManager->setIndoorShadowCastingMask(getIndoorShadowCastingMask());

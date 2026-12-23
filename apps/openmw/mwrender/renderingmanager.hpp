@@ -287,6 +287,7 @@ namespace MWRender
         void removePlayer(const MWWorld::Ptr& player);
         void setupPlayer(const MWWorld::Ptr& player);
         void renderPlayer(const MWWorld::Ptr& player);
+        void applyPlayerShadowPose();
 
         void rebuildPtr(const MWWorld::Ptr& ptr);
 

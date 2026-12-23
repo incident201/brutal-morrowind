@@ -52,6 +52,7 @@ namespace MWRender
     class RotateController;
     class HeadAnimationTime;
     class PlayerViewCollision;
+    class PlayerShadowPose;
     struct PlayerViewGaze;
     struct DecapitationGeometry;
     struct LimbSeveringGeometry;
@@ -300,6 +301,8 @@ namespace MWRender
         osg::ref_ptr<NpcAnimation> mBodyAwarenessAnimation;
         osg::ref_ptr<osg::MatrixTransform> mPlayerShadowRoot;
         osg::ref_ptr<NpcAnimation> mPlayerShadowAnimation;
+        std::unique_ptr<PlayerShadowPose> mPlayerShadowPose;
+        osg::ref_ptr<osg::NodeCallback> mPlayerShadowCullCallback;
         osg::Vec3f mBodyGroundNormal{ 0.f, 0.f, 1.f };
         osg::Vec3f mBodyGroundUp{ 0.f, 0.f, 1.f };
         osg::Vec3f mBodyGroundAnchor;
@@ -311,7 +314,6 @@ namespace MWRender
         std::optional<osg::Matrixf> getLeftWeaponGrip() const;
         void attachLeftWeaponMount(const osg::Matrixf& grip);
         void resetPlayerShadow();
-        void updatePlayerShadow();
         void syncBodyAwareness(float duration);
         void syncFirstPersonBodyPose(NpcAnimation& body, float duration);
         bool mLevitationLegsActive = false;
@@ -746,6 +748,8 @@ namespace MWRender
         bool isPlayingSwimArms() const;
         bool isFirstPersonIdleHandsHidden() const;
         bool hasPlayerShadowBody() const { return mPlayerShadowAnimation.valid(); }
+        void updatePlayerShadow();
+        void applyPlayerShadowPose();
         /// True when the eye follows the visible torso instead of a fixed sneak height.
         bool hasBodyEyeFollow() const;
         /// The torso displacement applied to the eye and arms (object root space).
