@@ -125,6 +125,8 @@ namespace MWRender
                 mHeld.makeRotate(osg::PI_2, osg::Y_AXIS);
             else if (knife)
             {
+                // Seat the point behind the curled fingers, between palm and thumb.
+                mPinch.set(1.f, -.6f, -.75f);
                 // mFlight accounts for reversed blades. Point the handle
                 // along -X and undo the thrower's 25 degree ready pronation
                 // so long handles clear the face on the way to the windup.
