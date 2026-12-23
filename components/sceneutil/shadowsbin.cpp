@@ -337,6 +337,19 @@ namespace SceneUtil
         return true;
     }
 
+    void ShadowsBin::drawImplementation(osg::RenderInfo& renderInfo, RenderLeaf*& previous)
+    {
+        RenderBin::drawImplementation(renderInfo, previous);
+        // A captured cascade ends with a pooled leaf. Do not let the next camera inherit
+        // its shadow program override when it dispatches the clustered lighting shaders.
+        // RenderLeaf applies its own StateSet directly, only its ancestors are on the stack.
+        if (mSorted && !_stateGraphList.empty() && previous)
+        {
+            StateGraph::moveToRootStateGraph(*renderInfo.getState(), previous->_parent->_parent);
+            previous = nullptr;
+        }
+    }
+
     void ShadowsBin::reset()
     {
         RenderBin::reset();

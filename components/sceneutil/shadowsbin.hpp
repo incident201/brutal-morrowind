@@ -40,6 +40,7 @@ namespace SceneUtil
         }
 
         void sortImplementation() override;
+        void drawImplementation(osg::RenderInfo& renderInfo, osgUtil::RenderLeaf*& previous) override;
 
         void reset() override;
 
