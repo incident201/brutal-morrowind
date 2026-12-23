@@ -95,6 +95,36 @@ def sample(times, points):
             + width[i]*u*(1-u)*((1-u)*tangent[i]-u*tangent[i+1]))
 
 
+def left_overhand(family):
+    """Raise past the left shoulder with the right hand still leading."""
+    if family == 'claymore':
+        # Scoop the pommel across the chest, clear the brow with the
+        # crossed forearms and uncross into a long cut past the right knee.
+        return (Beat(-12, 24, 15, -32, 71, 68, -29, -1, tuck=.5),
+                Beat(-14, 11, 46, 50, 154, 76, -48, -9, tuck=.4),
+                Beat(-10, 30, 28, -19, 75, 66, -13, 6),
+                Beat(2, 36, 2, 3, -4, 73, 26, 19, extend=.3),
+                Beat(17, 26, -16, 43, -37, 71, 52, 24),
+                Beat(15, 20, -8, 21, 14, 75, 18, 11))
+    if family == 'axe':
+        # Lift the head out on the left. Draw the butt toward the belt
+        # as the top hand slides back, then let the edge bite down.
+        return (Beat(-12, 23, 12, -54, 60, 75, -32, 3, 5, -11, tuck=.3),
+                Beat(-19, 16, 48, 34, 164, 65, -48, -9, 8, -11),
+                Beat(-19, 27, 21, -48, 54, 52, -26, 6, 6, -11),
+                Beat(2, 37, 1, 3, -3, 54, 24, 20, -1, -11),
+                Beat(22, 18, -14, 66, -46, 62, 54, 27, -1, -11),
+                Beat(18, 19, -10, 46, -8, 66, 27, 16, 5, -11))
+    # Hoist the hammer in front of the head. Pull the butt down first
+    # and drop the weight between the feet before lifting it to the hip.
+    return (Beat(-8, 26, 15, -42, 65, 72, -21, 2, 7, -11, tuck=.35),
+            Beat(-7, 18, 47, 61, 164, 67, -32, -13, 11, -11),
+            Beat(-6, 27, 30, 16, 104, 79, -8, 4, 9, -11),
+            Beat(1, 34, 2, 1, -5, 85, 19, 27, 0, -11),
+            Beat(6, 26, -24, 9, -55, 89, 28, 41, -1, -11),
+            Beat(13, 21, -15, 22, -24, 74, 16, 25, 5, -11))
+
+
 def overhand(family):
     """Gather, peak, release, hit, overshoot, lift out of the follow-through."""
     if family == 'spear':
@@ -116,7 +146,7 @@ def overhand(family):
         # Close hands over the crown. Fold the point back, then send
         # the edge through the target and past the forward knee.
         return (Beat(15, 16, 21, -19, 86, 85, 23, -5),
-                Beat(3, 4, 44, -33, 161, 98, 36, -12),
+                Beat(10, 4, 44, -43, 161, 98, 39, -12),
                 Beat(6, 27, 32, -12, 88, 98, 2, 4),
                 Beat(1, 39, 3, -2, -3, 94, -24, 21),
                 Beat(-11, 29, -19, -31, -42, 106, -45, 28),
@@ -133,16 +163,45 @@ def overhand(family):
     # Lift the hammer with a wide grip. Drop straight down and sit
     # into the blow before levering the heavy head back off the ground.
     return (Beat(17, 15, 19, 48, 76, 62, 16, -8, 8, -11),
-            Beat(0, 6, 43, -61, 164, 113, 15, -16, 11, -11),
+            Beat(6, 6, 43, -61, 164, 113, 26, -16, 11, -11),
             Beat(3, 23, 33, -14, 95, 98, -3, 8, 8, -11),
             Beat(0, 34, 3, 0, -6, 90, -15, 29, -1, -11),
             Beat(-3, 28, -22, -3, -52, 94, -22, 43, -1, -11),
             Beat(6, 23, -19, 12, -32, 82, -4, 26, 4, -11))
 
 
+def backhand(family):
+    """Fold across the body and open with the left shoulder and elbow."""
+    if family == 'claymore':
+        # Keep the pommel forward as the point wraps behind the left
+        # shoulder. Extend out of the crossed guard, finish on the right.
+        return (Beat(-15, 25, 9, -88, 39, 43, -32, 1, tuck=.3),
+                Beat(-34, -3, 17, -215, 4, 8, -87, -5, tuck=1.),
+                Beat(-32, 31, 8, -90, 7, 8, -43, 3, extend=.8),
+                Beat(1, 40, 4, 1, 5, 8, 22, 8, extend=.65),
+                Beat(44, 19, 6, 97, 0, 8, 80, 7, extend=1.),
+                Beat(29, 19, 6, 81, 1, 54, 42, 4, extend=.5))
+    if family == 'axe':
+        # Draw across with a short bottom-hand lever. Keep the high
+        # elbow in front of the face until the axe clears the shoulder.
+        return (Beat(-15, 24, 4, -68, 43, 49, -30, 3, 5, -11),
+                Beat(-26, 14, 12, -139, 34, 31, -65, -7, 8, -11),
+                Beat(-24, 29, 6, -77, 19, 31, -31, 7, 5, -11),
+                Beat(2, 38, 1, 3, -2, 31, 24, 15, 0, -11),
+                Beat(24, 19, -10, 82, -30, 31, 65, 21, 0, -11),
+                Beat(15, 24, -6, 38, -7, 57, 26, 11, 4, -11))
+    # Sink into the left hip. The bottom hand pushes out before the
+    # head comes up on the right, with a wider grip to brake the swing.
+    return (Beat(-17, 26, -12, -85, 10, 20, -31, 12, 6, -11),
+            Beat(-26, 12, -15, -128, -25, -18, -66, 16, 8, -11),
+            Beat(-25, 27, -9, -76, -15, -18, -32, 19, 5, -11),
+            Beat(1, 37, -2, 1, 3, -18, 27, 12, -1, -11),
+            Beat(28, 20, 15, 99, 29, -18, 71, -6, 3, -11),
+            Beat(19, 19, 8, 71, 37, 27, 41, 2, 7, -11))
+
+
 def cut(family, reverse=False):
     """A wide cut from the right, or the return cut from the opposite shoulder."""
-    side = -1 if reverse else 1
     if family in ('spear', 'staff'):
         # Sweep with the head; on a reverse sweep strike with the butt.
         # At contact the striking end points at the target, with the other
@@ -160,49 +219,46 @@ def cut(family, reverse=False):
                 Beat(-9, 34, 1, 8, -2, 27, -29, 11, -2, -22),
                 Beat(-11, 32, -6, -4, -14, 44, -36, 12, -3, -23),
                 Beat(-8, 24, -10, 21, -3, 30, -25, 9, 4, -20))
+    if reverse:
+        return backhand(family)
     if family == 'claymore':
         # Wrap around the shoulder, then unwind in a flat arc all
         # the way to the far side. Keep the point up on the exit.
-        edge = 8 if reverse else 172
-        return (Beat(side*18, 22, 8, side*93, 43, (edge+75)*.5, side*29, 0),
-                Beat(side*34, -3, 17, side*215, 4, edge, side*78, -5, tuck=1.),
-                Beat(side*32, 30, 7, side*94, 3, edge, side*40, 4, extend=.55),
-                Beat(-side, 40, 3, -side*2, 0, edge, -side*19, 7, extend=.52),
-                Beat(-side*44, 18, 5, -side*91, 3, edge, -side*72, 10, extend=1.),
-                Beat(-side*32, 20, 2, -side*91, 7, (edge+78)*.5, -side*60, 6, extend=.6))
+        return (Beat(18, 22, 8, 93, 43, 123.5, 29, 0),
+                Beat(34, -3, 17, 215, 4, 172, 78, -5, tuck=1.),
+                Beat(32, 30, 7, 94, 3, 172, 40, 4, extend=.55),
+                Beat(-1, 40, 3, -2, 0, 172, -19, 7, extend=.52),
+                Beat(-44, 18, 5, -91, 3, 172, -72, 10, extend=1.),
+                Beat(-32, 20, 2, -91, 7, 125, -60, 6, extend=.6))
     if family == 'axe':
         # Shorter descending hook. Set the cutting edge into the arc
         # early and carry the head low past the opposite hip.
-        edge = 31 if reverse else 149
-        return (Beat(side*21, 15, 3, side*71, 51, (edge+65)*.5, side*32, 1, 6, -11),
-                Beat(side*26, 2, 12, side*139, 34, edge, side*65, -7, 8, -11),
-                Beat(side*21, 27, 8, side*71, 22, edge, side*23, 8, 4, -11),
-                Beat(-side*1, 38, 0, -side*2, -3, edge, -side*25, 18, -1, -11),
-                Beat(-side*21, 21, -13, -side*77, -34, edge, -side*61, 26, -1, -11),
-                Beat(-side*11, 25, -10, -side*47, -16, (edge+72)*.5, -side*31, 14, 3, -11))
+        return (Beat(21, 15, 3, 71, 51, 107, 32, 1, 6, -11),
+                Beat(26, 2, 12, 139, 34, 149, 65, -7, 8, -11),
+                Beat(21, 27, 8, 71, 22, 149, 23, 8, 4, -11),
+                Beat(-1, 38, 0, -2, -3, 149, -25, 18, -1, -11),
+                Beat(-21, 21, -13, -77, -34, 149, -61, 26, -1, -11),
+                Beat(-11, 25, -10, -47, -16, 110.5, -31, 14, 3, -11))
     # Start below the waist. Rise across the target and absorb the
     # momentum by catching the head high on the far side.
-    edge = -18 if reverse else 198
-    # On the reverse, pass the pommel beyond the crossed wrists
-    # before bringing the head behind the hip.
-    gather = (Beat(-17, 26, -12, -85, 10, 20, -31, 12, 6, -11) if reverse
-              else Beat(21, 17, -8, 73, 15, 128, 31, 12, 6, -11))
-    return (gather,
-            Beat(side*25, 9, -12, side*124, -22, edge, side*64, 15, 8, -11),
-            Beat(side*22, 25, -8, side*74, -12, edge, side*26, 17, 4, -11),
-            Beat(-side*1, 38, -2, -side*1, 2, edge, -side*28, 12, -1, -11),
-            Beat(-side*24, 17, 12, -side*93, 26, edge, -side*74, -3, 1, -11),
-            Beat(-side*16, 21, 10, -side*64, 34, (edge+68)*.5, -side*49, 2, 6, -11))
+    return (Beat(21, 17, -8, 73, 15, 128, 31, 12, 6, -11),
+            Beat(25, 9, -12, 124, -22, 198, 64, 15, 8, -11),
+            Beat(22, 25, -8, 74, -12, 198, 26, 17, 4, -11),
+            Beat(-1, 38, -2, -1, 2, 198, -28, 12, -1, -11),
+            Beat(-24, 17, 12, -93, 26, 198, -74, -3, 1, -11),
+            Beat(-16, 21, 10, -64, 34, 133, -49, 2, 6, -11))
 
 
 def thrust(family):
+    # Line up the point during the gather. Pull it straight back with
+    # the hips, drive through the plant and withdraw on the same line.
     if family == 'claymore':
-        return (Beat(14, 17, -6, -4, 21, 79, 16, 1),
-                Beat(20, 6, -11, -16, 7, 86, 49, -6),
-                Beat(12, 23, -6, -11, 4, 88, 11, 6),
-                Beat(1, 38, 2, -1, 2, 93, -28, 22),
-                Beat(0, 39, 1, 0, 1, 93, -33, 25),
-                Beat(12, 19, -12, -12, 9, 82, 6, 10))
+        return (Beat(4, 25, -5, -3, 5, 85, 2, 0),
+                Beat(4, 14, -8, -3, 4, 87, 8, -8),
+                Beat(2, 27, -4, -2, 3, 88, -3, 7),
+                Beat(1, 39, 2, -1, 2, 93, -20, 22),
+                Beat(0, 40, 2, 0, 1, 93, -23, 25),
+                Beat(2, 20, -7, -2, 5, 82, -4, 10))
     if family in ('spear', 'staff'):
         # A long thrust slides the spear through the leading hand. Leave
         # enough wood behind the other fist even on a short iron halberd.
@@ -214,32 +270,39 @@ def thrust(family):
                 Beat(-9 - slide*.16, 45 + slide, -1, 9, 3, 38, -34, 17, -9 - slide, -29 - slide),
                 Beat(-12, 22, -7, 15, 6, 34, -16, 8, 4, -18))
     if family == 'axe':
-        return (Beat(19, 16, -5, 47, 24, 68, 23, 4, 6, -11),
-                Beat(21, 8, -12, 27, 4, 78, 41, 1, 8, -11),
-                Beat(12, 23, -7, 13, 1, 81, 8, 8, 6, -11),
-                Beat(1, 36, 0, -2, 5, 84, -23, 19, 2, -11),
-                Beat(-6, 34, 3, -10, 11, 89, -34, 21, 2, -11),
-                Beat(6, 22, -6, 16, 21, 66, 0, 11, 6, -11))
-    # Brace the hammer across the chest and drive the head out first.
-    return (Beat(8, 19, 2, 64, 27, 52, 8, 5, 8, -11),
-            Beat(0, 17, 5, 82, 4, 66, 18, -6, 10, -11),
-            Beat(4, 26, 5, 43, 3, 75, -4, 9, 8, -11),
-            Beat(0, 34, 2, 1, 0, 88, -25, 24, 4, -11),
-            Beat(-2, 35, -3, -7, -10, 93, -31, 28, 4, -11),
-            Beat(9, 19, -13, 35, 3, 73, -6, 16, 7, -11))
+        # A low jab with the top of the axe, guiding the haft up to the ribs.
+        return (Beat(5, 25, -9, -3, 7, 74, 6, 5, 6, -11),
+                Beat(5, 17, -14, -4, 9, 78, 11, -3, 8, -11),
+                Beat(3, 26, -8, -2, 6, 81, -2, 8, 6, -11),
+                Beat(1, 36, 0, -1, 5, 84, -19, 19, 2, -11),
+                Beat(0, 37, 2, 0, 6, 89, -23, 21, 2, -11),
+                Beat(3, 23, -9, -2, 9, 74, -3, 11, 6, -11))
+    # Brace with a wide grip and shove the hammer head out from the chest.
+    return (Beat(3, 25, 4, -2, 4, 67, 4, 3, 8, -11),
+            Beat(3, 18, 3, -2, 0, 74, 6, -9, 10, -11),
+            Beat(2, 26, 3, -1, 0, 81, -4, 9, 8, -11),
+            Beat(0, 34, 2, 0, 0, 88, -17, 24, 4, -11),
+            Beat(0, 35, -1, 0, -3, 93, -20, 28, 4, -11),
+            Beat(4, 22, -6, -2, 3, 73, -6, 16, 7, -11))
 
 
 def stroke(family, kind, wind, contact, end, reverse=False, wounded=False):
     ready = READY[family]
-    gather, peak, drive, hit, over, recover = {
-        'chop': overhand, 'slash': lambda f: cut(f, reverse), 'thrust': thrust,
-    }[kind](family)
+    if kind == 'chop':
+        poses = left_overhand(family) if reverse else overhand(family)
+    elif kind == 'slash':
+        poses = cut(family, reverse)
+    else:
+        poses = thrust(family)
+    gather, peak, drive, hit, over, recover = poses
     hang = .51 if family == 'hammer' else .38
     if wounded:
         ready = injured(family)
         peak = peak._replace(z=peak.z*.8-3, turn=peak.turn*.7)
-    return [(0, ready), (wind*.48, gather), (wind, peak),
-            (wind + (contact-wind)*.54, drive), (contact, hit),
+    # A backhand gathers across the chest first and opens up earlier.
+    cross = reverse and family in ('claymore', 'axe', 'hammer')
+    return [(0, ready), (wind*(.42 if cross else .48), gather), (wind, peak),
+            (wind + (contact-wind)*(.50 if cross else .54), drive), (contact, hit),
             (contact + (end-contact)*(.16 if kind == 'thrust' else .25), over),
             (contact + (end-contact)*(hang+.13), recover), (end, ready)]
 
@@ -437,13 +500,15 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
     comes through on a heavy downward strike or long polearm thrust.
     """
     heavy = family in ('axe', 'hammer')
-    passing = (heavy and kind == 'chop') or (kind == 'thrust' and family in ('spear', 'staff'))
     sweep = family == 'claymore' and kind == 'slash'
-    if sweep:
+    if sweep or (heavy and kind == 'chop'):
         # Step through with the cutting shoulder on a forehand.
         # The return is led by the left foot already in front.
-        passing = not reverse
-    right = (passing if sweep else passing or reverse) and not wounded
+        passing = right = not reverse
+    else:
+        passing = kind == 'thrust' and family in ('spear', 'staff')
+        right = passing or reverse
+    right = right and not wounded
     side = 1 if right else -1
     swing = family in ('claymore', 'axe', 'hammer') and kind in ('chop', 'slash', 'thrust')
     if swing:
@@ -456,6 +521,8 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
             'axe': {'chop': (36., 7., 14., 12.), 'slash': (17., 7., 12., 10.), 'thrust': (17., 5., 12., 9.)},
             'hammer': {'chop': (38., 6., 15., 16.), 'slash': (19., 8., 13., 6.), 'thrust': (15., 5., 12., 10.)},
         }[family][kind]
+        if reverse and kind == 'chop':
+            stride = 18. if heavy else 28.
     else:
         stride = 33. if passing else 19. if kind == 'thrust' else 14. if kind == 'chop' else 11.
         load = 6. if heavy else 4.
@@ -489,6 +556,9 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
         (end, (0., 0., 0., 0., 0.)),
     ])
     pelvis = shift[:, :3]
+    if swing and kind == 'thrust':
+        # Keep the drive on the centre line between the feet.
+        pelvis[:, 0] *= .35
     travel = shift[:, 3]
     width = min(stride*.26, 10.) if sweep else min(stride*.17, 3.)
     foot = np.stack((travel*side*width, travel*stride, shift[:, 4]), axis=1)

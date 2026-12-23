@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 69**. For
+The nextgen engine and launcher expect **Dark Messiah recipe 70**. For
 older imports, select **Import and play** once to generate the new NPC
 animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
@@ -321,6 +321,12 @@ the stance, footwork, grip, hits and recovery. Each NPC loads a set when
 equipping that family, including when switching between two weapons that
 share a Morrowind animation group. These sets leave the player's attacks
 and one-handed NPC attacks alone.
+
+For claymores, two-handed axes and warhammers, each actor alternates the
+starting shoulder across ordinary chops and slashes. The hands keep their
+order on the grip. A left-side windup crosses the body and opens out on
+the return. Thrusts draw straight back and drive forward without changing
+the side of the next swing. Both sides use the same timing and damage type.
 
 | Weapon | Distinctive moves |
 | --- | --- |

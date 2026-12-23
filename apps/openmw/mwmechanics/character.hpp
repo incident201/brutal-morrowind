@@ -415,6 +415,8 @@ namespace MWMechanics
         bool mBrutalNpcStrafePose{ false };
 
         std::string mAttackType; // slash, chop or thrust
+        bool mNpcReverseSwing = false;
+        bool mNpcNextReverseSwing = false;
 
         bool mCanCast{ false };
 

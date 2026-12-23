@@ -1865,8 +1865,8 @@ namespace MWMechanics
 
         const bool ownKey = evt.starts_with(groupname) && evt.substr(groupname.size(), 2) == ": ";
         const auto action = ownKey ? evt.substr(groupname.size() + 2) : std::string_view{};
-        const bool meleeHit = action == "chop hit" || action == "slash hit" || action == "slashright hit"
-            || action == "thrust hit" || action == "neutral hit" || action == "hit";
+        const bool meleeHit = action == "chop hit" || action == "chopright hit" || action == "slash hit"
+            || action == "slashright hit" || action == "thrust hit" || action == "neutral hit" || action == "hit";
         const bool fastHit = mBrutalFast == BrutalFast::Attack && action.starts_with("fast")
             && (action.ends_with(" hit") || action.ends_with(" hit left"));
         const bool checkWall = ((meleeHit && mReadyToHit) || fastHit) && groupname == mCurrentWeapon
@@ -2059,7 +2059,7 @@ namespace MWMechanics
                 else if (groupname == "attack3" || groupname == "swimattack3")
                     attackType = ESM::Weapon::AT_Thrust;
             }
-            else if (action == "chop hit")
+            else if (action == "chop hit" || action == "chopright hit")
                 attackType = ESM::Weapon::AT_Chop;
             else if (action == "slash hit" || action == "slashright hit")
                 attackType = ESM::Weapon::AT_Slash;
@@ -2338,8 +2338,10 @@ namespace MWMechanics
             && mAnimation->activeSourceHasTextKey(mCurrentWeapon + ": shoot start",
                 mCurrentWeapon + ": shoot fast start"))
             return "shoot fast";
-        // Source direction affects playback and impact direction; it never changes
-        // the logical slash used by contact resolution, damage or adrenaline rules.
+        // A different playback range keeps the logical attack type used
+        // by contact resolution, damage and adrenaline rules.
+        if (mNpcReverseSwing && (mAttackType == "chop" || mAttackType == "slash"))
+            return mAttackType + "right";
         if (mBrutalNeutralAttack && mPtr == getPlayer())
             return "neutral";
         if (mAttackType == "slash" && mPtr == getPlayer()
@@ -5308,6 +5310,23 @@ namespace MWMechanics
                         }
 
                         // else if (mPtr != getPlayer()) use mAttackType set by AiCombat
+                        // Alternate shoulders across chops and slashes on this actor.
+                        // Latch the range for the whole attack. Thrusts and sets
+                        // without a return stroke leave the next side untouched.
+                        mNpcReverseSwing = false;
+                        if (mPtr != getPlayer() && mAnimation->hasNpcPairedFamily()
+                            && (mAttackType == "chop" || mAttackType == "slash"))
+                        {
+                            const std::string prefix = mCurrentWeapon + ": " + mAttackType;
+                            if (mAnimation->activeSourceHasTextKey(prefix + " start", prefix + "right start")
+                                && mAnimation->activeSourceHasTextKey(prefix + " start", prefix + "right max attack")
+                                && mAnimation->activeSourceHasTextKey(prefix + " start", prefix + "right hit"))
+                            {
+                                mNpcReverseSwing = mNpcNextReverseSwing;
+                                mNpcNextReverseSwing = !mNpcNextReverseSwing;
+                            }
+                        }
+
                         // Default mapping keeps Brutal Morrowind's established left->source _R,
                         // right/stationary->source _L convention; mBrutalSwapSideAttacks swaps
                         // left/right to match Dark Messiah (left->_L, right->_R). Capture it

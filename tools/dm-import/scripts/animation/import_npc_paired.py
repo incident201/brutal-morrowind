@@ -415,25 +415,32 @@ class Baker:
                 events.append((offset+end*u, phase+' '+k))
             offset += end+.05
 
-        for i, kind in enumerate(('chop', 'slash', 'thrust')):
-            wind, swing, recovery = TEMPO[self.family][i]
+        # Keep the canonical ranges in place. Both sides share the same
+        # timing and damage type, with their own windup and follow-through.
+        kinds = ('chop', 'slash', 'thrust')
+        variants = [(kind, False) for kind in kinds]
+        if self.family in ('claymore', 'axe', 'hammer'):
+            variants.extend([('chop', True), ('slash', True)])
+        for kind, reverse in variants:
+            key = kind+'right' if reverse else kind
+            wind, swing, recovery = TEMPO[self.family][kinds.index(kind)]
             if wounded:
                 wind *= 1.32
                 recovery *= 1.38
             hit = wind+swing
             end = hit+recovery
             t = times(end)
-            beats = stroke(self.family, kind, wind, hit, end, wounded=wounded)
+            beats = stroke(self.family, kind, wind, hit, end, reverse, wounded)
             base = self.plant(t, beats, self.wounded_idle if wounded else self.idle,
-                              kind, wind, hit, end, wounded)
+                              kind, wind, hit, end, wounded, reverse)
             poses = self.arms(source, t, t, beats, base_pose=base)
             parts.append((offset, t, poses))
             for at, label in ((0., 'start'), (wind*.42, 'min attack'), (wind, 'max attack'),
                               (wind, 'min hit'), (hit, 'hit')):
-                events.append((offset+at, kind+' '+label))
+                events.append((offset+at, key+' '+label))
             for strength in ('small', 'medium', 'large'):
-                events += [(offset+hit+.001, kind+' '+strength+' follow start'),
-                           (offset+end, kind+' '+strength+' follow stop')]
+                events += [(offset+hit+.001, key+' '+strength+' follow start'),
+                           (offset+end, key+' '+strength+' follow stop')]
             offset += end+.05
         events.append((offset-.05, 'stop'))
         self.full(folder, group, parts, events, .15, True)
@@ -472,7 +479,7 @@ class Baker:
         base = source.read(self.rig.nodes, clock)
         if move in ('weapon_counter', 'weapon_check', 'attack_right'):
             hit = marks['hit']
-            reverse = move == 'attack_right' or (self.family == 'claymore' and move == 'weapon_counter')
+            reverse = move == 'attack_right' or (not self.wide and move == 'weapon_counter')
             base = self.plant(t, beats, self.idle, kind, hit*.55, hit, end, reverse=reverse)
         if move == 'kick_swing':
             # Plant the kicking foot before transferring weight to the axe.
