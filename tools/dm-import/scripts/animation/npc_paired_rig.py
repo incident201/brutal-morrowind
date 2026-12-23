@@ -112,6 +112,8 @@ class Arm:
         self.socket = np.linalg.inv(ref['Weapon Bone']) @ ref[h]
         self.origin = np.array([0., -1. if side == 'R' else (-21. if self.socket[1, 3] < -15 else -7.), 0.])
         self.dist = action[:, 8 if side == 'R' else 9]
+        self.extend, self.tuck = action[:, 10:12].T
+        self.guide_elbow = np.any(self.extend) or np.any(self.tuck)
         self.a = length(nodes[f].translation)
         self.b = length(nodes[h].translation)
         self.clavicle = nodes[u].translation.astype(float)
@@ -200,13 +202,21 @@ class Arm:
         local = self.sign*(elbow[:, 0]-self.base[:, 0])
         along = prop[:, :, 1]
         clearance = closest(centre, along, elbow, -42, 44)
-        return np.column_stack(((reach-d)*6, np.maximum(0., 18-flex)*.15, np.maximum(0., flex-132)*.2,
-                                (fore[:, :, 0]-palm[:, :, 0])*2.4,
-                                np.minimum(0., relative[:, 0, 0]-.67)*10,
-                                np.minimum(0., local-5.)*.46,
-                                np.minimum(0., clearance-8.)*.55,
-                                np.maximum(0., np.abs(roll_error)-94)*.025,
-                                np.minimum(0., elbow[:, 1]-self.base[:, 1]+11.)*.38))
+        residual = np.column_stack((
+            (reach-d)*6, np.maximum(0., 18-flex)*.15, np.maximum(0., flex-132)*.2,
+            (fore[:, :, 0]-palm[:, :, 0])*2.4,
+            np.minimum(0., relative[:, 0, 0]-.67)*10,
+            np.minimum(0., local-5.)*.46,
+            np.minimum(0., clearance-8.)*.55,
+            np.maximum(0., np.abs(roll_error)-94)*.025,
+            np.minimum(0., elbow[:, 1]-self.base[:, 1]+11.)*.38))
+        if self.guide_elbow:
+            # Let the hands fold back beside the shoulder, then open
+            # both elbows through the cut without locking either arm.
+            residual = np.column_stack((
+                residual, self.extend*np.maximum(0., flex-26.)*.22,
+                self.tuck*np.maximum(0., elbow[:, 2]-wrist[:, 2]+10.)*1.1))
+        return residual
 
 
 def fit(action, rib, neck, head, reference, nodes, free, wide, lock_grip=None):

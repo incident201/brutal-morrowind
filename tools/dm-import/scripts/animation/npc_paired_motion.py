@@ -21,6 +21,8 @@ class Beat(NamedTuple):
     lean: float = 0.
     right: float = -1.    # palm centres along the handle
     left: float = -9.
+    extend: float = 0.    # carry the grip out at arm's length
+    tuck: float = 0.      # bend the elbows below a high grip
 
 
 # The supporting hand is further down the haft. A polearm is carried
@@ -163,11 +165,11 @@ def cut(family, reverse=False):
         # the way to the far side. Keep the point up on the exit.
         edge = 8 if reverse else 172
         return (Beat(side*18, 22, 8, side*93, 43, (edge+75)*.5, side*29, 0),
-                Beat(side*28, -1, 13, side*221, 7, edge, side*76, -5),
-                Beat(side*23, 26, 9, side*104, 7, edge, side*26, 6),
-                Beat(-side*2, 39, 1, -side*2, 0, edge, -side*27, 14),
-                Beat(-side*22, 26, 4, -side*90, 3, edge, -side*64, 16),
-                Beat(-side*11, 28, -3, -side*32, -8, (edge+78)*.5, -side*31, 8))
+                Beat(side*34, -3, 17, side*215, 4, edge, side*78, -5, tuck=1.),
+                Beat(side*32, 30, 7, side*94, 3, edge, side*40, 4, extend=.55),
+                Beat(-side, 40, 3, -side*2, 0, edge, -side*19, 7, extend=.52),
+                Beat(-side*44, 18, 5, -side*91, 3, edge, -side*72, 10, extend=1.),
+                Beat(-side*32, 20, 2, -side*91, 7, (edge+78)*.5, -side*60, 6, extend=.6))
     if family == 'axe':
         # Shorter descending hook. Set the cutting edge into the arc
         # early and carry the head low past the opposite hip.
@@ -321,7 +323,7 @@ def combo(family, first, second, end):
         # The back edge cuts on the return. No half-turn of the hilt.
         gather = gather._replace(heading=61)
         peak = peak._replace(x=27, y=12, z=15, heading=129, turn=56)
-        drive = drive._replace(heading=86)
+        drive = drive._replace(x=23, y=26, z=9, heading=86, elevation=7, turn=26, lean=6)
         back = back._replace(x=-11, y=24, z=3, heading=-70, elevation=-16, edge=hit.edge)
         return_drive = return_drive._replace(x=-10, y=29, z=-2, heading=-38, elevation=-8, edge=hit.edge)
         second_hit = second_hit._replace(edge=hit.edge, elevation=6)
@@ -436,7 +438,12 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
     """
     heavy = family in ('axe', 'hammer')
     passing = (heavy and kind == 'chop') or (kind == 'thrust' and family in ('spear', 'staff'))
-    right = (passing or reverse) and not wounded
+    sweep = family == 'claymore' and kind == 'slash'
+    if sweep:
+        # Step through with the cutting shoulder on a forehand.
+        # The return is led by the left foot already in front.
+        passing = not reverse
+    right = (passing if sweep else passing or reverse) and not wounded
     side = 1 if right else -1
     swing = family in ('claymore', 'axe', 'hammer') and kind in ('chop', 'slash', 'thrust')
     if swing:
@@ -444,7 +451,8 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
         # cutting shoulder. The hammer drops deepest on the downstroke
         # but drives up from bent knees on a sweep.
         stride, load, drive, depth = {
-            'claymore': {'chop': (18., 5., 13., 9.), 'slash': (15., 7., 11., 7.), 'thrust': (23., 6., 15., 11.)},
+            'claymore': {'chop': (18., 5., 13., 9.), 'slash': (40. if passing else 18., 7., 10., 9.),
+                         'thrust': (23., 6., 15., 11.)},
             'axe': {'chop': (36., 7., 14., 12.), 'slash': (17., 7., 12., 10.), 'thrust': (17., 5., 12., 9.)},
             'hammer': {'chop': (38., 6., 15., 16.), 'slash': (19., 8., 13., 6.), 'thrust': (15., 5., 12., 10.)},
         }[family][kind]
@@ -482,5 +490,6 @@ def footwork(t, family, kind, wind, hit, end, wounded=False, reverse=False):
     ])
     pelvis = shift[:, :3]
     travel = shift[:, 3]
-    foot = np.stack((travel*side*min(stride*.17, 3.), travel*stride, shift[:, 4]), axis=1)
+    width = min(stride*.26, 10.) if sweep else min(stride*.17, 3.)
+    foot = np.stack((travel*side*width, travel*stride, shift[:, 4]), axis=1)
     return 'R' if right else 'L', pelvis, foot, travel

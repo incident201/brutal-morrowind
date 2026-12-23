@@ -472,7 +472,8 @@ class Baker:
         base = source.read(self.rig.nodes, clock)
         if move in ('weapon_counter', 'weapon_check', 'attack_right'):
             hit = marks['hit']
-            base = self.plant(t, beats, self.idle, kind, hit*.55, hit, end, reverse=move == 'attack_right')
+            reverse = move == 'attack_right' or (self.family == 'claymore' and move == 'weapon_counter')
+            base = self.plant(t, beats, self.idle, kind, hit*.55, hit, end, reverse=reverse)
         if move == 'kick_swing':
             # Plant the kicking foot before transferring weight to the axe.
             finish = Clip(self.source/'brutal_npc_attack_right.kf')
