@@ -202,9 +202,11 @@ local function burst(kind, position, attack)
         outward = projectileNormal or (-outward + util.vector3(0, 0, 0.6)):normalize()
     end
     local meleeBlockSparks = kind == 'sparks' and attack and attack.brutalBlocked and not projectileNormal
+    local blockSparkKind = kind == 'sparks' and attack and attack.brutalBlocked
+        and (weaponBlock and 'weapon_block' or 'shield_block') or nil
     core.sendGlobalEvent('BrutalImpact', {
         actor = self, kind = kind, position = position, direction = outward,
-        woundKind = projectileNormal and 'projectile' or (attack and attack.brutalAttackType or ''),
+        woundKind = blockSparkKind or (projectileNormal and 'projectile' or (attack and attack.brutalAttackType or '')),
         woundPart = attack and attack.brutalContactPart or nil,
         bloodType = kind == 'blood' and actorBloodType(self) or nil,
         attachment = kind == 'sparks' and attack and attack.brutalBlocked

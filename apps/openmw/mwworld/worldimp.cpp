@@ -4299,7 +4299,7 @@ namespace MWWorld
                         }
                         playSound(shieldPos, woodenShield ? "Brutal Arrow Wood" : "Brutal Arrow Metal");
                         if (!woodenShield && speed >= 360.f)
-                            spawnBrutalImpact("wall_sparks", shieldPos - flight * .6f, -flight, 1.3f, false);
+                            spawnBrutalImpact("sparks", shieldPos - flight * .6f, -flight, 1.3f, false, 0, "shield_block");
                         const osg::Vec3f deflect = (-flight) * std::clamp(speed * .22f, 90.f, 260.f)
                             + osg::Vec3f(0.f, 0.f, 35.f);
                         mPhysics->setDynamicObjectVelocity(hit.item, deflect, osg::Vec3f(5.f, -3.f, 2.f));
