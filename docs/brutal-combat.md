@@ -970,6 +970,15 @@ started on the ground can transition into the falling attack when the player
 jumps. Airborne heavy attacks take priority over a ground rush; a light airborne
 click keeps its ordinary attack too.
 
+With the first-person two-handed sets, the claymore cuts up from the left,
+the battle axe cuts down from the right and the warhammer drops from above.
+The charge and release meet on the same held frame. Starting a sprint with
+a raised claymore or axe adds a short transfer from overhead to the loaded
+side. Each rush has one forward impulse and one full-strength impact. The
+hammer uses chop damage and the blades use slash damage. A wall contact
+during the swing interrupts it and brings both hands back on the incoming
+side. These clips ship with the game and use the existing recipe 76 import.
+
 A fresh attack pressed in the air shows the falling preparation immediately,
 instead of first showing a directional ground windup. This preparation alone
 does not commit a heavy attack: a short release still takes the ordinary quick

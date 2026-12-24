@@ -799,7 +799,8 @@ namespace MWRender
                 minAuthoredHandDepth = std::min(minAuthoredHandDepth, -(reach.wrist * view).z());
             // The rear fist pulls back beside the body. Give it room to
             // withdraw before rotating the axe to make up the difference.
-            const float handDepth = halberd ? 12.f : 17.f;
+            const bool rush = contact.key == "bouncerush";
+            const float handDepth = halberd || rush ? 12.f : 17.f;
             const float minimumHandDepth = std::max(float(near) + 4.f,
                 std::isfinite(minAuthoredHandDepth) ? std::min(handDepth, minAuthoredHandDepth - 2.f) : 12.f);
             const osg::Vec3f normalRaw = osg::Matrixf::transform3x3(contact.normal, inverseProjection);
@@ -810,7 +811,10 @@ namespace MWRender
             // Vertex travel alone misses a roll about the long shaft. Compare
             // the complete rotation against the last displayed pose, including
             // when the clearance solver tries a different fold plane.
-            const osg::Quat lastFold = (halberd || jab) && !fresh
+            // The rush can meet a close wall while the hammer is still over
+            // the shoulder. Keep its incoming orientation in the first fit too.
+            const bool trackTurn = rush || ((halberd || jab) && !fresh);
+            const osg::Quat lastFold = trackTurn
                 ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
@@ -861,7 +865,7 @@ namespace MWRender
                     // camera. Keep the whole hull clear of the eye and wall
                     // without levering the shaft upright to keep it on screen.
                     const osg::Vec3f inView = point * view;
-                    nearest = std::min(nearest, (halberd || jab) ? inView.length() : -inView.z());
+                    nearest = std::min(nearest, (halberd || jab || rush) ? inView.length() : -inView.z());
                     movement += (point - vertex * matrix).length2();
                     if (!fresh)
                     {
@@ -889,7 +893,7 @@ namespace MWRender
                 // the broad side of a hammer through the other hand.
                 float jump = (paired || jab)
                     ? std::max(std::sqrt(travel2) - 720.f * duration, 0.f) : 0.f;
-                if ((halberd || jab) && !fresh)
+                if (trackTurn)
                 {
                     const float turnStep = angleBetween(lastFold, turn.getRotate());
                     jump += 30.f * std::max(turnStep - osg::DegreesToRadians(600.f) * duration, 0.f);

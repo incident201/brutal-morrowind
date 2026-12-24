@@ -653,6 +653,7 @@ namespace MWMechanics
         void cancelBrutalWeaponWipe();
         bool updateBrutalCombo(bool freshPress);
         void prepareBrutalCombo();
+        bool canBrutalRush() const;
         bool startBrutalRush();
         void updateBrutalRushMotion(float from, float to);
         void updateBrutalSlide(float duration);

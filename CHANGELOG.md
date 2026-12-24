@@ -2,6 +2,7 @@ Brutal Morrowind nextgen (unreleased)
 -------------------------------------
 
     Updated the engine to OpenMW 0.52 RC4. When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 76.
+    Release a charged attack while sprinting in first person to sweep a claymore up from the left, cut diagonally down with a battle axe or drive a warhammer down from overhead. Each delivers one heavy blow and recoils if it meets a wall.
     In first person both hands now hold the spear low with the thumbs across the shaft. Jabs vary their aim, wrist roll and recoil. They extend farther, especially on a full charge. The left hand guides the first two jabs and lets go before the spear rises. The right hand briefly releases the shaft and catches it from above, thumb toward the butt, for one-handed high and charged thrusts.
     NPCs and compatible humanoid creatures can push with both hands or drive a shoulder into a nearby opponent. Their equipment, stance and Strength determine which move they can use.
     Argonian and Khajiit players now take half-steps, move diagonally and turn their torsos independently in first person. Their native gait follows running and sprint speed, including with a weapon drawn.

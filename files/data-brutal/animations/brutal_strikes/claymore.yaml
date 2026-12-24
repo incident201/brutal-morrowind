@@ -64,3 +64,23 @@ blending_rules:
     easing: sineInOut
     duration: 0.13
     clock: animation
+  - from: '*'
+    to: 'brutal_rush:high start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'brutal_rush:start'
+    easing: sineInOut
+    duration: 0.17
+    clock: animation
+  - from: 'weapontwohand:slash hold start'
+    to: 'brutal_rush:start'
+    easing: sineInOut
+    duration: 0
+    clock: animation
+  - from: '*'
+    to: 'weapontwohand:bouncerush start'
+    easing: sineInOut
+    duration: 0.125
+    clock: animation
