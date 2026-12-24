@@ -266,9 +266,10 @@ namespace MWRender
         float checkedClamp = 0.f;
         const bool paired = hasPairedViewmodel();
         const bool polearm = hasPolearmViewmodel();
-        const bool twoHanded = paired || polearm;
+        const bool highJab = mViewmodelSet == BrutalViewmodel_Spear && mSwordWallContact.key == "bouncehigh";
+        const bool twoHanded = paired || (polearm && !highJab);
         const bool leftOnly = !twoHanded && mWallStruckMount == 1u;
-        const unsigned armCount = twoHanded ? 2u : 1u;
+        unsigned armCount = twoHanded ? 2u : 1u;
         const bool auditArms = std::getenv("BRUTAL_SWORD_WALL_DIAGNOSTICS") != nullptr;
         // Keep the authored pose for restoring, also when the clinch fit moved this bone first.
         const auto authored = [&](osg::MatrixTransform* bone) {
@@ -326,7 +327,29 @@ namespace MWRender
             return false;
         if (applied)
             *applied = fitted;
-        if (twoHanded && (auditArms || jab))
+        float catchWeight = 1.f;
+        if (highJab && !mSwordWallContact.pending)
+        {
+            // The left palm is free until the shaft drops back to the hip.
+            // Ease it onto the corrected grip during the authored catch,
+            // including the correction tail that carries over into idle.
+            const float time = getCurrentTime(mSwordWallGroup);
+            const float start = getTextKeyTime(mSwordWallGroup + ": bouncehigh catch");
+            const float stop = getTextKeyTime(mSwordWallGroup + ": bouncehigh stop");
+            if (start >= 0.f && stop > start && (time > start || mSwordWallTailAge >= 0.f))
+            {
+                const float t = time > start ? std::min((time - start) / (stop - start), 1.f) : 1.f;
+                catchWeight = t * t * (3.f - 2.f * t);
+                std::array<GripArm, 2> left;
+                float clamp = 0.f;
+                if (solveGripArms(getNodeMap(), {}, sourceLocal, left, clamp, {}, nullptr, 1, nullptr, true))
+                {
+                    arms[1] = left[0];
+                    armCount = 2;
+                }
+            }
+        }
+        if (armCount == 2 && (auditArms || jab))
         {
             const auto* weaponNode = getWeaponNode();
             if (weaponNode && !weaponNode->getParentalNodePaths().empty())
@@ -342,7 +365,16 @@ namespace MWRender
                         + (arm[2].getTrans() - arm[1].getTrans()).length() - .05f;
                     const auto slide = guideSlide(arm[2].getTrans(), arm[0].getTrans(), reach, fitted,
                         osg::Matrixf::transform3x3(osg::Y_AXIS, sourceItem * fitted));
-                    const std::array<osg::Matrixf, 2> goals{ fitted, fitted * osg::Matrixf::translate(slide) };
+                    osg::Matrixf guide = fitted * osg::Matrixf::translate(slide);
+                    if (catchWeight < 1.f)
+                    {
+                        const auto wrist = arm[2].getTrans();
+                        osg::Quat turn;
+                        turn.slerp(catchWeight, osg::Quat(), guide.getRotate());
+                        guide = osg::Matrixf::translate(-wrist) * osg::Matrixf::rotate(turn)
+                            * osg::Matrixf::translate(wrist + (wrist * guide - wrist) * catchWeight);
+                    }
+                    const std::array<osg::Matrixf, 2> goals{ fitted, guide };
                     std::array<GripArm, 2> guided;
                     float clamp = 0.f;
                     if (solveGripArms(getNodeMap(), fitted, sourceLocal, guided, clamp, limits, &goals) && clamp < .005f)
@@ -394,7 +426,7 @@ namespace MWRender
                         std::abs(local.ptr()[element] - checked[i].published.ptr()[element]));
             }
             float gripError = 0.f;
-            if (twoHanded && checked.size() == 6)
+            if (armCount == 2 && checked.size() == 6)
             {
                 if (const auto* item = getWeaponNode(); item && !item->getParentalNodePaths().empty())
                 {
@@ -671,6 +703,7 @@ namespace MWRender
                 return;
             }
             const bool jab = mViewmodelSet == BrutalViewmodel_Spear && isSpearRecoil(contact.key);
+            const bool highJab = jab && contact.key == "bouncehigh";
             const auto smooth = [](float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3.f - 2.f * t); };
             const float age = weapon.recoilAge;
             const float retreat = age < .1f ? 8.f * smooth(age / .1f)
@@ -709,7 +742,8 @@ namespace MWRender
             if (pairedGrasp)
             {
                 addReach("Bip01 R ", !jab);
-                addReach("Bip01 L ");
+                if (!highJab)
+                    addReach("Bip01 L ");
             }
             else
                 addReach(mount == 0 ? "Bip01 R " : "Bip01 L ");
@@ -729,8 +763,20 @@ namespace MWRender
             up -= contact.normal * (up * contact.normal);
             if (up.normalize() < .01f)
                 up = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), cameraWorld);
-            // Turn the long head back along the incident plane. Rotating
-            // toward screen-up instead would turn a horizontal cut into a lift.
+            // The right hand can withdraw beside the head as the point
+            // glances up and left. Keep this motion in the contact plane.
+            osg::Vec3f lateralWithdrawal;
+            if (highJab)
+            {
+                const osg::Vec3f screenRight = osg::Matrixf::transform3x3(osg::X_AXIS, cameraWorld);
+                osg::Vec3f lateral = screenRight - contact.normal * (screenRight * contact.normal);
+                if (lateral.normalize() > .1f)
+                {
+                    up -= lateral * 1.6f;
+                    lateralWithdrawal = osg::Matrixf::transform3x3(lateral, inverseProjection) * (10.f * smooth(age / .16f));
+                }
+            }
+            // Turn the long axe head back along the incident plane.
             osg::Vec3f axis = bladeDirection ^ (halberd ? contact.normal : up);
             float axisLength = axis.normalize();
             if (axisLength < .01f)
@@ -753,7 +799,10 @@ namespace MWRender
             constexpr int maxDegrees = 95;
             const float maximumWithdrawal = shortBlade || pairedGrasp ? 32.f : 24.f;
             const float fallbackWithdrawal = shortBlade || pairedGrasp ? 44.f : 32.f;
-            const float minimumDepth = std::max(float(near) + 2.f, 10.f);
+            // Build the clearance margin with the withdrawal. A full margin on the
+            // first frame would force a large rotation of an already extended spear.
+            const float margin = highJab ? 5.f + 5.f * smooth(age / .16f) : 10.f;
+            const float minimumDepth = std::max(float(near) + 2.f, margin);
             float minAuthoredHandDepth = std::numeric_limits<float>::infinity();
             for (const auto& reach : reaches)
                 minAuthoredHandDepth = std::min(minAuthoredHandDepth, -(reach.wrist * view).z());
@@ -796,10 +845,24 @@ namespace MWRender
                         safeBudget = std::min(
                             safeBudget, std::max(turnedDepth - minimumHandDepth, 0.f) / normalTowardEye);
                     }
-                const osg::Vec3f delta = normalRaw * std::min(required, safeBudget);
+                const float withdrawal = std::min(required, safeBudget);
+                osg::Vec3f delta = normalRaw * withdrawal;
+                if (highJab)
+                    delta += lateralWithdrawal * smooth((withdrawal - 10.f) / 22.f);
                 const osg::Matrixf adjusted = turn * osg::Matrixf::translate(delta);
                 const osg::Matrixf visible = projected(raw * adjusted, cameraWorld, fovRatio);
                 float nearest = std::numeric_limits<float>::infinity(), movement = 0.f, travel2 = 0.f;
+                if (highJab)
+                {
+                    // The hull can have vertices only at the two ends of
+                    // the haft. Check the segment itself against the eye.
+                    const osg::Matrixf shaft = visible * view;
+                    osg::Vec3f line = osg::Matrixf::transform3x3(osg::Y_AXIS, shaft);
+                    const float scale = line.normalize();
+                    const osg::Vec3f origin = shaft.getTrans();
+                    const float station = std::clamp(-(origin * line), weapon.base * scale, weapon.tip * scale);
+                    nearest = (origin + line * station).length();
+                }
                 for (const auto& vertex : envelope)
                 {
                     const auto point = vertex * visible;
