@@ -10165,11 +10165,11 @@ namespace MWMechanics
         mBrutalStrokeInterrupted = false;
         // The native melee hit: target choice, blocking, blood, receipts and adrenaline stay
         // those of an ordinary full-strength swing; only the damage ratio differs.
-        // A two-handed rush has one full-strength impact. Match the actual
-        // sweep even though it uses the same hit2 event as a double cut.
+        // Diagonal rushes cross both the horizontal and vertical swing
+        // areas. Only the hammer and falling attack go straight down.
         const bool pairedRush = !falling && brutalPairedWeapon(mWeaponTypeId);
         const bool overhead = falling || mWeaponTypeId == ESM::WeaponType::BluntTwoClose;
-        mAttackType = overhead ? "chop" : pairedRush ? "slash" : "any";
+        mAttackType = overhead ? "chop" : "any";
         stats.mBrutalSlashRight = pairedRush ? mWeaponTypeId == ESM::WeaponType::AxeTwoHand : !falling && slashRight;
         stats.mBrutalRushStrike = !falling;
         stats.mBrutalFallStrike = falling;
