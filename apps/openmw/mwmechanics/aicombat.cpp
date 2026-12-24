@@ -975,6 +975,29 @@ namespace MWMechanics
         if (actor == target) // This should never happen.
             return true;
 
+        if (actorStats.mBrutalAuditGuardHold)
+        {
+            const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            actorStats.setDrawState(DrawState::Weapon);
+            actorStats.mBrutalNpcGuardRequested = true;
+            actorStats.mBrutalGuardUntil = now + 2.0;
+            actorStats.mBrutalGuardBrokenUntil = 0.0;
+            actorStats.mBrutalGuardCooldownUntil = 0.0;
+            actorStats.mBrutalGuardBlocks = 0;
+            actorStats.mBrutalFastPressure = 0;
+            actorStats.mBrutalHeavyPressure = 0;
+            auto fat = actorStats.getFatigue();
+            fat.setCurrent(fat.getModified());
+            actorStats.setFatigue(fat);
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            stopMovementForBrutalAction(actor);
+            const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
+                - actor.getRefData().getPosition().asVec3();
+            zTurn(actor, getZAngleToDir(dir));
+            return false;
+        }
+
         // Recovery can happen while our own special/recoil owns the frame and skips ordinary AI.
         // That must end the previous exhaustion episode before a later one is considered.
         storage.mDmSpecialCooldown = std::max(0.f, storage.mDmSpecialCooldown - duration);

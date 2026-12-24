@@ -973,6 +973,8 @@ namespace MWMechanics
         void openBrutalGuard(const MWWorld::Ptr& blocker)
         {
             auto& stats = blocker.getClass().getCreatureStats(blocker);
+            if (stats.mBrutalAuditGuardHold)
+                return;
             const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
             const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             const double brokenDuration = npcBlocker ? 1.2 : 1.0;
@@ -1132,8 +1134,43 @@ namespace MWMechanics
         }
 
         bool hasNpcGuardImpact(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker,
-            const osg::Vec3f& hitPosition, int contactPart, WeaponGuardContact& guard)
+            const osg::Vec3f& hitPosition, int contactPart, WeaponGuardContact& guard,
+            const MeleeSweepHitInfo* sweepInfo = nullptr)
         {
+            if (sweepInfo && sweepInfo->mFromWeaponSweep)
+            {
+                if (!sweepInfo->mHitGuardSurface)
+                    return false;
+                static const bool auditEnv = [] {
+                    const char* env = std::getenv("BRUTAL_GUARD_CONTACT_AUDIT");
+                    return env && env[0] != '\0' && env[0] != '0';
+                }();
+                if (auditEnv)
+                {
+                    const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(
+                        MWBase::Environment::get().getWorld()->getAnimation(blocker));
+                    if (animation)
+                    {
+                        const auto origin = getMeleeAim(attacker).first;
+                        const auto contact = animation->traceNpcGuardMeshForCombat(origin, hitPosition);
+                        logNpcGuardContact(blocker, origin, hitPosition, contact);
+                    }
+                }
+                if (blocker.getClass().getCreatureStats(blocker).mBrutalParry)
+                {
+                    ESM::RefId weaponId = sweepInfo->mGuardWeapon;
+                    if (weaponId.empty() && blocker.getClass().hasInventoryStore(blocker))
+                    {
+                        const auto& inv = blocker.getClass().getInventoryStore(blocker);
+                        const auto item = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                        if (item != inv.end() && item->getType() == ESM::Weapon::sRecordId)
+                            weaponId = item->getCellRef().getRefId();
+                    }
+                    if (!weaponId.empty())
+                        guard = { weaponId, hitPosition, sweepInfo->mGuardTexture };
+                }
+                return true;
+            }
             // A vanilla blood position alone cannot authenticate a guard contact.
             if (!Settings::game().mBrutalMeleeGeometry && !isAdaptiveGuardSurface(blocker, contactPart))
                 return false;
@@ -1351,7 +1388,7 @@ namespace MWMechanics
 
     bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
-        WeaponGuardContact& guard, bool brutalPowered)
+        WeaponGuardContact& guard, bool brutalPowered, const MeleeSweepHitInfo* sweepInfo)
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
@@ -1433,7 +1470,7 @@ namespace MWMechanics
             const bool timedPlayerGuard = playerGuard
                 && now - blockerStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get();
             if (now < blockerStats.mBrutalGuardBrokenUntil
-                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart, guard)))
+                || (npcGuard && !hasNpcGuardImpact(attacker, blocker, hitPosition, contactPart, guard, sweepInfo)))
                 return false;
             // A wounded NPC's guard gives way: Dark Messiah's WoundedParryBreakChance (0.5) for a
             // sword parry and WoundedBlockBreakChance (0.8) for a shield block.
@@ -3562,7 +3599,8 @@ namespace MWMechanics
     }
 
     unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
-        const osg::Vec3f* contact, float reach, bool competingCut, const osg::Vec3f* waistCenter)
+        const osg::Vec3f* contact, float reach, bool competingCut, const osg::Vec3f* waistCenter,
+        const MeleeSweepHitInfo* sweepInfo)
     {
         const auto targets = getWristTargets(target);
         if (!targets.mask || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalRagdoll
@@ -3583,14 +3621,31 @@ namespace MWMechanics
             return sweep.hit;
         }
 
-        // The accepted ray can also be an extra slide sample or a skeleton
-        // fallback. Classic targeting has no fan, only the contact itself.
+        // Test the actual 3D contact point first (without artificial reach clipping when confirmed by weapon sweep).
         const auto point = *contact - origin;
-        if (point.length2() <= reach * reach)
+        const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
+        if (fromSweep || point.length2() <= reach * reach)
             for (const auto& zone : sweep.zones)
                 if (zone.mask && zone.distance2(point) <= sweep.radius2)
                     sweep.hit |= zone.mask;
-        if (Settings::game().mBrutalMeleeGeometry && sweep.hit != targets.mask)
+        if (fromSweep && sweep.hit != targets.mask)
+        {
+            // Unified swept weapon segment check + direct aimed wrist assist:
+            // test the real blade motion segment first, then the player's direct crosshair aim line
+            // (so a blade entering high/side on a neighboring body part never steals an aimed wrist cut).
+            const unsigned direct = sweep.hit;
+            if (sweepInfo->mHasSweepSegment)
+                sweep.traceSegment(sweepInfo->mSweepFrom - origin, sweepInfo->mSweepTo - origin);
+            if (sweep.hit != targets.mask)
+                sweep.trace(aim, reach);
+            if (competingCut && !sweep.hit)
+                return 0u;
+            for (const auto& zone : sweep.zones)
+                if ((sweep.hit & zone.mask) && !(direct & zone.mask)
+                    && !clearMeleeContact(*world, origin, origin + (zone.a + zone.b) * .5f, target))
+                    sweep.hit &= ~zone.mask;
+        }
+        else if (!fromSweep && Settings::game().mBrutalMeleeGeometry && sweep.hit != targets.mask)
         {
             const unsigned direct = sweep.hit;
             sweep.trace(aim, reach);

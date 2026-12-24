@@ -1,6 +1,7 @@
 #include "renderingmanager.hpp"
 #include "brutalblood.hpp"
 #include "swordsegmentintersector.hpp"
+#include "weaponsweepdebug.hpp"
 
 #include <cstdlib>
 #include <limits>
@@ -359,6 +360,8 @@ namespace MWRender
         mDebugDraw = new Debug::DebugDrawer(mResourceSystem->getSceneManager()->getShaderManager());
         mDebugDraw->setNodeMask(Mask_Debug);
         sceneRoot->addChild(mDebugDraw);
+
+        mWeaponSweepDebug = std::make_unique<WeaponSweepDebug>(sceneRoot);
 
         mResourceSystem->getSceneManager()->setIncrementalCompileOperation(mViewer->getIncrementalCompileOperation());
 
@@ -863,6 +866,9 @@ namespace MWRender
                 batcher->update();
         }
 
+        if (mWeaponSweepDebug)
+            mWeaponSweepDebug->setEnabled(Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeSweepDebug);
+
         updateNavMesh();
         updateRecastMesh();
 
@@ -1122,13 +1128,18 @@ namespace MWRender
                 if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
                 {
                     part=npc->getPartForNodePath(intersection.nodePath);
-                    if (melee && part == ESM::PRT_Shield && Settings::game().mDarkMessiahNpcCombat
-                        && *hitPtr != MWMechanics::getPlayer()
+                    if (melee && part == ESM::PRT_Shield
                         && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()
                             || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
                     {
                         const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
-                        if (((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                        const bool activeGuard = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
+                        // Passive shields carried at the side must not intercept melee swings or hide limbs/torso
+                        // (applies uniformly to both NPCs and 3rd-person player — M5).
+                        if (!activeGuard)
+                            return;
+                        if (*hitPtr != MWMechanics::getPlayer() && Settings::game().mDarkMessiahNpcCombat
+                            && ((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
                                 || stats.mBrutalBlockAttackBracing) && npc->hasNpcGuardMeshForCombat())
                             return; // Combat tests the published shield on the segment to the body hit.
                     }
@@ -1148,8 +1159,23 @@ namespace MWRender
                                     break;
                     }
                 }
-                // Carried weapons must not substitute for a body target.
-                if (melee && part==ESM::PRT_Weapon) return;
+                // Carried weapons must not substitute for a body target unless the target is actively
+                // parrying without a separate adaptive combat guard mesh (e.g. 3rd-person player / non-DM NPC).
+                if (melee && part == ESM::PRT_Weapon)
+                {
+                    bool activeParryMesh = false;
+                    if (hitPtr->getClass().isActor())
+                    {
+                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
+                        const bool parrying = (stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing)
+                            && stats.mBrutalParry;
+                        const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation);
+                        if (parrying && !(Settings::game().mDarkMessiahNpcCombat && npc && npc->hasNpcGuardMeshForCombat()))
+                            activeParryMesh = true;
+                    }
+                    if (!activeParryMesh)
+                        return;
+                }
                 result.mHitObject = *hitPtr;
                 result.mHitPart = part;
             }
@@ -1650,7 +1676,7 @@ namespace MWRender
 
     RenderingManager::RayResult RenderingManager::castRay(const osg::Vec3f& origin, const osg::Vec3f& dest,
         bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
-        bool melee, bool skipRagdolls)
+        bool melee, bool skipRagdolls, bool includeAdaptiveGuards)
     {
         osg::ref_ptr<osgUtil::LineSegmentIntersector> intersector(
             new osgUtil::LineSegmentIntersector(osgUtil::LineSegmentIntersector::MODEL, origin, dest));
@@ -1668,9 +1694,15 @@ namespace MWRender
         mIntersectionVisitor->mMelee.reset();
 
         RayResult result = getIntersectionResult(intersector, mIntersectionVisitor, ignoreList, melee);
-        if (melee && !ignoreActors && Settings::game().mDarkMessiahNpcCombat)
+        if (melee && !ignoreActors && includeAdaptiveGuards && Settings::game().mDarkMessiahNpcCombat)
             intersectMeleeGuards(result, origin, dest, ignoreList);
         return result;
+    }
+
+    void RenderingManager::flushWeaponSweepDebug(float dt)
+    {
+        if (mWeaponSweepDebug && mWeaponSweepDebug->isEnabled())
+            mWeaponSweepDebug->update(dt);
     }
 
     void RenderingManager::intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
@@ -1820,13 +1852,15 @@ namespace MWRender
     }
 
     std::vector<float> RenderingManager::findSegmentCandidates(
-        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets)
+        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets,
+        bool ignorePlayer, bool ignoreActors, std::span<const MWWorld::Ptr> ignoreList, bool skipRagdolls)
     {
         if (segments.empty())
             return {};
 
         osg::ref_ptr<SwordSegmentIntersector> intersector = new SwordSegmentIntersector(segments, buckets);
-        auto visitor = getIntersectionVisitor(intersector, true, true);
+        auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, false, ignoreList);
+        mIntersectionVisitor->setSkipRagdolls(skipRagdolls || ignoreActors);
         intersectWorld(*mRootNode, *visitor, segments.front().first);
         return intersector->ratios();
     }
@@ -1909,6 +1943,8 @@ namespace MWRender
         mEffectManager->clear();
         mBrutalBlood->unloadSplats();
         mWater->clearRipples();
+        if (mWeaponSweepDebug)
+            mWeaponSweepDebug->clear();
     }
 
     void RenderingManager::clear()
@@ -1918,6 +1954,8 @@ namespace MWRender
 
         notifyWorldSpaceChanged();
         mBrutalBlood->clear();
+        if (mWeaponSweepDebug)
+            mWeaponSweepDebug->clear();
         if (mObjectPaging)
             mObjectPaging->clear();
     }

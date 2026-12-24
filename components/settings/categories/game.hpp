@@ -43,6 +43,7 @@ namespace Settings
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mBrutalCompanionWeaponDrop{ mIndex, "Game", "brutal companion weapon drop" };
         SettingValue<bool> mBrutalMeleeGeometry{ mIndex, "Game", "brutal melee geometry" };
+        SettingValue<bool> mBrutalMeleeSweepDebug{ mIndex, "Game", "brutal melee sweep debug" };
         SettingValue<bool> mBrutalWallBounce{ mIndex, "Game", "brutal wall bounce" };
         SettingValue<bool> mBrutalStamina{ mIndex, "Game", "brutal stamina" };
         SettingValue<bool> mBrutalStaminaRegen{ mIndex, "Game", "brutal stamina regen" };

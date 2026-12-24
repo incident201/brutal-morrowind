@@ -32,7 +32,9 @@ npcAnimationsDescription: "Choose the NPC animation set."
 guaranteedHits: 100% melee hit chance
 guaranteedHitsDescription: "The player's weapon skill scales melee damage. Turn off to restore skill- and fatigue-based hit rolls."
 meleeGeometry: Weapon contact and wide swings
-meleeGeometryDescription: "Use visible weapon contact and the swing area."
+meleeGeometryDescription: "Use real weapon geometry and swept swing collision for melee hits, blocks, parries and walls."
+meleeSweepDebug: Weapon sweep and contact debug
+meleeSweepDebugDescription: "Visualize weapon geometry, swept swing volume, physical contact points, anatomical dismemberment zones, and NPC/prop/kick/slide colliders in 3D."
 ragdollEnabled: Ragdoll
 ragdollEnabledDescription: "Physical falls for NPCs and creatures, including body enhancements, joint limits, dropped equipment physics and living NPC recovery (recovery needs Dark Messiah animations)."
 ragdollWeaponDrop: Weapon drop chance, %

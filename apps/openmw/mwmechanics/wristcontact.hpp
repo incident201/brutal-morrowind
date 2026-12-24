@@ -74,6 +74,66 @@ namespace MWMechanics::WristContact
                     hit |= zone.mask;
         }
 
+        void traceSegment(const osg::Vec3f& segFrom, const osg::Vec3f& segTo)
+        {
+            const osg::Vec3f u = segTo - segFrom;
+            const float a = u * u;
+            for (const auto& zone : zones)
+            {
+                if (!zone.mask || (hit & zone.mask))
+                    continue;
+                if (zone.a == zone.b)
+                {
+                    const float s = a > 1e-6f ? std::clamp(((zone.a - segFrom) * u) / a, 0.f, 1.f) : 0.f;
+                    if ((segFrom + u * s - zone.a).length2() <= radius2)
+                        hit |= zone.mask;
+                }
+                else
+                {
+                    const osg::Vec3f v = zone.b - zone.a;
+                    const osg::Vec3f w = segFrom - zone.a;
+                    const float b = u * v, c = v * v, d = u * w, e = v * w;
+                    const float denom = a * c - b * b;
+                    float s = 0.f, t = 0.f;
+                    if (denom > 1e-6f)
+                    {
+                        s = std::clamp((b * e - c * d) / denom, 0.f, 1.f);
+                        t = (b * s + e) / std::max(c, 1e-6f);
+                        if (t < 0.f)
+                        {
+                            t = 0.f;
+                            s = std::clamp(-d / std::max(a, 1e-6f), 0.f, 1.f);
+                        }
+                        else if (t > 1.f)
+                        {
+                            t = 1.f;
+                            s = std::clamp((b - d) / std::max(a, 1e-6f), 0.f, 1.f);
+                        }
+                    }
+                    else if (c > 1e-6f)
+                    {
+                        // Parallel segments: check both endpoints of seg against [zone.a, zone.b] and vice versa.
+                        const float t0 = std::clamp(e / c, 0.f, 1.f);
+                        const float d0 = (segFrom - (zone.a + v * t0)).length2();
+                        const float t1 = std::clamp(((segTo - zone.a) * v) / c, 0.f, 1.f);
+                        const float d1 = (segTo - (zone.a + v * t1)).length2();
+                        if (d1 < d0)
+                        {
+                            s = 1.f;
+                            t = t1;
+                        }
+                        else
+                        {
+                            s = 0.f;
+                            t = t0;
+                        }
+                    }
+                    if (((segFrom + u * s) - (zone.a + v * t)).length2() <= radius2)
+                        hit |= zone.mask;
+                }
+            }
+        }
+
         // Choose the cut once for the whole swing. The second hand can be
         // farther from the crosshair than the waist and still be on the stroke.
         unsigned select(const osg::Vec3f& aim, const osg::Vec3f* waist) const

@@ -2108,4 +2108,50 @@ namespace MWRender
         return NpcGuardMeshTrace{ pose.snapshotFrame, contact->hit, contact->gap, contact->point,
             pose.surfaces.texture(contact->face) };
     }
+
+    bool WeaponActorAnimation::prepareNpcTwoHandGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const
+    {
+        out.triangles.clear();
+        out.bounds.init();
+        out.twoHand = true;
+        if (!mNpcTwoHandGuardPose || !mNpcTwoHandGuardPose->snapshot || !hasNpcTwoHandGuardMeshForCombat())
+            return false;
+        const auto& pose = *mNpcTwoHandGuardPose;
+        if (pose.snapshotFrame != mNpcGuardGeometry.frame)
+            return false;
+        const auto actor = nodeWorld(mPtr.getRefData().getBaseNode());
+        if (!actor)
+            return false;
+        const osg::Matrixf itemWorld = pose.snapshotItemActor * *actor;
+        out.triangles.reserve(pose.triangles.size());
+        const osg::Vec3f pad(padding, padding, padding);
+        for (std::size_t i = 0; i < pose.triangles.size(); ++i)
+        {
+            const auto& local = pose.triangles[i];
+            PreparedNpcGuardMesh::Tri tri;
+            tri.face = i;
+            for (unsigned k = 0; k < 3; ++k)
+                tri.v[k] = local[k] * itemWorld;
+            if (!finite(tri.v[0]) || !finite(tri.v[1]) || !finite(tri.v[2])
+                || ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length2() < 1e-12f)
+                continue;
+            tri.box.expandBy(tri.v[0]);
+            tri.box.expandBy(tri.v[1]);
+            tri.box.expandBy(tri.v[2]);
+            out.bounds.expandBy(tri.box);
+            tri.box._min -= pad;
+            tri.box._max += pad;
+            out.triangles.push_back(tri);
+        }
+        if (!out.bounds.valid())
+            return false;
+        out.bounds._min -= pad;
+        out.bounds._max += pad;
+        return !out.triangles.empty();
+    }
+
+    std::string WeaponActorAnimation::getNpcTwoHandGuardSurfaceTexture(std::size_t face) const
+    {
+        return mNpcTwoHandGuardPose ? mNpcTwoHandGuardPose->surfaces.texture(face) : std::string();
+    }
 }

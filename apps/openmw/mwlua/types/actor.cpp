@@ -560,6 +560,7 @@ namespace MWLua
                 {"ragdollLimbResponse", g.mRagdollLimbResponse}, {"ragdollSelfCollision", g.mRagdollSelfCollision}, {"dynamicProps", g.mBrutalDynamicProps},
                 {"equipmentPhysics", g.mBrutalEquipmentPhysics}, {"companionWeaponDrop", g.mBrutalCompanionWeaponDrop},
                 {"meleeGeometry", g.mBrutalMeleeGeometry},
+                {"meleeSweepDebug", g.mBrutalMeleeSweepDebug},
                 {"impactEffects", g.mBrutalImpactEffects}, {"bloodDecals", g.mNpcBloodDecals},
                 {"weaponBlood", g.mBrutalWeaponBlood}, {"worldBlood", g.mBrutalWorldBlood},
                 {"kineticMovement", g.mKineticPlayerMovement}, {"activeBlocking", g.mPlayerActiveShieldBlock},
@@ -673,6 +674,7 @@ namespace MWLua
                 g.mBrutalEquipmentPhysics.set(on("equipmentPhysics"));
                 g.mBrutalCompanionWeaponDrop.set(on("companionWeaponDrop"));
                 g.mBrutalMeleeGeometry.set(on("meleeGeometry"));
+                g.mBrutalMeleeSweepDebug.set(on("meleeSweepDebug"));
                 g.mBrutalImpactEffects.set(on("impactEffects"));
                 g.mBrutalBloodEffects.set(on("bloodEffects"));
                 g.mBrutalSparkEffects.set(on("sparkEffects"));
@@ -1096,6 +1098,21 @@ namespace MWLua
                 if (!ptr.isEmpty())
                     ptr.getClass().getCreatureStats(ptr).mBrutalBlockRequested = held;
             }, "ShieldBlockRequest");
+        };
+        actor["_setNpcGuardHoldForAudit"] = [context](const SelfObject& self, bool held) {
+            context.mLuaManager->addAction([object = Object(self), held] {
+                const auto ptr = object.ptrOrEmpty();
+                if (!ptr.isEmpty() && ptr != MWMechanics::getPlayer())
+                {
+                    auto& stats = ptr.getClass().getCreatureStats(ptr);
+                    stats.mBrutalAuditGuardHold = held;
+                    if (!held)
+                    {
+                        stats.mBrutalNpcGuardRequested = false;
+                        stats.mBrutalGuardUntil = 0.0;
+                    }
+                }
+            }, "NpcGuardHoldAudit");
         };
         // Dark Messiah gait for the kinetic player: 1 walk, 2 run (default), 3 sprint;
         // 0 restores Morrowind's run stance. Stamina rules stay in the mod.

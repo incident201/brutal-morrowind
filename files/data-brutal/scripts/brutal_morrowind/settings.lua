@@ -44,6 +44,7 @@ local DEFAULTS={
     npcAnimations='darkMessiah',
     guaranteedHits=true,
     meleeGeometry=true,
+    meleeSweepDebug=false,
     ragdollEnabled=true,
     deathSceneEnabled=true,
     ragdollWeaponDrop=40,

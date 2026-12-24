@@ -507,6 +507,9 @@ namespace MWPhysics
         bool applyMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach);
+        bool applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
+            const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
+            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight);
         bool applyProjectileRagdollHit(const MWWorld::Ptr& target, const osg::Vec3f& hitPosition,
             const osg::Vec3f& velocity, const MWWorld::Ptr& projectile);
         // Kicks the nearest reachable ragdoll part (body or severed head). Returns the corpse,

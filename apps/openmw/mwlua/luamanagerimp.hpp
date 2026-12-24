@@ -119,7 +119,7 @@ namespace MWLua
             bool brutalGroundFinisher = false, const osg::Vec3f* contactNormal = nullptr, bool brutalCharged = false,
             bool brutalOnStrikeMagic = false, bool brutalNativeImpactSound = false,
             const MWMechanics::WeaponGuardContact* guard = nullptr, const osg::Vec3f* flightDirection = nullptr,
-            bool brutalPoweredResisted = false) override;
+            bool brutalPoweredResisted = false, const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr) override;
         void storeNpcBloodDecals(const MWWorld::Ptr& actor, const std::string& data) override;
         void meleeResolved(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon,
             uint64_t attackId, const std::string& token, bool powered, bool successful, bool blocked,

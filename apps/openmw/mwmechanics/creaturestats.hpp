@@ -265,6 +265,7 @@ namespace MWMechanics
         double mBrutalLastHeavyGuardHitAt = -1e9;
         double mBrutalGuardReactAt = 0.0;
         bool mBrutalNpcGuardRequested = false;
+        bool mBrutalAuditGuardHold = false; // Transient audit-only stationary infinite-guard mode.
         bool mBrutalMissileAimed = false;
         bool mBrutalMissileGuard = false;
         double mBrutalMissileReadyAt = 0.;

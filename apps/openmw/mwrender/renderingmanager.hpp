@@ -107,6 +107,7 @@ namespace MWRender
 
     class EffectManager;
     class BrutalBlood;
+    class WeaponSweepDebug;
     class ScreenshotManager;
     class FogManager;
     class SkyManager;
@@ -208,7 +209,7 @@ namespace MWRender
 
         RayResult castRay(const osg::Vec3f& origin, const osg::Vec3f& dest, bool ignorePlayer,
             bool ignoreActors = false, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
-            bool melee = false, bool skipRagdolls = false);
+            bool melee = false, bool skipRagdolls = false, bool includeAdaptiveGuards = true);
 
         /// Visit player swing hits in sample order until the callback accepts one.
         void castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends, bool followThrough,
@@ -229,7 +230,11 @@ namespace MWRender
 
         std::vector<float> findSegmentCandidates(
             std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,
-            std::span<const unsigned> buckets);
+            std::span<const unsigned> buckets,
+            bool ignorePlayer = true,
+            bool ignoreActors = true,
+            std::span<const MWWorld::Ptr> ignoreList = {},
+            bool skipRagdolls = true);
 
         /// Return the object under the mouse cursor / crosshair position, given by nX and nY normalized screen
         /// coordinates, where (0,0) is the top left corner.
@@ -263,6 +268,8 @@ namespace MWRender
             float intensityScale = 1.f);
         std::map<std::string, double> getBrutalImpactStats() const;
         BrutalBlood* getBrutalBlood() { return mBrutalBlood.get(); }
+        WeaponSweepDebug* getWeaponSweepDebug() { return mWeaponSweepDebug.get(); }
+        void flushWeaponSweepDebug(float dt);
 
 
         /// Clear all savegame-specific data
@@ -410,6 +417,7 @@ namespace MWRender
         std::unique_ptr<ScreenshotManager> mScreenshotManager;
         std::unique_ptr<EffectManager> mEffectManager;
         std::unique_ptr<BrutalBlood> mBrutalBlood;
+        std::unique_ptr<WeaponSweepDebug> mWeaponSweepDebug;
         void collectBloodSurfaces(const osg::Vec3f& center, float radius, std::vector<osg::Vec3d>& positions,
             std::vector<std::array<unsigned, 3>>& triangles);
         std::unique_ptr<SceneUtil::ShadowManager> mShadowManager;

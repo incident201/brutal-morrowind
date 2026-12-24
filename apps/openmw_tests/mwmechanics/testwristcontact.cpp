@@ -82,4 +82,17 @@ namespace
         grip.trace(forward, 105);
         EXPECT_EQ(grip.hit, 3u);
     }
+
+    TEST(WristContact, TraceSegmentHandlesSkewAndParallelSweeps)
+    {
+        // Skew blade segment crossing right wrist sphere.
+        Sweep single({ -20, 80, 0 }, { 20, 80, 0 }, 3, false, 1);
+        single.traceSegment({ 10, 60, 0 }, { 26, 95, 0 });
+        EXPECT_EQ(single.hit, 2u);
+
+        // Parallel segment whose far endpoint (segTo) reaches a two-handed grip zone.
+        Sweep grip({ -14, 80, 0 }, { 14, 80, 0 }, 3, true, 1);
+        grip.traceSegment({ -60, 82, 0 }, { -10, 82, 0 });
+        EXPECT_EQ(grip.hit, 3u);
+    }
 }

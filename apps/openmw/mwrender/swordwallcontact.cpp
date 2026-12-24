@@ -1,5 +1,7 @@
 #include <components/settings/values.hpp>
 #include "npcanimation.hpp"
+#include "weaponsweep.hpp"
+#include "weaponsweepdebug.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,15 +10,13 @@
 #include <cstdlib>
 #include <limits>
 #include <set>
+#include <unordered_set>
 
 #include <osg/Geometry>
 #include <osg/FrameStamp>
-#include <osg/TriangleIndexFunctor>
 #include <components/debug/debuglog.hpp>
 #include <components/esm/defs.hpp>
 #include <components/esm3/loadweap.hpp>
-#include <components/misc/convert.hpp>
-#include <Jolt/Geometry/ConvexHullBuilder.h>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/skeleton.hpp>
 
@@ -36,155 +36,7 @@ namespace MWRender
 {
     namespace
     {
-        struct Triangles
-        {
-            std::vector<std::array<unsigned int, 3>> triangles;
-            void operator()(unsigned int a, unsigned int b, unsigned int c) { triangles.push_back({ a, b, c }); }
-        };
-
-        // Cache the real rendered blade, including its tip and width. There is no reach
-        // extension, contact sphere, eye ray or invented side of the swing here.
-        class BladeMeshVisitor : public osg::NodeVisitor
-        {
-            osg::Matrixf mRootInverse;
-        public:
-            std::vector<std::pair<osg::Vec3f, osg::Vec3f>> edges;
-            float tip = 0.f;
-            explicit BladeMeshVisitor(osg::Node* root)
-                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
-                , mRootInverse(osg::Matrixf::inverse(osg::computeLocalToWorld(osg::NodePath{ root })))
-            {
-                setTraversalMask(~(Mask_UpdateVisitor | Mask_Effect | Mask_ParticleSystem));
-            }
-            // Edge sampling can miss a rounded guard or the corner of a broad
-            // head. Plane clearance only needs the convex hull of the mesh.
-            // Build it once per mount, keeping the real edges for hit detection.
-            std::vector<osg::Vec3f> buildRecoilHull() const
-            {
-                if (edges.size() < 3 || edges.size() > 100000)
-                    return {};
-                JPH::ConvexHullBuilder::Positions points;
-                points.reserve(edges.size() * 2);
-                for (const auto& [a, b] : edges)
-                {
-                    points.push_back(Misc::Convert::toJolt<JPH::Vec3>(a));
-                    points.push_back(Misc::Convert::toJolt<JPH::Vec3>(b));
-                }
-                JPH::ConvexHullBuilder hull(points);
-                const char* error = nullptr;
-                const auto result = hull.Initialize(128, .01f, error);
-                if (result != JPH::ConvexHullBuilder::EResult::Success
-                    && result != JPH::ConvexHullBuilder::EResult::MaxVerticesReached)
-                    return {};
-                std::vector<osg::Vec3f> support;
-                support.reserve(hull.GetNumVerticesUsed());
-                std::vector<bool> used(points.size());
-                for (const auto* face : hull.GetFaces())
-                {
-                    const auto* edge = face->mFirstEdge;
-                    do
-                    {
-                        const int index = edge->mStartIdx;
-                        if (!used[index])
-                        {
-                            support.push_back(Misc::Convert::toOsg(points[index]));
-                            used[index] = true;
-                        }
-                        edge = edge->mNextEdge;
-                    } while (edge != face->mFirstEdge);
-                }
-                return support;
-            }
-
-            void limitSamples()
-            {
-                // Keep real material edges, including all six coordinate
-                // extrema. Dense replacement meshes must not make every swing
-                // trace tens of thousands of almost identical segments.
-                constexpr std::size_t limit = 64;
-                if (edges.size() <= limit)
-                    return;
-                std::vector<std::pair<osg::Vec3f, osg::Vec3f>> selected;
-                std::vector<bool> used(edges.size(), false);
-                std::vector<float> distance(edges.size(), std::numeric_limits<float>::infinity());
-                const auto take = [&](std::size_t index) {
-                    if (used[index]) return;
-                    used[index] = true;
-                    const auto edge = edges[index];
-                    selected.push_back(edge);
-                    for (std::size_t i = 0; i < edges.size(); ++i)
-                    {
-                        const auto center = (edges[i].first + edges[i].second) * .5f;
-                        distance[i] = std::min(distance[i], std::min((center - edge.first).length2(),
-                            (center - edge.second).length2()));
-                    }
-                };
-                for (unsigned axis = 0; axis < 3; ++axis)
-                    for (const float sign : { -1.f, 1.f })
-                    {
-                        std::size_t best = 0;
-                        float support = -std::numeric_limits<float>::infinity();
-                        for (std::size_t i = 0; i < edges.size(); ++i)
-                        {
-                            const float value = std::max(edges[i].first[axis] * sign, edges[i].second[axis] * sign);
-                            if (value > support) { support = value; best = i; }
-                        }
-                        take(best);
-                    }
-                while (selected.size() < limit)
-                {
-                    std::size_t best = edges.size();
-                    float farthest = -1.f;
-                    for (std::size_t i = 0; i < edges.size(); ++i)
-                        if (!used[i] && distance[i] > farthest) { best = i; farthest = distance[i]; }
-                    if (best == edges.size()) break;
-                    take(best);
-                }
-                edges = std::move(selected);
-            }
-            void apply(osg::Geometry& geometry) override
-            {
-                const auto* array = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
-                if (!array)
-                    return;
-                const osg::Matrixf local = osg::computeLocalToWorld(getNodePath()) * mRootInverse;
-                std::vector<osg::Vec3f> points;
-                for (const auto& vertex : *array)
-                {
-                    const osg::Vec3f point = vertex * local;
-                    points.push_back(point);
-                    if (std::isfinite(point.y()))
-                        tip = std::max(tip, point.y());
-                }
-                osg::TriangleIndexFunctor<Triangles> triangles;
-                geometry.accept(triangles);
-                std::set<std::pair<unsigned int, unsigned int>> unique;
-                for (const auto& triangle : triangles.triangles)
-                    for (unsigned int i = 0; i < 3; ++i)
-                    {
-                        auto a = triangle[i], b = triangle[(i + 1) % 3];
-                        if (a >= points.size() || b >= points.size() || a == b)
-                            continue;
-                        if (a > b)
-                            std::swap(a, b);
-                        const auto finite = [](const osg::Vec3f& point) {
-                            return std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z());
-                        };
-                        if (finite(points[a]) && finite(points[b]) && unique.emplace(a, b).second)
-                            edges.emplace_back(points[a], points[b]);
-                    }
-            }
-        };
-
-        struct Pose
-        {
-            osg::Vec3f translation, scale;
-            osg::Quat rotation, scaleRotation;
-            explicit Pose(const osg::Matrixf& matrix)
-            {
-                matrix.decompose(translation, rotation, scale, scaleRotation);
-            }
-        };
+        using Pose = WeaponPoseDecomposed;
 
         constexpr float sGuideTravel = 21.f;
 
@@ -209,16 +61,279 @@ namespace MWRender
 
         osg::Matrixf between(const Pose& a, const Pose& b, float t)
         {
-            osg::Quat rotation, scaleRotation;
-            rotation.slerp(t, a.rotation, b.rotation);
-            scaleRotation.slerp(t, a.scaleRotation, b.scaleRotation);
-            return osg::Matrixf::rotate(scaleRotation.inverse())
-                * osg::Matrixf::scale(a.scale * (1.f - t) + b.scale * t)
-                * osg::Matrixf::rotate(scaleRotation) * osg::Matrixf::rotate(rotation)
-                * osg::Matrixf::translate(a.translation * (1.f - t) + b.translation * t);
+            return interpolateWeaponPose(a, b, t);
+        }
+
+        std::unordered_set<WeaponActorAnimation*>& activeSweepRegistry()
+        {
+            static std::unordered_set<WeaponActorAnimation*> registry;
+            return registry;
         }
     }
 
+    WeaponActorAnimation::~WeaponActorAnimation()
+    {
+        setActiveSweepRegistered(false);
+    }
+
+    void WeaponActorAnimation::setActiveSweepRegistered(bool registered)
+    {
+        if (mActiveSweepRegistered == registered)
+            return;
+        mActiveSweepRegistered = registered;
+        auto& reg = activeSweepRegistry();
+        if (registered)
+            reg.insert(this);
+        else
+            reg.erase(this);
+    }
+
+    std::vector<WeaponActorAnimation*> WeaponActorAnimation::snapshotActiveSweepAnimations()
+    {
+        const auto& reg = activeSweepRegistry();
+        return std::vector<WeaponActorAnimation*>(reg.begin(), reg.end());
+    }
+
+    bool WeaponActorAnimation::isActiveSweepAnimation(const WeaponActorAnimation* anim)
+    {
+        return anim != nullptr && activeSweepRegistry().contains(const_cast<WeaponActorAnimation*>(anim));
+    }
+
+    const WeaponMeshGeometry& WeaponActorAnimation::getCachedParryWeaponMesh(osg::Node* weaponNode) const
+    {
+        if (!weaponNode)
+        {
+            mCachedParryWeaponNode = nullptr;
+            mCachedParryWeaponMesh = {};
+            return mCachedParryWeaponMesh;
+        }
+        if (mCachedParryWeaponNode.get() != weaponNode)
+        {
+            mCachedParryWeaponMesh = extractWeaponMesh(weaponNode, false);
+            mCachedParryWeaponNode = weaponNode;
+        }
+        return mCachedParryWeaponMesh;
+    }
+
+    void WeaponActorAnimation::configureWeaponSweep(const WeaponSweepRequest& request)
+    {
+        if (mSweepRequest.swingId != request.swingId)
+        {
+            for (auto& weapon : mSweepWeapons)
+                weapon.recoilAge = -1.f;
+        }
+        mSweepRequest = request;
+        setActiveSweepRegistered(hasActiveWeaponSweep());
+    }
+
+    void WeaponActorAnimation::disarmWeaponSweep()
+    {
+        mSweepRequest.meleeActive = false;
+        mSweepRequest.wallActive = false;
+        clearLiveWeaponThreat(true);
+        setActiveSweepRegistered(false);
+    }
+
+    bool WeaponActorAnimation::canSampleWeaponSweep(unsigned mount, const ESM::RefId& weaponType) const
+    {
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalMeleeGeometry)
+            return false;
+        if (!mPtr.getRefData().getBaseNode() || !mPtr.getClass().isActor())
+            return false;
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead() || stats.inPairedAnimation())
+            return false;
+        if (weaponType.empty())
+            return getSweepMountNode(0u, weaponType) != nullptr || getSweepMountNode(1u, weaponType) != nullptr;
+        return getSweepMountNode(mount, weaponType) != nullptr;
+    }
+
+    osg::Node* WeaponActorAnimation::getSweepMountNode(unsigned mount, const ESM::RefId& weaponType) const
+    {
+        if (weaponType.empty())
+        {
+            const char* boneName = mount == 1u ? "Bip01 L Hand" : "Bip01 R Hand";
+            const auto it = getNodeMap().find(boneName);
+            return it != getNodeMap().end() ? it->second.get() : nullptr;
+        }
+        if (mount == 0u)
+            return getWeaponsShown() ? getPartNode(ESM::PRT_Weapon) : nullptr;
+        return getCarriedLeftShown() ? getPartNode(ESM::PRT_Shield) : nullptr;
+    }
+
+    bool WeaponActorAnimation::sampleActorWeaponSweep(float duration, const osg::FrameStamp& /*frameStamp*/)
+    {
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalMeleeGeometry)
+        {
+            clearLiveWeaponThreat(false);
+            for (auto& w : mSweepWeapons)
+                w.history = false;
+            return false;
+        }
+        auto world = MWBase::Environment::get().getWorld();
+        if (!world)
+        {
+            clearLiveWeaponThreat(false);
+            return false;
+        }
+        auto* debug = world->getRenderingManager() ? world->getRenderingManager()->getWeaponSweepDebug() : nullptr;
+        const bool debugOn = debug && debug->isEnabled();
+
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead() || stats.inPairedAnimation() || stats.getHitRecovery() || stats.isParalyzed()
+            || stats.getKnockedDown() || stats.mBrutalParried)
+        {
+            clearLiveWeaponThreat(true);
+            for (auto& w : mSweepWeapons)
+                w.history = false;
+            return false;
+        }
+
+        const auto* root = mPtr.getRefData().getBaseNode();
+        if (!root)
+        {
+            clearLiveWeaponThreat(false);
+            return false;
+        }
+
+        // Only track history and sweep while actively swinging (or drawing debug wireframes).
+        if (!mSweepRequest.meleeActive && !debugOn)
+        {
+            clearLiveWeaponThreat(false);
+            for (auto& w : mSweepWeapons)
+                w.history = false;
+            return false;
+        }
+
+        const ESM::RefId& weaponType = mSweepRequest.weaponType;
+        const bool dualUnarmed = weaponType.empty() && mSweepRequest.meleeActive;
+        const unsigned firstMount = dualUnarmed ? 0u : (mSweepRequest.mount == 1u ? 1u : 0u);
+        const unsigned lastMount = dualUnarmed ? 1u : firstMount;
+        const float clipTime = mSweepRequest.group.empty() ? -1.f : getCurrentTime(mSweepRequest.group);
+        const osg::Vec3f actorPos = mPtr.getRefData().getPosition().asVec3();
+        const auto [eye, forward] = MWMechanics::getMeleeAim(mPtr);
+
+        osg::Vec3f right = forward ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+            right.set(1.f, 0.f, 0.f);
+        const osg::Vec3f up = right ^ forward;
+
+        bool anyHit = false;
+        bool threatUpdated = false;
+        float bestThreatSpd = -1.f;
+        const float safeDt = std::max(duration, 1e-4f);
+        for (unsigned mount = firstMount; mount <= lastMount; ++mount)
+        {
+            osg::Node* node = getSweepMountNode(mount, weaponType);
+            if (!node)
+            {
+                mSweepWeapons[mount].history = false;
+                continue;
+            }
+
+            const WeaponColliderAdjust npcAdjust = mSweepRequest.meleeActive
+                ? computeWeaponColliderAdjust(false, false, weaponType, mSweepWeapons[mount].mesh, forward)
+                : WeaponColliderAdjust{};
+
+            std::vector<WeaponSweepSegment> segments;
+            std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+            std::vector<unsigned> buckets;
+            std::vector<osg::Matrixf> stepMatrices;
+            osg::Matrixf currentRaw, currentMatrix, previousMatrix, cameraWorld;
+            float fovRatio = 1.f, nearClip = 1.f;
+            unsigned subSteps = 0;
+
+            const bool hadHistory = sampleAndBuildWeaponSegments(mSweepWeapons[mount], node, root, actorPos,
+                root->getScale(), root->getPosition(), root->getAttitude(), nullptr, false, 0.f, false, weaponType,
+                duration, clipTime, segments, rays, buckets, debugOn ? &stepMatrices : nullptr, currentRaw,
+                currentMatrix, previousMatrix, cameraWorld, fovRatio, nearClip, subSteps, npcAdjust,
+                /*needExactWallSegments=*/false, /*emitSegments=*/mSweepRequest.meleeActive);
+
+            if (!mSweepWeapons[mount].mesh.empty())
+            {
+                const osg::Vec3f curBase = osg::Vec3f(0.f, mSweepWeapons[mount].mesh.base, 0.f) * currentMatrix;
+                const osg::Vec3f curTip = osg::Vec3f(0.f, mSweepWeapons[mount].mesh.tip, 0.f) * currentMatrix;
+                const osg::Vec3f curMid = curBase * 0.35f + curTip * 0.65f;
+                const osg::Vec3f prevBase = osg::Vec3f(0.f, mSweepWeapons[mount].mesh.base, 0.f) * previousMatrix;
+                const osg::Vec3f prevTip = osg::Vec3f(0.f, mSweepWeapons[mount].mesh.tip, 0.f) * previousMatrix;
+                const osg::Vec3f prevMid = prevBase * 0.35f + prevTip * 0.65f;
+                osg::Vec3f vel = curMid - prevMid;
+                const float spd = hadHistory ? (vel.normalize() / safeDt) : 0.f;
+                if (!threatUpdated || spd > bestThreatSpd)
+                {
+                    bestThreatSpd = spd;
+                    threatUpdated = true;
+                    mLiveThreat.valid = true;
+                    mLiveThreat.swinging = mSweepRequest.meleeActive;
+                    mLiveThreat.base = curBase;
+                    mLiveThreat.tip = curTip;
+                    mLiveThreat.mid = curMid;
+                    mLiveThreat.hasMotion = hadHistory && spd > 15.f;
+                    mLiveThreat.velocityDir = mLiveThreat.hasMotion ? vel : osg::Vec3f();
+                    mLiveThreat.speed = spd;
+                }
+            }
+
+            if (debugOn && !mSweepWeapons[mount].mesh.empty())
+                debug->recordLiveWeapon(mSweepWeapons[mount].mesh.vertices, mSweepWeapons[mount].mesh.edges,
+                    currentMatrix, weaponType, mSweepWeapons[mount].mesh.base, mSweepWeapons[mount].mesh.tip,
+                    mSweepRequest.meleeActive, false, mSweepRequest.meleeActive ? &npcAdjust : nullptr, &currentMatrix);
+
+            if (!mSweepRequest.meleeActive || segments.empty())
+                continue;
+
+            WeaponSweepConfig cfg;
+            cfg.attacker = mPtr;
+            cfg.isPlayer = false;
+            cfg.firstPerson = false;
+            cfg.checkWallBounce = false;
+            cfg.checkWallOcclusion = true;
+            cfg.checkActors = true;
+            cfg.checkRagdolls = false;
+            cfg.checkProps = false;
+            cfg.allowFollowThrough = mSweepRequest.allowFollowThrough;
+            cfg.isHalberd = mSweepRequest.isHalberd;
+            cfg.weaponType = weaponType;
+            cfg.eye = eye;
+            cfg.camForward = forward;
+            cfg.aimRight = right;
+            cfg.aimUp = up;
+            cfg.nearClip = 1.f;
+            cfg.alreadyHitActors = &mSweepRequest.alreadyHitActors;
+            cfg.allowedTargets = mSweepRequest.restrictTargets ? &mSweepRequest.allowedTargets : nullptr;
+            cfg.debug = debugOn ? debug : nullptr;
+
+            WeaponSweepResult result = evaluateWeaponSweep(cfg, segments, rays, buckets, mSweepWeapons[mount].mesh,
+                currentMatrix, previousMatrix, debugOn ? &stepMatrices : nullptr);
+            result.subSteps = subSteps;
+
+            if (mTextKeyListener)
+                mTextKeyListener->onWeaponSweepSampled(mSweepRequest.swingId, result, false);
+            if (!result.actorContacts.empty())
+            {
+                anyHit = true;
+                if (!mSweepRequest.allowFollowThrough)
+                    break;
+            }
+            if (!mSweepRequest.meleeActive)
+                break;
+        }
+        if (!threatUpdated)
+            clearLiveWeaponThreat(false);
+        return anyHit;
+    }
+
+    void NpcAnimation::configureWeaponSweep(const WeaponSweepRequest& request)
+    {
+        WeaponActorAnimation::configureWeaponSweep(request);
+        configureSwordWallSweep(request.swingId, request.group, request.wallActive ? request.wallBounceKey : "");
+    }
+
+    void NpcAnimation::disarmWeaponSweep()
+    {
+        WeaponActorAnimation::disarmWeaponSweep();
+        mSwordWallContact.armed = false;
+    }
 
     void NpcAnimation::configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key)
     {
@@ -229,7 +344,7 @@ namespace MWRender
             contact.pending = false;
             contact.samples = 0;
             mSwordWallStruck = false;
-            for (auto& weapon : mWallWeapons)
+            for (auto& weapon : mSweepWeapons)
                 weapon.recoilAge = -1.f;
         }
         contact.armed = !key.empty() && !mSwordWallStruck;
@@ -247,7 +362,7 @@ namespace MWRender
         contact.pending = false;
         if (contact.swing != swing || (mWallStruckMount == 0 ? getWeaponNode()
                 : mShowCarriedLeft && mObjectParts[ESM::PRT_Shield] ? mObjectParts[ESM::PRT_Shield]->getNode().get() : nullptr)
-                != mWallWeapons[mWallStruckMount].node.get())
+                != mSweepWeapons[mWallStruckMount].node.get())
             return false;
         key = contact.key;
         return true;
@@ -447,37 +562,61 @@ namespace MWRender
     bool NpcAnimation::sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp)
     {
         mSwordWallAppliedTail.makeIdentity();
-        // Disabled/third-person actors never resolve animation keys or item mounts.
-        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalWallBounce
-            || mViewMode != VM_FirstPerson || !mShowWeapons || mBodyAwareness || useFullBodyFirstPerson())
-        {
-            mSwordWallCorrectionValid = false;
-            mSwordWallTailAge = -1.f;
-            for (auto& weapon : mWallWeapons)
-            {
-                weapon.history = false;
-                weapon.recoilAge = -1.f;
-            }
-            return false;
-        }
+        auto world = MWBase::Environment::get().getWorld();
+        auto* debug = world && world->getRenderingManager() ? world->getRenderingManager()->getWeaponSweepDebug() : nullptr;
+        const bool debugOn = debug && debug->isEnabled();
+        const bool wallAllowed = Settings::game().mBrutalEnabled && Settings::game().mBrutalWallBounce
+            && mViewMode == VM_FirstPerson && mShowWeapons && !mBodyAwareness && !useFullBodyFirstPerson();
+        const bool meleeAllowed = Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeGeometry
+            && !mBodyAwareness && mPtr == MWMechanics::getPlayer()
+            && (mSweepRequest.meleeActive || debugOn);
+
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        if (stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0)
+        if (stats.isDead() || stats.inPairedAnimation() || isRagdollPose())
         {
+            clearLiveWeaponThreat(true);
             mSwordWallCorrectionValid = false;
             mSwordWallTailAge = -1.f;
-            for (auto& weapon : mWallWeapons)
+            for (auto& weapon : mSweepWeapons)
             {
                 weapon.history = false;
                 weapon.recoilAge = -1.f;
             }
             return false;
         }
-        osg::Node* left = mViewmodelSet == BrutalViewmodel_Dagger && mShowCarriedLeft
-            && carriesLeftWeapon() && mObjectParts[ESM::PRT_Shield]
-            ? mObjectParts[ESM::PRT_Shield]->getNode().get() : nullptr;
-        const std::array<osg::Node*, 2> nodes{ getWeaponNode(), left };
-        const auto& struck = mWallWeapons[mWallStruckMount];
-        if (struck.node.get() != nodes[mWallStruckMount])
+        if (!wallAllowed && !meleeAllowed)
+        {
+            clearLiveWeaponThreat(false);
+            mSwordWallCorrectionValid = false;
+            mSwordWallTailAge = -1.f;
+            for (auto& weapon : mSweepWeapons)
+            {
+                weapon.history = false;
+                weapon.recoilAge = -1.f;
+            }
+            return false;
+        }
+        const bool sliding = stats.mBrutalSlidePhase != 0;
+        if (sliding)
+        {
+            // Slides suppress wall recoil, never melee weapon sweep sampling (C1).
+            mSwordWallCorrectionValid = false;
+            mSwordWallTailAge = -1.f;
+            for (auto& weapon : mSweepWeapons)
+                weapon.recoilAge = -1.f;
+        }
+        const bool unarmedMelee = mSweepRequest.meleeActive && mSweepRequest.weaponType.empty();
+        osg::Node* rightNode = unarmedMelee
+            ? getSweepMountNode(0u, ESM::RefId())
+            : (mShowWeapons ? getWeaponNode() : nullptr);
+        osg::Node* leftNode = nullptr;
+        if (unarmedMelee)
+            leftNode = getSweepMountNode(1u, ESM::RefId());
+        else if (mShowCarriedLeft && carriesLeftWeapon() && mObjectParts[ESM::PRT_Shield])
+            leftNode = mObjectParts[ESM::PRT_Shield]->getNode().get();
+        const std::array<osg::Node*, 2> nodes{ rightNode, leftNode };
+        const auto& struck = mSweepWeapons[mWallStruckMount];
+        if (!wallAllowed || sliding || struck.node.get() != nodes[mWallStruckMount])
         {
             // A replacement weapon/rig cannot inherit the outgoing model's recovery.
             mSwordWallCorrectionValid = false;
@@ -505,9 +644,10 @@ namespace MWRender
             // exterior pivot has a huge cancelling translation; interpolating
             // those independently sends the hands thousands of units away.
             const float blend = t * t * (3.f - 2.f * t);
-            const osg::Matrixf tail = osg::Matrixf::translate(-mSwordWallCorrectionOrigin)
-                * between(Pose(mSwordWallLastCorrection), Pose(osg::Matrixf()), blend)
-                * osg::Matrixf::translate(mSwordWallCorrectionOrigin);
+            const osg::Vec3d originD(mSwordWallCorrectionOrigin);
+            const osg::Matrixf tail(osg::Matrixd::translate(-originD)
+                * osg::Matrixd(between(Pose(mSwordWallLastCorrection), Pose(osg::Matrixf()), blend))
+                * osg::Matrixd::translate(originD));
             applySwordWallCorrection(tail, frameStamp, &mSwordWallAppliedTail);
             if (t >= 1.f)
             {
@@ -517,6 +657,9 @@ namespace MWRender
         }
         // Both real dagger mounts participate. A shield is never treated as a blade.
         // The first certified contact owns the swing, the effect and the recoil.
+        // Reset live blade geometry before looping mounts so unarmed left-fist punches pick the faster fist
+        // and skipped/wall-struck mounts never leave stale geometry behind.
+        clearLiveWeaponThreat(false);
         bool hit = false;
         for (unsigned mount = 0; mount < nodes.size(); ++mount)
         {
@@ -524,10 +667,15 @@ namespace MWRender
             {
                 // Its arm also recoils, although only the struck item owns the
                 // response. Never sweep this sibling from a pre-recoil pose.
-                mWallWeapons[mount].history = false;
+                mSweepWeapons[mount].history = false;
                 continue;
             }
+            const bool wasMelee = mSweepRequest.meleeActive;
             hit = sampleWeaponWallContact(mount, nodes[mount], duration, frameStamp) || hit;
+            // If mount 0 already completed a non-follow-through melee stroke (e.g. unarmed right fist),
+            // don't waste a second full sweep on mount 1 on the same frame (M3).
+            if (wasMelee && !mSweepRequest.meleeActive && !mSwordWallContact.armed && !mSwordWallCorrectionValid)
+                break;
         }
         return hit;
     }
@@ -535,137 +683,36 @@ namespace MWRender
     bool NpcAnimation::sampleWeaponWallContact(unsigned mount, osg::Node* node, float duration,
         const osg::FrameStamp& frameStamp)
     {
-        auto& weapon = mWallWeapons[mount];
+        auto& weapon = mSweepWeapons[mount];
         auto& contact = mSwordWallContact;
         auto world = MWBase::Environment::get().getWorld();
         auto* camera = world->getCamera();
-        if (mPtr != MWMechanics::getPlayer() || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
-            || mBodyAwareness || !mShowWeapons || !camera)
+        auto* debug = world->getRenderingManager() ? world->getRenderingManager()->getWeaponSweepDebug() : nullptr;
+        const bool debugOn = debug && debug->isEnabled();
+        const bool firstPersonVm = mViewMode == VM_FirstPerson && !useFullBodyFirstPerson();
+        if (mPtr != MWMechanics::getPlayer() || mBodyAwareness || !camera)
         {
             weapon.history = false;
             return false;
         }
-        if (node != weapon.node.get())
-        {
-            weapon.node = node;
-            weapon.history = false;
-            weapon.materialWitness = false;
-            weapon.recoilAge = -1.f;
-            contact.pending = false;
-            weapon.vertices.clear();
-            weapon.recoilHull.clear();
-            weapon.edges.clear();
-            if (node)
-            {
-                BladeMeshVisitor mesh(node);
-                node->accept(mesh);
-                if (hasPairedViewmodel() || mViewmodelSet == BrutalViewmodel_Halberd)
-                    weapon.recoilHull = mesh.buildRecoilHull();
-                mesh.limitSamples();
-                weapon.tip = mesh.tip;
-                weapon.base = 0.f;
-                const auto vertex = [&](const osg::Vec3f& point) {
-                    const auto found = std::find_if(weapon.vertices.begin(), weapon.vertices.end(),
-                        [&](const osg::Vec3f& v) { return (point - v).length2() < 1e-8f; });
-                    if (found != weapon.vertices.end())
-                        return std::size_t(found - weapon.vertices.begin());
-                    weapon.vertices.push_back(point);
-                    return weapon.vertices.size() - 1;
-                };
-                std::set<std::pair<std::size_t, std::size_t>> unique;
-                if (std::isfinite(mesh.tip))
-                    for (auto [a, b] : mesh.edges)
-                    {
-                        // The heel and guard are real sword geometry too. Cropping a
-                        // guessed percentage discarded the only crossing when pressed
-                        // against a wall, leaving every retained blade point inside it.
-                        weapon.base = std::min({ weapon.base, a.y(), b.y() });
-                        auto i = vertex(a), j = vertex(b);
-                        if (i > j)
-                            std::swap(i, j);
-                        if (i != j && unique.emplace(i, j).second)
-                            weapon.edges.emplace_back(i, j);
-                    }
-            }
-        }
-        if (!node || weapon.vertices.empty())
-            return false;
-        const auto paths = node->getParentalNodePaths();
-        if (paths.empty())
-            return false;
-        const osg::Matrixf raw = osg::computeLocalToWorld(paths.front());
-        const auto* root = mPtr.getRefData().getBaseNode();
-        const auto rootPaths = root->getParentalNodePaths();
-        if (rootPaths.empty())
-            return false;
-        const osg::Vec3f rootScale = root->getScale(), rootPosition = root->getPosition();
-        const osg::Quat rootAttitude = root->getAttitude();
-        const osg::Matrixf rootLocal = osg::Matrixf::scale(rootScale) * osg::Matrixf::rotate(rootAttitude)
-            * osg::Matrixf::translate(rootPosition);
-        const osg::Matrixf rootWorld = osg::computeLocalToWorld(rootPaths.front());
-        const osg::Matrixf parent = osg::Matrixf::inverse(rootLocal) * rootWorld;
-        const osg::Matrixf previousRoot = osg::Matrixf::scale(weapon.previousRootScale)
-            * osg::Matrixf::rotate(weapon.previousRootAttitude)
-            * osg::Matrixf::translate(weapon.previousRootPosition) * parent;
 
-        // Match the FP cull projection. Its shared near/far and jitter cancel in
-        // P_fp * inverse(P_world), leaving a view-space XY scale. Interpolate the
-        // raw weapon, race root and camera separately: decomposing the FOV-scaled
-        // world matrix would permute scale axes and invent a different blade.
-        const osg::Matrixf view = camera->getViewMatrix();
-        const osg::Matrixf cameraWorld = osg::Matrixf::inverse(view);
-        double fov = mFirstPersonFieldOfView, aspect = 1., near = 1., far = 8192.;
-        float fovRatio = 1.f;
-        if (camera->getProjectionMatrix().getPerspective(fov, aspect, near, far))
-            fovRatio = std::tan(osg::DegreesToRadians(fov) * .5) / std::tan(osg::DegreesToRadians(mFirstPersonFieldOfView) * .5f);
-        const auto projected = [](const osg::Matrixf& pose, const osg::Matrixf& cameraMatrix, float ratio) {
-            if (std::abs(ratio - 1.f) < 1e-5f)
-                return pose;
-            return pose * osg::Matrixf::inverse(cameraMatrix)
-                * osg::Matrixf::scale(ratio, ratio, 1.f) * cameraMatrix;
-        };
-        const osg::Matrixf matrix = projected(raw, cameraWorld, fovRatio);
-        const osg::Matrixf previous = projected(weapon.previousMatrix,
-            weapon.previousCamera, weapon.previousFovRatio);
-        const Pose a(weapon.previousMatrix * osg::Matrixf::inverse(previousRoot));
-        const Pose b(raw * osg::Matrixf::inverse(rootWorld));
-        const Pose cameraA(weapon.previousCamera), cameraB(cameraWorld);
-        const auto angleBetween = [](const osg::Quat& x, const osg::Quat& y) {
-            return float(2. * std::acos(std::clamp(std::abs(x.asVec4() * y.asVec4()), 0., 1.)));
-        };
-        const float rootAngle = angleBetween(weapon.previousRootAttitude, rootAttitude);
-        const float angle = angleBetween(a.rotation, b.rotation) + rootAngle
-            + (std::abs(fovRatio - 1.f) > 1e-5f ? angleBetween(cameraA.rotation, cameraB.rotation) : 0.f);
-        const auto uniform = [](const osg::Vec3f& scale) {
-            return std::abs(scale.x() - scale.y()) < .002f && std::abs(scale.x() - scale.z()) < .002f;
-        };
-        const float time = mSwordWallGroup.empty() ? -1.f : getCurrentTime(mSwordWallGroup);
-        const osg::Vec3f position = mPtr.getRefData().getPosition().asVec3();
-        const bool history = weapon.history && duration > 0.f && duration <= .15f && uniform(a.scale) && uniform(b.scale)
-            && (position - weapon.previousPosition).length2() < 128.f * 128.f
-            && !(time >= 0.f && weapon.previousTime >= 0.f && time < weapon.previousTime - .001f)
-            && angle <= osg::DegreesToRadians(100.f);
-        const osg::Vec3f previousRootScale = weapon.previousRootScale;
-        const osg::Vec3f previousRootPosition = weapon.previousRootPosition;
-        const osg::Quat previousRootAttitude = weapon.previousRootAttitude;
-        const float previousFovRatio = weapon.previousFovRatio;
-        const osg::Matrixf previousRaw = weapon.previousMatrix;
-        weapon.previousMatrix = raw;
-        weapon.previousCamera = cameraWorld;
-        weapon.previousRootScale = rootScale;
-        weapon.previousRootPosition = rootPosition;
-        weapon.previousRootAttitude = rootAttitude;
-        weapon.previousFovRatio = fovRatio;
-        weapon.previousPosition = position;
-        weapon.previousTime = time;
-        weapon.history = true;
-        contact.currentBase = osg::Vec3f(0, weapon.base, 0) * matrix;
-        contact.currentTip = osg::Vec3f(0, weapon.tip, 0) * matrix;
-        if (weapon.materialWitness)
-            contact.currentContactPoint = weapon.materialPoint * matrix;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        ESM::RefId equippedWeaponType;
+        if (mount == 0 && right != inventory.end() && right->getType() == ESM::Weapon::sRecordId)
+            equippedWeaponType = right->get<ESM::Weapon>()->mBase->mData.mType;
+        else if (mount == 1)
+        {
+            const auto leftSlot = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (leftSlot != inventory.end() && leftSlot->getType() == ESM::Weapon::sRecordId)
+                equippedWeaponType = leftSlot->get<ESM::Weapon>()->mBase->mData.mType;
+        }
+        const ESM::RefId activeWeaponType = (mSweepRequest.meleeActive
+            && (mSweepRequest.mount == mount || mSweepRequest.weaponType.empty()))
+            ? mSweepRequest.weaponType
+            : equippedWeaponType;
+
         const bool shortBlade = right != inventory.end() && right->getType() == ESM::Weapon::sRecordId
             && right->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
         // Broad axe heads need hull clearance and a bounded change of pose,
@@ -673,8 +720,108 @@ namespace MWRender
         const bool halberd = mViewmodelSet == BrutalViewmodel_Halberd;
         const bool paired = hasPairedViewmodel() || halberd;
         const bool pairedGrasp = hasPolearmViewmodel() || paired;
+        const bool wantRecoilHull = firstPersonVm && (hasPairedViewmodel() || halberd);
+
+        const bool dualUnarmedMount = mSweepRequest.meleeActive && mSweepRequest.weaponType.empty();
+        const unsigned threatMount = mSweepRequest.meleeActive ? mSweepRequest.mount : 0u;
+        if (!node)
+        {
+            weapon.history = false;
+            return false;
+        }
+        const auto* root = mPtr.getRefData().getBaseNode();
+        if (!root)
+            return false;
+
+        const std::string& activeGroup = !mSweepRequest.group.empty() ? mSweepRequest.group : mSwordWallGroup;
+        const float time = activeGroup.empty() ? -1.f : getCurrentTime(activeGroup);
+        const osg::Vec3f position = mPtr.getRefData().getPosition().asVec3();
+        const osg::Matrixf previousRaw(weapon.previousMatrix);
+
+        const bool wantMeleePre = Settings::game().mBrutalMeleeGeometry && mSweepRequest.meleeActive
+            && (mSweepRequest.mount == mount || mSweepRequest.weaponType.empty()) && !mSwordWallStruck;
+        const bool wantWallPre = firstPersonVm && Settings::game().mBrutalWallBounce && contact.armed
+            && !mSwordWallStruck && mShowWeapons && !activeWeaponType.empty() && stats.mBrutalSlidePhase == 0;
+        WeaponColliderAdjust playerAdjust;
+        if (wantMeleePre)
+        {
+            const osg::Quat aimRot = osg::Quat(camera->getPitch(), osg::Vec3d(1, 0, 0))
+                * osg::Quat(camera->getYaw(), osg::Vec3d(0, 0, 1));
+            const osg::Vec3f aimFwd = aimRot * osg::Vec3f(0.f, 1.f, 0.f);
+            playerAdjust = computeWeaponColliderAdjust(true, firstPersonVm, activeWeaponType, weapon.mesh, aimFwd);
+        }
+
+        std::vector<WeaponSweepSegment> segments;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        std::vector<osg::Matrixf> stepMatrices;
+        osg::Matrixf raw, matrix, previous, cameraWorld;
+        float fovRatio = 1.f, near = 1.f;
+        unsigned subSteps = 0;
+
+        const bool hadHistory = sampleAndBuildWeaponSegments(weapon, node, root, position, root->getScale(),
+            root->getPosition(), root->getAttitude(), camera, firstPersonVm, mFirstPersonFieldOfView, wantRecoilHull,
+            activeWeaponType, duration, time, segments, rays, buckets, debugOn ? &stepMatrices : nullptr, raw, matrix,
+            previous, cameraWorld, fovRatio, near, subSteps, playerAdjust, /*needExactWallSegments=*/wantWallPre,
+            /*emitSegments=*/wantWallPre || wantMeleePre);
+
+        if (weapon.mesh.empty())
+            return false;
+
+        const osg::Matrixd viewD(camera->getViewMatrix());
+        const osg::Matrixf view(viewD);
+        const osg::Matrixd cameraWorldD = osg::Matrixd::inverse(viewD);
+        const auto projected = projectFirstPersonMatrix;
+        const auto angleBetween = angleBetweenQuats;
+
+        contact.currentBase = osg::Vec3f(0, weapon.mesh.base, 0) * matrix;
+        contact.currentTip = osg::Vec3f(0, weapon.mesh.tip, 0) * matrix;
+        if (weapon.materialWitness)
+            contact.currentContactPoint = weapon.materialPoint * matrix;
+
+        // Publish live 3D weapon pose & motion (units/s) for adaptive NPC guard IK!
+        if (dualUnarmedMount || mount == threatMount)
+        {
+            const osg::Vec3f curMid = contact.currentBase * 0.35f + contact.currentTip * 0.65f;
+            const osg::Vec3f prevBase = osg::Vec3f(0, weapon.mesh.base, 0) * previous;
+            const osg::Vec3f prevTip = osg::Vec3f(0, weapon.mesh.tip, 0) * previous;
+            const osg::Vec3f prevMid = prevBase * 0.35f + prevTip * 0.65f;
+            osg::Vec3f vel = curMid - prevMid;
+            const float safeDt = std::max(duration, 1e-4f);
+            const float spd = hadHistory ? (vel.normalize() / safeDt) : 0.f;
+            if (!mLiveThreat.valid || spd > mLiveThreat.speed)
+            {
+                mLiveThreat.valid = true;
+                mLiveThreat.swinging = wantMeleePre;
+                mLiveThreat.base = contact.currentBase;
+                mLiveThreat.tip = contact.currentTip;
+                mLiveThreat.mid = curMid;
+                mLiveThreat.hasMotion = hadHistory && spd > 15.f;
+                mLiveThreat.velocityDir = mLiveThreat.hasMotion ? vel : osg::Vec3f();
+                mLiveThreat.speed = spd;
+            }
+        }
+
+        const bool wantMeleeThisMount = wantMeleePre;
+        const bool wantWallThisMount = wantWallPre;
+
+        if (debugOn)
+        {
+            osg::Matrixf combatMat = matrix;
+            if (wantMeleeThisMount && firstPersonVm && playerAdjust.combatDepthScale > 1.001f)
+            {
+                const double sd = static_cast<double>(playerAdjust.combatDepthScale);
+                const osg::Matrixd camD(cameraWorld);
+                combatMat = osg::Matrixf(
+                    osg::Matrixd(matrix) * osg::Matrixd::inverse(camD) * osg::Matrixd::scale(sd, sd, sd) * camD);
+            }
+            debug->recordLiveWeapon(weapon.mesh.vertices, weapon.mesh.edges, matrix, activeWeaponType,
+                weapon.mesh.base, weapon.mesh.tip, wantMeleeThisMount || wantWallThisMount, true,
+                wantMeleeThisMount ? &playerAdjust : nullptr, &combatMat);
+        }
+
         const auto recoil = [&](bool fresh) {
-            if (!weapon.materialWitness || weapon.recoilAge < 0.f || stats.isDead()
+            if (!firstPersonVm || !weapon.materialWitness || weapon.recoilAge < 0.f || stats.isDead()
                 || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0)
                 return;
             if (!fresh)
@@ -699,7 +846,9 @@ namespace MWRender
             const float age = weapon.recoilAge;
             const float retreat = age < .1f ? 8.f * smooth(age / .1f)
                 : age < .25f ? 8.f : 8.f * (1.f - smooth((age - .25f) / .2f));
-            const osg::Matrixf inverseProjection = view * osg::Matrixf::scale(1.f / fovRatio, 1.f / fovRatio, 1.f) * cameraWorld;
+            const osg::Matrixf inverseProjection(viewD
+                * osg::Matrixd::scale(1.0 / static_cast<double>(fovRatio), 1.0 / static_cast<double>(fovRatio), 1.0)
+                * cameraWorldD);
             struct Reach
             {
                 osg::Vec3f shoulder, wrist;
@@ -807,7 +956,7 @@ namespace MWRender
             const float normalTowardEye = osg::Matrixf::transform3x3(normalRaw, view).z();
             float bestMovement = std::numeric_limits<float>::infinity();
             const auto fitStarted = std::chrono::steady_clock::now();
-            const auto& envelope = weapon.recoilHull.empty() ? weapon.vertices : weapon.recoilHull;
+            const auto& envelope = weapon.mesh.recoilHull.empty() ? weapon.mesh.vertices : weapon.mesh.recoilHull;
             // Vertex travel alone misses a roll about the long shaft. Compare
             // the complete rotation against the last displayed pose, including
             // when the clearance solver tries a different fold plane.
@@ -817,9 +966,10 @@ namespace MWRender
             const osg::Quat lastFold = trackTurn
                 ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
-                const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
-                    * osg::Matrixf::rotate(osg::DegreesToRadians(float(degrees)), foldAxis)
-                    * osg::Matrixf::translate(pivot);
+                const osg::Vec3d pivotD(pivot);
+                const osg::Matrixf turn(osg::Matrixd::translate(-pivotD)
+                    * osg::Matrixd::rotate(osg::DegreesToRadians(static_cast<double>(degrees)), osg::Vec3d(foldAxis))
+                    * osg::Matrixd::translate(pivotD));
                 const osg::Matrixf candidate = projected(raw * turn, cameraWorld, fovRatio);
                 float clearance = std::numeric_limits<float>::infinity();
                 for (const auto& vertex : envelope)
@@ -855,7 +1005,7 @@ namespace MWRender
                     osg::Vec3f line = osg::Matrixf::transform3x3(osg::Y_AXIS, shaft);
                     const float scale = line.normalize();
                     const osg::Vec3f origin = shaft.getTrans();
-                    const float station = std::clamp(-(origin * line), weapon.base * scale, weapon.tip * scale);
+                    const float station = std::clamp(-(origin * line), weapon.mesh.base * scale, weapon.mesh.tip * scale);
                     nearest = (origin + line * station).length();
                 }
                 for (const auto& vertex : envelope)
@@ -1009,7 +1159,9 @@ namespace MWRender
                 // A wide hammer head can straddle the wall even with the
                 // shaft parallel to it. Try the two actual cross-section
                 // axes, scoring the entire mesh and both arms as above.
-                const osg::Matrixf projection = view * osg::Matrixf::scale(fovRatio, fovRatio, 1.f) * cameraWorld;
+                const osg::Matrixf projection(viewD
+                    * osg::Matrixd::scale(static_cast<double>(fovRatio), static_cast<double>(fovRatio), 1.0)
+                    * cameraWorldD);
                 osg::Vec3f plane = osg::Matrixf::transform3x3(contact.normal, projection);
                 plane.normalize();
                 const auto tryTurn = [&](osg::Quat turn, int spread) {
@@ -1080,19 +1232,23 @@ namespace MWRender
             if (!applySwordWallCorrection(correction, frameStamp, &applied))
                 return;
             mSwordWallCorrectionOrigin = pivot;
-            mSwordWallLastCorrection = osg::Matrixf::translate(mSwordWallCorrectionOrigin) * applied
-                * osg::Matrixf::translate(-mSwordWallCorrectionOrigin);
+            const osg::Vec3d originD(mSwordWallCorrectionOrigin);
+            mSwordWallLastCorrection = osg::Matrixf(
+                osg::Matrixd::translate(originD) * osg::Matrixd(applied) * osg::Matrixd::translate(-originD));
             mSwordWallCorrectionValid = true;
             mSwordWallTailAge = -1.f;
-            const osg::Matrixf finalRaw = osg::computeLocalToWorld(paths.front());
+            const auto paths = node->getParentalNodePaths();
+            if (paths.empty())
+                return;
+            const osg::Matrixd finalRawD = osg::computeLocalToWorld(paths.front());
+            const osg::Matrixf finalRaw(finalRawD);
             const osg::Matrixf final = projected(finalRaw, cameraWorld, fovRatio);
-            weapon.previousMatrix = finalRaw;
-            contact.currentBase = osg::Vec3f(0, weapon.base, 0) * final;
-            contact.currentTip = osg::Vec3f(0, weapon.tip, 0) * final;
+            weapon.previousMatrix = finalRawD;
+            contact.currentBase = osg::Vec3f(0, weapon.mesh.base, 0) * final;
+            contact.currentTip = osg::Vec3f(0, weapon.mesh.tip, 0) * final;
             contact.currentContactPoint = weapon.materialPoint * final;
         };
-        if (!contact.armed || mSwordWallStruck || stats.isDead() || stats.inPairedAnimation()
-            || stats.mBrutalSlidePhase != 0)
+        if ((!wantWallThisMount && !wantMeleeThisMount) || stats.isDead() || stats.inPairedAnimation())
         {
             recoil(false);
             return false;
@@ -1103,243 +1259,88 @@ namespace MWRender
         ++contact.samples;
         contact.bladeBase = contact.currentBase;
         contact.bladeTip = contact.currentTip;
-        contact.previousBase = osg::Vec3f(0, weapon.base, 0) * previous;
-        contact.previousTip = osg::Vec3f(0, weapon.tip, 0) * previous;
-        if (!history || (contact.bladeTip - contact.previousTip).length2() > 200.f * 200.f)
-            return false; // Replacement/load/teleport is a new pose, never a swing through the gap.
-        const int steps = std::max(1, int(std::ceil(angle / osg::DegreesToRadians(5.f))));
-        const auto matrixAt = [&](float t) {
-            osg::Quat attitude;
-            attitude.slerp(t, previousRootAttitude, rootAttitude);
-            const osg::Matrixf actor = osg::Matrixf::scale(previousRootScale * (1.f - t) + rootScale * t)
-                * osg::Matrixf::rotate(attitude)
-                * osg::Matrixf::translate(previousRootPosition * (1.f - t) + rootPosition * t) * parent;
-            return projected(between(a, b, t) * actor, between(cameraA, cameraB, t),
-                previousFovRatio * (1.f - t) + fovRatio * t);
-        };
+        contact.previousBase = osg::Vec3f(0, weapon.mesh.base, 0) * previous;
+        contact.previousTip = osg::Vec3f(0, weapon.mesh.tip, 0) * previous;
+        if (segments.empty())
+            return false;
+        // Preserve wall-bounce history guard: replacement/load/teleport never causes a wall bounce.
+        const bool allowWallOnThisFrame = wantWallThisMount && hadHistory;
+        if (!allowWallOnThisFrame && !wantMeleeThisMount)
+            return false;
+
         // The rendered weapon still follows camera motion. Determine which
         // way the player is attacking independently of the cosmetic head turn
         // during a swing, so it cannot make a side wall block an open lane.
-        const osg::Vec3f eye(camera->getViewPosition());
+        // In 1st-person use the live eye/camera position; in 3rd-person use the actor's own melee eye
+        // so geometry behind the trailing 3rd-person camera never falsely occludes hits in front of the player (H3).
+        const osg::Vec3f eye = firstPersonVm ? osg::Vec3f(camera->getViewPosition())
+                                             : MWMechanics::getMeleeAim(mPtr).first;
         const osg::Quat aimRotation = osg::Quat(camera->getPitch(), osg::Vec3d(1, 0, 0))
             * osg::Quat(camera->getYaw(), osg::Vec3d(0, 0, 1));
         const osg::Vec3f camForward = aimRotation * osg::Vec3f(0, 1, 0);
         const osg::Vec3f aimRight = aimRotation * osg::Vec3f(1, 0, 0);
         const osg::Vec3f aimUp = aimRotation * osg::Vec3f(0, 0, 1);
-        const float minContactDepth = std::max(float(near) + 4.f, 10.f);
-        // Only solid scenery in the forward strike zone that actually opposes the
-        // player's attack direction blocks a swing; hanging lights/clutter, overhead
-        // ceilings, behind-camera arcs, and narrow corridor walls along an open aim
-        // line are ignored.
-        const float maxHorizTan = std::tan(osg::DegreesToRadians(40.f));
-        const float maxUpTan = std::tan(osg::DegreesToRadians(35.f));
-        const float maxDownTan = std::tan(osg::DegreesToRadians(38.f));
-        constexpr float minSurfaceFacing = 0.65f;
-        const auto isSolidScenery = [](const MWPhysics::RayCastingResult& hit) {
-            const auto& ptr = hit.mHitObject;
-            if (ptr.isEmpty())
-                return true;
-            if (!(hit.mCollisionGroup & MWPhysics::Layers::SCENERY))
-                return false;
-            const unsigned int type = ptr.getType();
-            return type == ESM::REC_STAT || type == ESM::REC_DOOR || type == ESM::REC_ACTI || type == ESM::REC_CONT
-                || type == ESM::REC_STAT4 || type == ESM::REC_DOOR4 || type == ESM::REC_ACTI4
-                || type == ESM::REC_CONT4;
-        };
-        // Skip a decorative mesh without letting it mask a real wall behind it.
-        // Reuse the exclusions for the remaining segments of this one sweep.
-        std::vector<MWWorld::Ptr> decorations;
-        const auto castSolid = [&](MWPhysics::RayCastingResult& hit, const osg::Vec3f& from, const osg::Vec3f& to) {
-            while (world->castRenderingRay(hit, from, to, true, true, false, decorations))
-            {
-                if (isSolidScenery(hit))
-                    return true;
-                if (std::find(decorations.begin(), decorations.end(), hit.mHitObject) != decorations.end())
-                    break;
-                decorations.push_back(hit.mHitObject);
-            }
-            return false;
-        };
-        bool aimRaySampled = false;
-        bool aimRayHit = false;
-        float aimRayDistance = std::numeric_limits<float>::infinity();
-        const auto isAimBlockedWithin = [&](float maxDistance) {
-            if (!aimRaySampled)
-            {
-                aimRaySampled = true;
-                MWPhysics::RayCastingResult aim{};
-                constexpr float probeLength = 160.f;
-                if (castSolid(aim, eye, eye + camForward * probeLength))
-                {
-                    aimRayHit = true;
-                    aimRayDistance = (aim.mHitPos - eye) * camForward;
-                }
-            }
-            return aimRayHit && aimRayDistance <= maxDistance;
-        };
-        float earliest = std::numeric_limits<float>::infinity();
-        const auto test = [&](const osg::Vec3f& from, const osg::Vec3f& to, float t0, float t1, bool motion, const osg::Vec3f& localFrom, const osg::Vec3f& localTo) {
-            if ((to - from).length2() < 1e-8f)
-                return;
-            MWPhysics::RayCastingResult hit{};
-            if (!castSolid(hit, from, to))
-                return;
-            const float ratio = std::clamp(((hit.mHitPos - from) * (to - from)) / (to - from).length2(), 0.f, 1.f);
-            const osg::Vec3f materialPoint = localFrom * (1.f - ratio) + localTo * ratio;
-            // A back-step windup can leave the butt across the plane as the
-            // head starts forward. Require an actual inward sweep behind the
-            // grip. A static edge there cannot establish a new impact.
-            if (halberd && !motion && materialPoint.y() < 0.f)
-                return;
-            const float when = motion ? t0 + ratio * (t1 - t0) : t1;
-            if (when >= earliest)
-                return;
-            osg::Vec3f normal = hit.mHitNormal;
-            if (normal.normalize() < 1e-4f)
-                return;
-            if (normal * (eye - hit.mHitPos) < 0.f)
-                normal = -normal;
-            // A blade vertex moving outward from geometry it started behind during
-            // windup is leaving the surface, not striking into it.
-            if (motion)
-            {
-                const osg::Vec3f delta = to - from;
-                const float deltaLen = delta.length();
-                if (deltaLen > 1e-4f && (delta * normal) >= -0.10f * deltaLen)
-                    return;
-            }
-            const float normalFacing = -(normal * camForward);
-            if (normalFacing < minSurfaceFacing)
-                return;
-            const osg::Vec3f delta = hit.mHitPos - eye;
-            const float vz = delta * camForward;
-            const float horizontal = std::abs(delta * aimRight);
-            const float vertical = delta * aimUp;
-            if (vz < minContactDepth)
-                return;
-            // The head of a long halberd reaches a close, frontal wall
-            // outside the aim cone. Waiting for the haft to enter the cone
-            // would require a large, instantaneous correction on contact.
-            const bool outside = horizontal > vz * maxHorizTan || vertical > vz * maxUpTan
-                || vertical < -vz * maxDownTan;
-            if (outside && (!halberd || normalFacing < .80f))
-                return;
-            // When aiming down an open corridor or doorway, protruding wall ribs and
-            // arch edges must not cancel swings unless a head-on obstacle intrudes
-            // directly into the close central strike path.
-            const float planeAimDist = ((hit.mHitPos - eye) * normal) / (camForward * normal);
-            const bool aimObstructed = planeAimDist > 0.f && isAimBlockedWithin(std::min(planeAimDist, 130.f) + 24.f);
-            if (outside && (!aimObstructed || std::abs(aimRayDistance - planeAimDist) > 12.f))
-                return;
-            const bool closeCentralObstacle
-                = vz <= 60.f && horizontal <= 18.f && std::abs(vertical) <= 22.f && normalFacing >= 0.80f;
-            if (!aimObstructed && !closeCentralObstacle)
-                return;
-            earliest = when;
-            contact.position = hit.mHitPos;
-            contact.normal = normal;
-            contact.sweepFrom = from;
-            contact.sweepTo = to;
-            contact.sweepFraction = ratio;
-            contact.kind = motion ? "motion" : "edge";
-            weapon.materialPoint = materialPoint;
-        };
-        struct Segment
+
+        WeaponSweepConfig sweepCfg;
+        sweepCfg.attacker = mPtr;
+        sweepCfg.isPlayer = true;
+        sweepCfg.firstPerson = firstPersonVm;
+        sweepCfg.checkWallBounce = allowWallOnThisFrame;
+        sweepCfg.checkWallOcclusion = true;
+        sweepCfg.checkActors = wantMeleeThisMount;
+        sweepCfg.checkRagdolls = wantMeleeThisMount && Settings::game().mBrutalRagdoll;
+        sweepCfg.checkProps = wantMeleeThisMount && Settings::game().mBrutalDynamicProps;
+        sweepCfg.allowFollowThrough = mSweepRequest.allowFollowThrough;
+        sweepCfg.isHalberd = halberd;
+        sweepCfg.weaponType = activeWeaponType;
+        sweepCfg.eye = eye;
+        sweepCfg.camForward = camForward;
+        sweepCfg.aimRight = aimRight;
+        sweepCfg.aimUp = aimUp;
+        sweepCfg.nearClip = near;
+        sweepCfg.alreadyHitActors = &mSweepRequest.alreadyHitActors;
+        sweepCfg.alreadyHitProps = &mSweepRequest.alreadyHitProps;
+        sweepCfg.alreadyHitRagdolls = &mSweepRequest.alreadyHitRagdolls;
+        sweepCfg.debug = debugOn ? debug : nullptr;
+
+        WeaponSweepResult sweep = evaluateWeaponSweep(
+            sweepCfg, segments, rays, buckets, weapon.mesh, matrix, previous, debugOn ? &stepMatrices : nullptr);
+        sweep.subSteps = subSteps;
+
+        contact.sweepSegments = sweep.sweepSegments;
+        contact.sweepCandidates = sweep.sweepCandidates;
+        contact.sweepConfirmed = sweep.sweepConfirmed;
+        contact.sweepMilliseconds = sweep.sweepMilliseconds;
+
+        if (sweep.wallContact)
         {
-            osg::Vec3f from, to, localFrom, localTo;
-            float t0, t1;
-            unsigned bucket;
-            bool motion;
-        };
-        std::vector<Segment> segments;
-        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
-        std::vector<unsigned> buckets;
-        const auto add = [&](const osg::Vec3f& from, const osg::Vec3f& to, float t0, float t1,
-                             bool motion, const osg::Vec3f& localFrom, const osg::Vec3f& localTo,
-                             unsigned bucket) {
-            if ((to - from).length2() < 1e-8f)
-                return;
-            segments.push_back({ from, to, localFrom, localTo, t0, t1, bucket, motion });
-            rays.emplace_back(from, to);
-            buckets.push_back(bucket);
-        };
-        osg::Matrixf p = previous;
-        // Sweep the cached material samples; broad-phase bounds only select
-        // candidates and the renderer still certifies each actual contact.
-        for (const auto& [i, j] : weapon.edges)
-            add(weapon.vertices[i] * previous, weapon.vertices[j] * previous, 0.f, 0.f, false,
-                weapon.vertices[i], weapon.vertices[j], 0);
-        for (int step = 1; step <= steps; ++step)
-        {
-            const float t0 = float(step - 1) / steps, t1 = float(step) / steps;
-            const osg::Matrixf q = step == steps ? matrix : matrixAt(t1);
-            if (history)
-                for (const auto& vertex : weapon.vertices)
-                    add(vertex * p, vertex * q, t0, t1, true, vertex, vertex, step);
-            for (const auto& [i, j] : weapon.edges)
-                add(weapon.vertices[i] * q, weapon.vertices[j] * q, t0, t1, false,
-                    weapon.vertices[i], weapon.vertices[j], step);
-            p = q;
+            const auto& wc = *sweep.wallContact;
+            contact.position = wc.position;
+            contact.normal = wc.normal;
+            contact.sweepFrom = wc.sweepFrom;
+            contact.sweepTo = wc.sweepTo;
+            contact.sweepFraction = wc.fraction;
+            contact.kind = wc.motion ? "motion" : "edge";
+            weapon.materialPoint = wc.materialPoint;
+
+            mWallStruckMount = mount;
+            contact.mount = mount == 0 ? "right" : "left";
+            weapon.materialWitness = true;
+            contact.currentContactPoint = weapon.materialPoint * matrix;
+            ++contact.count;
+            contact.key = mSwordWallKey;
+            contact.pending = true;
+            contact.armed = false;
+            mSwordWallStruck = true;
+            weapon.recoilAge = 0.f;
+            recoil(true);
+            if (mTextKeyListener)
+                mTextKeyListener->onWeaponSweepSampled(mSweepRequest.swingId, sweep, true);
+            return true;
         }
-        const auto sweepStarted = std::chrono::steady_clock::now();
-        const bool legacy = std::getenv("BRUTAL_SWORD_WALL_LEGACY") != nullptr;
-        const std::vector<float> candidates = legacy ? std::vector<float>()
-            : world->findRenderingSegmentCandidates(rays, buckets);
-        contact.sweepSegments = static_cast<unsigned>(segments.size());
-        contact.sweepCandidates = contact.sweepConfirmed = 0;
-        unsigned currentBucket = 0;
-        for (std::size_t index = 0; index < segments.size(); ++index)
-        {
-            const auto& segment = segments[index];
-            if (segment.bucket != currentBucket && std::isfinite(earliest))
-                break; // Preserve the first contacting interpolation step.
-            currentBucket = segment.bucket;
-            if (!legacy)
-            {
-                if (index >= candidates.size() || !std::isfinite(candidates[index]))
-                    continue;
-                ++contact.sweepCandidates;
-                const float candidateTime = segment.motion
-                    ? segment.t0 + candidates[index] * (segment.t1 - segment.t0) : segment.t1;
-                // The candidate pass is deliberately conservative at triangle
-                // boundaries. Only the existing renderer ray certifies contact.
-                if (candidateTime > earliest + 1e-3f)
-                    continue;
-            }
-            ++contact.sweepConfirmed;
-            test(segment.from, segment.to, segment.t0, segment.t1, segment.motion,
-                segment.localFrom, segment.localTo);
-        }
-        contact.sweepMilliseconds = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - sweepStarted).count();
-        if (!std::isfinite(earliest))
-            return false;
-        // The side and back of a shelf can intersect a long blade before
-        // its hit key. Let the normal prop strike run if the first surface
-        // under the crosshair is a reachable loose item. Use a fresh ray
-        // because castSolid skips loose objects.
-        if (Settings::game().mBrutalDynamicProps && right != inventory.end()
-            && right->getType() == ESM::Weapon::sRecordId)
-        {
-            const auto [origin, direction] = MWMechanics::getMeleeAim(mPtr);
-            const float reach = MWMechanics::getMeleeWeaponReach(mPtr, *right) + world->getHalfExtents(mPtr).y();
-            MWPhysics::RayCastingResult aim{};
-            if (world->castRenderingRay(aim, origin, origin + direction * reach, true, false)
-                && !aim.mHitObject.isEmpty() && aim.mHitObject.getClass().isItem(aim.mHitObject)
-                && aim.mHitObject != world->getHeldObject() && world->canHoldObject(aim.mHitObject))
-                return false;
-        }
-        mWallStruckMount = mount;
-        contact.mount = mount == 0 ? "right" : "left";
-        weapon.materialWitness = true;
-        contact.currentContactPoint = weapon.materialPoint * matrix;
-        ++contact.count;
-        contact.key = mSwordWallKey;
-        contact.pending = true;
-        contact.armed = false;
-        mSwordWallStruck = true;
-        weapon.recoilAge = 0.f;
-        recoil(true);
-        return true;
+
+        if (wantMeleeThisMount && mTextKeyListener)
+            mTextKeyListener->onWeaponSweepSampled(mSweepRequest.swingId, sweep, false);
+        return false;
     }
 }

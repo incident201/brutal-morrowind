@@ -29,6 +29,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwrender/testplayerview.cpp
     mwrender/testnpcweaponpreload.cpp
     mwrender/testreleasedequipment.cpp
+    mwrender/testweaponsweep.cpp
 
     mwphysics/testpeacefulpass.cpp
     mwphysics/testprojectileshield.cpp

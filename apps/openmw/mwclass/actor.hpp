@@ -54,7 +54,8 @@ namespace MWClass
         // as NPCs. Other creature attacks have their own natural attack damage.
         void hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
             const osg::Vec3f& hitPosition, bool success, int contactPart, bool groundFinisher,
-            const MWWorld::Ptr* followThroughWeapon) const override;
+            const MWWorld::Ptr* followThroughWeapon,
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr) const override;
 
         void adjustPosition(const MWWorld::Ptr& ptr, bool force) const override;
         ///< Adjust position to stand on ground. Must be called post model load

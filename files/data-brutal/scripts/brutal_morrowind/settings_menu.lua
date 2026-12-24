@@ -49,7 +49,7 @@ local options={setting('enabled','checkbox'),setting('allowThirdPerson','checkbo
     {key='wipeBinding',renderer='inputBinding',argument={key=bindings.WIPE,type='trigger'},name='Blank',default=D.wipeBinding},
 }
 for _,key in ipairs({
-    'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry',
+    'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry','meleeSweepDebug',
     'ragdollEnabled','ragdollWeaponDrop','companionWeaponDrop','deathSceneEnabled','dynamicProps','objectGrabEnabled','animatedPickupEnabled','movementEnabled',
     'kickEnabled','kickAlwaysRagdoll','slideEnabled','activeBlockEnabled','shieldBashEnabled','parryEnabled',
     'clinchEnabled','attackCombosEnabled','fastAttacksEnabled','swapSideAttacks','wallBounceEnabled','npcAiTweaks','npcStagger','hitPoseEnabled','woundedNpcs','npcFlee','npcWeaponPickup','hitRecovery',

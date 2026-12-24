@@ -96,6 +96,7 @@
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/sky.hpp"
 #include "../mwrender/vismask.hpp"
+#include "../mwrender/weaponsweepdebug.hpp"
 
 #include "../mwscript/globalscripts.hpp"
 
@@ -2270,6 +2271,9 @@ namespace MWWorld
         const osg::Vec3f& from, const osg::Vec3f& to, float radius, bool ragdolls, bool props,
         StrikeItems& items) const
     {
+        if (auto* sweepDebug = mRendering ? mRendering->getWeaponSweepDebug() : nullptr;
+            sweepDebug && sweepDebug->isEnabled())
+            sweepDebug->recordKickBootCollider(from, to, radius, items.mSoleDrop);
         const osg::Vec3f rawDelta = to - from;
         const auto fractionAlong = [&](const MWPhysics::RayCastingResult& hit) {
             // Jolt reports the point on the target. Reconstruct the centre of
@@ -3386,6 +3390,98 @@ namespace MWWorld
     {
         return mPhysics && mPhysics->applyMeleeRagdollHit(attacker, weapon, attackType, attackStrength,
             charged, weak, slashRight, origin, forward, reach);
+    }
+
+    bool World::applySingleMeleeRagdollHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,
+        const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal, const osg::Vec3f& forward,
+        int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+    {
+        return mPhysics && mPhysics->applySingleMeleeRagdollHit(attacker, weapon, target, contactPoint, contactNormal,
+            forward, attackType, attackStrength, charged, weak, slashRight);
+    }
+
+    bool World::applySingleMeleePropHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,
+        const osg::Vec3f& contactPoint, const osg::Vec3f& forward, int attackType,
+        float attackStrength, bool charged, bool weak, bool slashRight)
+    {
+        if (!mPhysics || !Settings::game().mBrutalDynamicProps || attacker.isEmpty() || !attacker.isInCell()
+            || target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled()
+            || !target.getRefData().getBaseNode() || target == mPhysics->getHeldObject()
+            || !contactPoint.valid() || !forward.valid())
+            return false;
+        const float sceneryMass = getSceneryMass(target);
+        if (sceneryMass <= 0.f && !mPhysics->canHoldObject(target))
+            return false;
+
+        osg::Vec3f dir = forward;
+        if (dir.normalize() < 1e-3f)
+            return false;
+        osg::Vec3f right = dir ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+        {
+            const float yaw = attacker.getRefData().getPosition().rot[2];
+            right.set(std::cos(yaw), -std::sin(yaw), 0.f);
+        }
+        osg::Vec3f horizForward(dir.x(), dir.y(), 0.f);
+        if (horizForward.normalize() < 1e-3f)
+        {
+            const float yaw = attacker.getRefData().getPosition().rot[2];
+            horizForward.set(std::sin(yaw), std::cos(yaw), 0.f);
+        }
+
+        const bool isSlash = attackType == ESM::Weapon::AT_Slash;
+        const bool isChop = attackType == ESM::Weapon::AT_Chop;
+        const float sideSign = slashRight ? -1.f : 1.f;
+        osg::Vec3f pushDir;
+        if (isSlash)
+            pushDir = right * (sideSign * 0.76f) + horizForward * 0.62f;
+        else if (isChop)
+            pushDir = horizForward * 0.90f + right * 0.12f;
+        else
+            pushDir = dir;
+        if (pushDir.normalize() < 1e-3f)
+            pushDir = horizForward;
+        if (!isSlash && !isChop && pushDir.z() < 0.08f)
+        {
+            pushDir.z() = 0.08f;
+            pushDir.normalize();
+        }
+
+        float weapWeight = 2.f;
+        if (!weapon.isEmpty() && weapon.getType() == ESM::REC_WEAP)
+            weapWeight = std::clamp(weapon.get<ESM::Weapon>()->mBase->mData.mWeight, 1.f, 45.f);
+        const float weightScale = std::clamp(0.75f + std::sqrt(weapWeight) * 0.16f, 0.85f, 1.85f);
+        const float chargeScale = weak ? 0.45f
+            : (charged ? 1.45f : (0.70f + 0.45f * std::clamp(attackStrength, 0.f, 1.f)));
+
+        const float itemWeight
+            = sceneryMass > 0.f ? sceneryMass * 2.f : std::max(0.f, target.getClass().getWeight(target));
+        const float existingMass = mPhysics->getDynamicMass(target);
+        const float mass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
+        const float speed = std::clamp(
+            310.f * weightScale * chargeScale / std::sqrt(1.f + itemWeight / 10.f), 130.f, 660.f);
+        const float lift = std::clamp(speed * (isChop ? 0.34f : 0.28f), 50.f, 165.f);
+        const osg::Vec3f impulse = sceneryMass > 0.f
+            ? (pushDir + osg::Vec3f(0.f, 0.f, .12f)) * std::min(sceneryMass * 380.f, 1900.f * weightScale * chargeScale)
+            : (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
+        const osg::Vec3f contactOrigin = contactPoint - dir * 4.f;
+        try
+        {
+            applyObjectImpulse(target, impulse, mass, contactOrigin);
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+
+        if (Settings::game().mBrutalCombatSounds)
+        {
+            MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
+            const float pitch = charged ? 0.92f : 1.04f;
+            if (!sndMgr->playSound3D(contactPoint, ESM::RefId::stringRefId("Brutal Arrow Wood"), 0.72f, pitch))
+                sndMgr->playSound3D(contactPoint, ESM::RefId::stringRefId("Light Armor Hit"), 0.70f, pitch);
+        }
+        return true;
     }
 
     bool World::applyMeleePropHit(const Ptr& attacker, const Ptr& weapon, int attackType,
@@ -5705,22 +5801,128 @@ namespace MWWorld
 
     void World::samplePlayerSwordWallContact(float duration, const osg::FrameStamp& frameStamp)
     {
+        // Never run combat sweeps, mutate pose history, or fire hit callbacks while paused (C3).
+        if (mTimeManager->isPaused())
+            return;
+
         // The camera callback runs after the scene's UPDATE callbacks: both the evaluated
         // weapon and the final camera/FOV must be ready before testing visible contact.
-        auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(mPlayer->getPlayer()));
-        if (!animation)
-            return;
-        if (mPlayer->mShieldBash)
-            updatePlayerShieldBash(*animation);
-        const bool blocked = animation->sampleSwordWallContact(mTimeManager->isPaused() ? 0.f : duration, frameStamp);
-        animation->finishSwordWallSweep(blocked);
-        if (!blocked)
-            return;
-        const auto& contact = animation->getSwordWallContactForAudit();
-        spawnBrutalImpact("wall_sparks", contact.position + contact.normal * .6f, contact.normal, 1.5f, false);
-        const bool soundPlayed = MWBase::Environment::get().getSoundManager()->playSound3D(
-            contact.position, ESM::RefId::stringRefId("Brutal Sword Stone"), 1.f, 1.f) != nullptr;
-        animation->recordSwordWallSound(soundPlayed);
+        const float dt = duration;
+        const auto player = mPlayer->getPlayer();
+        auto* playerAnim = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
+        if (playerAnim)
+        {
+            if (mPlayer->mShieldBash)
+                updatePlayerShieldBash(*playerAnim);
+            const bool blocked = playerAnim->sampleSwordWallContact(dt, frameStamp);
+            playerAnim->finishSwordWallSweep(blocked);
+            if (blocked)
+            {
+                const auto& contact = playerAnim->getSwordWallContactForAudit();
+                spawnBrutalImpact("wall_sparks", contact.position + contact.normal * .6f, contact.normal, 1.5f, false);
+                const bool soundPlayed = MWBase::Environment::get().getSoundManager()->playSound3D(
+                    contact.position, ESM::RefId::stringRefId("Brutal Sword Stone"), 1.f, 1.f) != nullptr;
+                playerAnim->recordSwordWallSound(soundPlayed);
+            }
+        }
+
+        // Unified swept weapon collision for actively swinging NPCs & armed creatures at ANY distance
+        // via the active sweep registry (eliminates the 2048u split-brain cutoff and zero idle per-frame scans!).
+        auto* sweepDebug = mRendering ? mRendering->getWeaponSweepDebug() : nullptr;
+        const bool debugOn = sweepDebug && sweepDebug->isEnabled();
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeGeometry)
+        {
+            const auto activeAnims = MWRender::WeaponActorAnimation::snapshotActiveSweepAnimations();
+            for (MWRender::WeaponActorAnimation* weaponAnim : activeAnims)
+            {
+                if (!weaponAnim || weaponAnim == playerAnim)
+                    continue;
+                if (!MWRender::WeaponActorAnimation::isActiveSweepAnimation(weaponAnim))
+                    continue;
+                weaponAnim->sampleActorWeaponSweep(dt, frameStamp);
+            }
+
+            // Only query nearby actors/props when 3D debug overlay is explicitly enabled (zero idle overhead when OFF!).
+            if (debugOn && !player.isEmpty() && player.isInCell())
+            {
+                const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
+                // Slide foot/trip collider visualization when player is sliding
+                const auto& pStats = player.getClass().getCreatureStats(player);
+                if (pStats.mBrutalSlidePhase != 0)
+                {
+                    const float yaw = player.getRefData().getPosition().rot[2];
+                    const osg::Vec3f fwd(std::sin(yaw), std::cos(yaw), 0.f);
+                    sweepDebug->recordSlideFootCollider(playerPos, fwd, getHalfExtents(player, true),
+                        pStats.mBrutalSlidePhase);
+                }
+
+                // Nearby actor colliders (hull + active guard shield), anatomical dismemberment zones, & idle weapons
+                std::vector<MWWorld::Ptr> nearby;
+                MWBase::Environment::get().getMechanicsManager()->getActorsInRange(playerPos, 450.f, nearby);
+                for (const auto& actor : nearby)
+                {
+                    if (actor == player)
+                        continue;
+                    auto* anim = getAnimation(actor);
+                    if (!anim)
+                        continue;
+                    const bool dead = actor.getClass().getCreatureStats(actor).isDead();
+                    sweepDebug->recordActorCollider(
+                        actor, anim, actor.getRefData().getPosition().asVec3(), getHalfExtents(actor, true), dead);
+                    sweepDebug->recordActorAnatomicalZones(actor, anim);
+                    if (dead)
+                        continue;
+                    auto* weaponAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(anim);
+                    if (weaponAnim && !weaponAnim->hasActiveWeaponSweep())
+                        weaponAnim->sampleActorWeaponSweep(dt, frameStamp);
+                }
+
+                // Nearby physical props & movable furniture colliders (cups, bottles, crates, barrels, cabinets)
+                constexpr float propDebugRadius = 320.f;
+                constexpr float propDebugRadius2 = propDebugRadius * propDebugRadius;
+                std::size_t propBoxesDrawn = 0;
+                constexpr std::size_t maxPropBoxes = 64;
+                const auto visitDebugProp = [&](const Ptr& obj) {
+                    if (propBoxesDrawn >= maxPropBoxes)
+                        return false;
+                    if (!obj.getRefData().isEnabled() || !obj.getRefData().getBaseNode())
+                        return true;
+                    if ((obj.getRefData().getPosition().asVec3() - playerPos).length2() > propDebugRadius2)
+                        return true;
+                    const float sceneryMass = getSceneryMass(obj);
+                    const bool isFurniture = sceneryMass > 0.f;
+                    if (!isFurniture && !canHoldObject(obj))
+                        return true;
+                    const auto bounds = mRendering->getCullSafeBoundingBox(obj);
+                    if (bounds.valid())
+                    {
+                        sweepDebug->recordPropCollider(bounds, isFurniture);
+                        ++propBoxesDrawn;
+                    }
+                    return true;
+                };
+                for (CellStore* cell : mWorldScene->getActiveCells())
+                {
+                    if (propBoxesDrawn >= maxPropBoxes)
+                        break;
+                    cell->forEachType<ESM::Book>(visitDebugProp);
+                    cell->forEachType<ESM::Miscellaneous>(visitDebugProp);
+                    cell->forEachType<ESM::Potion>(visitDebugProp);
+                    cell->forEachType<ESM::Ingredient>(visitDebugProp);
+                    cell->forEachType<ESM::Apparatus>(visitDebugProp);
+                    cell->forEachType<ESM::Clothing>(visitDebugProp);
+                    cell->forEachType<ESM::Armor>(visitDebugProp);
+                    cell->forEachType<ESM::Weapon>(visitDebugProp);
+                    cell->forEachType<ESM::Light>(visitDebugProp);
+                    cell->forEachType<ESM::Container>(visitDebugProp);
+                    cell->forEachType<ESM::Static>(visitDebugProp);
+                }
+            }
+        }
+
+        // Flush debug geometry right after this frame's sweeps/zones are recorded (zero 1-frame lag!).
+        if (mRendering)
+            mRendering->flushWeaponSweepDebug(dt);
     }
 
     void World::updatePhysics(float duration, bool paused, Misc::FrameClock::time_point statsEpoch,
@@ -5880,10 +6082,10 @@ namespace MWWorld
 
     bool World::castRenderingRay(MWPhysics::RayCastingResult& res, const osg::Vec3f& from, const osg::Vec3f& to,
         bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
-        bool melee, bool skipRagdolls)
+        bool melee, bool skipRagdolls, bool includeAdaptiveGuards)
     {
-        MWRender::RenderingManager::RayResult rayRes
-            = mRendering->castRay(from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee, skipRagdolls);
+        MWRender::RenderingManager::RayResult rayRes = mRendering->castRay(
+            from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee, skipRagdolls, includeAdaptiveGuards);
         if (!ignoreActors && !skipRagdolls)
         {
             const auto ragHit = mPhysics->castRagdollRay(from, to, ignorePlayer);
@@ -5929,9 +6131,10 @@ namespace MWWorld
     }
 
     std::vector<float> World::findRenderingSegmentCandidates(
-        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets)
+        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets,
+        bool ignorePlayer, bool ignoreActors, std::span<const MWWorld::Ptr> ignoreList, bool skipRagdolls)
     {
-        return mRendering->findSegmentCandidates(segments, buckets);
+        return mRendering->findSegmentCandidates(segments, buckets, ignorePlayer, ignoreActors, ignoreList, skipRagdolls);
     }
 
     bool World::isCellExterior() const

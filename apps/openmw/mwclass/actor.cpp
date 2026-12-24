@@ -71,7 +71,7 @@ namespace MWClass
 
     void Actor::hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
         const osg::Vec3f& hitPosition, bool success, int contactPart, bool groundFinisher,
-        const MWWorld::Ptr* followThroughWeapon) const
+        const MWWorld::Ptr* followThroughWeapon, const MWMechanics::MeleeSweepHitInfo* sweepInfo) const
     {
         if (!followThroughWeapon)
             MWMechanics::BrutalStamina::beginStrike(getCreatureStats(ptr).mBrutalStamina,
@@ -118,7 +118,8 @@ namespace MWClass
 
         if (victim.isEmpty())
         {
-            if (!groundFinisher && !followThroughWeapon && ptr == MWMechanics::getPlayer()
+            const bool skipFallback = sweepInfo && sweepInfo->mSkipEmptyWorldFallback;
+            if (!skipFallback && !groundFinisher && !followThroughWeapon && ptr == MWMechanics::getPlayer()
                 && (Settings::game().mBrutalRagdoll || Settings::game().mBrutalDynamicProps))
             {
                 MWBase::World* world = MWBase::Environment::get().getWorld();
@@ -146,17 +147,23 @@ namespace MWClass
             return;
 
         const float reach = MWMechanics::getMeleeWeaponReach(ptr, weapon);
-        // The finisher has already traced the actual prone torso at its impact key.
-        const bool bodyInReach = groundFinisher || MWMechanics::isInMeleeReach(ptr, victim, reach);
-        if (!bodyInReach && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
+        const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
+        const bool sweepGuard = fromSweep && sweepInfo->mHitGuardSurface;
+        // A physical swept weapon intersection proved blade contact, still bounded by a sane reach envelope
+        // so animation/projection outliers can never land hits across empty air.
+        const float sweepReachCap = reach * (ptr == MWMechanics::getPlayer() ? 1.15f : 1.05f);
+        const bool bodyInReach = groundFinisher
+            || (fromSweep && !sweepGuard && MWMechanics::isInMeleeReach(ptr, victim, sweepReachCap))
+            || MWMechanics::isInMeleeReach(ptr, victim, reach);
+        if (!bodyInReach && !sweepGuard && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
             return;
 
-        if (!groundFinisher && Settings::game().mMeleeContactAlwaysHits
+        if (!groundFinisher && !fromSweep && Settings::game().mMeleeContactAlwaysHits
             && !MWBase::Environment::get().getWorld()->getLOS(ptr, victim))
             return;
         // Recheck at the hit frame too: another actor can enter the path after
         // target evaluation, while this strike must keep its selected victim.
-        if (MWMechanics::isNpcMeleeOccluded(ptr, victim, hitPosition))
+        if (!fromSweep && MWMechanics::isNpcMeleeOccluded(ptr, victim, hitPosition))
             return;
 
         if (ptr == MWMechanics::getPlayer() && !followThroughWeapon)
@@ -265,7 +272,7 @@ namespace MWClass
             }
             else
                 brutalBlocked = MWMechanics::blockMeleeAttack(
-                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
+                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
             damage = 0.f;
             brutalSuccessful = true;
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
@@ -314,7 +321,7 @@ namespace MWClass
         else
             brutalBlocked = !groundFinisher
                 && MWMechanics::blockMeleeAttack(
-                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered);
+                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
         if (brutalBlocked)
         {
             damage = 0.f;
@@ -347,7 +354,7 @@ namespace MWClass
             attackWindUp, damage, healthdmg, contactPos, true, MWMechanics::DamageSourceType::Melee, brutalAttackId,
             brutalPowered, brutalBlocked, contactPart, groundFinisher, nullptr,
             MWMechanics::isBrutalChargedAttack(ptr, attackStrength), appliedOnStrikeMagic, false, &guard, nullptr,
-            brutalPoweredResisted);
+            brutalPoweredResisted, sweepInfo);
     }
 
     void Actor::adjustPosition(const MWWorld::Ptr& ptr, bool force) const

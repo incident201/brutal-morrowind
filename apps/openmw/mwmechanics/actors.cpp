@@ -47,6 +47,7 @@
 
 #include "../mwrender/animation.hpp"
 #include "../mwrender/vismask.hpp"
+#include "../mwrender/weaponactoranimation.hpp"
 
 #include "../mwsound/constants.hpp"
 
@@ -2447,8 +2448,18 @@ namespace MWMechanics
                     MWMechanics::AiSequence& seq = stats.getAiSequence();
                     inRange = !seq.isEmpty() && seq.getActivePackage().alwaysActive();
                 }
-                const int activeFlag = isPlayer ? 2 : 1; // Can be changed back to '2' to keep updating bounding boxes
-                                                         // off screen (more accurate, but slower)
+                // Keep skeleton bone transforms updated off-screen while an actor is actively mid-swing
+                // (fixes off-screen / behind-the-player / >2048u NPC swept melee hits with zero idle overhead).
+                bool activeSweep = false;
+                if (!isPlayer && inRange && Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeGeometry
+                    && !stats.isDead() && stats.getDrawState() == DrawState::Weapon)
+                {
+                    if (const auto* weapAnim
+                        = dynamic_cast<const MWRender::WeaponActorAnimation*>(world->getAnimation(actor.getPtr())))
+                        activeSweep = weapAnim->hasActiveWeaponSweep();
+                }
+                const int activeFlag = (isPlayer || activeSweep) ? 2 : 1; // Can be changed back to '2' to keep updating
+                                                                          // bounding boxes off screen
                 const int active = inRange ? activeFlag : 0;
 
                 CharacterController& ctrl = actor.getCharacterController();

@@ -695,7 +695,7 @@ namespace MWMechanics
         mBrutalLastHeavyPressureAt = -1e9;
         mBrutalLastHeavyGuardHitAt = -1e9;
         mBrutalGuardReactAt = mBrutalGuardUntil = mBrutalGuardCooldownUntil = mBrutalGuardBrokenUntil = 0.;
-        mBrutalNpcGuardRequested = mBrutalGuardBreakingAttack = mBrutalBlockAttackBracing = false;
+        mBrutalNpcGuardRequested = mBrutalAuditGuardHold = mBrutalGuardBreakingAttack = mBrutalBlockAttackBracing = false;
         mBrutalGuardBlocks = mBrutalKicksTaken = mBrutalBlockedByTarget = 0;
         mBrutalLastKickTakenAt = mBrutalLastBlockedByTargetAt = -1e9;
         mBrutalPickupPhase = mBrutalPickups = 0;

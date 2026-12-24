@@ -1,8 +1,10 @@
 #ifndef OPENMW_MWRENDER_WEAPONACTORANIMATION_H
 #define OPENMW_MWRENDER_WEAPONACTORANIMATION_H
 
+#include <osg/BoundingBox>
 #include "actoranimation.hpp"
 #include "weaponanimation.hpp"
+#include "weaponsweep.hpp"
 
 #include <components/esm3/loadarmo.hpp>
 
@@ -23,6 +25,7 @@ namespace MWRender
     {
     public:
         using ActorAnimation::ActorAnimation;
+        ~WeaponActorAnimation() override;
 
         virtual void reloadBrutalAnimations() = 0;
         std::map<std::string, osg::Vec3f> getShieldGeometryForAudit() const;
@@ -108,15 +111,101 @@ namespace MWRender
         // Pass the full displacement from the attack origin to the threatened
         // body point. Its length constrains the guard at close quarters.
         void setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
-            const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection = {});
+            const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection = {}, bool urgent = false);
         const NpcGuardGeometry& getNpcGuardGeometryForAudit() const { return mNpcGuardGeometry; }
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForAudit(
             const osg::Vec3f& origin, const osg::Vec3f& end) const;
         // Combat keeps the last actual item-to-actor pose and reprojects it
         // through the actor's current transform. The audit uses its exact frame.
+        struct PreparedNpcGuardMesh
+        {
+            struct Tri
+            {
+                std::array<osg::Vec3f, 3> v;
+                osg::BoundingBoxf box;
+                std::size_t face = 0;
+            };
+            std::vector<Tri> triangles;
+            osg::BoundingBoxf bounds;
+            bool twoHand = false;
+        };
+
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForCombat(
             const osg::Vec3f& origin, const osg::Vec3f& end) const;
+        bool prepareNpcGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const;
+        std::string getNpcGuardSurfaceTexture(std::size_t face, bool twoHand) const;
         bool hasNpcGuardMeshForCombat() const;
+
+        struct LiveWeaponThreat
+        {
+            enum class Phase : std::uint8_t
+            {
+                Idle = 0,
+                Windup = 1,
+                Swing = 2,
+            };
+            bool valid = false;
+            bool swinging = false;
+            bool hasMotion = false;
+            Phase phase = Phase::Idle;
+            std::uint64_t swingId = 0;
+            int attackKind = 1; // 0 chop, 1 slash, 2 thrust
+            bool slashRight = false;
+            float windupTime = 0.f;
+            osg::Vec3f base;
+            osg::Vec3f tip;
+            osg::Vec3f mid;
+            osg::Vec3f velocityDir;
+            float speed = 0.f;
+        };
+
+        void setLiveThreatPhase(LiveWeaponThreat::Phase phase, std::uint64_t swingId, int attackKind,
+            bool slashRight, float dt)
+        {
+            if (phase == LiveWeaponThreat::Phase::Windup)
+                mLiveThreat.windupTime = (mLiveThreat.phase == LiveWeaponThreat::Phase::Windup)
+                    ? (mLiveThreat.windupTime + std::max(dt, 0.f))
+                    : std::max(dt, 0.f);
+            else
+                mLiveThreat.windupTime = 0.f;
+            mLiveThreat.phase = phase;
+            mLiveThreat.swingId = swingId;
+            mLiveThreat.attackKind = attackKind;
+            mLiveThreat.slashRight = slashRight;
+        }
+
+        void clearLiveWeaponThreat(bool clearPhase = false)
+        {
+            mLiveThreat.valid = false;
+            mLiveThreat.swinging = false;
+            mLiveThreat.hasMotion = false;
+            mLiveThreat.velocityDir = {};
+            mLiveThreat.speed = 0.f;
+            if (clearPhase)
+            {
+                mLiveThreat.phase = LiveWeaponThreat::Phase::Idle;
+                mLiveThreat.swingId = 0;
+                mLiveThreat.windupTime = 0.f;
+            }
+        }
+
+        // Shared weapon sweep interface for player, NPCs, and armed creatures.
+        virtual void configureWeaponSweep(const WeaponSweepRequest& request);
+        // Disarm active melee/wall sweep without resetting swingId or wall-bounce recoil IK state (H1).
+        virtual void disarmWeaponSweep();
+        void setDebugWeaponType(const ESM::RefId& weaponType) { mSweepRequest.weaponType = weaponType; }
+        bool hasActiveWeaponSweep() const { return mSweepRequest.meleeActive || mSweepRequest.wallActive; }
+        const LiveWeaponThreat& getLiveWeaponThreat() const { return mLiveThreat; }
+        bool canSampleWeaponSweep(unsigned mount, const ESM::RefId& weaponType) const;
+        bool sampleActorWeaponSweep(float duration, const osg::FrameStamp& frameStamp);
+        virtual float shieldViewmodelFov() const { return 0.f; }
+        const WeaponMeshGeometry& getCachedParryWeaponMesh(osg::Node* weaponNode) const;
+
+        // Global registry of actors currently in an active melee/wall sweep (eliminates split-brain distance cap
+        // and eliminates per-frame 2048u idle actor scans).
+        static std::vector<WeaponActorAnimation*> snapshotActiveSweepAnimations();
+        static bool isActiveSweepAnimation(const WeaponActorAnimation* anim);
+
         // Explicit one-shot capture of the next ready post-update paired solve.
         // No diagnostic maps are allocated during ordinary guard updates.
         void requestNpcGuardRigAudit();
@@ -124,7 +213,6 @@ namespace MWRender
 
     protected:
         virtual bool isWorldActor() const { return true; }
-        virtual float shieldViewmodelFov() const { return 0.f; }
         enum class Grip
         {
             Ordinary,
@@ -138,6 +226,17 @@ namespace MWRender
         void updateNpcPairedFamily();
         void restoreShieldProjectiles(const MWWorld::ConstPtr& item, osg::Group* shield);
         std::string mNpcPairedModel;
+
+        WeaponSweepRequest mSweepRequest;
+        std::array<WeaponPoseHistory, 2> mSweepWeapons;
+        LiveWeaponThreat mLiveThreat;
+        bool mActiveSweepRegistered = false;
+        mutable osg::observer_ptr<osg::Node> mCachedShieldNode;
+        mutable std::vector<std::array<osg::Vec3f, 3>> mCachedShieldTriangles;
+        mutable osg::observer_ptr<osg::Node> mCachedParryWeaponNode;
+        mutable WeaponMeshGeometry mCachedParryWeaponMesh;
+        void setActiveSweepRegistered(bool registered);
+        osg::Node* getSweepMountNode(unsigned mount, const ESM::RefId& weaponType) const;
 
         // Source matrices are restored before every update and blend capture. The
         // fit is applied only after the whole scene has evaluated its current pose.
@@ -161,6 +260,8 @@ namespace MWRender
         void clearNpcTwoHandGuardPose();
         std::optional<NpcGuardMeshTrace> traceNpcTwoHandGuardMeshForAudit(
             const osg::Vec3f& origin, const osg::Vec3f& end, bool combat = false) const;
+        bool prepareNpcTwoHandGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const;
+        std::string getNpcTwoHandGuardSurfaceTexture(std::size_t face) const;
         bool hasNpcTwoHandGuardMeshForCombat() const;
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshSnapshot(
             const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const;

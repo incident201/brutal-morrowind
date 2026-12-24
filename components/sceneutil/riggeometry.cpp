@@ -1956,7 +1956,11 @@ namespace SceneUtil
             }
             return;
         }
-        getGeometry(mLastFrameNumber)->accept(func);
+        osg::Geometry* geom = getGeometry(mLastFrameNumber);
+        if ((!geom || !geom->getVertexArray() || geom->getVertexArray()->getNumElements() == 0) && mSourceGeometry)
+            geom = mSourceGeometry.get();
+        if (geom)
+            geom->accept(func);
     }
 
     osg::Geometry* RigGeometry::getGeometry(unsigned int frame) const

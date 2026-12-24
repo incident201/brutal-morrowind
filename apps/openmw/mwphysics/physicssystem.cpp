@@ -2475,7 +2475,6 @@ namespace MWPhysics
         const ESM::RefId attackerSpace = attacker.getCell()->getCell()->getWorldSpace();
         Ragdoll* bestRagdoll = nullptr;
         MWWorld::Ptr bestPtr;
-        std::size_t bestPart = 0;
         osg::Vec3f bestPoint, bestNormal(0.f, 0.f, 1.f);
         float bestFraction = 2.f;
 
@@ -2509,7 +2508,6 @@ namespace MWPhysics
                     continue;
                 bestRagdoll = ragdoll.get();
                 bestPtr = ragPtr;
-                bestPart = static_cast<std::size_t>(std::distance(bodies.begin(), foundBody));
                 bestPoint = ray.position;
                 bestNormal = ray.normal;
                 bestFraction = float(ray.fraction);
@@ -2521,6 +2519,65 @@ namespace MWPhysics
 
         if (!bestRagdoll)
             return false;
+
+        return applySingleMeleeRagdollHit(attacker, weapon, bestPtr, bestPoint, bestNormal, dir, attackType,
+            attackStrength, charged, weak, slashRight);
+    }
+
+    bool PhysicsSystem::applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
+        const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
+        const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+    {
+        if (!Settings::game().mBrutalRagdoll || mRagdolls.empty() || attacker.isEmpty() || !attacker.isInCell()
+            || target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled() || !contactPoint.valid()
+            || !forward.valid())
+            return false;
+        const auto ragIt = mRagdolls.find(target.mRef);
+        if (ragIt == mRagdolls.end() || !ragIt->second || mPushRagdolls.contains(ragIt->first))
+            return false;
+        Ragdoll* bestRagdoll = ragIt->second.get();
+        const auto& stats = target.getClass().getCreatureStats(target);
+        if (!stats.isDead() || stats.mBrutalGroundFinisherVictim)
+            return false;
+
+        const auto& bodies = bestRagdoll->getCollisionBodies();
+        if (bodies.empty())
+            return false;
+        std::size_t bestPart = 0;
+        float bestDist2 = std::numeric_limits<float>::infinity();
+        const JPH::RVec3 jphPt(contactPoint.x(), contactPoint.y(), contactPoint.z());
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            const JPH::Body* body = bodies[i];
+            if (!body)
+                continue;
+            if (target == mHeldObject && mHeldFragment != 0 && bestRagdoll->detachedFragment(body) == mHeldFragment)
+                continue;
+            const JPH::Vec3 diff = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt);
+            const float d2 = diff.LengthSq();
+            if (d2 < bestDist2)
+            {
+                bestDist2 = d2;
+                bestPart = i;
+            }
+        }
+        if (!std::isfinite(bestDist2))
+            return false;
+
+        osg::Vec3f dir = forward;
+        if (dir.normalize() < 1e-3f)
+            return false;
+        osg::Vec3f right = dir ^ osg::Vec3f(0.f, 0.f, 1.f);
+        if (right.normalize() < 1e-3f)
+        {
+            const float yaw = attacker.getRefData().getPosition().rot[2];
+            right.set(std::cos(yaw), -std::sin(yaw), 0.f);
+        }
+        const MWWorld::Ptr bestPtr = target;
+        const osg::Vec3f bestPoint = contactPoint;
+        osg::Vec3f bestNormal = contactNormal;
+        if (bestNormal.normalize() < 1e-4f)
+            bestNormal.set(0.f, 0.f, 1.f);
 
         osg::Vec3f horizForward(dir.x(), dir.y(), 0.f);
         if (horizForward.normalize() < 1e-3f)

@@ -93,6 +93,8 @@ namespace MWRender
         }
     };
 
+    struct WeaponSweepResult;
+
     /// @brief Detaches the node from its parent when the object goes out of scope.
     class PartHolder
     {
@@ -145,8 +147,10 @@ namespace MWRender
                 std::string_view groupname, SceneUtil::TextKeyMap::ConstIterator key, const SceneUtil::TextKeyMap& map)
                 = 0;
 
-            // The first-person weapon is sampled after the pose and camera callbacks.
+            // The weapon is sampled after the pose and camera callbacks.
             virtual void finishSwordWallSweep(bool /*blocked*/) {}
+            virtual void onWeaponSweepSampled(
+                std::uint64_t /*swing*/, const WeaponSweepResult& /*result*/, bool /*wallBlocked*/) {}
 
             virtual ~TextKeyListener() = default;
         };

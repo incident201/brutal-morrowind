@@ -414,9 +414,21 @@ namespace MWBase
         virtual bool applyMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
+        virtual bool applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
+            const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
+            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+        {
+            return false;
+        }
         virtual bool applyMeleePropHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
+        virtual bool applySingleMeleePropHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
+            const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& forward, int attackType,
+            float attackStrength, bool charged, bool weak, bool slashRight)
+        {
+            return false;
+        }
         virtual MWWorld::Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
             float minimumDot, const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) = 0;
         virtual void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
@@ -455,12 +467,16 @@ namespace MWBase
 
         virtual bool castRenderingRay(MWPhysics::RayCastingResult& res, const osg::Vec3f& from, const osg::Vec3f& to,
             bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},
-            bool melee = false, bool skipRagdolls = false)
+            bool melee = false, bool skipRagdolls = false, bool includeAdaptiveGuards = true)
             = 0;
 
         virtual std::vector<float> findRenderingSegmentCandidates(
             std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,
-            std::span<const unsigned> buckets) = 0;
+            std::span<const unsigned> buckets,
+            bool ignorePlayer = true,
+            bool ignoreActors = true,
+            std::span<const MWWorld::Ptr> ignoreList = {},
+            bool skipRagdolls = true) = 0;
 
         virtual void setActorCollisionMode(const MWWorld::Ptr& ptr, bool internal, bool external) = 0;
         virtual bool isActorCollisionEnabled(const MWWorld::Ptr& ptr) = 0;

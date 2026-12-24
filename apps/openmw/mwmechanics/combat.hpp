@@ -55,10 +55,12 @@ namespace MWMechanics
     void restoreCombatAttackId(std::uint64_t id);
     bool supportsRangedFinisher(ESM::RefId weaponType);
 
+    struct MeleeSweepHitInfo;
+
     // Supply the waist center only when the same swing can also bisect the target.
     unsigned wristContact(const MWWorld::Ptr& target, const osg::Vec3f& origin, const osg::Vec3f& aim, int type,
         const osg::Vec3f* contact = nullptr, float reach = 0.f, bool competingCut = false,
-        const osg::Vec3f* waistCenter = nullptr);
+        const osg::Vec3f* waistCenter = nullptr, const MeleeSweepHitInfo* sweepInfo = nullptr);
     bool startWristWound(const MWWorld::Ptr& target, bool powered, unsigned handMask = 0u);
     bool isPairedHitProtected(const MWWorld::Ptr& actor);
     bool isBrutalMeleeExhausted(const MWWorld::Ptr& actor);
@@ -89,9 +91,23 @@ namespace MWMechanics
         std::string mTexture;
     };
 
+    struct MeleeSweepHitInfo
+    {
+        bool mFromWeaponSweep = false;
+        bool mHitGuardSurface = false;
+        bool mSkipEmptyWorldFallback = false;
+        bool mHasSweepSegment = false;
+        osg::Vec3f mSweepFrom;
+        osg::Vec3f mSweepTo;
+        osg::Vec3f mSweepDirection;
+        osg::Vec3f mContactNormal;
+        ESM::RefId mGuardWeapon;
+        std::string mGuardTexture;
+    };
+
     bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
-        WeaponGuardContact& guard, bool brutalPowered = false);
+        WeaponGuardContact& guard, bool brutalPowered = false, const MeleeSweepHitInfo* sweepInfo = nullptr);
 
     enum class BrutalAdrenalineCounterKind : std::uint8_t;
 

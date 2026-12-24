@@ -11,6 +11,7 @@
 
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwrender/animation.hpp"
+#include "../mwrender/weaponsweep.hpp"
 #include "brutalnpccombat.hpp"
 #include "npcapproach.hpp"
 
@@ -210,6 +211,23 @@ namespace MWMechanics
         };
         BrutalBlock mBrutalBlock{ BrutalBlock::None };
         std::string mBrutalNpcGuardGroup; // Owned shield/weapon guard layer; stock block reactions remain separate.
+        struct NpcGuardThreatLatch
+        {
+            MWWorld::SafePtr opponent;
+            std::uint64_t swingId = 0;
+            std::uint8_t phase = 0; // 0 idle, 1 windup, 2 swing
+            int attackKind = 1;
+            bool slashRight = false;
+            double latchedAt = -1e9;
+            double holdUntil = -1e9;
+            float lat = 0.f;       // Guard-plane lateral offset along `right`
+            float relZ = 0.f;      // Guard-plane height above `base.z()`
+            float strokeLat = 0.f; // Stroke projection along `right`
+            float strokeUp = 0.f;  // Stroke projection along `aimUp`
+            bool hasStroke = false;
+            bool valid = false;
+        };
+        NpcGuardThreatLatch mBrutalGuardLatch;
 
         // Dark Messiah player combos: Rush_Attack and Falling_Attack (In, Idle, Out).
         enum class BrutalCombo
@@ -354,6 +372,45 @@ namespace MWMechanics
             bool mSlashRight;
         };
         std::optional<PendingSwordMiss> mPendingSwordMiss;
+        struct ActiveMeleeStroke
+        {
+            std::uint64_t mStrokeId = 0;
+            bool mActive = false;
+            bool mUseSweep = false;
+            bool mPrimaryHitDone = false;
+            bool mStopSweeping = false;
+            bool mFinalized = false;
+            bool mHitKeySeen = false;
+            bool mWallBlocked = false;
+            bool mAllowFollowThrough = false;
+            bool mFast = false;
+            bool mOffhand = false;
+            bool mSecondStroke = false;
+            bool mSlashRight = false;
+            bool mSlideAttack = false;
+            bool mRush = false;
+            bool mFalling = false;
+            bool mShieldRush = false;
+            bool mNpcAction = false;
+            bool mQueueAttackFastSecond = false;
+            int mAttackType = ESM::Weapon::AT_Slash;
+            unsigned mMount = 0;
+            ESM::RefId mWeaponType;
+            float mStrength = 1.f;
+            float mWindUp = -1.f;
+            float mComboMultiplier = 1.f;
+            float mComboPush = 0.f;
+            float mNpcExtraPush = 0.f;
+            float mWindowStart = -1.f;
+            float mPostHitAge = 0.f;
+            std::string mGroup;
+            std::string mHitTextKey;
+            MWWorld::Ptr mWeapon;
+            std::vector<MWWorld::Ptr> mHitActors;
+            std::vector<MWWorld::Ptr> mHitProps;
+            std::vector<MWWorld::Ptr> mHitRagdolls;
+        };
+        ActiveMeleeStroke mActiveStroke;
         float mBrutalGuardHeld{ 0.f };
         bool mBrutalChargedHold = false;
         bool mBrutalGuardCharge = false;
@@ -644,9 +701,9 @@ namespace MWMechanics
         void updateBrutalWounded();
         void updateBrutalPickup();
         bool takeBrutalPickup(const MWWorld::Ptr& item, bool allowWaterReach = false);
-        void updateBrutalShieldBlock();
-        void updateBrutalNpcGuard();
-        void updateBrutalNpcGuardTarget(bool enabled, bool shield);
+        void updateBrutalShieldBlock(float duration);
+        void updateBrutalNpcGuard(float duration);
+        void updateBrutalNpcGuardTarget(bool enabled, bool shield, float duration);
         void updateBrutalPlayerSteps(float duration, CharacterState movestate, bool grounded, float cadence);
         ESM::RefNum getWeaponWipeItem(bool manual) const;
         bool updateBrutalWeaponWipe(int requestKind);
@@ -680,8 +737,14 @@ namespace MWMechanics
         void updateBrutalFast(bool& animPlaying, float& complete);
         void brutalFastHit(std::string_view action, const std::string* swordKey);
         void finishSwordWallSweep(bool blocked) override;
+        void onWeaponSweepSampled(
+            std::uint64_t swing, const MWRender::WeaponSweepResult& result, bool wallBlocked) override;
+        bool canUseWeaponSweep(unsigned mount = 0u, const ESM::RefId& weaponTypeOverride = {}) const;
+        void beginMeleeStroke(ActiveMeleeStroke stroke);
+        void finalizeMeleeStroke(bool cancelled);
+        void applyBrutalComboPush(const MWWorld::Ptr& victim, float push, bool falling) const;
         bool brutalBounce();
-        void updateBrutalWallSweep();
+        void updateBrutalWallSweep(float duration);
         void brutalGuardAttack();
         void brutalComboHit(float ratio, float push, bool falling, bool slashRight = false);
         bool isBrutalComboActive() const { return mBrutalCombo != BrutalCombo::None; }

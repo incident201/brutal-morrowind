@@ -262,7 +262,8 @@ namespace MWClass
     }
 
     void Creature::hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
-        const osg::Vec3f& hitPosition, bool success, int contactPart, bool, const MWWorld::Ptr*) const
+        const osg::Vec3f& hitPosition, bool success, int contactPart, bool, const MWWorld::Ptr*,
+        const MWMechanics::MeleeSweepHitInfo* sweepInfo) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
 
@@ -280,7 +281,7 @@ namespace MWClass
 
         if (!weapon.isEmpty() && MWMechanics::usesNpcMelee(ptr))
         {
-            Actor::hit(ptr, attackStrength, attackWindUp, type, victim, hitPosition, success, contactPart, false, nullptr);
+            Actor::hit(ptr, attackStrength, attackWindUp, type, victim, hitPosition, success, contactPart, false, nullptr, sweepInfo);
             return;
         }
 
@@ -295,14 +296,17 @@ namespace MWClass
             return;
 
         const float reach = MWMechanics::getMeleeWeaponReach(ptr, weapon);
-        const bool bodyInReach = MWMechanics::isInMeleeReach(ptr, victim, reach);
-        if (!bodyInReach && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
+        const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
+        const bool sweepGuard = fromSweep && sweepInfo->mHitGuardSurface;
+        const bool bodyInReach = (fromSweep && !sweepGuard && MWMechanics::isInMeleeReach(ptr, victim, reach * 1.05f))
+            || MWMechanics::isInMeleeReach(ptr, victim, reach);
+        if (!bodyInReach && !sweepGuard && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
             return;
 
-        if (Settings::game().mMeleeContactAlwaysHits
+        if (!fromSweep && Settings::game().mMeleeContactAlwaysHits
             && !MWBase::Environment::get().getWorld()->getLOS(ptr, victim))
             return;
-        if (MWMechanics::isNpcMeleeOccluded(ptr, victim, hitPosition))
+        if (!fromSweep && MWMechanics::isNpcMeleeOccluded(ptr, victim, hitPosition))
             return;
 
         if (!success)
@@ -361,10 +365,10 @@ namespace MWClass
         if (!bodyInReach)
         {
             const bool blocked = MWMechanics::blockMeleeAttack(
-                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard);
+                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, false, sweepInfo);
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
                 attackWindUp, 0.f, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false,
-                blocked, contactPart, false, nullptr, false, false, false, &guard);
+                blocked, contactPart, false, nullptr, false, false, false, &guard, nullptr, false, sweepInfo);
             return;
         }
 
@@ -376,7 +380,7 @@ namespace MWClass
         MWMechanics::applyElementalShields(ptr, victim);
 
         const bool brutalBlocked = MWMechanics::blockMeleeAttack(
-            ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard);
+            ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, false, sweepInfo);
         if (brutalBlocked)
             damage = 0;
 
@@ -384,7 +388,8 @@ namespace MWClass
 
         MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
             attackWindUp, damage, healthdmg, hitPosition, true, MWMechanics::DamageSourceType::Melee, 0, false,
-            brutalBlocked, contactPart, false, nullptr, false, appliedOnStrikeMagic, false, &guard);
+            brutalBlocked, contactPart, false, nullptr, false, appliedOnStrikeMagic, false, &guard, nullptr, false,
+            sweepInfo);
     }
 
     void Creature::onHit(const MWWorld::Ptr& ptr, const std::map<std::string, float>& damages, ESM::RefId object,

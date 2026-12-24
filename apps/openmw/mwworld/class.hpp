@@ -41,6 +41,7 @@ namespace MWMechanics
 {
     class NpcStats;
     struct MeleeFollowThrough;
+    struct MeleeSweepHitInfo;
     struct Movement;
     class CreatureStats;
 }
@@ -142,7 +143,8 @@ namespace MWWorld
 
         virtual void hit(const Ptr& ptr, float attackStrength, float attackWindUp, int type = -1, const Ptr& victim = Ptr(),
             const osg::Vec3f& hitPosition = osg::Vec3f(), bool success = false, int contactPart = -1,
-            bool groundFinisher = false, const Ptr* followThroughWeapon = nullptr) const;
+            bool groundFinisher = false, const Ptr* followThroughWeapon = nullptr,
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr) const;
         ///< Execute a melee hit on the victim at hitPosition, using the current weapon. If the hit was successful,
         ///< apply damage and process corresponding events.
         /// \param attackStrength how long the attack was charged for, a value in 0-1 range.

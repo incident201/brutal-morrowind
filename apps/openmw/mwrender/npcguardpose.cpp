@@ -60,7 +60,7 @@ namespace MWRender
             }
         };
 
-        bool enabled = false, shield = false, prepared = false;
+        bool enabled = false, shield = false, urgent = false, prepared = false;
         bool orientationPrepared = false, witnessPrepared = false, choicePrepared = false;
         bool published = false, cacheValid = false, cachedSafe = false, cachedExact = false;
         bool referencePrepared = false, releasing = false;
@@ -154,6 +154,56 @@ namespace MWRender
         return traceNpcGuardMeshSnapshot(origin, end, true);
     }
 
+    bool WeaponActorAnimation::prepareNpcGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const
+    {
+        out.triangles.clear();
+        out.bounds.init();
+        out.twoHand = false;
+        if (mNpcTwoHandGuardPose)
+            return prepareNpcTwoHandGuardMeshForCombat(out, padding);
+        if (!mNpcGuardPose || !hasNpcGuardMeshForCombat())
+            return false;
+        const auto& pose = *mNpcGuardPose;
+        if (!pose.meshSnapshotValid || pose.meshFrame != mNpcGuardGeometry.frame)
+            return false;
+        const auto actorWorld = nodeWorld(mPtr.getRefData().getBaseNode());
+        if (!actorWorld)
+            return false;
+        const osg::Matrixf itemWorld = pose.meshItemActor * *actorWorld;
+        out.triangles.reserve(pose.triangles.size());
+        const osg::Vec3f pad(padding, padding, padding);
+        for (std::size_t i = 0; i < pose.triangles.size(); ++i)
+        {
+            const auto& local = pose.triangles[i];
+            PreparedNpcGuardMesh::Tri tri;
+            tri.face = i;
+            for (unsigned k = 0; k < 3; ++k)
+                tri.v[k] = local[k] * itemWorld;
+            if (!finite(tri.v[0]) || !finite(tri.v[1]) || !finite(tri.v[2])
+                || ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length2() < 1e-12f)
+                continue;
+            tri.box.expandBy(tri.v[0]);
+            tri.box.expandBy(tri.v[1]);
+            tri.box.expandBy(tri.v[2]);
+            out.bounds.expandBy(tri.box);
+            tri.box._min -= pad;
+            tri.box._max += pad;
+            out.triangles.push_back(tri);
+        }
+        if (!out.bounds.valid())
+            return false;
+        out.bounds._min -= pad;
+        out.bounds._max += pad;
+        return !out.triangles.empty();
+    }
+
+    std::string WeaponActorAnimation::getNpcGuardSurfaceTexture(std::size_t face, bool twoHand) const
+    {
+        if (twoHand)
+            return getNpcTwoHandGuardSurfaceTexture(face);
+        return mNpcGuardPose ? mNpcGuardPose->surfaces.texture(face) : std::string();
+    }
+
     std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcGuardMeshSnapshot(
         const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const
     {
@@ -195,14 +245,16 @@ namespace MWRender
             return frame;
 
         // Put the viewmodel's silhouette in the same projection as the world projectile.
+        // Compute in 64-bit double to avoid Matrixf inverse cancellation at large world coordinates (Narsis/TR).
         const auto* camera = MWBase::Environment::get().getWorld()->getRenderingManager()->getCamera();
-        const osg::Matrixf& view = camera->getViewMatrix();
-        float fov, aspect, near, far;
+        const osg::Matrixd viewD(camera->getViewMatrix());
+        double fov, aspect, near, far;
         if (camera->getProjectionMatrix().getPerspective(fov, aspect, near, far))
         {
-            const float ratio = std::tan(osg::DegreesToRadians(fov * .5f))
-                / std::tan(osg::DegreesToRadians(viewmodelFov * .5f));
-            *frame *= view * osg::Matrixf::scale(ratio, ratio, 1.f) * osg::Matrixf::inverse(view);
+            const double ratio = std::tan(osg::DegreesToRadians(fov * .5))
+                / std::tan(osg::DegreesToRadians(static_cast<double>(viewmodelFov) * .5));
+            *frame = osg::Matrixf(osg::Matrixd(*frame) * viewD * osg::Matrixd::scale(ratio, ratio, 1.0)
+                * osg::Matrixd::inverse(viewD));
         }
         return frame;
     }
@@ -220,9 +272,14 @@ namespace MWRender
             triangles = mNpcGuardPose->triangles;
         else
         {
-            GuardMeshVisitor mesh(shield);
-            shield->accept(mesh);
-            triangles = std::move(mesh.triangles);
+            if (mCachedShieldNode.get() != shield)
+            {
+                GuardMeshVisitor mesh(shield);
+                shield->accept(mesh);
+                mCachedShieldTriangles = std::move(mesh.triangles);
+                mCachedShieldNode = shield;
+            }
+            triangles = mCachedShieldTriangles;
         }
         for (auto& triangle : triangles)
             for (auto& point : triangle)
@@ -261,7 +318,7 @@ namespace MWRender
     }
 
     void WeaponActorAnimation::setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
-        const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection)
+        const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection, bool urgent)
     {
         // A bash or block attack can start without a preceding held guard.
         // Track the animated shield for contact without applying guard IK.
@@ -312,6 +369,7 @@ namespace MWRender
                 pose.prepared = pose.orientationPrepared = pose.witnessPrepared = pose.choicePrepared = false;
             }
             pose.shield = shield;
+            pose.urgent = urgent;
             pose.point = worldPoint;
             pose.direction = incomingDirection;
             pose.direction.normalize();
@@ -736,11 +794,14 @@ namespace MWRender
                 pose.localStroke = localStroke;
                 pose.prepared = true;
             }
-            const float response = 1.f - std::exp(-duration / .055f);
+            const float response = 1.f - std::exp(-duration / (pose.urgent ? .020f : .055f));
             pose.localPoint += (localPoint - pose.localPoint) * response;
             pose.localDirection += (localDirection - pose.localDirection) * response;
             pose.localDirection.normalize();
-            pose.localStroke += (localStroke - pose.localStroke) * response;
+            // Snap discrete stroke plane directly so the IK solver converges on frame 1 and hits cache
+            // on frames 2..N instead of re-searching 768 candidates across lagging intermediate angles;
+            // filteredTurn + the anatomical joint-speed limiter still smooth the arm's actual motion!
+            pose.localStroke = localStroke;
         }
         if (pose.enabled)
             pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
@@ -786,14 +847,19 @@ namespace MWRender
         };
         const auto sourceAxis = worldAxis(sourceItem);
         osg::Vec3f desiredAxis;
+        osg::Vec3f strokeUnit;
+        bool hasRealStroke = false;
         if (pose.shield)
             desiredAxis = -direction;
         else
         {
             const auto stroke = osg::Matrixf::transform3x3(pose.localStroke, *actorWorld);
+            strokeUnit = stroke;
+            hasRealStroke = strokeUnit.normalize() > 0.1f;
             desiredAxis = direction ^ stroke;
             if (desiredAxis.normalize() < .01f)
             {
+                hasRealStroke = false;
                 const auto authoredAxis = worldAxis(canonicalItemWorld);
                 desiredAxis = authoredAxis - direction * (authoredAxis * direction);
                 if (desiredAxis.normalize() < .01f)
@@ -823,19 +889,32 @@ namespace MWRender
         }
         else
         {
-            // The authored hanging/diagonal blade is a real defensive pose.
-            // A damage-class label is a style preference, not the physical
-            // velocity direction of the incoming weapon.
+            // With live WeaponSweep threat vectors, prioritize placing the blade PERPENDICULAR
+            // to the incoming swing arc first (vertical/diagonal vs side slashes, horizontal vs overhead chops),
+            // falling back to the authored guard pose only if joint limits require it.
             const auto authoredAxis = worldAxis(canonicalItemWorld);
-            addAxis(authoredAxis);
-            for (float angle : { -15.f, 15.f })
-                addAxis(osg::Quat(osg::DegreesToRadians(angle), direction) * authoredAxis);
-            auto projected = authoredAxis - direction * (authoredAxis * direction);
-            if (projected.normalize() > .001f)
-                addAxis(projected);
-            addAxis(desiredAxis);
-            for (float angle : { -15.f, 15.f, -30.f, 30.f })
-                addAxis(osg::Quat(osg::DegreesToRadians(angle), direction) * desiredAxis);
+            if (hasRealStroke)
+            {
+                addAxis(desiredAxis);
+                for (float angle : { -15.f, 15.f, -30.f, 30.f })
+                    addAxis(osg::Quat(osg::DegreesToRadians(angle), direction) * desiredAxis);
+                auto projected = authoredAxis - direction * (authoredAxis * direction);
+                if (projected.normalize() > .001f)
+                    addAxis(projected);
+                addAxis(authoredAxis);
+            }
+            else
+            {
+                addAxis(authoredAxis);
+                for (float angle : { -15.f, 15.f })
+                    addAxis(osg::Quat(osg::DegreesToRadians(angle), direction) * authoredAxis);
+                auto projected = authoredAxis - direction * (authoredAxis * direction);
+                if (projected.normalize() > .001f)
+                    addAxis(projected);
+                addAxis(desiredAxis);
+                for (float angle : { -15.f, 15.f, -30.f, 30.f })
+                    addAxis(osg::Quat(osg::DegreesToRadians(angle), direction) * desiredAxis);
+            }
         }
 
         if (mNpcGuardRigAuditRequested)
@@ -1022,7 +1101,7 @@ namespace MWRender
             unsigned chosenWitness = 0;
             float chosenOffset = 8.f, chosenSwivel = 0.f;
             bool fullGoalWorking = false, safeChoice = false, cached = false;
-            bool bestExactCandidate = false;
+            bool bestExactCandidate = false, bestAlignedCandidate = false;
             std::optional<GuardJointPose> rawGoal;
             const float baseOffset = std::clamp((upper + fore) * .14f, 6.f, 12.f);
             osg::Vec3f chosenGoal = requested - direction * baseOffset;
@@ -1055,9 +1134,17 @@ namespace MWRender
                     && (pose.localStroke - pose.cachedStroke).length2() < .01f;
                 const bool sameFailedProblem = !pose.cachedExact && sameProblem;
                 // An exact old orientation may still create a raised low elbow
-                // after an aim change. Compare alternatives once for that new
-                // problem; reuse the resulting optimum while it stays steady.
-                const bool reuseExact = exact && (pose.shield || visualCost(solution) < 1.f || sameProblem);
+                // after an aim change, or point along the wrong stroke axis after
+                // an incoming swing direction switches. Re-solve once for the new
+                // stroke plane and reuse the optimum cleanly on all subsequent frames;
+                // `sameProblem` short-circuits so an anatomy-forced fallback never
+                // repeats a 768-candidate search while the target is unchanged.
+                const bool strokeAligned = pose.shield
+                    || (hasRealStroke ? std::abs(worldAxis(goalItem) * strokeUnit) < 0.35f
+                                      : (pose.localStroke - pose.cachedStroke).length2() < .01f);
+                const float styleReuseCap = (!pose.urgent && !hasRealStroke) ? 3.5f : 1.f;
+                const bool reuseExact = exact
+                    && (pose.shield || sameProblem || (strokeAligned && visualCost(solution) < styleReuseCap));
                 if (reuseExact || sameFailedProblem || (!pose.shield && exact))
                 {
                     // Preserve the FK-validated exact guard as the incumbent
@@ -1074,10 +1161,22 @@ namespace MWRender
                     chosenWitness = pose.selectedWitness;
                     best = solution.metrics.score();
                     if (!pose.shield)
+                    {
+                        auto incumbentMetricAxis = osg::Matrixf::transform3x3(chosenAxis, worldToMetric);
+                        incumbentMetricAxis.normalize();
+                        const float incumbentUpsideDown
+                            = (hasRealStroke && chosenAxis.z() < -0.25f) ? 0.45f : 0.f;
+                        const float incumbentAlign = hasRealStroke
+                            ? (std::abs(chosenAxis * strokeUnit) * 1.8f
+                                + (1.f - sourceAxis * incumbentMetricAxis) * .15f + incumbentUpsideDown)
+                            : ((1.f - sourceAxis * incumbentMetricAxis) * .5f);
                         best += visualCost(solution) + (handGoal.getTrans() - canonicalHand.getTrans()).length() * .02f
                             + (witness - pose.witnesses.front()).length() * .06f
-                            + std::max(chosenOffset - baseOffset, 0.f) * .025f + std::abs(chosenSwivel) * .003f;
+                            + std::max(chosenOffset - baseOffset, 0.f) * .025f + std::abs(chosenSwivel) * .003f
+                            + incumbentAlign;
+                    }
                     bestExactCandidate = exact;
+                    bestAlignedCandidate = exact && strokeAligned;
                     rawGoal = solution;
                     audit.cacheUsed = cached;
                     audit.cacheNegative = cached && !exact;
@@ -1118,37 +1217,58 @@ namespace MWRender
                     const auto correction = osg::Matrixf::translate(-(candidate * sourceItem)) * rotation
                         * osg::Matrixf::translate(goalWorld * worldToMetric);
                     const auto handGoal = canonicalHand * correction;
+                    const float upsideDownPenalty
+                        = (!pose.shield && hasRealStroke && candidateWorldAxis.z() < -0.25f) ? 0.45f : 0.f;
+                    const float alignPenalty = (!pose.shield && hasRealStroke)
+                        ? (std::abs(candidateWorldAxis * strokeUnit) * 1.8f + (1.f - sourceAxis * candidateAxis) * .15f
+                            + upsideDownPenalty)
+                        : ((1.f - sourceAxis * candidateAxis) * .5f);
                     const float preference = (handGoal.getTrans() - canonicalHand.getTrans()).length() * .02f
                         + (candidate - pose.witnesses.front()).length() * .06f + extraOffset * .025f
-                        + std::abs(roll) * .004f + (1.f - sourceAxis * candidateAxis) * .5f;
+                        + std::abs(roll) * .004f + alignPenalty;
                     const float outsideReach
                         = std::max(osg::Vec3f(handGoal.getTrans() - rig.arm.world[0].getTrans()).length()
                                 - rig.upperLength - rig.foreLength,
                             0.f);
-                    if ((pose.shield || bestExactCandidate) && best < 1e6f && outsideReach * 100.f + preference > best)
+                    const bool axisSatisfied
+                        = pose.shield || !hasRealStroke || std::abs(candidateWorldAxis * strokeUnit) < 0.35f;
+                    if ((pose.shield || (bestExactCandidate && bestAlignedCandidate))
+                        && best < 1e6f && outsideReach * 100.f + preference > best)
                         return false;
                     const auto solution = solveTarget(handGoal, swivel, &audit.searchCandidates);
                     const float style = visualCost(solution);
                     float score = solution.metrics.score() + preference + std::abs(swivel) * .003f + style;
                     if (pose.choicePrepared)
                     {
-                        if (pose.selectedAxis * candidateWorldAxis < 0.f)
-                            score += .75f;
+                        const bool prevStrokeAligned = pose.shield
+                            || (hasRealStroke
+                                    ? std::abs(pose.selectedAxis * strokeUnit) < 0.35f
+                                    : (!pose.cacheValid || (pose.localStroke - pose.cachedStroke).length2() < .01f));
+                        if (prevStrokeAligned)
+                        {
+                            const float axisDot = std::clamp(pose.selectedAxis * candidateWorldAxis, -1.f, 1.f);
+                            score += (1.f - axisDot) * (hasRealStroke ? 0.35f : 1.25f);
+                        }
                         if (i != pose.selectedWitness)
                             score += .15f;
                     }
                     const auto candidateItem = rig.itemToHand * solution.world[2] * rig.metricToWorld;
                     const bool exactCandidate
                         = solution.metrics.working() && (candidate * candidateItem - goalWorld).length() < 1.f;
+                    const bool alignedExact = exactCandidate && axisSatisfied;
                     // Style ranks feasible guards; it must never let a pleasant
-                    // but non-contacting or invalid arm displace a real block.
+                    // but non-contacting or invalid arm displace a real block, and
+                    // an exact stroke-aligned parry beats a stale misaligned incumbent.
                     const bool better = pose.shield ? score < best
-                                                    : (exactCandidate && !bestExactCandidate)
-                            || (exactCandidate == bestExactCandidate && score < best);
+                                                    : (alignedExact && !bestAlignedCandidate)
+                            || (alignedExact == bestAlignedCandidate
+                                && ((exactCandidate && !bestExactCandidate)
+                                    || (exactCandidate == bestExactCandidate && score < best)));
                     if (better)
                     {
                         best = score;
                         bestExactCandidate = exactCandidate;
+                        bestAlignedCandidate = alignedExact;
                         witness = candidate;
                         chosenTurn = turnToActor(rotation).getRotate();
                         chosenAxis = candidateWorldAxis;
@@ -1159,7 +1279,8 @@ namespace MWRender
                         fullGoalWorking = solution.metrics.working();
                         rawGoal = solution;
                     }
-                    if ((pose.shield || better) && exactCandidate && score < 20.f && (pose.shield || style < 1.f))
+                    if ((pose.shield || better) && exactCandidate && axisSatisfied && score < 20.f
+                        && (pose.shield || style < 1.f))
                     {
                         suitableFound = true;
                         return true;
@@ -1336,7 +1457,7 @@ namespace MWRender
             }
             else
             {
-                const float response = 1.f - std::exp(-duration / .065f);
+                const float response = 1.f - std::exp(-duration / (pose.urgent ? .025f : .065f));
                 osg::Quat filtered;
                 filtered.slerp(response, pose.filteredTurn, chosenTurn);
                 pose.filteredTurn = filtered;
@@ -1350,7 +1471,8 @@ namespace MWRender
                 pose.witnessPrepared = true;
             }
             else
-                pose.filteredWitness += (witness - pose.filteredWitness) * (1.f - std::exp(-duration / .055f));
+                pose.filteredWitness
+                    += (witness - pose.filteredWitness) * (1.f - std::exp(-duration / (pose.urgent ? .025f : .055f)));
             if (const auto material = materialWitness(pose.triangles, pose.filteredWitness, pose.axis,
                     pose.minimumMaterialCoordinate, pose.maximumMaterialCoordinate))
                 witness = *material;
@@ -1468,7 +1590,10 @@ namespace MWRender
             }
             previous.metrics = rig.measure(previous.local, previous.world, 0.f);
             const float stepDuration = std::clamp(duration, 0.f, .05f);
-            const std::array<float, 3> speed{ 240.f, 360.f, 360.f };
+            const std::array<float, 3> speed
+                = pose.urgent ? std::array<float, 3>{ 420.f, 600.f, 600.f }
+                              : std::array<float, 3>{ 240.f, 360.f, 360.f };
+            const float handSpeed = pose.urgent ? 600.f : 360.f;
             float fraction = 1.f;
             for (unsigned joint = 0; joint < 3; ++joint)
             {
@@ -1480,7 +1605,7 @@ namespace MWRender
             const float handDistance
                 = rotationDistanceDegrees(previous.world[2].getRotate(), solved.world[2].getRotate());
             if (handDistance > .001f)
-                fraction = std::min(fraction, 360.f * stepDuration / handDistance);
+                fraction = std::min(fraction, handSpeed * stepDuration / handDistance);
             const auto desired = solved;
             bool accepted = false;
             for (unsigned attempt = 0; attempt < 12; ++attempt)
@@ -1504,7 +1629,8 @@ namespace MWRender
                 candidate.metrics = rig.measure(candidate.local, candidate.world, 0.f);
                 bool withinSpeed
                     = rotationDistanceDegrees(previous.world[2].getRotate(), candidate.world[2].getRotate())
-                    <= 360.f * stepDuration + .01f;
+                        <= handSpeed * stepDuration + .01f
+                    && (candidate.world[2].getTrans() - previous.world[2].getTrans()).length() <= 10.f;
                 for (unsigned joint = 0; joint < 3; ++joint)
                     withinSpeed = withinSpeed
                         && rotationDistanceDegrees(

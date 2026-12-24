@@ -1,0 +1,387 @@
+#include "apps/openmw/mwrender/weaponsweep.hpp"
+
+#include <cmath>
+
+#include <gtest/gtest.h>
+
+#include <osg/Geometry>
+#include <osg/MatrixTransform>
+
+#include <components/esm3/loadweap.hpp>
+
+namespace
+{
+    osg::ref_ptr<osg::MatrixTransform> makeSyntheticBladeNode(float baseY, float tipY, float halfWidth, int segments)
+    {
+        osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
+        osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> verts = new osg::Vec3Array;
+        osg::ref_ptr<osg::DrawElementsUInt> indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+
+        for (int i = 0; i <= segments; ++i)
+        {
+            const float t = static_cast<float>(i) / static_cast<float>(segments);
+            const float y = baseY + (tipY - baseY) * t;
+            verts->push_back(osg::Vec3f(-halfWidth, y, 0.f));
+            verts->push_back(osg::Vec3f(halfWidth, y, 0.f));
+            verts->push_back(osg::Vec3f(0.f, y, halfWidth * 0.5f));
+        }
+        for (int i = 0; i < segments; ++i)
+        {
+            const unsigned a = static_cast<unsigned>(i * 3);
+            const unsigned b = static_cast<unsigned>((i + 1) * 3);
+            indices->push_back(a + 0);
+            indices->push_back(a + 1);
+            indices->push_back(b + 0);
+
+            indices->push_back(a + 1);
+            indices->push_back(b + 1);
+            indices->push_back(b + 0);
+
+            indices->push_back(a + 0);
+            indices->push_back(a + 2);
+            indices->push_back(b + 2);
+        }
+        geom->setVertexArray(verts);
+        geom->addPrimitiveSet(indices);
+        root->addChild(geom);
+        return root;
+    }
+
+    TEST(WeaponSweepTest, ClassifiesBladeShaftAndGripZones)
+    {
+        // Sword: grip at hilt, blade along most of the length.
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, -10, 0), ESM::WeaponType::LongBladeOneHand, -12.f, 68.f),
+            MWRender::WeaponZone::Grip);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 40, 0), ESM::WeaponType::LongBladeOneHand, -12.f, 68.f),
+            MWRender::WeaponZone::Blade);
+
+        // Two-handed axe / warhammer: striking head near top, shaft in middle, grip at bottom.
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 5, 0), ESM::WeaponType::AxeTwoHand, 0.f, 100.f),
+            MWRender::WeaponZone::Grip);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 40, 0), ESM::WeaponType::AxeTwoHand, 0.f, 100.f),
+            MWRender::WeaponZone::Shaft);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 85, 0), ESM::WeaponType::AxeTwoHand, 0.f, 100.f),
+            MWRender::WeaponZone::Blade);
+
+        // Spear / halberd: point/head near tip.
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 50, 0), ESM::WeaponType::SpearTwoWide, 0.f, 120.f),
+            MWRender::WeaponZone::Shaft);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 105, 0), ESM::WeaponType::SpearTwoWide, 0.f, 120.f),
+            MWRender::WeaponZone::Blade);
+
+        // Staff: both ends strike, middle is shaft.
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 15, 0), ESM::WeaponType::BluntTwoWide, 0.f, 100.f),
+            MWRender::WeaponZone::Blade);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 48, 0), ESM::WeaponType::BluntTwoWide, 0.f, 100.f),
+            MWRender::WeaponZone::Shaft);
+        EXPECT_EQ(MWRender::classifyWeaponZone(osg::Vec3f(0, 85, 0), ESM::WeaponType::BluntTwoWide, 0.f, 100.f),
+            MWRender::WeaponZone::Blade);
+    }
+
+    TEST(WeaponSweepTest, ExtractsAndDownsamplesMeshPreservingExtrema)
+    {
+        auto node = makeSyntheticBladeNode(-8.f, 72.f, 4.f, 40);
+        const auto mesh = MWRender::extractWeaponMesh(node.get(), true);
+        EXPECT_FALSE(mesh.empty());
+        EXPECT_LE(mesh.edges.size(), 64u);
+        EXPECT_NEAR(mesh.base, -8.f, 1e-3f);
+        EXPECT_NEAR(mesh.tip, 72.f, 1e-3f);
+        EXPECT_FALSE(mesh.recoilHull.empty());
+
+        float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f;
+        for (const auto& v : mesh.vertices)
+        {
+            minY = std::min(minY, v.y());
+            maxY = std::max(maxY, v.y());
+            minX = std::min(minX, v.x());
+            maxX = std::max(maxX, v.x());
+        }
+        EXPECT_NEAR(minY, -8.f, 1e-3f);
+        EXPECT_NEAR(maxY, 72.f, 1e-3f);
+        EXPECT_NEAR(minX, -4.f, 1e-3f);
+        EXPECT_NEAR(maxX, 4.f, 1e-3f);
+    }
+
+    TEST(WeaponSweepTest, BuildsUnarmedHandGeometry)
+    {
+        const auto hand = MWRender::buildUnarmedHandGeometry(6.f);
+        EXPECT_FALSE(hand.empty());
+        EXPECT_EQ(hand.vertices.size(), 6u);
+        EXPECT_EQ(hand.edges.size(), 12u);
+        EXPECT_GT(hand.tip, hand.base);
+    }
+
+    TEST(WeaponSweepTest, ProjectsFirstPersonXYAndPreservesDepth)
+    {
+        const osg::Matrixf camWorld = osg::Matrixf::translate(10.f, 20.f, 100.f);
+        const osg::Matrixf pose = osg::Matrixf::translate(14.f, 22.f, 50.f);
+        const osg::Matrixf same = MWRender::projectFirstPersonMatrix(pose, camWorld, 1.f);
+        EXPECT_NEAR((same.getTrans() - pose.getTrans()).length(), 0.f, 1e-4f);
+
+        const osg::Matrixf scaled = MWRender::projectFirstPersonMatrix(pose, camWorld, 1.5f);
+        const osg::Vec3f local = scaled.getTrans() - camWorld.getTrans();
+        EXPECT_NEAR(local.x(), 6.f, 1e-3f);
+        EXPECT_NEAR(local.y(), 3.f, 1e-3f);
+        EXPECT_NEAR(local.z(), -50.f, 1e-3f);
+    }
+
+    TEST(WeaponSweepTest, BuildsSubSteppedSegmentsAndRejectsTeleport)
+    {
+        osg::ref_ptr<osg::MatrixTransform> actorRoot = new osg::MatrixTransform;
+        auto weapon = makeSyntheticBladeNode(0.f, 50.f, 2.f, 2);
+        actorRoot->addChild(weapon);
+
+        MWRender::WeaponPoseHistory history;
+        std::vector<MWRender::WeaponSweepSegment> segs;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        std::vector<osg::Matrixf> stepMatrices;
+        osg::Matrixf raw, curr, prev, cam;
+        float fov = 1.f, nearClip = 1.f;
+        unsigned subSteps = 0;
+
+        // Frame 1: no prior history -> emits static edges in bucket 0.
+        weapon->setMatrix(osg::Matrixf::rotate(0.f, osg::Z_AXIS));
+        const bool had1 = MWRender::sampleAndBuildWeaponSegments(history, weapon.get(), actorRoot.get(),
+            osg::Vec3f(0, 0, 0), osg::Vec3f(1, 1, 1), osg::Vec3f(0, 0, 0), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::LongBladeOneHand, 0.016f, 0.10f, segs, rays, buckets, &stepMatrices, raw, curr, prev, cam,
+            fov, nearClip, subSteps);
+        EXPECT_FALSE(had1);
+        EXPECT_EQ(subSteps, 1u);
+        EXPECT_FALSE(segs.empty());
+
+        // Frame 2: 30-degree swing -> 6 substeps (>= 6 buckets) with motion segments.
+        weapon->setMatrix(osg::Matrixf::rotate(osg::DegreesToRadians(30.f), osg::Z_AXIS));
+        const bool had2 = MWRender::sampleAndBuildWeaponSegments(history, weapon.get(), actorRoot.get(),
+            osg::Vec3f(0, 0, 0), osg::Vec3f(1, 1, 1), osg::Vec3f(0, 0, 0), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::LongBladeOneHand, 0.016f, 0.116f, segs, rays, buckets, &stepMatrices, raw, curr, prev, cam,
+            fov, nearClip, subSteps);
+        EXPECT_TRUE(had2);
+        EXPECT_GE(subSteps, 6u);
+        const bool anyMotion = std::any_of(segs.begin(), segs.end(), [](const auto& s) { return s.motion; });
+        EXPECT_TRUE(anyMotion);
+
+        // Frame 3: teleport (> 128 units) -> rejects continuous sweep across the gap.
+        const bool had3 = MWRender::sampleAndBuildWeaponSegments(history, weapon.get(), actorRoot.get(),
+            osg::Vec3f(500, 0, 0), osg::Vec3f(1, 1, 1), osg::Vec3f(500, 0, 0), osg::Quat(), nullptr, false, 60.f,
+            false, ESM::WeaponType::LongBladeOneHand, 0.016f, 0.132f, segs, rays, buckets, &stepMatrices, raw, curr,
+            prev, cam, fov, nearClip, subSteps);
+        EXPECT_FALSE(had3);
+        EXPECT_EQ(subSteps, 1u);
+    }
+
+    TEST(WeaponSweepTest, CombatOnlyExtensionPreservesExactWallMeshSegments)
+    {
+        osg::ref_ptr<osg::MatrixTransform> actorRoot = new osg::MatrixTransform;
+        auto weapon = makeSyntheticBladeNode(0.f, 40.f, 2.f, 2);
+        actorRoot->addChild(weapon);
+
+        MWRender::WeaponPoseHistory history;
+        std::vector<MWRender::WeaponSweepSegment> segs;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        osg::Matrixf raw, curr, prev, cam;
+        float fov = 1.f, nearClip = 1.f;
+        unsigned subSteps = 0;
+
+        MWRender::WeaponColliderAdjust adj;
+        adj.tipExtension = 12.f;
+        adj.halfWidth = 4.f;
+
+        MWRender::sampleAndBuildWeaponSegments(history, weapon.get(), actorRoot.get(), osg::Vec3f(0, 0, 0),
+            osg::Vec3f(1, 1, 1), osg::Vec3f(0, 0, 0), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::ShortBladeOneHand, 0.016f, 0.10f, segs, rays, buckets, nullptr, raw, curr, prev, cam,
+            fov, nearClip, subSteps, adj);
+
+        float maxWallY = -1e9f, maxCombatY = -1e9f;
+        for (const auto& s : segs)
+        {
+            const float y = std::max(s.from.y(), s.to.y());
+            if (s.combatOnly)
+                maxCombatY = std::max(maxCombatY, y);
+            else
+                maxWallY = std::max(maxWallY, y);
+        }
+        EXPECT_NEAR(maxWallY, 40.f, 1e-3f);
+        EXPECT_NEAR(maxCombatY, 52.f, 1e-3f);
+    }
+
+    TEST(WeaponSweepTest, NpcColliderAdjustStaysProportionalWithoutHugeInvisibleStick)
+    {
+        MWRender::WeaponMeshGeometry dagger;
+        dagger.base = -4.f;
+        dagger.tip = 20.f; // 24u dagger
+        const auto npcDagger = MWRender::computeWeaponColliderAdjust(
+            false, false, ESM::WeaponType::ShortBladeOneHand, dagger, osg::Vec3f(0, 1, 0));
+        EXPECT_LE(npcDagger.tipExtension, 10.f);
+        EXPECT_EQ(npcDagger.forwardBias, 0.f);
+
+        MWRender::WeaponMeshGeometry claymore;
+        claymore.base = -12.f;
+        claymore.tip = 68.f; // 80u claymore
+        const auto npcClaymore = MWRender::computeWeaponColliderAdjust(
+            false, false, ESM::WeaponType::LongBladeTwoHand, claymore, osg::Vec3f(0, 1, 0));
+        EXPECT_LE(npcClaymore.tipExtension, 24.f);
+        EXPECT_GE(npcClaymore.tipExtension, 12.f);
+
+        const auto npcUnarmed
+            = MWRender::computeWeaponColliderAdjust(false, false, ESM::RefId(), dagger, osg::Vec3f(0, 1, 0));
+        EXPECT_LE(npcUnarmed.forwardBias, 24.f);
+    }
+
+    TEST(WeaponSweepTest, MergeActorContactPrefersGuardAndBladeAndEarlierMotion)
+    {
+        std::vector<MWRender::SweepContact> contacts;
+        float earliestStop = std::numeric_limits<float>::infinity();
+
+        MWRender::SweepContact shaft;
+        shaft.kind = MWRender::SweepContactKind::Actor;
+        shaft.zone = MWRender::WeaponZone::Shaft;
+        shaft.when = 0.50f;
+        MWRender::mergeActorContact(contacts, shaft, false, earliestStop);
+        ASSERT_EQ(contacts.size(), 1u);
+        EXPECT_EQ(contacts[0].zone, MWRender::WeaponZone::Shaft);
+
+        // Simultaneous Blade contact beats Shaft for the same target.
+        MWRender::SweepContact blade = shaft;
+        blade.zone = MWRender::WeaponZone::Blade;
+        blade.when = 0.51f;
+        MWRender::mergeActorContact(contacts, blade, false, earliestStop);
+        ASSERT_EQ(contacts.size(), 1u);
+        EXPECT_EQ(contacts[0].zone, MWRender::WeaponZone::Blade);
+
+        // Simultaneous Guard contact beats Body contact.
+        MWRender::SweepContact guard = blade;
+        guard.kind = MWRender::SweepContactKind::Guard;
+        guard.when = 0.52f;
+        MWRender::mergeActorContact(contacts, guard, false, earliestStop);
+        ASSERT_EQ(contacts.size(), 1u);
+        EXPECT_EQ(contacts[0].kind, MWRender::SweepContactKind::Guard);
+
+        // Strictly earlier motion contact wins and tightens earliestStop.
+        MWRender::SweepContact early = blade;
+        early.when = 0.20f;
+        early.motion = true;
+        MWRender::mergeActorContact(contacts, early, false, earliestStop);
+        ASSERT_EQ(contacts.size(), 1u);
+        EXPECT_NEAR(contacts[0].when, 0.20f, 1e-4f);
+        EXPECT_NEAR(earliestStop, 0.20f, 1e-4f);
+    }
+
+    TEST(WeaponSweepTest, PruneAndSortSweepContactsEnforcesWallPriorityAndOrder)
+    {
+        // Wall at 0.30 prunes later actor at 0.50 and preserves wall bounce.
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact wall;
+            wall.kind = MWRender::SweepContactKind::Wall;
+            wall.when = 0.30f;
+            res.wallContact = wall;
+
+            MWRender::SweepContact lateActor;
+            lateActor.kind = MWRender::SweepContactKind::Actor;
+            lateActor.when = 0.50f;
+            res.actorContacts.push_back(lateActor);
+
+            MWRender::pruneAndSortSweepContacts(res);
+            EXPECT_TRUE(res.wallContact.has_value());
+            EXPECT_TRUE(res.actorContacts.empty());
+        }
+
+        // Actor at 0.25 beats wall at 0.40 (prevents wall bounce stealing a real enemy hit).
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact wall;
+            wall.kind = MWRender::SweepContactKind::Wall;
+            wall.when = 0.40f;
+            res.wallContact = wall;
+
+            MWRender::SweepContact a1, a2;
+            a1.kind = MWRender::SweepContactKind::Actor;
+            a1.when = 0.35f;
+            a2.kind = MWRender::SweepContactKind::Actor;
+            a2.when = 0.25f;
+            res.actorContacts.push_back(a1);
+            res.actorContacts.push_back(a2);
+
+            MWRender::pruneAndSortSweepContacts(res);
+            EXPECT_FALSE(res.wallContact.has_value());
+            ASSERT_EQ(res.actorContacts.size(), 2u);
+            EXPECT_NEAR(res.actorContacts[0].when, 0.25f, 1e-4f);
+            EXPECT_NEAR(res.actorContacts[1].when, 0.35f, 1e-4f);
+        }
+    }
+
+    TEST(WeaponSweepTest, LargeWorldCoordinatesPreservePrecisionAtNarsisScale)
+    {
+        // Simulate Narsis / Tamriel Rebuilt scale coordinates (±350,000 units from origin) where
+        // float-only matrix inverse + rescale loses precision and drifts/jitters weapon tips.
+        const osg::Vec3f bigOrigin(350000.f, -350000.f, 12000.f);
+        const osg::Quat camRot(osg::DegreesToRadians(37.f), osg::Z_AXIS);
+        const osg::Matrixf camAtOrigin = osg::Matrixf::rotate(camRot);
+        const osg::Matrixf camAtBig = osg::Matrixf::rotate(camRot) * osg::Matrixf::translate(bigOrigin);
+
+        const osg::Vec3f localOffset(12.f, 45.f, -6.f);
+        const osg::Matrixf poseAtOrigin = osg::Matrixf::translate(localOffset) * camAtOrigin;
+        const osg::Matrixf poseAtBig = osg::Matrixf::translate(localOffset) * camAtBig;
+
+        const osg::Matrixf projOrigin = MWRender::projectFirstPersonMatrix(poseAtOrigin, camAtOrigin, 1.35f);
+        const osg::Matrixf projBig = MWRender::projectFirstPersonMatrix(poseAtBig, camAtBig, 1.35f);
+
+        const osg::Vec3f tipOrigin = osg::Vec3f(0.f, 50.f, 0.f) * projOrigin;
+        const osg::Vec3f tipBigRelative = (osg::Vec3f(0.f, 50.f, 0.f) * projBig) - bigOrigin;
+        EXPECT_NEAR((tipBigRelative - tipOrigin).length(), 0.f, 0.05f);
+
+        // Also verify full sub-stepped segment generation at Narsis coordinates matches origin ground truth!
+        osg::ref_ptr<osg::MatrixTransform> rootOrigin = new osg::MatrixTransform;
+        auto weapOrigin = makeSyntheticBladeNode(0.f, 50.f, 2.f, 2);
+        rootOrigin->addChild(weapOrigin);
+
+        osg::ref_ptr<osg::MatrixTransform> rootBig = new osg::MatrixTransform;
+        rootBig->setMatrix(osg::Matrixf::translate(bigOrigin));
+        auto weapBig = makeSyntheticBladeNode(0.f, 50.f, 2.f, 2);
+        rootBig->addChild(weapBig);
+
+        MWRender::WeaponPoseHistory hO, hB;
+        std::vector<MWRender::WeaponSweepSegment> sO, sB;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rO, rB;
+        std::vector<unsigned> bO, bB;
+        osg::Matrixf rawO, currO, prevO, cO, rawB, currB, prevB, cB;
+        float fO, nO, fB, nB;
+        unsigned subO = 0, subB = 0;
+
+        weapOrigin->setMatrix(osg::Matrixf::rotate(0.f, osg::Z_AXIS));
+        weapBig->setMatrix(osg::Matrixf::rotate(0.f, osg::Z_AXIS));
+        MWRender::sampleAndBuildWeaponSegments(hO, weapOrigin.get(), rootOrigin.get(), osg::Vec3f(),
+            osg::Vec3f(1, 1, 1), osg::Vec3f(), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::LongBladeOneHand, 0.016f, 0.10f, sO, rO, bO, nullptr, rawO, currO, prevO, cO, fO, nO,
+            subO);
+        MWRender::sampleAndBuildWeaponSegments(hB, weapBig.get(), rootBig.get(), bigOrigin, osg::Vec3f(1, 1, 1),
+            bigOrigin, osg::Quat(), nullptr, false, 60.f, false, ESM::WeaponType::LongBladeOneHand, 0.016f, 0.10f,
+            sB, rB, bB, nullptr, rawB, currB, prevB, cB, fB, nB, subB);
+
+        weapOrigin->setMatrix(osg::Matrixf::rotate(osg::DegreesToRadians(35.f), osg::Z_AXIS));
+        weapBig->setMatrix(osg::Matrixf::rotate(osg::DegreesToRadians(35.f), osg::Z_AXIS));
+        const bool okO = MWRender::sampleAndBuildWeaponSegments(hO, weapOrigin.get(), rootOrigin.get(), osg::Vec3f(),
+            osg::Vec3f(1, 1, 1), osg::Vec3f(), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::LongBladeOneHand, 0.016f, 0.116f, sO, rO, bO, nullptr, rawO, currO, prevO, cO, fO, nO,
+            subO);
+        const bool okB = MWRender::sampleAndBuildWeaponSegments(hB, weapBig.get(), rootBig.get(), bigOrigin,
+            osg::Vec3f(1, 1, 1), bigOrigin, osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::LongBladeOneHand, 0.016f, 0.116f, sB, rB, bB, nullptr, rawB, currB, prevB, cB, fB, nB,
+            subB);
+
+        EXPECT_TRUE(okO);
+        EXPECT_TRUE(okB);
+        EXPECT_EQ(subO, subB);
+        ASSERT_EQ(sO.size(), sB.size());
+        float maxErr = 0.f;
+        for (std::size_t i = 0; i < sO.size(); ++i)
+        {
+            maxErr = std::max(maxErr, ((sB[i].from - bigOrigin) - sO[i].from).length());
+            maxErr = std::max(maxErr, ((sB[i].to - bigOrigin) - sO[i].to).length());
+        }
+        EXPECT_LT(maxErr, 0.05f);
+    }
+}

@@ -8,7 +8,7 @@ local S=require('scripts.brutal_morrowind.settings')
 S.migrateLegacySettings()
 local native={
     firstPersonBody='firstPersonBody',firstPersonIdleHands='firstPersonIdleHands',guaranteedHits='guaranteedHits',
-    dualWieldEnabled='dualWield',meleeGeometry='meleeGeometry',equipmentPhysics='equipmentPhysics',
+    dualWieldEnabled='dualWield',meleeGeometry='meleeGeometry',meleeSweepDebug='meleeSweepDebug',equipmentPhysics='equipmentPhysics',
     companionWeaponDrop='companionWeaponDrop',
     npcStandupEnabled='npcStandup',ragdollSoftStops='ragdollSoftStops',ragdollNeutralPose='ragdollNeutralPose',
     ragdollLimbResponse='ragdollLimbResponse',ragdollSelfCollision='ragdollSelfCollision',

@@ -233,26 +233,6 @@ namespace MWRender
 
         SwordWallContact mSwordWallContact;
         WeaponCycleState mWeaponCycleState;
-        struct WallWeaponState
-        {
-            osg::observer_ptr<osg::Node> node;
-            std::vector<osg::Vec3f> vertices, recoilHull;
-            std::vector<std::pair<std::size_t, std::size_t>> edges;
-            osg::Matrixf previousMatrix, previousCamera;
-            osg::Vec3f previousRootScale{ 1.f, 1.f, 1.f }, previousRootPosition;
-            osg::Quat previousRootAttitude;
-            float previousFovRatio = 1.f;
-            osg::Vec3f materialPoint;
-            bool materialWitness = false;
-            float recoilAge = -1.f;
-            osg::Vec3f recoilFoldAxis;
-            int recoilFoldDegrees = 0;
-            bool recoilFoldValid = false;
-            osg::Vec3f previousPosition;
-            float base = 0.f, tip = 0.f, previousTime = -1.f;
-            bool history = false;
-        };
-        std::array<WallWeaponState, 2> mWallWeapons;
         unsigned mWallStruckMount = 0;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mHeldGripSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mHeldGripDisplayPose;
@@ -666,6 +646,8 @@ namespace MWRender
         bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const;
 
         void configureSwordWallSweep(std::uint64_t swing, std::string_view group, std::string_view key);
+        void configureWeaponSweep(const WeaponSweepRequest& request) override;
+        void disarmWeaponSweep() override;
         enum class HeldGripResult { Waiting, Placed, Occluded };
         void setHeldGripHidden(bool hidden)
         {
