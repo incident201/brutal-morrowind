@@ -220,6 +220,8 @@ namespace MWRender
         restoreArmPitch();
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
+        if (mBodyAwarenessAnimation && mBodyAwarenessAnimation->mSkeleton)
+            mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
     }
 
     std::optional<osg::Vec3f> NpcAnimation::groundFinisherStrikeOffset(std::string_view group, float pitch)

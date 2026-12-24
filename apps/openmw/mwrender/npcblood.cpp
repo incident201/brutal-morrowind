@@ -2183,7 +2183,7 @@ namespace MWRender
                             matrix.setTrans(matrix.getTrans() + osg::Matrixf::transform3x3(weaponShift, local));
                             clavicle->setMatrix(matrix);
                             if (mSkeleton)
-                                mSkeleton->markDirty();
+                                mSkeleton->bumpPoseVersion();
                             weapon = osg::computeLocalToWorld(paths.front());
                         }
                     }
@@ -2229,7 +2229,7 @@ namespace MWRender
                         }
                     }
                     if (mSkeleton)
-                        mSkeleton->markDirty();
+                        mSkeleton->bumpPoseVersion();
                     weapon = osg::computeLocalToWorld(paths.front());
                 }
             }

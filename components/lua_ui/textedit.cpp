@@ -51,6 +51,13 @@ namespace LuaUi
         });
     }
 
+    void LuaTextEdit::updateSelfCoord()
+    {
+        WidgetExtension::updateSelfCoord();
+        mEditBox->setPosition(getContentOffset());
+        mEditBox->setSize(getContentSize());
+    }
+
     void LuaTextEdit::updateCoord()
     {
         WidgetExtension::updateCoord();
@@ -71,10 +78,12 @@ namespace LuaUi
         MyGUI::IntSize normalSize = WidgetExtension::calculateSize();
         if (mAutoSize)
         {
+            const MyGUI::IntSize prevSize = mEditBox->getSize();
             const MyGUI::IntSize contentSize(std::max(0, normalSize.width - (mPadding.mLeft + mPadding.mRight)),
                 std::max(0, normalSize.height - (mPadding.mTop + mPadding.mBottom)));
             mEditBox->setSize(contentSize);
             int targetHeight = mMultiline ? mEditBox->getTextSize().height : mEditBox->getFontHeight();
+            mEditBox->setSize(prevSize);
             normalSize.height = std::max(normalSize.height, targetHeight + mPadding.mTop + mPadding.mBottom);
         }
         return normalSize;

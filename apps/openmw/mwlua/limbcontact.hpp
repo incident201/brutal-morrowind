@@ -18,7 +18,11 @@ namespace MWLua::LimbContact
         float lower, upper;
         bool contains(const osg::Vec3f& point, int part) const
         {
-            if (!finite(point) || part == ESM::PRT_Head || part == ESM::PRT_Hair || part == ESM::PRT_Neck)
+            if (!finite(point) || part == ESM::PRT_Head || part == ESM::PRT_Hair || part == ESM::PRT_Neck
+                || part == ESM::PRT_RHand || part == ESM::PRT_LHand || part == ESM::PRT_RWrist
+                || part == ESM::PRT_LWrist || part == ESM::PRT_RForearm || part == ESM::PRT_LForearm
+                || part == ESM::PRT_RUpperarm || part == ESM::PRT_LUpperarm || part == ESM::PRT_RPauldron
+                || part == ESM::PRT_LPauldron || part == ESM::PRT_Shield || part == ESM::PRT_Weapon)
                 return false;
             // A posed knee can fold across the pelvis-to-neck plane. An actual
             // rendered leg surface remains a leg regardless of that projection.

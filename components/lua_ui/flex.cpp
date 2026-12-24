@@ -203,8 +203,12 @@ namespace LuaUi
                     subIndex++;
                 }
 
-                int effectivePrimary = primary(flexSize);
-                int effectiveSecondary = secondary(flexSize);
+                // Use the flex's own configured/forced base size rather than flexSize,
+                // because flexSize includes pre-reflow mChildrenSize (e.g. a wrapped
+                // label that shrank from 2 lines to 1 line after receiving grown width).
+                const MyGUI::IntSize baseFlexSize = WidgetExtension::calculateSize();
+                int effectivePrimary = primary(baseFlexSize);
+                int effectiveSecondary = secondary(baseFlexSize);
                 if (mAutoSized)
                 {
                     if (mHorizontal)
@@ -219,6 +223,11 @@ namespace LuaUi
                         if (mAutoWidth)
                             effectiveSecondary = std::max(effectiveSecondary, subSecondary);
                     }
+                }
+                else
+                {
+                    effectivePrimary = primary(flexSize);
+                    effectiveSecondary = secondary(flexSize);
                 }
 
                 int growRemaining = std::max(0, effectivePrimary - subPrimary);
@@ -263,7 +272,7 @@ namespace LuaUi
                     w->forcePosition(pos);
 
                     if (newSize != prevSizes[k])
-                        w->updateSelfCoordAndTemplates();
+                        w->updateCoord();
                     else
                         w->updateSelfPosition(prevSizes[k]);
                 }

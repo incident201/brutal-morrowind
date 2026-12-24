@@ -20,6 +20,7 @@ namespace LuaUi
         void initialize() override;
         void deinitialize() override;
         void updateProperties() override;
+        void updateSelfCoord() override;
         void updateCoord() override;
         void updateChildren() override;
         MyGUI::IntSize calculateSize() const override;

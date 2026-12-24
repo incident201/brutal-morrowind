@@ -166,7 +166,7 @@ namespace LuaUi
 
         void updateVisible();
         void updateTemplateSubtreeVisible();
-        void updateSelfCoord();
+        virtual void updateSelfCoord();
         void updateTemplateChildrenCoord();
 
         bool mForcePosition;

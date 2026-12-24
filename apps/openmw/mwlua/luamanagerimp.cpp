@@ -125,6 +125,7 @@ namespace MWLua
             osg::Vec3f origin, direction, head, neck, boundary, axis;
             std::optional<osg::Vec3f> point;
             bool anatomical = false;
+            bool direct = false;
         };
 
         struct MeleeWaistContact
@@ -304,7 +305,8 @@ namespace MWLua
 
         // Classify the same aimed contact that selected the melee victim as a neck/head blow.
         MeleeHeadContact classifyMeleeHeadContact(const MWWorld::Ptr& attacker,
-            const MWRender::Animation& animation, float scale, const osg::Vec3f& hitPosition, int contactPart)
+            const MWRender::Animation& animation, float scale, const osg::Vec3f& hitPosition, int contactPart,
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr)
         {
             MeleeHeadContact result;
             const auto [origin, direction] = MWMechanics::getMeleeAim(attacker);
@@ -323,18 +325,53 @@ namespace MWLua
             result.boundary=result.head-result.axis*(length*.25f);
             result.anatomical=true;
             // Any blow into the neck or head counts: a head, hair or neck mesh, a contact at or
-            // above the base of the neck (collars and pauldrons), or an aim line passing close
-            // to the neck-to-skull segment. A chest-high blow stays below all three.
-            const float neckMargin = 3.f * scale;
-            const float aimTolerance = 12.f * scale;
-            if(contactPart==ESM::PRT_Head || contactPart==ESM::PRT_Hair || contactPart==ESM::PRT_Neck
-                || (hitPosition-result.neck)*result.axis>=-neckMargin)
+            // above the base of the neck (collars and pauldrons), a swept blade arc passing across
+            // the neck-to-skull segment, or an aim line passing close to the neck-to-skull segment.
+            const float neckMargin = 5.5f * scale;
+            const float aimTolerance = 14.f * scale;
+            const float hitAlongNeck = (hitPosition - result.neck) * result.axis;
+            if (contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair || contactPart == ESM::PRT_Neck
+                || hitAlongNeck >= -neckMargin)
             {
-                result.point=hitPosition;
+                result.point = hitPosition;
+                result.direct = true;
                 return result;
             }
-            const osg::Vec3f top=result.head+result.axis*(length*.6f);
-            const osg::Vec3f segment=top-result.neck;
+            const osg::Vec3f top = result.head + result.axis * (length * .6f);
+            const osg::Vec3f segment = top - result.neck;
+            // Under swept weapon collision, a horizontal slash across the neck/head often touches
+            // the protruding shoulder or collar slightly before the neck. If the swept blade segment
+            // itself passed close to the neck/head while striking the upper body, treat it as direct.
+            if (sweepInfo && sweepInfo->mHasSweepSegment && hitAlongNeck >= -18.f * scale)
+            {
+                const osg::Vec3f u = sweepInfo->mSweepTo - sweepInfo->mSweepFrom;
+                const osg::Vec3f v = segment;
+                const osg::Vec3f w0 = sweepInfo->mSweepFrom - result.neck;
+                const float a = u * u, b = u * v, c = v * v, d = u * w0, e = v * w0;
+                const float denom = a * c - b * b;
+                float sc = 0.f, tc = 0.f;
+                if (denom > 1e-5f)
+                {
+                    sc = std::clamp((b * e - c * d) / denom, 0.f, 1.f);
+                    tc = std::clamp((a * e - b * d) / denom, 0.f, 1.f);
+                }
+                else if (c > 1e-5f)
+                {
+                    tc = std::clamp(e / c, 0.f, 1.f);
+                }
+                if (a > 1e-5f)
+                    sc = std::clamp((b * tc - d) / a, 0.f, 1.f);
+                if (c > 1e-5f)
+                    tc = std::clamp((b * sc + e) / c, 0.f, 1.f);
+                const osg::Vec3f onBlade = sweepInfo->mSweepFrom + u * sc;
+                const osg::Vec3f onHead = result.neck + v * tc;
+                if ((onBlade - onHead).length() <= 12.f * scale)
+                {
+                    result.point = onHead;
+                    result.direct = true;
+                    return result;
+                }
+            }
             const osg::Vec3f w=origin-result.neck;
             const float b=direction*segment, c=segment*segment, d=direction*w, e=segment*w;
             const float denominator=c-b*b; // direction is unit length
@@ -1113,10 +1150,23 @@ namespace MWLua
                 else if (caps.allowed)
                 {
                     if (caps.canDecapitate)
-                        headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart);
+                        headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart, sweepInfo);
                     if (caps.canBisect)
                         waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
                     limbContact = classifyMeleeLimbContact(attacker, *animation, caps, hitPos, contactPart, sweepInfo);
+                    // Resolve head vs waist before competing wrist checks: decapitation wins on a
+                    // direct/swept head-neck hit or whenever aiming at the head/neck and landing in
+                    // the upper torso/shoulders. Waist bisection only outranks the aim-line fallback
+                    // when the actual contact landed low in the true waist/abdomen band.
+                    if (waistContact.hit && headContact.point)
+                    {
+                        const bool lowWaistHit = waistContact.anatomical
+                            && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
+                        if (!headContact.direct && lowWaistHit)
+                            headContact.point.reset();
+                        else
+                            waistContact.hit = false;
+                    }
                     // A raised grip can project over the shoulder. Keep an
                     // overhead strike on the upper arm in the whole-arm zone.
                     const bool upperArmChop = attackType == ESM::Weapon::AT_Chop && limbContact.armHit
@@ -1192,9 +1242,15 @@ namespace MWLua
             data["brutalLegsAllowed"] = limbContact.legsAllowed;
             data["brutalArmHit"] = limbContact.armHit;
             data["brutalClosestArm"] = limbContact.closestArm;
-            // A near-waist stroke outranks the generous head AIM-line
-            // fallback. Real head/hair/neck contacts are excluded above.
-            if (waistContact.hit) headContact.point.reset();
+            if (waistContact.hit && headContact.point)
+            {
+                const bool lowWaistHit = waistContact.anatomical
+                    && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
+                if (!headContact.direct && lowWaistHit)
+                    headContact.point.reset();
+                else
+                    waistContact.hit = false;
+            }
             data["brutalHeadHit"] = headContact.point.has_value();
             data["brutalWaistHit"] = waistContact.hit;
             data["brutalWaistAimAssisted"] = waistContact.aimAssisted;

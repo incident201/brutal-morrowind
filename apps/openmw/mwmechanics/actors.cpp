@@ -569,14 +569,49 @@ namespace MWMechanics
         if (greetingState == GreetingState::InProgress && !checkAnimationPlaying(actor, "idle2"))
             playAnimationGroup(actor, "idle2", 0, 1);
 
+        if (greetingState == GreetingState::InProgress)
+        {
+            const MWWorld::Ptr player = getPlayer();
+            const osg::Vec3f dir = player.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3();
+            if (dir.x() * dir.x() + dir.y() * dir.y() > 1e-4f)
+            {
+                const float angle = std::atan2(dir.x(), dir.y());
+                if (actorState.isTurningToPlayer())
+                {
+                    actorState.setAngleToPlayer(angle);
+                }
+                else if (!actorStats.getMovementFlag(CreatureStats::Flag_ForceJump)
+                    && !actorStats.getMovementFlag(CreatureStats::Flag_ForceSneak))
+                {
+                    const double deltaAngle = Misc::normalizeAngle(angle - actor.getRefData().getPosition().rot[2]);
+                    const double startThreshold = Settings::game().mSmoothMovement
+                        ? osg::DegreesToRadians(60.0)
+                        : osg::DegreesToRadians(12.0);
+                    if (std::abs(deltaAngle) > startThreshold)
+                    {
+                        actorState.setAngleToPlayer(angle);
+                        actorState.setTurningToPlayer(true);
+                    }
+                }
+            }
+        }
+
         if (actorState.isTurningToPlayer())
         {
-            // Reduce the turning animation glitch by using a *HUGE* value of
-            // epsilon...  TODO: a proper fix might be in either the physics or the
-            // animation subsystem
-            if (zTurn(actor, actorState.getAngleToPlayer(), osg::DegreesToRadians(5.f)))
+            const float currentYaw = actor.getRefData().getPosition().rot[2];
+            const float diff = static_cast<float>(Misc::normalizeAngle(actorState.getAngleToPlayer() - currentYaw));
+            const float absDiff = std::abs(diff);
+            if (absDiff < osg::DegreesToRadians(3.f))
             {
                 actorState.setTurningToPlayer(false);
+            }
+            else
+            {
+                const float dt = MWBase::Environment::get().getFrameDuration();
+                const float speedScale = std::clamp(absDiff / osg::DegreesToRadians(35.f), 0.35f, 1.f);
+                const float limit = osg::DegreesToRadians(220.f) * speedScale * dt;
+                auto& movement = actor.getClass().getMovementSettings(actor);
+                movement.mRotation[2] = absDiff > limit ? osg::sign(diff) * limit : diff;
             }
         }
 
@@ -659,7 +694,10 @@ namespace MWMechanics
             float angle = std::atan2(from, to);
             actorState.setAngleToPlayer(angle);
             double deltaAngle = Misc::normalizeAngle(angle - actor.getRefData().getPosition().rot[2]);
-            if (!Settings::game().mSmoothMovement || std::abs(deltaAngle) > osg::DegreesToRadians(60.0))
+            const double startThreshold = Settings::game().mSmoothMovement
+                ? osg::DegreesToRadians(60.0)
+                : osg::DegreesToRadians(12.0);
+            if (std::abs(deltaAngle) > startThreshold)
                 actorState.setTurningToPlayer(true);
         }
     }
@@ -1464,7 +1502,7 @@ namespace MWMechanics
             }
             return;
         }
-        if (!charged || playerStats.inPairedAnimation() || !sequence.isInPursuit() || sequence.isInCombat(player))
+        if (!charged || playerStats.inProtectedPairedAction() || !sequence.isInPursuit() || sequence.isInCombat(player))
             return;
         // A player charged with adrenaline who is already fighting someone else is not
         // stopped for a conversation: the pursuing guard joins the fight.

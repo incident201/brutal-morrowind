@@ -72,7 +72,7 @@ namespace MWMechanics
             // conversation during a paired action. An adrenaline-charged player who is fighting
             // is engaged instead (Actors::updateCrimePursuit); one who is not is arrested.
             const auto& targetStats = target.getClass().getCreatureStats(target);
-            if (Settings::game().mBrutalEnabled && targetStats.inPairedAnimation())
+            if (Settings::game().mBrutalEnabled && targetStats.inProtectedPairedAction())
                 return false;
             // Another guard may already have opened the arrest dialogue this frame.
             const auto windowManager = MWBase::Environment::get().getWindowManager();

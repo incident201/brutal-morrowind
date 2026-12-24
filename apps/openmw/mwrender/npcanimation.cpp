@@ -4354,7 +4354,7 @@ namespace MWRender
         const auto updateBounds = [&](NpcAnimation& actor) {
             if (!actor.mSkeleton)
                 return;
-            actor.mSkeleton->markDirty();
+            actor.mSkeleton->bumpPoseVersion();
             osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
             bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
             bounds.setTraversalNumber(visitor.getTraversalNumber());
@@ -4627,7 +4627,7 @@ namespace MWRender
                                 thighNode->setMatrix(newLocal);
                                 if (mBodyAwarenessAnimation->mSkeleton)
                                 {
-                                    mBodyAwarenessAnimation->mSkeleton->markDirty();
+                                    mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
                                     osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
                                     bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
                                     bounds.setTraversalNumber(visitor.getTraversalNumber());
@@ -4703,7 +4703,7 @@ namespace MWRender
                 setPose(arm.bones[joint], arm.result[joint]);
             if (mSkeleton)
             {
-                mSkeleton->markDirty();
+                mSkeleton->bumpPoseVersion();
                 osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
                 bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
                 bounds.setTraversalNumber(visitor.getTraversalNumber());
@@ -5076,7 +5076,7 @@ namespace MWRender
                 apply(foot, ankle, newLower);
             }
             if (body->mSkeleton)
-                body->mSkeleton->markDirty();
+                body->mSkeleton->bumpPoseVersion();
         }
     }
 
@@ -5670,7 +5670,7 @@ namespace MWRender
             }
 
             if (body->mSkeleton)
-                body->mSkeleton->markDirty();
+                body->mSkeleton->bumpPoseVersion();
         }
     }
 
@@ -8692,7 +8692,7 @@ namespace MWRender
         bowBone->setMatrix(mBowNew);
 
         if (mSkeleton)
-            mSkeleton->markDirty();
+            mSkeleton->bumpPoseVersion();
     }
 
     void NpcAnimation::fitNockedArrow()

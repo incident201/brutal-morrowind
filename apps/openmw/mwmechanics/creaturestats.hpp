@@ -211,6 +211,16 @@ namespace MWMechanics
         {
             return mBrutalClinchActive || (mBrutalGrab != GrabPhase::None && mBrutalGrab != GrabPhase::Approach);
         }
+        bool inAdrenalineFinisher() const
+        {
+            return mBrutalAdrenalineFinisherKind != 0 || mBrutalAdrenalineFinisherVictim;
+        }
+        bool inProtectedPairedAction() const
+        {
+            return inPairedAnimation() || inAdrenalineFinisher()
+                || mBrutalBackstabPhase == 4 || mBrutalBackstabVictim
+                || mBrutalGroundFinisherVictim;
+        }
         bool mBrutalClinchActive = false;
         bool mBrutalClinchInterrupted = false;
         bool mBrutalClinchApplyingLossDamage = false; // Scoped native hit; never exposed to Lua.

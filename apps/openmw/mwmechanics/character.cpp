@@ -3698,9 +3698,11 @@ namespace MWMechanics
             if (stats.mPowerStrike.token.empty() || stats.mPowerStrike.weapon.ptrOrEmpty() != mWeapon)
                 return false;
             // Forward-step charged swings map to non-neutral "chop", backward-step swings map to "thrust".
-            // Also accept live W/S held at release (e.g. dagger TransitionHold, sprint-hold, or stepping mid-hold).
+            // Never hijack lateral sidestep slashes ("slash" or active strafe) into impale/dagger-throw.
             const float* move = mPtr.getClass().getMovementSettings(mPtr).mPosition;
-            const bool liveForwardOrBack = std::abs(move[1]) > 0.2f && std::abs(move[0]) <= 0.2f;
+            if (mAttackType == "slash" || std::abs(move[0]) > 0.2f)
+                return false;
+            const bool liveForwardOrBack = std::abs(move[1]) > 0.2f;
             const bool forwardOrBack = mAttackType == "thrust"
                 || (mAttackType == "chop" && !mBrutalNeutralAttack)
                 || liveForwardOrBack;
