@@ -2,7 +2,7 @@
 
 ## OpenMW
 
-Brutal Morrowind is a fork of [OpenMW](https://gitlab.com/OpenMW/openmw) 0.52.0 RC2, GPLv3.
+Brutal Morrowind is a fork of [OpenMW 0.52.0](https://gitlab.com/OpenMW/openmw/-/tags/openmw-0.52.0), licensed under GPLv3.
 Its authors are listed in `AUTHORS.md`.
 
 ## Jolt Physics

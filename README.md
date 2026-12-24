@@ -2,7 +2,7 @@
 
 # Brutal Morrowind
 
-**Brutal Morrowind** brings the first-person melee, physics, and gore of *Dark Messiah of Might and Magic* into *Morrowind*: kicks, directional and charged attacks, parries, blade clinches, sliding, adrenaline finishers, ragdolls, and procedural dismemberment — using Dark Messiah's own first-person animations. Built as a fork of [OpenMW](https://openmw.org) 0.52 RC4.
+**Brutal Morrowind** brings the first-person melee, physics, and gore of *Dark Messiah of Might and Magic* into *Morrowind*: kicks, directional and charged attacks, parries, blade clinches, sliding, adrenaline finishers, ragdolls, and procedural dismemberment — using Dark Messiah's own first-person animations. Brutal Morrowind is based on [OpenMW 0.52.0](https://gitlab.com/OpenMW/openmw/-/tags/openmw-0.52.0).
 
 > [!NOTE]
 > No game files are included. Brutal Morrowind uses your own copies of *Morrowind* and *Dark Messiah of Might and Magic*.
