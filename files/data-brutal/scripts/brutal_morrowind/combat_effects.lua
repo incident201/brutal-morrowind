@@ -117,7 +117,10 @@ local function direction(attack)
     return util.vector3(0, 1, 0)
 end
 
-local metals = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish'}
+local metals = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish',
+    'imperial', 'nordic', 'indoril', 'herhand', 'royal', 'metal', 'chain', 'plate', 'brass', 'bronze', 'dwrv'}
+local nonmetal = {'wood', 'chitin', 'bone', 'glass', 'crystal', 'bamboo', 'leather', 'cloth',
+    'fur', 'hide', 'netch', 'boiled', 'studded', 'dreugh'}
 local function mentions(name, materials)
     for _, material in ipairs(materials) do
         if string.find(name, material, 1, true) then return true end
@@ -135,11 +138,12 @@ local function metal(item)
     else return false end
     if not record then return false end
     -- Morrowind has no per-armor physics material. Match known metal families;
-    -- do not treat leather, bone and chitin as metal merely by armor skill.
-    return mentions(materialName(record), metals)
+    -- reject explicit nonmetal materials before checking broad faction names.
+    local name = materialName(record)
+    if mentions(name, nonmetal) then return false end
+    return mentions(name, metals)
 end
 
-local nonmetal = {'wood', 'chitin', 'bone', 'glass', 'crystal', 'bamboo', 'leather', 'cloth'}
 local weaponMetals = {'metal', 'bronze', 'brass', 'nordic', 'adamant', 'dwrv'}
 local function weaponClash(attack)
     local weapon = attack.weapon
@@ -197,6 +201,7 @@ local function burst(kind, position, attack)
         -- it; drops thrown away from the camera are hidden behind the body.
         outward = projectileNormal or (-outward + util.vector3(0, 0, 0.6)):normalize()
     end
+    local meleeBlockSparks = kind == 'sparks' and attack and attack.brutalBlocked and not projectileNormal
     core.sendGlobalEvent('BrutalImpact', {
         actor = self, kind = kind, position = position, direction = outward,
         woundKind = projectileNormal and 'projectile' or (attack and attack.brutalAttackType or ''),
@@ -206,10 +211,11 @@ local function burst(kind, position, attack)
             and (weaponBlock and 'weapon' or 'shield') or nil,
         contactExact = exact or false,
         power = not projectileNormal and attack and attack.brutalPowered or false,
-        -- The player's moving weapon hides the center of the burst for part
-        -- of a parry. Let a few more streaks escape past the two blades.
-        intensity = weaponBlock and 2 or (projectileNormal or types.Player.objectIsInstance(self)) and 0.65
-            or (kind == 'blood' and 2 or 1),
+        -- Give both weapon parries and shield blocks full, vivid fiery sparks.
+        intensity = meleeBlockSparks and (weaponBlock and 2.4 or 2.2)
+            or (projectileNormal and 0.85)
+            or (types.Player.objectIsInstance(self) and 1.1)
+            or (kind == 'blood' and 2 or 1.4),
     })
     if kind == 'blood' then bloodRequests = bloodRequests + 1 else sparkRequests = sparkRequests + 1 end
 end

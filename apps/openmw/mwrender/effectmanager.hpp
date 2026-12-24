@@ -65,7 +65,7 @@ namespace MWRender
         void prewarmBrutalImpacts();
         void updateBrutalParticleBatches(float dt);
         osg::Vec3f sampleCustomBloodColor(int bloodType);
-        static constexpr int kBrutalTemplateCount = 17;
+        static constexpr int kBrutalTemplateCount = 22;
         // Immutable render templates only. Each spawned particle owns its colors.
         osg::ref_ptr<osg::Billboard> mBrutalImpactTemplates[kBrutalTemplateCount];
         bool mBrutalTemplateLit[kBrutalTemplateCount] = {};

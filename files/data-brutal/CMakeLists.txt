@@ -70,6 +70,11 @@ set(BRUTAL_DATA_FILES
     shaders/brutal_clinch_blur.omwfx
     shaders/brutal_exhaustion.omwfx
     shaders/brutal_slide_speed.omwfx
+    textures/brutal_sparks/spark_cluster.png
+    textures/brutal_sparks/spark_ember.png
+    textures/brutal_sparks/spark_flash.png
+    textures/brutal_sparks/spark_needle.png
+    textures/brutal_sparks/spark_streak.png
 )
 
 foreach (f ${BRUTAL_DATA_FILES})

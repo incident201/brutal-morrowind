@@ -418,11 +418,14 @@ namespace MWRender
         mBrutalPrewarmAttempted = true;
         const auto started = std::chrono::steady_clock::now();
         // Template slots:
-        //  0: legacy blood blotch    1: steel additive spark    2: red directional drop
+        //  0: legacy blood blotch    1: legacy steel spark      2: red directional drop
         //  3: red core droplets      4: 47-frame blood spray    5: red spatter
         //  6: red diagonal slash     7: red droplet burst       8: tintable grayscale drop
         //  9: tintable grayscale slash 10: tintable grayscale burst
         // 11: procedural bone shards 12: procedural dry bone dust 13: gold Dwemer additive spark
+        // 14: short bone chip        15: fine red droplet       16: fine tintable droplet
+        // 17: fiery orange comet spark 18: hot needle spark     19: forked twin spark
+        // 20: metallic clash starburst flash                    21: molten orange ember
         constexpr const char* paths[kBrutalTemplateCount]{
             "textures/brutal_dm/blood.png",
             "textures/brutal_dm/spark.png",
@@ -441,10 +444,18 @@ namespace MWRender
             nullptr, // 14: single short bone chip
             nullptr, // 15: single fine red droplet
             nullptr, // 16: single fine tintable droplet
+            "textures/brutal_sparks/spark_streak.png",  // 17
+            "textures/brutal_sparks/spark_needle.png",  // 18
+            "textures/brutal_sparks/spark_cluster.png", // 19
+            "textures/brutal_sparks/spark_flash.png",   // 20
+            "textures/brutal_sparks/spark_ember.png",   // 21
         };
         for (int index = 0; index < kBrutalTemplateCount; ++index)
         {
-            const bool spark = (index == 1 || index == 13);
+            const bool legacySpark = (index == 1 || index == 13);
+            const bool customSparkStreak = (index >= 17 && index <= 19);
+            const bool customSparkSquare = (index == 20 || index == 21);
+            const bool spark = legacySpark || customSparkStreak || customSparkSquare;
             const bool goldSpark = (index == 13);
             const bool wideDrop = (index == 2 || index == 8 || index == 15 || index == 16);
             try
@@ -468,6 +479,11 @@ namespace MWRender
                     {
                         case 1:
                         case 13:
+                        case 17:
+                        case 18:
+                        case 19:
+                        case 20:
+                        case 21:
                             loadedImage = makeProceduralSparkImage();
                             break;
                         case 2:
@@ -519,7 +535,7 @@ namespace MWRender
                 }
                 if (!loadedImage)
                     continue;
-                if (spark && loadedFromVfs && loadedImage->getPixelFormat() == GL_RGBA
+                if (legacySpark && loadedFromVfs && loadedImage->getPixelFormat() == GL_RGBA
                     && loadedImage->getDataType() == GL_UNSIGNED_BYTE)
                 {
                     // Dark Messiah's effects/spark.vtf has an opaque alpha channel (255) over a black
@@ -550,13 +566,16 @@ namespace MWRender
                 osg::ref_ptr<osg::Billboard> billboard = new osg::Billboard;
                 billboard->setMode(osg::Billboard::POINT_ROT_EYE);
                 billboard->setNormal(osg::Vec3f(0, -1, 0));
-                const float height = spark ? 0.45f : wideDrop ? 0.5f : 1.f;
+                const float height = customSparkSquare ? 1.f
+                    : customSparkStreak ? 0.46f
+                    : legacySpark ? 0.50f
+                    : wideDrop ? 0.5f : 1.f;
                 osg::ref_ptr<osg::Geometry> geometry = osg::createTexturedQuadGeometry(
                     osg::Vec3f(-0.5f, 0, -height * .5f), osg::Vec3f(1, 0, 0), osg::Vec3f(0, 0, height));
-                if (spark)
+                if (legacySpark || (!loadedFromVfs && (customSparkStreak || customSparkSquare)))
                 {
-                    // spark.png is vertical (32x64); rotate UVs 90 deg so the long streak aligns
-                    // with BrutalParticleBatch's velocity axis (+X).
+                    // Legacy spark.png / procedural fallback is vertical (32x64); rotate UVs 90 deg
+                    // so the long streak aligns with BrutalParticleBatch's velocity axis (+X).
                     auto* uvs = static_cast<osg::Vec2Array*>(geometry->getTexCoordArray(0));
                     if (uvs && uvs->size() == 4)
                     {
@@ -578,11 +597,16 @@ namespace MWRender
                 mBrutalTemplateLit[index] = !spark;
                 const bool redBloodTemplate = index == 0 || (index >= 2 && index <= 7) || index == 15;
                 const bool boneTemplate = index == 11 || index == 12 || index == 14;
+                const osg::Vec4f sparkEmission = goldSpark
+                    ? osg::Vec4f(1.0f, 0.72f, 0.20f, 1.f)
+                    : legacySpark
+                        ? osg::Vec4f(1.0f, 0.64f, 0.18f, 1.f)
+                        : osg::Vec4f(1.0f, 1.0f, 1.0f, 1.f);
                 osg::ref_ptr<SceneUtil::Material> material = spark
                     ? new SceneUtil::Material({
                         .mDiffuse = { 0.f, 0.f, 0.f, 1.f },
                         .mAmbient = { 0.f, 0.f, 0.f, 1.f },
-                        .mEmission = goldSpark ? osg::Vec4f(1.0f, 0.76f, 0.24f, 1.f) : osg::Vec4f(1.f, 1.f, 1.f, 1.f),
+                        .mEmission = sparkEmission,
                         .mVertexColorMode = SceneUtil::VertexColorModes::Diffuse,
                     })
                     : new SceneUtil::Material({
@@ -1063,12 +1087,113 @@ namespace MWRender
             return true;
         }
 
+        if (spark)
+        {
+            const float clampedIntensity = std::clamp(intensity, 0.25f, 3.f);
+            const float sparkBoost = !wallSpark ? std::clamp(clampedIntensity - 1.f, 0.f, 1.5f) : 0.f;
+            // Push spawned particles slightly outward toward the attacker/camera along `normal`
+            // so exact sweep contacts on curved shields or guarding blades are never Z-occluded
+            // behind the shield mesh, while preserving the exact logged contact point upstream.
+            const osg::Vec3f burstOrigin = position + normal * (wallSpark ? 1.5f : 6.0f);
+
+            // 1. Blazing metallic clash starburst flash right at the contact point.
+            if (mBrutalImpactTemplates[20])
+            {
+                const int flashCount = wallSpark ? 1 : (power ? 3 : 2);
+                for (int f = 0; f < flashCount && mBrutalParticles.size() < maxParticles; ++f)
+                {
+                    BrutalParticle flash;
+                    flash.spark = true;
+                    flash.variant = 20;
+                    const float jitter = f == 0 ? 0.f : 1.8f;
+                    flash.position = burstOrigin + normal * (f * 0.6f)
+                        + tangent * ((random() * 2.f - 1.f) * jitter)
+                        + bitangent * ((random() * 2.f - 1.f) * jitter);
+                    flash.velocity = normal * (8.f + 14.f * random());
+                    flash.gravity = 0.f;
+                    flash.drag = 6.f;
+                    const float baseSize = (wallSpark ? 6.5f : (9.5f + 2.5f * sparkBoost))
+                        * (power ? 1.22f : 1.f) * (f == 0 ? 1.f : (0.72f + 0.25f * random()));
+                    flash.size = baseSize;
+                    flash.endSize = baseSize * 1.45f;
+                    flash.roll = random() * 6.2831853f;
+                    flash.rollRate = (random() < 0.5f ? -1.f : 1.f) * (1.5f + 3.5f * random());
+                    flash.life = wallSpark ? (0.065f + 0.025f * random()) : (0.085f + 0.045f * random());
+                    flash.opacity = 1.f;
+                    mBrutalParticles.push_back(std::move(flash));
+                    ++mBrutalSparkCount;
+                }
+            }
+
+            // 2. High-speed fiery orange streaks (comet, sharp needle, forked twin sparks).
+            const int streakCount = wallSpark
+                ? std::clamp(int(std::lround(16.f * clampedIntensity * (power ? 1.3f : 1.f))), 10, 36)
+                : std::clamp(int(std::lround(22.f * clampedIntensity * (power ? 1.35f : 1.f))), 16, 64);
+            for (int i = 0; i < streakCount && mBrutalParticles.size() < maxParticles; ++i)
+            {
+                BrutalParticle particle;
+                particle.spark = true;
+                const float pick = random();
+                int v = 1;
+                if (pick < 0.45f && mBrutalImpactTemplates[17])
+                    v = 17;
+                else if (pick < 0.80f && mBrutalImpactTemplates[18])
+                    v = 18;
+                else if (mBrutalImpactTemplates[19])
+                    v = 19;
+                else if (mBrutalImpactTemplates[17])
+                    v = 17;
+                particle.variant = v;
+                particle.life = (wallSpark ? 0.20f : 0.24f) + 0.34f * random();
+                const float sizeMul = (wallSpark ? 0.82f : 1.f) * (power ? 1.20f : 1.f) * (1.f + 0.18f * sparkBoost);
+                particle.size = (1.85f + random() * 1.85f) * sizeMul;
+                particle.endSize = particle.size * 0.50f;
+                particle.opacity = 1.0f + 0.35f * sparkBoost;
+                particle.aspect = (v == 18 ? 2.5f : 2.0f) + random() * 1.75f;
+                particle.alignVelocity = true;
+                particle.gravity = 460.f + 140.f * random();
+                particle.drag = 1.9f + 0.7f * random();
+                particle.position = burstOrigin + tangent * ((random() * 2.f - 1.f) * 2.2f)
+                    + bitangent * ((random() * 2.f - 1.f) * 2.2f);
+                const float speedMul = 0.52f + 1.08f * random();
+                particle.velocity = (normal * (wallSpark ? 18.f + 26.f * random() : 42.f + 78.f * random())
+                    + tangent * ((random() * 2.f - 1.f) * 215.f)
+                    + bitangent * (wallSpark ? 85.f + 155.f * random() : -55.f + 195.f * random())) * speedMul;
+                mBrutalParticles.push_back(std::move(particle));
+                ++mBrutalSparkCount;
+            }
+
+            // 3. Glowing molten orange cinders/embers arcing outward under gravity.
+            if (mBrutalImpactTemplates[21])
+            {
+                const int emberCount = wallSpark ? 4 : (power ? 14 : 10);
+                for (int e = 0; e < emberCount && mBrutalParticles.size() < maxParticles; ++e)
+                {
+                    BrutalParticle ember;
+                    ember.spark = true;
+                    ember.variant = 21;
+                    ember.position = burstOrigin + tangent * ((random() * 2.f - 1.f) * 2.6f)
+                        + bitangent * ((random() * 2.f - 1.f) * 2.6f);
+                    const float speedMul = 0.40f + 0.85f * random();
+                    ember.velocity = (normal * (wallSpark ? 15.f + 25.f * random() : 32.f + 62.f * random())
+                        + tangent * ((random() * 2.f - 1.f) * 150.f)
+                        + bitangent * (25.f + 135.f * random())) * speedMul;
+                    ember.gravity = 540.f + 180.f * random();
+                    ember.drag = 1.15f + 0.5f * random();
+                    ember.size = (1.7f + 1.9f * random()) * (power ? 1.18f : 1.f);
+                    ember.endSize = ember.size * 0.32f;
+                    ember.life = 0.36f + 0.42f * random();
+                    ember.opacity = 0.95f;
+                    mBrutalParticles.push_back(std::move(ember));
+                    ++mBrutalSparkCount;
+                }
+            }
+            return true;
+        }
+
         const auto& prepared = mBrutalImpactTemplates[variant];
         if (!prepared) return false;
         const float flowIntensity = std::clamp(intensity, 0.f, 1.35f);
-        // High-intensity melee sparks must remain visible as the attacking blade
-        // passes over the contact. Leave wall impacts and ordinary sparks alone.
-        const float sparkBoost = spark && !wallSpark ? std::clamp(intensity - 1.f, 0.f, 1.f) : 0.f;
         const int count = fountain
             ? std::clamp(int(std::lround(10.f * flowIntensity)), 1, 14)
             : flow ? 1
@@ -1173,23 +1298,6 @@ namespace MWRender
                     particle.opacity = std::clamp(0.35f + 0.6f * strength, 0.f, 0.95f);
                 }
             }
-            else if (spark)
-            {
-                particle.life = 0.20f + 0.28f * random();
-                particle.size = (1.1f + random() * 1.1f) * (power ? 1.15f : 1.f) * (1.f + 0.32f * sparkBoost);
-                particle.opacity = 1.f + 0.9f * sparkBoost;
-                particle.aspect = 1.6f + random() * 1.2f;
-                particle.alignVelocity = true;
-                particle.gravity = 420.f;
-                particle.drag = 2.2f;
-                particle.position = position + tangent * ((random() * 2.f - 1.f) * 1.8f)
-                    + bitangent * ((random() * 2.f - 1.f) * 1.8f);
-                // Scatter naturally across a 3D cone with varied speeds so fast streaks lead and embers trail.
-                const float speedMul = 0.55f + 0.95f * random();
-                particle.velocity = (normal * (wallSpark ? 14.f + 22.f * random() : 35.f + 65.f * random())
-                    + tangent * ((random() * 2.f - 1.f) * 185.f)
-                    + bitangent * (wallSpark ? 90.f + 150.f * random() : -45.f + 165.f * random())) * speedMul;
-            }
             else
             {
                 // Blood drops must read at first-person melee distance: larger and longer-lived.
@@ -1199,7 +1307,7 @@ namespace MWRender
                 particle.velocity = normal * (30.f + 75.f * random()) + spread * 45.f;
             }
             mBrutalParticles.push_back(std::move(particle));
-            if (spark) ++mBrutalSparkCount; else ++mBrutalBloodCount;
+            ++mBrutalBloodCount;
         }
         return true;
     }
@@ -1437,6 +1545,18 @@ namespace MWRender
             {
                 const float tailFade = progress < 0.72f ? 1.f : (1.f - (progress - 0.72f) / 0.28f);
                 alpha = tailFade * particle.opacity;
+            }
+            else if (particle.variant == 20)
+            {
+                // Impact starburst flashes at peak intensity immediately, then dissipates crisply.
+                const float fade = 1.f - progress;
+                alpha = std::min(1.f, std::pow(fade, 1.35f) * particle.opacity);
+            }
+            else if (particle.spark || particle.variant == 13)
+            {
+                // Keep flying metal sparks blazing hot through the first half of flight before cooling.
+                const float holdFade = progress < 0.42f ? 1.f : std::pow(1.f - (progress - 0.42f) / 0.58f, 1.35f);
+                alpha = std::min(1.f, holdFade * particle.opacity);
             }
             else
             {

@@ -1193,7 +1193,8 @@ namespace MWMechanics
             return true;
         }
 
-        bool parryMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, float damage)
+        bool parryMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, float damage,
+            const osg::Vec3f& hitPosition, WeaponGuardContact& guard)
         {
             MWMechanics::CreatureStats& stats = blocker.getClass().getCreatureStats(blocker);
             if (!isInFrontalGuard(attacker, blocker))
@@ -1213,6 +1214,8 @@ namespace MWMechanics
             {
                 MWWorld::Ptr parryWeapon = *parrying;
                 MWMechanics::reduceWeaponCondition(damage, true, parryWeapon, blocker);
+                if (parryWeapon.getType() == ESM::Weapon::sRecordId)
+                    guard = { parryWeapon.getCellRef().getRefId(), hitPosition, {} };
             }
             const auto sounds = MWBase::Environment::get().getSoundManager();
             // Every deflection has a contact impact. The versus grind belongs to
@@ -1566,7 +1569,7 @@ namespace MWMechanics
             }
         }
         if (playerGuard && blockerStats.mBrutalParry)
-            return parryMeleeAttack(attacker, blocker, damage);
+            return parryMeleeAttack(attacker, blocker, damage, hitPosition, guard);
         if (npcGuard && blockerStats.mBrutalParry)
         {
             auto& inventory = blocker.getClass().getInventoryStore(blocker);
@@ -1667,9 +1670,17 @@ namespace MWMechanics
                 const std::string name
                     = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
                 bool metal = false;
-                for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
-                         "adamantium", "orcish" })
-                    metal = metal || name.find(family) != std::string::npos;
+                bool nonmetal = false;
+                for (std::string_view skip : { "wood", "chitin", "bone", "glass", "crystal", "bamboo", "leather",
+                         "cloth", "fur", "hide", "netch", "boiled", "studded", "dreugh" })
+                    nonmetal = nonmetal || name.find(skip) != std::string::npos;
+                if (!nonmetal)
+                {
+                    for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven",
+                             "daedric", "adamantium", "orcish", "imperial", "nordic", "indoril", "herhand", "royal",
+                             "metal", "chain", "plate", "brass", "bronze", "dwrv" })
+                        metal = metal || name.find(family) != std::string::npos;
+                }
                 // Weapon blows against Dark Messiah's held player guard use Sword_on_Sword.
                 const char* id = activeBlock && !weapon.isEmpty() ? "Brutal Sword Contact"
                     : metal                                       ? "Brutal Shield Metal"
