@@ -1,9 +1,12 @@
+#include "apps/openmw/mwrender/camera.hpp"
 #include "apps/openmw/mwrender/weaponsweep.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include <gtest/gtest.h>
 
+#include <osg/Camera>
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
 
@@ -205,6 +208,60 @@ namespace
         }
         EXPECT_NEAR(maxWallY, 40.f, 1e-3f);
         EXPECT_NEAR(maxCombatY, 52.f, 1e-3f);
+    }
+
+    TEST(WeaponSweepTest, FirstPersonReachKeepsExactShaftThroughoutThrust)
+    {
+        osg::ref_ptr<osg::Camera> view = new osg::Camera;
+        MWRender::Camera camera(view.get());
+        osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
+        auto spear = makeSyntheticBladeNode(0.f, 100.f, 1.f, 10);
+        root->addChild(spear);
+
+        MWRender::WeaponPoseHistory history;
+        MWRender::WeaponColliderAdjust adj;
+        adj.combatDepthScale = 1.34f;
+        std::vector<MWRender::WeaponSweepSegment> segments;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        osg::Matrixf raw, curr, prev, cam;
+        float fov = 1.f, nearClip = 1.f;
+        unsigned steps = 0;
+        const auto sample = [&](float time) {
+            return MWRender::sampleAndBuildWeaponSegments(history, spear.get(), root.get(), {}, { 1.f, 1.f, 1.f },
+                {}, {}, &camera, true, 60.f, false, ESM::WeaponType::SpearTwoWide, .016f, time, segments, rays,
+                buckets, nullptr, raw, curr, prev, cam, fov, nearClip, steps, adj);
+        };
+        EXPECT_FALSE(sample(.1f));
+        EXPECT_TRUE(std::any_of(segments.begin(), segments.end(), [](const auto& s) {
+            return !s.combatOnly && s.zone == MWRender::WeaponZone::Shaft;
+        }));
+        spear->setMatrix(osg::Matrix::translate(0.f, 5.f, 0.f));
+        ASSERT_TRUE(sample(.116f));
+        bool shaftMoved = false;
+        bool reachShaftMoved = false;
+        float extendedTip = 0.f;
+        for (const auto& s : segments)
+        {
+            if (s.combatOnly)
+            {
+                EXPECT_NE(s.zone, MWRender::WeaponZone::Grip);
+                if (s.motion && s.zone == MWRender::WeaponZone::Shaft)
+                {
+                    reachShaftMoved = true;
+                    EXPECT_NEAR(s.to.y() - s.from.y(), 5.f * adj.combatDepthScale, 1e-3f);
+                }
+                extendedTip = std::max(extendedTip, std::max(s.from.y(), s.to.y()));
+            }
+            else if (s.motion && s.zone == MWRender::WeaponZone::Shaft)
+            {
+                shaftMoved = true;
+                EXPECT_NEAR(s.to.y() - s.from.y(), 5.f, 1e-3f);
+            }
+        }
+        EXPECT_TRUE(shaftMoved);
+        EXPECT_TRUE(reachShaftMoved);
+        EXPECT_NEAR(extendedTip, 105.f * adj.combatDepthScale, 1e-3f);
     }
 
     TEST(WeaponSweepTest, NpcColliderAdjustStaysProportionalWithoutHugeInvisibleStick)

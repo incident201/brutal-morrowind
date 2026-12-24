@@ -485,7 +485,7 @@ namespace MWRender
         std::vector<unsigned>& outBuckets, std::vector<osg::Matrixf>* outStepMatrices,
         osg::Matrixf& outCurrentRaw, osg::Matrixf& outCurrentProjected, osg::Matrixf& outPreviousProjected,
         osg::Matrixf& outCameraWorld, float& outFovRatio, float& outNearClip, unsigned& outSubSteps,
-        const WeaponColliderAdjust& colliderAdjust, bool needExactWallSegments, bool emitSegments)
+        const WeaponColliderAdjust& colliderAdjust, bool emitSegments)
     {
         outSegments.clear();
         outRays.clear();
@@ -616,15 +616,18 @@ namespace MWRender
         outFovRatio = fovRatio;
         outNearClip = static_cast<float>(nearClip);
 
+        enum class Source { Mesh, Reach, Margin };
         const auto add = [&](const osg::Vec3f& from, const osg::Vec3f& to, float t0, float t1, bool motion,
                              const osg::Vec3f& localFrom, const osg::Vec3f& localTo, unsigned bucket,
-                             bool combatOnly = false) {
+                             Source source) {
             if ((to - from).length2() < 1e-8f)
                 return;
-            const WeaponZone zone = combatOnly
+            const WeaponZone zone = source == Source::Margin
                 ? WeaponZone::Blade
                 : classifyWeaponZone((localFrom + localTo) * 0.5f, weaponType, state.mesh.base, state.mesh.tip);
-            outSegments.push_back({ from, to, localFrom, localTo, t0, t1, bucket, motion, zone, combatOnly });
+            if (source == Source::Reach && zone == WeaponZone::Grip)
+                return;
+            outSegments.push_back({ from, to, localFrom, localTo, t0, t1, bucket, motion, zone, source != Source::Mesh });
             outRays.emplace_back(from, to);
             outBuckets.push_back(bucket);
         };
@@ -671,10 +674,6 @@ namespace MWRender
             biasVec *= colliderAdjust.forwardBias;
         }
         const bool hasDepthScale = firstPersonViewmodel && camera && colliderAdjust.combatDepthScale > 1.001f;
-        const bool emitExactMesh = needExactWallSegments || !hasDepthScale;
-        // When both exact wall segments and depth-scaled combat segments are needed on the same frame,
-        // keep 100% of Blade-zone vertices & edges (never dropping the tip!) and skip Grip/Shaft duplicates.
-        const bool bladeOnlyCombatCopy = emitExactMesh && hasDepthScale && !weaponType.empty();
         const auto depthScaled = [&](const osg::Matrixf& projectedMat, const osg::Matrixf& camW) {
             if (!hasDepthScale)
                 return projectedMat;
@@ -686,57 +685,46 @@ namespace MWRender
                 osg::Matrixd(projectedMat) * osg::Matrixd::inverse(camD) * osg::Matrixd::scale(sd, sd, sd) * camD);
         };
 
-        const auto addCombatAt = [&](const osg::Matrixf& mPrev, const osg::Matrixf& mCurr, const osg::Matrixf& camPrev,
-                                     const osg::Matrixf& camCurr, float t0, float t1, unsigned bucket, bool withMotion) {
+        // A body hit can disarm wall recoil mid-stroke. Both the exact mesh
+        // and the reach-adjusted shaft must survive for subsequent actors.
+        const auto addStep = [&](const osg::Matrixf& mPrev, const osg::Matrixf& mCurr, const osg::Matrixf& camPrev,
+                                 const osg::Matrixf& camCurr, float t0, float t1, unsigned bucket, bool withMotion) {
+            const auto addMesh = [&](const osg::Matrixf& p, const osg::Matrixf& q, Source source) {
+                if (withMotion)
+                    for (const auto& v : state.mesh.vertices)
+                        add(v * p, v * q, t0, t1, true, v, v, bucket, source);
+                for (const auto& [i, j] : state.mesh.edges)
+                    add(state.mesh.vertices[i] * q, state.mesh.vertices[j] * q, t1, t1, false,
+                        state.mesh.vertices[i], state.mesh.vertices[j], bucket, source);
+            };
+            addMesh(mPrev, mCurr, Source::Mesh);
             const osg::Matrixf cPrev = depthScaled(mPrev, camPrev);
             const osg::Matrixf cCurr = depthScaled(mCurr, camCurr);
             if (hasDepthScale)
-            {
-                if (withMotion)
-                {
-                    for (const auto& vertex : state.mesh.vertices)
-                    {
-                        if (bladeOnlyCombatCopy
-                            && classifyWeaponZone(vertex, weaponType, state.mesh.base, state.mesh.tip)
-                                != WeaponZone::Blade)
-                            continue;
-                        add(vertex * cPrev, vertex * cCurr, t0, t1, true, vertex, vertex, bucket, true);
-                    }
-                }
-                for (const auto& [i, j] : state.mesh.edges)
-                {
-                    if (bladeOnlyCombatCopy
-                        && classifyWeaponZone((state.mesh.vertices[i] + state.mesh.vertices[j]) * 0.5f, weaponType,
-                               state.mesh.base, state.mesh.tip)
-                            != WeaponZone::Blade)
-                        continue;
-                    add(state.mesh.vertices[i] * cCurr, state.mesh.vertices[j] * cCurr, t0, t1, false,
-                        state.mesh.vertices[i], state.mesh.vertices[j], bucket, true);
-                }
-            }
+                addMesh(cPrev, cCurr, Source::Reach);
             if (hasCombatMargin)
             {
                 if (withMotion)
                 {
                     for (std::size_t vi = 1; vi < combatVerts.size(); ++vi)
                         add(combatVerts[vi] * cPrev, combatVerts[vi] * cCurr, t0, t1, true, combatVerts[vi],
-                            combatVerts[vi], bucket, true);
+                            combatVerts[vi], bucket, Source::Margin);
                 }
                 for (const auto& [i, j] : combatEdges)
                     add(combatVerts[i] * cCurr, combatVerts[j] * cCurr, t0, t1, false, combatVerts[i], combatVerts[j],
-                        bucket, true);
+                        bucket, Source::Margin);
             }
             if (hasForwardBias)
             {
                 const osg::Vec3f handCurr = osg::Vec3f(0.f, state.mesh.tip, 0.f) * cCurr;
                 const osg::Vec3f reachCurr = handCurr + biasVec;
                 add(handCurr, reachCurr, t0, t1, false, { 0.f, state.mesh.tip, 0.f }, { 0.f, state.mesh.tip, 0.f },
-                    bucket, true);
+                    bucket, Source::Margin);
                 if (withMotion)
                 {
                     const osg::Vec3f handPrev = osg::Vec3f(0.f, state.mesh.tip, 0.f) * cPrev;
                     add(handPrev + biasVec, reachCurr, t0, t1, true, { 0.f, state.mesh.tip, 0.f },
-                        { 0.f, state.mesh.tip, 0.f }, bucket, true);
+                        { 0.f, state.mesh.tip, 0.f }, bucket, Source::Margin);
                 }
             }
         };
@@ -746,18 +734,14 @@ namespace MWRender
             outSubSteps = 1;
             if (outStepMatrices)
                 outStepMatrices->push_back(matrix);
-            if (emitExactMesh)
-                for (const auto& [i, j] : state.mesh.edges)
-                    add(state.mesh.vertices[i] * matrix, state.mesh.vertices[j] * matrix, 0.f, 0.f, false,
-                        state.mesh.vertices[i], state.mesh.vertices[j], 0);
-            addCombatAt(matrix, matrix, cameraWorld, cameraWorld, 0.f, 0.f, 0, false);
+            addStep(matrix, matrix, cameraWorld, cameraWorld, 0.f, 0.f, 0, false);
             return false;
         }
 
         const int steps = std::clamp(static_cast<int>(std::ceil(angle / osg::DegreesToRadians(5.f))), 1, 24);
         outSubSteps = static_cast<unsigned>(steps);
         const std::size_t estPerStep
-            = (emitExactMesh ? (state.mesh.vertices.size() + state.mesh.edges.size()) : 0)
+            = state.mesh.vertices.size() + state.mesh.edges.size()
             + (hasDepthScale ? (state.mesh.vertices.size() + state.mesh.edges.size()) : 0)
             + (hasCombatMargin ? (combatVerts.size() + combatEdges.size()) : 0) + (hasForwardBias ? 2 : 0);
         const std::size_t estTotal = static_cast<std::size_t>(steps + 1) * estPerStep;
@@ -780,12 +764,8 @@ namespace MWRender
                 prevFovRatio * (1.f - t) + fovRatio * t);
         };
 
-        if (emitExactMesh)
-            for (const auto& [i, j] : state.mesh.edges)
-                add(state.mesh.vertices[i] * previous, state.mesh.vertices[j] * previous, 0.f, 0.f, false,
-                    state.mesh.vertices[i], state.mesh.vertices[j], 0);
         const osg::Matrixf prevCamW = firstPersonViewmodel ? camAt(0.f) : cameraWorld;
-        addCombatAt(previous, previous, prevCamW, prevCamW, 0.f, 0.f, 0, false);
+        addStep(previous, previous, prevCamW, prevCamW, 0.f, 0.f, 0, false);
         osg::Matrixf p = previous;
         osg::Matrixf pCam = prevCamW;
         if (outStepMatrices)
@@ -798,15 +778,7 @@ namespace MWRender
             const osg::Matrixf q = step == steps ? matrix : matrixAt(t1, qCam);
             if (outStepMatrices)
                 outStepMatrices->push_back(q);
-            if (emitExactMesh)
-            {
-                for (const auto& vertex : state.mesh.vertices)
-                    add(vertex * p, vertex * q, t0, t1, true, vertex, vertex, static_cast<unsigned>(step));
-                for (const auto& [i, j] : state.mesh.edges)
-                    add(state.mesh.vertices[i] * q, state.mesh.vertices[j] * q, t0, t1, false, state.mesh.vertices[i],
-                        state.mesh.vertices[j], static_cast<unsigned>(step));
-            }
-            addCombatAt(p, q, pCam, qCam, t0, t1, static_cast<unsigned>(step), true);
+            addStep(p, q, pCam, qCam, t0, t1, static_cast<unsigned>(step), true);
             p = q;
             pCam = qCam;
         }

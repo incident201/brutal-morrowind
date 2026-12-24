@@ -189,7 +189,7 @@ namespace MWRender
                 node->setMatrix(source);
         mBowArmSourcePose.clear();
         if (!wipeFitted && !bowArmFitted && mClinchSourcePose.empty() && mSwordWallSourcePose.empty()
-            && mHeldGripSourcePose.empty() && mBackstabSourcePose.empty())
+            && mSpearSourcePose.empty() && mHeldGripSourcePose.empty() && mBackstabSourcePose.empty())
         {
             if (restoreArmPitch() && mSkeleton)
                 mSkeleton->bumpPoseVersion();
@@ -207,6 +207,11 @@ namespace MWRender
             if (node.valid())
                 node->setMatrix(source);
         mSwordWallSourcePose.clear();
+        // Recoil is fitted on top of the close spear grip.
+        for (const auto& [node, source] : mSpearSourcePose)
+            if (node.valid())
+                node->setMatrix(source);
+        mSpearSourcePose.clear();
         for (const auto& [node, source] : mClinchSourcePose)
             if (node.valid())
                 node->setMatrix(source);

@@ -253,6 +253,15 @@ namespace MWRender
         osg::Vec3f mSwordWallCorrectionOrigin;
         float mSwordWallTailAge = -1.f;
         bool mSwordWallCorrectionValid = false;
+        struct SpearGrip
+        {
+            float draw = 0.f;
+            float slide = 0.f;
+            float turn = 0.f;
+        } mSpearGrip;
+        std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSpearSourcePose;
+        void updateWeaponPose(const osg::FrameStamp& frameStamp);
+        void applyCloseSpearGrip(float duration, const osg::FrameStamp& frameStamp);
         bool applySwordWallCorrection(
             const osg::Matrixf& correction, const osg::FrameStamp& frameStamp, osg::Matrixf* applied = nullptr);
         bool sampleWeaponWallContact(unsigned mount, osg::Node* node, float duration, const osg::FrameStamp& frameStamp);

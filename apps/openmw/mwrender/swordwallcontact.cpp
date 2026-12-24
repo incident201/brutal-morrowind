@@ -247,7 +247,7 @@ namespace MWRender
                 root->getScale(), root->getPosition(), root->getAttitude(), nullptr, false, 0.f, false, weaponType,
                 duration, clipTime, segments, rays, buckets, debugOn ? &stepMatrices : nullptr, currentRaw,
                 currentMatrix, previousMatrix, cameraWorld, fovRatio, nearClip, subSteps, npcAdjust,
-                /*needExactWallSegments=*/false, /*emitSegments=*/mSweepRequest.meleeActive);
+                /*emitSegments=*/mSweepRequest.meleeActive);
 
             if (!mSweepWeapons[mount].mesh.empty())
             {
@@ -368,6 +368,18 @@ namespace MWRender
         return true;
     }
 
+    void NpcAnimation::updateWeaponPose(const osg::FrameStamp& frameStamp)
+    {
+        if (mSkeleton)
+            mSkeleton->bumpPoseVersion();
+        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
+        bounds.setTraversalNumber(frameStamp.getFrameNumber());
+        bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
+        bounds.setNodeMaskOverride(~0u);
+        mObjectRoot->accept(bounds);
+    }
+
     bool NpcAnimation::applySwordWallCorrection(
         const osg::Matrixf& correction, const osg::FrameStamp& frameStamp, osg::Matrixf* applied)
     {
@@ -481,6 +493,16 @@ namespace MWRender
                     const auto slide = guideSlide(arm[2].getTrans(), arm[0].getTrans(), reach, fitted,
                         osg::Matrixf::transform3x3(osg::Y_AXIS, sourceItem * fitted));
                     osg::Matrixf guide = fitted * osg::Matrixf::translate(slide);
+                    if (highJab)
+                    {
+                        // A tight fold may carry the shaft behind the left shoulder.
+                        // Let the free hand wait until the shaft returns in front.
+                        const float yaw = mPtr.getRefData().getPosition().rot[2];
+                        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+                        const float depth = (arm[2].getTrans() * guide - arm[0].getTrans()) * forward;
+                        const float room = std::clamp(depth / 16.f, 0.f, 1.f);
+                        catchWeight *= room * room * (3.f - 2.f * room);
+                    }
                     if (catchWeight < 1.f)
                     {
                         const auto wrist = arm[2].getTrans();
@@ -513,14 +535,7 @@ namespace MWRender
                 remember(arms[side].bones[joint]);
                 arms[side].bones[joint]->setMatrix(arms[side].result[joint]);
             }
-        if (mSkeleton)
-            mSkeleton->bumpPoseVersion();
-        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-        bounds.setTraversalNumber(frameStamp.getFrameNumber());
-        bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
-        bounds.setNodeMaskOverride(~0u);
-        mObjectRoot->accept(bounds);
+        updateWeaponPose(frameStamp);
         if (!checked.empty())
         {
             double anchorError = 0., lengthError = 0., callbackError = 0.;
@@ -559,6 +574,104 @@ namespace MWRender
         return true;
     }
 
+    void NpcAnimation::applyCloseSpearGrip(float duration, const osg::FrameStamp& frameStamp)
+    {
+        const auto state = mStates.find("weapononehand");
+        const auto smooth = [](float t) {
+            t = std::clamp(t, 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+        auto world = MWBase::Environment::get().getWorld();
+        auto* camera = world->getCamera();
+        const auto& mesh = mSweepWeapons[0].mesh;
+        if (!camera || mesh.empty() || !mShowWeapons)
+        {
+            mSpearGrip = {};
+            return;
+        }
+        const bool active = state != mStates.end() && getActiveGroup(BoneGroup_RightArm) == state->first;
+        const std::string_view key = active ? std::string_view(state->second.mStartKey) : std::string_view();
+        const bool thrust = key.starts_with("thrust ") || key.starts_with("neutral ");
+        auto& grip = mSpearGrip;
+        const float dt = std::max(duration, 0.f);
+        if (thrust && key.ends_with(" start") && !key.ends_with(" follow start"))
+        {
+            // The focus point supplies clearance only. Hit detection still uses the
+            // moving weapon. Take a shorter grip as the open hand catches the toss.
+            const auto& focus = world->getFocusRay();
+            const float distance = focus.mHit ? (focus.mHitPos - osg::Vec3f(camera->getViewPosition())).length() : 64.f;
+            const float lift = key.ends_with(" hold start") ? 1.f : smooth((state->second.getCompletion() - .28f) / .42f);
+            const float target = lift * smooth((64.f - distance) / 34.f);
+            // Bound the slide when the crosshair crosses a silhouette during a long hold.
+            const float change = (target - grip.draw) * (1.f - std::exp(-dt * 22.f));
+            grip.draw += std::clamp(change, -6.f * dt, 6.f * dt);
+            grip.turn = grip.slide = grip.draw;
+        }
+        else if (thrust && grip.draw > 0.f)
+        {
+            // Freeze the distance on release. Let the point return to the
+            // authored line as the arm extends, then feed the shaft back
+            // through the opening fist before the left hand catches it.
+            const std::string prefix = key.starts_with("thrust ") ? "weapononehand: thrust " : "weapononehand: neutral ";
+            const float start = getTextKeyTime(prefix + "min hit");
+            const float hit = getTextKeyTime(prefix + "hit");
+            const float time = state->second.getTime();
+            if (hit > start)
+            {
+                const float drive = smooth((time - start) / (hit - start));
+                grip.turn = grip.draw * (1.f - drive);
+                grip.slide = grip.draw * (1.f - .28f * drive);
+            }
+            if (key.ends_with(" follow start"))
+                grip.slide *= 1.f - smooth((state->second.getCompletion() - .25f) / .55f);
+        }
+        else
+        {
+            // Interrupted thrusts (including rebounds) blend out from the last
+            // applied pose, even when the arm was already fully extended.
+            const float decay = std::exp(-dt * 20.f);
+            grip.turn *= decay;
+            grip.slide *= decay;
+            grip.draw = grip.slide;
+        }
+        if (grip.slide < .001f)
+        {
+            mSpearGrip = {};
+            return;
+        }
+
+        const auto& nodes = getNodeMap();
+        const auto upper = nodes.find("Bip01 R UpperArm");
+        const auto item = nodes.find("Weapon Bone");
+        if (upper == nodes.end() || item == nodes.end())
+            return;
+        auto paths = upper->second->getParentalNodePaths();
+        if (paths.empty())
+            return;
+
+        // Swing the entire arm about the shoulder. The forearm, wrist and
+        // fingers keep their authored local rotations throughout the toss.
+        paths.front().pop_back();
+        const auto parent = osg::computeLocalToWorld(paths.front());
+        const osg::Matrixd toView = parent * camera->getViewMatrix();
+        const auto rot = osg::Matrixd::rotate(osg::DegreesToRadians(-9. * grip.turn), osg::X_AXIS,
+            osg::DegreesToRadians(14. * grip.turn), osg::Y_AXIS, 0., osg::Z_AXIS);
+        auto arm = upper->second->getMatrix();
+        auto weapon = item->second->getMatrix();
+        mSpearSourcePose.emplace_back(upper->second.get(), arm);
+        mSpearSourcePose.emplace_back(item->second.get(), weapon);
+        const auto pivot = arm.getTrans();
+        arm = arm * toView * rot * osg::Matrixd::inverse(toView);
+        arm.setTrans(pivot);
+        // The rear hand is seated 28 units behind the mount in spear_dm.py.
+        // Leave at least 26 units of shaft in front of it on shorter models.
+        const float draw = std::clamp(mesh.tip + 2.f, 0.f, 61.f) * grip.slide;
+        weapon.preMult(osg::Matrix::translate(0.f, -draw, 0.f));
+        upper->second->setMatrix(arm);
+        item->second->setMatrix(weapon);
+        updateWeaponPose(frameStamp);
+    }
+
     bool NpcAnimation::sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp)
     {
         mSwordWallAppliedTail.makeIdentity();
@@ -575,6 +688,7 @@ namespace MWRender
         if (stats.isDead() || stats.inPairedAnimation() || isRagdollPose())
         {
             clearLiveWeaponThreat(true);
+            mSpearGrip = {};
             mSwordWallCorrectionValid = false;
             mSwordWallTailAge = -1.f;
             for (auto& weapon : mSweepWeapons)
@@ -584,7 +698,12 @@ namespace MWRender
             }
             return false;
         }
-        if (!wallAllowed && !meleeAllowed)
+        const bool spear = mViewmodelSet == BrutalViewmodel_Spear && mViewMode == VM_FirstPerson
+            && !mBodyAwareness && !useFullBodyFirstPerson() && mShowWeapons && mPtr == MWMechanics::getPlayer()
+            && Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeGeometry;
+        if (!spear)
+            mSpearGrip = {};
+        if (!wallAllowed && !meleeAllowed && !spear)
         {
             clearLiveWeaponThreat(false);
             mSwordWallCorrectionValid = false;
@@ -614,6 +733,10 @@ namespace MWRender
             leftNode = getSweepMountNode(1u, ESM::RefId());
         else if (mShowCarriedLeft && carriesLeftWeapon() && mObjectParts[ESM::PRT_Shield])
             leftNode = mObjectParts[ESM::PRT_Shield]->getNode().get();
+        if (spear && !sliding && rightNode && mSweepWeapons[0].node.get() == rightNode)
+            applyCloseSpearGrip(duration, frameStamp);
+        else
+            mSpearGrip = {};
         const std::array<osg::Node*, 2> nodes{ rightNode, leftNode };
         const auto& struck = mSweepWeapons[mWallStruckMount];
         if (!wallAllowed || sliding || struck.node.get() != nodes[mWallStruckMount])
@@ -762,7 +885,7 @@ namespace MWRender
         const bool hadHistory = sampleAndBuildWeaponSegments(weapon, node, root, position, root->getScale(),
             root->getPosition(), root->getAttitude(), camera, firstPersonVm, mFirstPersonFieldOfView, wantRecoilHull,
             activeWeaponType, duration, time, segments, rays, buckets, debugOn ? &stepMatrices : nullptr, raw, matrix,
-            previous, cameraWorld, fovRatio, near, subSteps, playerAdjust, /*needExactWallSegments=*/wantWallPre,
+            previous, cameraWorld, fovRatio, near, subSteps, playerAdjust,
             /*emitSegments=*/wantWallPre || wantMeleePre);
 
         if (weapon.mesh.empty())

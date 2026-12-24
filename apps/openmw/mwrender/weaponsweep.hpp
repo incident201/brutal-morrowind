@@ -231,7 +231,7 @@ namespace MWRender
         std::vector<unsigned>& outBuckets, std::vector<osg::Matrixf>* outStepMatrices,
         osg::Matrixf& outCurrentRaw, osg::Matrixf& outCurrentProjected, osg::Matrixf& outPreviousProjected,
         osg::Matrixf& outCameraWorld, float& outFovRatio, float& outNearClip, unsigned& outSubSteps,
-        const WeaponColliderAdjust& colliderAdjust = {}, bool needExactWallSegments = true, bool emitSegments = true);
+        const WeaponColliderAdjust& colliderAdjust = {}, bool emitSegments = true);
 
     WeaponSweepResult evaluateWeaponSweep(const WeaponSweepConfig& config,
         std::span<const WeaponSweepSegment> segments, std::span<const std::pair<osg::Vec3f, osg::Vec3f>> rays,

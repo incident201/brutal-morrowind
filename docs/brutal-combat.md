@@ -32,7 +32,15 @@ catches the shaft near the hip. A delayed click can reverse that motion.
 Isolated clicks still cycle through the four jabs.
 
 Standing, forward and backward charged thrusts use the same one-handed
-high guard. A high wall rebound leaves the left arm free until the catch.
+high guard. When the surface under the crosshair is close, the right
+hand catches the shaft closer to the point during the toss. The shoulder
+turns the arm inward and down, preserving both local wrist rotations.
+The grip distance locks at release and the shaft slides back during
+recovery. The focus distance only affects the pose. Contacts follow the
+moving mesh, including the shaft even after wall recoil is disarmed.
+On a high wall rebound, the left arm stays free until the shaft comes
+back in front of the shoulder. This keeps the elbow from flipping when
+the point glances up at very short range.
 The quick and charged lateral cuts retain the staff swing and contact
 timings. Entry and exit pass through middle guard. A wall interrupts a
 thrust with a recovery matched to its middle or high line.
