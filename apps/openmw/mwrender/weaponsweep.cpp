@@ -427,8 +427,23 @@ namespace MWRender
                 result.wallContact.reset();
         }
 
-        const auto byTime = [](const SweepContact& a, const SweepContact& b) { return a.when < b.when; };
+        // A single time bucket can include contacts from both sides of a
+        // raised guard. Keep the impact list and the debug markers in sync.
+        const auto byTime = [&result](const SweepContact& a, const SweepContact& b) {
+            if (a.when != b.when)
+                return a.when < b.when;
+            if (a.kind != b.kind)
+                return a.kind == SweepContactKind::Guard;
+            // A thrust can start with two opponents already intersecting
+            // different edges. Resolve from the base outwards in that pose.
+            const auto base = result.previousBase + (result.currentBase - result.previousBase) * a.when;
+            return (a.position - base).length2() < (b.position - base).length2();
+        };
         std::stable_sort(result.actorContacts.begin(), result.actorContacts.end(), byTime);
+        const auto guard = std::find_if(result.actorContacts.begin(), result.actorContacts.end(),
+            [](const SweepContact& c) { return c.kind == SweepContactKind::Guard; });
+        if (guard != result.actorContacts.end())
+            result.actorContacts.erase(guard + 1, result.actorContacts.end());
         std::stable_sort(result.ragdollContacts.begin(), result.ragdollContacts.end(), byTime);
         std::stable_sort(result.propContacts.begin(), result.propContacts.end(), byTime);
     }
@@ -1119,6 +1134,8 @@ namespace MWRender
             return true;
         };
 
+        const std::span<const MWWorld::Ptr> sweepTargets = config.allowFollowThrough && config.allowedTargets
+            ? std::span<const MWWorld::Ptr>(*config.allowedTargets) : std::span<const MWWorld::Ptr>();
         float earliestWall = std::numeric_limits<float>::infinity();
         float earliestStop = std::numeric_limits<float>::infinity();
 
@@ -1355,7 +1372,7 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, shieldPt, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, shieldPt))
+                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, shieldPt, sweepTargets))
                         {
                             SweepContact contact;
                             contact.kind = SweepContactKind::Guard;
@@ -1427,7 +1444,7 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, parryPt, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, parryPt))
+                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, parryPt, sweepTargets))
                         {
                             SweepContact contact;
                             contact.kind = SweepContactKind::Guard;
@@ -1460,7 +1477,7 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, body.mHitPos, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, body.mHitPos))
+                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, body.mHitPos, sweepTargets))
                         {
                             osg::Vec3f n = body.mHitNormal;
                             if (n.normalize() < 1e-4f)
@@ -1536,15 +1553,14 @@ namespace MWRender
                 return;
 
             // 3. Confirm OSG rendering ray (unified for walls, living actors, shields, ragdolls, props!).
-            // Note: do NOT add result.actorContacts to segIgnore here — doing so defeats deduplication
-            // priority (earliest motion / Guard / Blade) and lets later segments pierce a front actor into
-            // a rear actor or a wall behind them! Also pass includeAdaptiveGuards=false since step 1
-            // already tested adaptive NPC guard meshes with full texture/weapon metadata.
+            // Keep ignores local to this segment. Other segments can still find an
+            // earlier or better contact on the same actor. Adaptive guards were tested above.
             MWPhysics::RayCastingResult hit{};
             segIgnore.assign(baseSegIgnore.begin(), baseSegIgnore.end());
 
-            // Iterate past non-solid decorations (and follow-through targets) so nothing masks valid hits behind them.
-            for (int attempts = 0; attempts < 8; ++attempts)
+            // Limit recasts through clutter independently of how many bodies the weapon crossed.
+            int skippedObjects = 0;
+            while (skippedObjects < 8)
             {
                 if (!world->castRenderingRay(hit, seg.from, seg.to, ignorePlayerInPass, ignoreActorsInPass, false,
                         segIgnore, /*melee=*/true, skipRagdollsInPass, /*includeAdaptiveGuards=*/false))
@@ -1563,14 +1579,16 @@ namespace MWRender
                     const auto& targetStats = hit.mHitObject.getClass().getCreatureStats(hit.mHitObject);
                     if (!targetStats.isDead())
                     {
+                        const bool eligible = config.checkActors && isAllowedActor(hit.mHitObject);
                         bool hitGuardSurface = false;
-                        if (config.checkActors && isAllowedActor(hit.mHitObject) && when <= earliestWall + 1e-3f)
+                        if (eligible && when <= earliestWall + 1e-3f)
                         {
                             // Verify no solid scenery wall or living bystander sits between the attacker and this contact point.
                             if ((!config.checkWallOcclusion
                                     || isClearSceneryLine(*world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch))
                                 && (config.isPlayer
-                                    || !MWMechanics::isNpcMeleeOccluded(config.attacker, hit.mHitObject, hit.mHitPos)))
+                                    || !MWMechanics::isNpcMeleeOccluded(
+                                        config.attacker, hit.mHitObject, hit.mHitPos, sweepTargets)))
                             {
                                 SweepContact contact;
                                 const bool guardActive
@@ -1593,8 +1611,8 @@ namespace MWRender
                                 recordActorContact(contact);
                             }
                         }
-                        // Wide follow-through sweeps (spear/halberd/staff) continue past struck living bodies!
-                        if (config.allowFollowThrough && !hitGuardSurface && config.isPlayer
+                        // Recast the same segment past this opponent, stopping at guards and bystanders.
+                        if (config.allowFollowThrough && eligible && !hitGuardSurface
                             && std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) == segIgnore.end())
                         {
                             segIgnore.push_back(hit.mHitObject);
@@ -1654,6 +1672,7 @@ namespace MWRender
                     // Loose items/movable props should not trigger wall bounce or mask targets behind them.
                     if (std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) != segIgnore.end())
                         break;
+                    ++skippedObjects;
                     segIgnore.push_back(hit.mHitObject);
                     continue;
                 }
@@ -1670,6 +1689,7 @@ namespace MWRender
                 if (hit.mHitObject.isEmpty()
                     || std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) != segIgnore.end())
                     break;
+                ++skippedObjects;
                 segIgnore.push_back(hit.mHitObject);
             }
         };

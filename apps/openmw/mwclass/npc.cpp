@@ -543,7 +543,7 @@ namespace MWClass
     }
 
     bool Npc::evaluateHit(const MWWorld::Ptr& ptr, MWWorld::Ptr& victim, osg::Vec3f& hitPosition, int* contactPart,
-        std::string_view swing, std::vector<MWMechanics::MeleeFollowThrough>* followThrough) const
+        std::string_view swing) const
     {
         victim = MWWorld::Ptr();
         hitPosition = osg::Vec3f();
@@ -559,7 +559,7 @@ namespace MWClass
         MWBase::World* world = MWBase::Environment::get().getWorld();
 
         const float dist = MWMechanics::getMeleeWeaponReach(ptr, weapon);
-        const auto result = MWMechanics::getHitContact(ptr, dist, contactPart, swing, followThrough);
+        const auto result = MWMechanics::getHitContact(ptr, dist, contactPart, swing);
         if (result.first.isEmpty()) // Didn't hit anything
             return true;
         if (Settings::game().mBrutalMeleeGeometry && MWMechanics::isNpcMeleeOccluded(ptr, result.first, result.second))
@@ -575,17 +575,10 @@ namespace MWClass
             weapskill = weapon.getClass().getEquipmentSkill(weapon);
 
         const int skill = static_cast<int>(getSkill(ptr, weapskill));
-        const auto rollHit = [&](const MWWorld::Ptr& target) {
-            const float chance = MWMechanics::getHitChance(ptr, target, skill);
-            // Keep the vanilla RNG draw even when opting out of random melee misses.
-            const bool rolledSuccess = Misc::Rng::roll0to99(world->getPrng()) < chance;
-            return Settings::game().mMeleeContactAlwaysHits || rolledSuccess;
-        };
-        const bool successful = rollHit(victim);
-        if (followThrough)
-            for (auto& contact : *followThrough)
-                contact.mSuccessful = rollHit(contact.mTarget);
-        return successful;
+        const float chance = MWMechanics::getHitChance(ptr, victim, skill);
+        // Keep the vanilla RNG draw even when opting out of random melee misses.
+        const bool rolledSuccess = Misc::Rng::roll0to99(world->getPrng()) < chance;
+        return Settings::game().mMeleeContactAlwaysHits || rolledSuccess;
     }
 
     void Npc::onHit(const MWWorld::Ptr& ptr, const std::map<std::string, float>& damages, ESM::RefId object,

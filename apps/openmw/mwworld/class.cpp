@@ -118,7 +118,7 @@ namespace MWWorld
     }
 
     bool Class::evaluateHit(const Ptr& ptr, Ptr& victim, osg::Vec3f& hitPosition, int* contactPart,
-        std::string_view swing, std::vector<MWMechanics::MeleeFollowThrough>*) const
+        std::string_view swing) const
     {
         throw std::runtime_error("class cannot hit");
     }

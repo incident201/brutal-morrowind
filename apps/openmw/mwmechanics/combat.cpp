@@ -1081,7 +1081,7 @@ namespace MWMechanics
             const bool player = attacker == getPlayer();
             const bool progressive = player && Settings::game().mBrutalEnabled;
             const bool godmode = player && MWBase::Environment::get().getWorld()->getGodModeState();
-            // A staff/spear sweep can meet several guards in one stroke. Its
+            // An armed sweep can meet several guards in one stroke. Its
             // attacker pays once, while each contacted guard pays its own cost.
             const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             if (!progressive || !stamina.mGuardCostPaid)
@@ -3789,8 +3789,7 @@ namespace MWMechanics
     }
 
     std::pair<MWWorld::Ptr, osg::Vec3f> getHitContact(
-        const MWWorld::Ptr& actor, float reach, int* contactPart, std::string_view swing,
-        std::vector<MeleeFollowThrough>* followThrough)
+        const MWWorld::Ptr& actor, float reach, int* contactPart, std::string_view swing)
     {
         if(contactPart)*contactPart=-1;
         if (!Settings::game().mBrutalMeleeGeometry)
@@ -3840,8 +3839,6 @@ namespace MWMechanics
                     }
                 if (candidates.empty() && !guardInRange)
                     return {};
-                if (candidates.size() < 2 && !guardInRange)
-                    followThrough = nullptr;
                 fan = getSwingFan(swing, shape, reverseSlash);
             }
             osg::Vec3f right = aimDirection ^ osg::Vec3f(0, 0, 1);
@@ -3907,18 +3904,10 @@ namespace MWMechanics
                     || (!isInMeleeReach(actor, target, reach) && !isAdaptiveGuardSurface(target, part))
                     || !clearContact(point, target))
                     return false;
-                if (firstContact.first.isEmpty())
-                {
-                    if (contactPart)
-                        *contactPart = part;
-                    firstContact = { target, point };
-                    return !followThrough;
-                }
-                if (followThrough && target != firstContact.first
-                    && std::none_of(followThrough->begin(), followThrough->end(),
-                        [&](const MeleeFollowThrough& hit) { return hit.mTarget == target; }))
-                    followThrough->push_back({ target, point, part });
-                return false;
+                if (contactPart)
+                    *contactPart = part;
+                firstContact = { target, point };
+                return true;
             };
 
             if (!skipRagdollsInFan || fan.size() == 1)
@@ -3940,7 +3929,7 @@ namespace MWMechanics
                 for (const auto& offset : fan)
                     ends.push_back(rayEnd(offset));
                 world->getRenderingManager()->castPlayerMeleeRays(
-                    aimOrigin, ends, followThrough != nullptr, [&](const MWRender::RenderingManager::RayResult& hit) {
+                    aimOrigin, ends, [&](const MWRender::RenderingManager::RayResult& hit) {
                         auto target = hit.mHitObject;
                         if (target.isEmpty() && hit.mHitRefnum.isSet())
                             target = MWBase::Environment::get().getWorldModel()->getPtr(hit.mHitRefnum);

@@ -226,7 +226,7 @@ namespace MWClass
     }
 
     bool Creature::evaluateHit(const MWWorld::Ptr& ptr, MWWorld::Ptr& victim, osg::Vec3f& hitPosition, int* contactPart,
-        std::string_view swing, std::vector<MWMechanics::MeleeFollowThrough>*) const
+        std::string_view swing) const
     {
         victim = MWWorld::Ptr();
         hitPosition = osg::Vec3f();
@@ -262,7 +262,7 @@ namespace MWClass
     }
 
     void Creature::hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
-        const osg::Vec3f& hitPosition, bool success, int contactPart, bool, const MWWorld::Ptr*,
+        const osg::Vec3f& hitPosition, bool success, int contactPart, bool, const MWWorld::Ptr* followThroughWeapon,
         const MWMechanics::MeleeSweepHitInfo* sweepInfo) const
     {
         MWMechanics::CreatureStats& stats = getCreatureStats(ptr);
@@ -281,7 +281,8 @@ namespace MWClass
 
         if (!weapon.isEmpty() && MWMechanics::usesNpcMelee(ptr))
         {
-            Actor::hit(ptr, attackStrength, attackWindUp, type, victim, hitPosition, success, contactPart, false, nullptr, sweepInfo);
+            Actor::hit(ptr, attackStrength, attackWindUp, type, victim, hitPosition, success, contactPart, false,
+                followThroughWeapon, sweepInfo);
             return;
         }
 

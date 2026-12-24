@@ -40,7 +40,6 @@ namespace MWPhysics
 namespace MWMechanics
 {
     class NpcStats;
-    struct MeleeFollowThrough;
     struct MeleeSweepHitInfo;
     struct Movement;
     class CreatureStats;
@@ -136,7 +135,7 @@ namespace MWWorld
         /// (default implementation: throw an exception)
 
         virtual bool evaluateHit(const Ptr& ptr, Ptr& victim, osg::Vec3f& hitPosition, int* contactPart = nullptr,
-            std::string_view swing = {}, std::vector<MWMechanics::MeleeFollowThrough>* followThrough = nullptr) const;
+            std::string_view swing = {}) const;
         ///< Evaluate the victim of a melee hit produced by ptr in the current circumstances and return dice roll
         ///< success.
         /// (default implementation: throw an exception)

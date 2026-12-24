@@ -62,7 +62,7 @@ namespace MWClass
         ///< Return creature stats
 
         bool evaluateHit(const MWWorld::Ptr& ptr, MWWorld::Ptr& victim, osg::Vec3f& hitPosition, int* contactPart,
-            std::string_view swing, std::vector<MWMechanics::MeleeFollowThrough>*) const override;
+            std::string_view swing) const override;
 
         void hit(const MWWorld::Ptr& ptr, float attackStrength, float attackWindUp, int type, const MWWorld::Ptr& victim,
             const osg::Vec3f& hitPosition, bool success, int contactPart, bool groundFinisher,

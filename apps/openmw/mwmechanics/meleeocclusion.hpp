@@ -2,6 +2,7 @@
 #define OPENMW_MWMECHANICS_MELEEOCCLUSION_H
 
 #include <algorithm>
+#include <span>
 #include <vector>
 
 #include <components/settings/values.hpp>
@@ -17,11 +18,10 @@
 
 namespace MWMechanics
 {
-    // AI selects hostile combat targets, rather than everyone in the swing.
-    // A nearer body still intercepts the blow: filtering physics to only that
-    // target let attacks pass through other actors when the render ray missed
-    // their mesh. Stop the strike without redirecting damage to the bystander.
-    inline bool isNpcMeleeOccluded(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, const osg::Vec3f& contact)
+    // A bystander intercepts an NPC attack without becoming a damage target.
+    // Other opponents can share an armed stroke if their meshes also intersect it.
+    inline bool isNpcMeleeOccluded(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, const osg::Vec3f& contact,
+        std::span<const MWWorld::Ptr> sweepTargets = {})
     {
         if ((!Settings::game().mBrutalMeleeGeometry && !Settings::game().mDarkMessiahNpcCombat)
             || attacker == getPlayer() || target.isEmpty())
@@ -40,11 +40,11 @@ namespace MWMechanics
                 return false;
             if (hit.mHitObject.isEmpty() || !hit.mHitObject.getClass().isActor())
                 return true;
-            if (!hit.mHitObject.getClass().getCreatureStats(hit.mHitObject).isDead())
+            if (!hit.mHitObject.getClass().getCreatureStats(hit.mHitObject).isDead()
+                && std::find(sweepTargets.begin(), sweepTargets.end(), hit.mHitObject) == sweepTargets.end())
                 return true;
 
-            // A dead actor must not reserve a standing combat slot. Normally its
-            // actor hull is already gone; skip one that is still being retired.
+            // Skip an eligible opponent or a dead actor whose hull is being retired.
             if (std::find(ignore.begin(), ignore.end(), hit.mHitObject) != ignore.end())
                 return true;
             ignore.push_back(hit.mHitObject);

@@ -212,7 +212,7 @@ namespace MWRender
             bool melee = false, bool skipRagdolls = false, bool includeAdaptiveGuards = true);
 
         /// Visit player swing hits in sample order until the callback accepts one.
-        void castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends, bool followThrough,
+        void castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends,
             const std::function<bool(const RayResult&)>& accept);
 
         struct SurfaceResult

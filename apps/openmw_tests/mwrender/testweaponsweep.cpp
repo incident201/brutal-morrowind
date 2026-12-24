@@ -269,6 +269,54 @@ namespace
         EXPECT_NEAR(earliestStop, 0.20f, 1e-4f);
     }
 
+    TEST(WeaponSweepTest, ArmedSweepContinuesAcrossBodiesUntilGuard)
+    {
+        MWRender::WeaponSweepResult result;
+        auto& contacts = result.actorContacts;
+        float stop = std::numeric_limits<float>::infinity();
+        MWRender::SweepContact body;
+        body.kind = MWRender::SweepContactKind::Actor;
+        body.when = 0.1f;
+        MWRender::mergeActorContact(contacts, body, true, stop);
+        MWRender::mergeActorContact(contacts, body, true, stop);
+        ASSERT_EQ(contacts.size(), 1u);
+        EXPECT_TRUE(std::isinf(stop));
+
+        MWRender::SweepContact guard;
+        guard.kind = MWRender::SweepContactKind::Guard;
+        guard.when = 0.3f;
+        // Merge samples of the guard independently, then combine the two targets.
+        std::vector<MWRender::SweepContact> defender;
+        MWRender::mergeActorContact(defender, guard, true, stop);
+        EXPECT_FLOAT_EQ(stop, guard.when);
+        body.when = 0.5f;
+        contacts.push_back(body);
+        body.when = guard.when;
+        contacts.push_back(body);
+        contacts.push_back(defender.front());
+        MWRender::pruneAndSortSweepContacts(result);
+        ASSERT_EQ(contacts.size(), 2u);
+        EXPECT_FLOAT_EQ(contacts.front().when, 0.1f);
+        EXPECT_EQ(contacts.back().kind, MWRender::SweepContactKind::Guard);
+    }
+
+    TEST(WeaponSweepTest, SimultaneousBodyContactsResolveFromBaseRatherThanMeshOrder)
+    {
+        MWRender::WeaponSweepResult result;
+        result.previousBase.set(0, 200, 0);
+        result.currentBase.set(0, 180, 0);
+        MWRender::SweepContact body;
+        body.kind = MWRender::SweepContactKind::Actor;
+        body.when = 0.f;
+        body.position.set(0, 50, 0);
+        result.actorContacts.push_back(body);
+        body.position.set(0, 110, 0);
+        result.actorContacts.push_back(body);
+        MWRender::pruneAndSortSweepContacts(result);
+        ASSERT_EQ(result.actorContacts.size(), 2u);
+        EXPECT_FLOAT_EQ(result.actorContacts.front().position.y(), 110.f);
+    }
+
     TEST(WeaponSweepTest, PruneAndSortSweepContactsEnforcesWallPriorityAndOrder)
     {
         // Wall at 0.30 prunes later actor at 0.50 and preserves wall bounce.
@@ -304,6 +352,8 @@ namespace
             a2.when = 0.25f;
             res.actorContacts.push_back(a1);
             res.actorContacts.push_back(a2);
+            a1.when = 0.5f;
+            res.actorContacts.push_back(a1);
 
             MWRender::pruneAndSortSweepContacts(res);
             EXPECT_FALSE(res.wallContact.has_value());

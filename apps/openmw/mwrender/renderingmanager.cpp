@@ -1755,12 +1755,12 @@ namespace MWRender
     }
 
     void RenderingManager::castPlayerMeleeRays(const osg::Vec3f& origin, std::span<const osg::Vec3f> ends,
-        bool followThrough, const std::function<bool(const RayResult&)>& accept)
+        const std::function<bool(const RayResult&)>& accept)
     {
         using Ray = osgUtil::LineSegmentIntersector;
         osg::ref_ptr<osgUtil::IntersectorGroup> group = new osgUtil::IntersectorGroup;
         auto& rays = group->getIntersectors();
-        rays.reserve(16);
+        rays.reserve(8);
         auto visitor = getIntersectionVisitor(group, true, false);
         mIntersectionVisitor->setSkipRagdolls(true);
         mIntersectionVisitor->mMelee.emplace(origin, ends);
@@ -1768,9 +1768,8 @@ namespace MWRender
         bool done = false;
         for (std::size_t next = 0; !done && next < ends.size();)
         {
-            // Trace the centre individually for early exits. Follow-through needs every sample.
-            const std::size_t singleTargetSize = next < 8 ? 1 : (next < 16 ? 4 : 8);
-            const std::size_t groupSize = followThrough ? 16 : singleTargetSize;
+            // Trace the centre individually for early exits.
+            const std::size_t groupSize = next < 8 ? 1 : (next < 16 ? 4 : 8);
             const auto samples = ends.subspan(next, std::min(groupSize, ends.size() - next));
             for (const auto& end : samples)
             {

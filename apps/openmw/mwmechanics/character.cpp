@@ -2029,7 +2029,6 @@ namespace MWMechanics
                     const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                     stroke.mShieldRush = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
                         && updateCarriedLeftVisible(mWeaponTypeId);
-                    stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || isBrutalHalberd();
                     const auto wslot = inv.getSlot(stroke.mOffhand ? MWWorld::InventoryStore::Slot_CarriedLeft
                                                                    : MWWorld::InventoryStore::Slot_CarriedRight);
                     if (wslot != inv.end() && wslot->getType() == ESM::Weapon::sRecordId)
@@ -2081,7 +2080,6 @@ namespace MWMechanics
                     const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                     stroke2.mShieldRush = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
                         && updateCarriedLeftVisible(mWeaponTypeId);
-                    stroke2.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || isBrutalHalberd();
                     stroke2.mGroup = "brutal_rush";
                     stroke2.mAttackType = ESM::Weapon::AT_Slash;
                     stroke2.mStrength = 1.f;
@@ -2226,7 +2224,6 @@ namespace MWMechanics
                 stroke.mOffhand = hasBrutalOffhandDagger();
                 stroke.mSecondStroke = true;
                 stroke.mMount = stroke.mOffhand ? 1u : 0u;
-                stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide;
                 auto& inv = charClass.getInventoryStore(mPtr);
                 const auto slot = inv.getSlot(stroke.mOffhand ? MWWorld::InventoryStore::Slot_CarriedLeft
                                                               : MWWorld::InventoryStore::Slot_CarriedRight);
@@ -2621,12 +2618,6 @@ namespace MWMechanics
                     stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
                 else
                     stroke.mWeaponType = ESM::RefId();
-                if (mPtr == getPlayer() && !mWeapon.isEmpty() && brutalDmFirstPerson())
-                {
-                    const bool sidewaysSpear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && mAttackType == "slash"
-                        && (brutalActiveKey("brutal halberd grip") || brutalActiveKey("brutal spear grip"));
-                    stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || sidewaysSpear;
-                }
                 const std::string animPrefix = getAttackAnimationType();
                 // Do NOT compare against getCurrentTime() here: prepareHit() runs while the outgoing
                 // charged hold-loop clip is still playing at a much higher timeline timestamp!
@@ -2682,7 +2673,7 @@ namespace MWMechanics
                 : CreatureStats::BrutalPowerCounter::Outcome::None;
     }
 
-    void CharacterController::resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough)
+    void CharacterController::resolveMeleeHit()
     {
         // Classic target/accuracy selection belongs to the windup's original prepareHit.
         // Authored multi-hit/fast events have no pending vanilla preparation and resolve here.
@@ -2696,8 +2687,7 @@ namespace MWMechanics
         mAttackContactPart=-1;
         const std::string_view swing = mAttackType == "slash" || mAttackType == "chop" || mAttackType == "thrust"
             ? std::string_view(mAttackType) : std::string_view("any");
-        mAttackSuccess = mPtr.getClass().evaluateHit(mPtr, mAttackVictim, mAttackHitPos, &mAttackContactPart, swing,
-            followThrough);
+        mAttackSuccess = mPtr.getClass().evaluateHit(mPtr, mAttackVictim, mAttackHitPos, &mAttackContactPart, swing);
         if (!Settings::game().mBrutalMeleeGeometry)
             refreshMeleeGuardContact(mPtr, mAttackVictim, mAttackHitPos, mAttackContactPart);
         // Replacement stamina pays the performed charge, regardless of the
@@ -2711,23 +2701,13 @@ namespace MWMechanics
     {
         if (mBrutalStrokeInterrupted)
             return;
-        bool sweep = false;
-        if (mPtr == getPlayer() && !mWeapon.isEmpty() && brutalDmFirstPerson() && Settings::game().mBrutalMeleeGeometry)
-        {
-            const bool sidewaysSpear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && mAttackType == "slash"
-                && (brutalActiveKey("brutal halberd grip")
-                    || (mBrutalFast == BrutalFast::Attack ? mBrutalFastClip.starts_with("faststrafe")
-                                                         : brutalActiveKey("brutal spear grip")));
-            sweep = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || sidewaysSpear;
-        }
-        const MWWorld::Ptr weapon = mWeapon;
-        const float strength = mAttackStrength;
-        std::vector<MeleeFollowThrough> contacts;
-        resolveMeleeHit(sweep ? &contacts : nullptr);
+        // This path has no sampled weapon trajectory. An aim query can supply
+        // one fallback target, but cannot establish additional blade contacts.
+        resolveMeleeHit();
         // Unequipping a broken weapon can synchronously reset the controller
         // inside hit(). Keep the target and point alive through damage and Lua.
-        const MeleeFollowThrough impact{ mAttackVictim, mAttackHitPos, mAttackContactPart, mAttackSuccess };
-        const float windUp = mAttackWindUp;
+        const MWWorld::Ptr victim = mAttackVictim;
+        const osg::Vec3f position = mAttackHitPos;
         const auto& cls = mPtr.getClass();
         if (swordKey)
         {
@@ -2735,7 +2715,7 @@ namespace MWMechanics
             // confirmed target wins as usual. On an empty swing the rendered
             // blade can still find a wall *in this frame*. Wait for its sweep
             // before sending a miss to Lua, spending stamina or moving props.
-            if (impact.mTarget.isEmpty() && contacts.empty())
+            if (victim.isEmpty())
             {
                 const auto& stats = cls.getCreatureStats(mPtr);
                 mPendingSwordMiss.emplace(PendingSwordMiss{ *swordKey, mBrutalWallSwing, attackType, mAttackStrength,
@@ -2745,20 +2725,7 @@ namespace MWMechanics
             ++mBrutalAcceptedStrikes;
             MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, *swordKey);
         }
-        const bool wasReadyToHit = mReadyToHit;
-        cls.hit(mPtr, mAttackStrength, windUp, attackType, impact.mTarget, impact.mPosition, impact.mSuccessful,
-            impact.mPart);
-        for (const auto& contact : contacts)
-        {
-            // Any previous contact can break the weapon, interrupt the stroke or start a clinch.
-            const auto& stats = cls.getCreatureStats(mPtr);
-            if ((wasReadyToHit && !mReadyToHit) || !(mAttackStrength >= 0.f) || mBrutalStrokeInterrupted
-                || mUpperBodyState == UpperBodyState::None || (!weapon.isEmpty() && mWeapon != weapon)
-                || stats.isDead() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
-                break;
-            cls.hit(mPtr, strength, windUp, attackType, contact.mTarget, contact.mPosition, contact.mSuccessful,
-                contact.mPart, false, &weapon);
-        }
+        cls.hit(mPtr, mAttackStrength, mAttackWindUp, attackType, victim, position, mAttackSuccess, mAttackContactPart);
     }
 
     void CharacterController::finishSwordWallSweep(bool blocked)
@@ -9622,7 +9589,6 @@ namespace MWMechanics
             stroke.mRush = true;
             stroke.mSlashRight = pairedRush && mWeaponTypeId == ESM::WeaponType::AxeTwoHand;
             stroke.mMount = 0u;
-            stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || isBrutalHalberd();
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             stroke.mShieldRush = shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
@@ -9868,7 +9834,6 @@ namespace MWMechanics
                         stroke.mComboMultiplier = mBrutalFallQuick ? (.7f / 1.5f) : (hasShield ? 1.f : 2.f / 1.5f);
                         stroke.mComboPush = mBrutalFallQuick ? 0.f : brutalComboPush(hasShield ? 15.f : 2.f);
                         stroke.mMount = 0u;
-                        stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide;
                         stroke.mWeapon = mWeapon;
                         if (!mWeapon.isEmpty() && mWeapon.getType() == ESM::Weapon::sRecordId)
                             stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
@@ -10103,9 +10068,6 @@ namespace MWMechanics
             stroke.mStrength = 1.f;
             stroke.mWindUp = -1.f;
             stroke.mComboMultiplier = .7f / 1.5f;
-            const bool sidewaysSpear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && fastType == ESM::Weapon::AT_Slash
-                && (brutalActiveKey("brutal halberd grip") || key.starts_with("faststrafe"));
-            stroke.mAllowFollowThrough = mWeaponTypeId == ESM::WeaponType::BluntTwoWide || sidewaysSpear;
             auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto slot = inv.getSlot(stroke.mOffhand ? MWWorld::InventoryStore::Slot_CarriedLeft
                                                           : MWWorld::InventoryStore::Slot_CarriedRight);
@@ -10469,6 +10431,20 @@ namespace MWMechanics
     {
         if (mActiveStroke.mActive && !mActiveStroke.mFinalized)
             finalizeMeleeStroke(false);
+        // All armed strokes use the same contact rules, including the second
+        // hand and each separately authored strike. Fists stop at one body.
+        if (!stroke.mWeaponType.empty())
+        {
+            if (mPtr == getPlayer())
+                stroke.mAllowFollowThrough = true;
+            else if (usesNpcMelee(mPtr))
+            {
+                // Scripted attacks without combat targets must not hit bystanders.
+                std::vector<MWWorld::Ptr> enemies;
+                mPtr.getClass().getCreatureStats(mPtr).getAiSequence().getCombatTargets(enemies);
+                stroke.mAllowFollowThrough = enemies.size() > 1;
+            }
+        }
         stroke.mStrokeId = ++mBrutalWallSwing;
         mBrutalWallBodyHit = false;
         mActiveStroke = std::move(stroke);
@@ -10691,10 +10667,17 @@ namespace MWMechanics
             if (mActiveStroke.mPrimaryHitDone && !mActiveStroke.mAllowFollowThrough)
                 break;
             if (stats.isDead() || stats.getHitRecovery() || stats.isParalyzed() || stats.getKnockedDown()
-                || stats.mBrutalParried || mBrutalStrokeInterrupted
+                || stats.mBrutalParried || stats.inPairedAnimation() || mBrutalStrokeInterrupted
                 || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
                 break;
-            if (!mActiveStroke.mWeapon.isEmpty() && !mActiveStroke.mOffhand && mWeapon != mActiveStroke.mWeapon)
+            if (mActiveStroke.mOffhand)
+            {
+                const auto& inv = cls.getInventoryStore(mPtr);
+                const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                if (slot == inv.end() || *slot != mActiveStroke.mWeapon)
+                    break;
+            }
+            else if (!mActiveStroke.mWeapon.isEmpty() && mWeapon != mActiveStroke.mWeapon)
                 break;
 
             // Validate the same reach envelope enforced by Actor::hit()/Creature::hit() BEFORE
@@ -10823,10 +10806,10 @@ namespace MWMechanics
             if (!mActiveStroke.mActive || mActiveStroke.mStrokeId != swing)
                 break;
 
-            if (!mActiveStroke.mAllowFollowThrough || isGuardContact)
+            if (!mActiveStroke.mAllowFollowThrough || blockedOrParried)
             {
                 const bool queueSecond = mActiveStroke.mQueueAttackFastSecond && !mActiveStroke.mSecondStroke
-                    && !isGuardContact;
+                    && !blockedOrParried;
                 mActiveStroke.mStopSweeping = true;
                 mActiveStroke.mFinalized = true;
                 if (auto* weapAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(mAnimation))
@@ -11055,7 +11038,7 @@ namespace MWMechanics
         if (!isPlayer && meleeArmed)
         {
             stats.getAiSequence().getCombatTargets(req.allowedTargets);
-            req.restrictTargets = !req.allowedTargets.empty();
+            req.restrictTargets = req.allowFollowThrough || !req.allowedTargets.empty();
         }
 
         weaponAnim->configureWeaponSweep(req);

@@ -131,7 +131,6 @@ namespace MWMechanics
     };
 
     struct WeaponInfo;
-    struct MeleeFollowThrough;
 
     class CharacterController : public MWRender::Animation::TextKeyListener
     {
@@ -549,7 +548,7 @@ namespace MWMechanics
 
         void prepareHit();
         void tryBeginInFlightAdrenalineCounter();
-        void resolveMeleeHit(std::vector<MeleeFollowThrough>* followThrough = nullptr);
+        void resolveMeleeHit();
         void applyMeleeImpact(int attackType, const std::string* swordKey = nullptr);
         bool canPlayGroundFinisher() const;
         std::optional<osg::Vec3f> groundFinisherContact(

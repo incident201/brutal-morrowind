@@ -235,6 +235,23 @@ required. Activating levitation during a jump landing replaces the old marker
 range with the full takeoff-to-stop range before holding the airborne pose.
 Water Walking continues to use native water-surface collision.
 
+## Hitting several opponents with one stroke
+
+With melee geometry enabled, any equipped melee weapon can hit several
+opponents along its actual path. The engine resolves contacts in time order
+and remembers each actor until the stroke ends, even across frames. The
+first contact uses normal damage. Each subsequent contact uses half the
+weapon damage before the target's own defenses and modifiers. Each target
+has its own hit roll when guaranteed hits are disabled.
+
+The attacker pays fatigue and weapon wear once. Only the first contact can
+trigger the weapon's on-strike enchantment or consume a power strike. Each
+separately animated stroke in a combo starts a new set of contacts.
+Cover blocks damage and an intercepted swing stops at the guard. An NPC
+can strike several of its combat targets while bystanders still obstruct
+the attack. Unarmed blows and fallback attacks without a sampled weapon
+path resolve against one target.
+
 ## Melee fatigue and repeated blocked attacks
 
 With Brutal stamina enabled, natural fatigue recovery pauses for both player
@@ -269,9 +286,9 @@ base maximum fatigue: `clamp(0.05 * (n - 1), 0.05, 0.25)`. Successive blocked
 strikes cost 5%, 5%, 10%, 15%, 20%, then 25%. The series starts over after
 more than 1.5 seconds without a melee attack. A defender lowering its guard
 does not reset a player who continues attacking. Missing or changing targets
-does not immediately clear the series. One native stroke pays once even if a
-sweep meets multiple guards; separately authored dagger/staff strikes each pay
-for their own contact. The blocked counter is separate from the ordinary quick
+does not immediately clear the series. One native stroke pays once even if it
+meets a guard after hitting another opponent. Separate dagger or staff strikes
+each pay for their own contact. The blocked counter is separate from the ordinary quick
 counter: open hits and misses do not raise the first blocked-contact price.
 A guard contact replaces the ordinary stroke fee with its existing guard price;
 only the difference is charged at contact, so the two prices never add together.
