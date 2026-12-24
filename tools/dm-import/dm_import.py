@@ -31,7 +31,7 @@ ANIMATION = ROOT / 'scripts/animation'
 CREATURES = ROOT / 'scripts/creatures'
 EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
-RECIPE_VERSION = 74  # Misc::DarkMessiahData::sRecipe in the engine must match.
+RECIPE_VERSION = 75  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
 TOTAL_STEPS = 52
 KEYFRAMES = ('.kf', '.yaml')
