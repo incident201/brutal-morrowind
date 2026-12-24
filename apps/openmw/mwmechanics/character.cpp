@@ -9183,6 +9183,11 @@ namespace MWMechanics
         playBlendedAnimation("brutal_rush", Priority_Knockdown, MWRender::BlendMask_All, true, 1.f,
             "start", "stop", 0.f, 0);
         mBrutalCombo = BrutalCombo::Rush;
+        if (isBrutalHalberd())
+        {
+            ++mBrutalWallSwing;
+            mBrutalWallBodyHit = false;
+        }
         mBrutalComboRelease = true;
         mBrutalRushPushes = 0;
         mBrutalRushLastZ = mPtr.getRefData().getPosition().pos[2];
@@ -9258,6 +9263,11 @@ namespace MWMechanics
             cancelBrutalCombo();
             return false;
         }
+        // A combo owns the arms before updateWeapon reaches its ordinary
+        // bounce check. Consume the last rendered contact before another hit.
+        if (armed && (mBrutalCombo == BrutalCombo::Rush || mBrutalCombo == BrutalCombo::FallStrike)
+            && isBrutalHalberd() && brutalBounce())
+            return true;
         // A new jump can start as the previous strike ends. Recheck combo
         // eligibility immediately, before the ordinary attack starts a windup.
         if ((mBrutalCombo == BrutalCombo::Rush && !mAnimation->isPlaying(rush))
@@ -9321,7 +9331,7 @@ namespace MWMechanics
                         mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
                     }
                     mBrutalFallQuick = tap;
-                    if (tap)
+                    if (tap || isBrutalHalberd())
                     {
                         ++mBrutalWallSwing;
                         mBrutalWallBodyHit = false;
@@ -9507,11 +9517,16 @@ namespace MWMechanics
             && brutalActiveKey("brutal paired grip");
     }
 
+    bool CharacterController::isBrutalHalberd() const
+    {
+        return mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal halberd grip");
+    }
+
     bool CharacterController::isBrutalWallWeapon() const
     {
         return mWeaponTypeId == ESM::WeaponType::LongBladeOneHand || mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand
             || usesBrutalPairedWeapon() || isBrutalChainStaff()
-            || (mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal halberd grip"));
+            || isBrutalHalberd();
     }
 
     void CharacterController::startBrutalFastClip(const std::string& key, BrutalFast phase)
@@ -9862,7 +9877,10 @@ namespace MWMechanics
             && (mUpperBodyState == UpperBodyState::AttackRelease || mUpperBodyState == UpperBodyState::AttackEnd);
         // Keep the idle path free of animation key searches, but always disarm
         // a previous sweep when the attack ends or is interrupted.
-        if ((!fast && !released) || !Settings::game().mBrutalWallBounce || mBrutalWallBodyHit
+        const bool rush = mBrutalCombo == BrutalCombo::Rush;
+        const bool falling = mBrutalCombo == BrutalCombo::FallStrike;
+        const bool halberdCombo = (rush || falling) && isBrutalHalberd();
+        if ((!fast && !released && !halberdCombo) || !Settings::game().mBrutalWallBounce || mBrutalWallBodyHit
             || stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlideAttack || stats.mBrutalSlidePhase != 0
             || !brutalDmFirstPerson() || !isBrutalWallWeapon() || isScriptedAnimPlaying())
         {
@@ -9870,6 +9888,20 @@ namespace MWMechanics
             return;
         }
 
+        if (halberdCombo)
+        {
+            const std::string group = rush ? "brutal_rush" : "brutal_fallattack";
+            const float time = mAnimation->getCurrentTime(group);
+            const bool second = rush && time >= mAnimation->getTextKeyTime(group + ": swing2");
+            const float start = mAnimation->getTextKeyTime(group + (second ? ": swing2" : ": swing"));
+            const float hit = mAnimation->getTextKeyTime(group + (second ? ": hit2" : ": hit"));
+            const std::string key = rush ? (second ? "bouncer" : "bouncel") : "bounce";
+            // Do not sweep the preparation, the turn between cuts or the recovery.
+            const bool armed = start >= 0.f && time >= start && time <= hit + .08f
+                && brutalActiveKey(key + " start");
+            animation->configureSwordWallSweep(mBrutalWallSwing, group, armed ? key : "");
+            return;
+        }
         const bool strikes = usesBrutalStrikeSet();
         const std::string attack = fast ? mBrutalFastClip : getAttackAnimationType();
         // Every striking sword can meet a wall. The source has only three recoil
@@ -9881,9 +9913,17 @@ namespace MWMechanics
                                  : attack == "slashright";
         const bool left = fast ? (tagged ? brutalActiveKey(attack + " slash hit") : !fastRight)
                                 : attack == "slash";
-        const std::string key = right ? "bouncer" : left ? "bouncel" : "bounce";
+        const bool halberd = isBrutalHalberd();
+        // The forward chop winds up over the right shoulder, while the
+        // final cut of the quick chain descends straight from overhead.
+        const bool fromRight = halberd && (fast ? brutalActiveKey(attack + " thrust hit")
+                                                 : attack == "thrust" || attack == "chop");
+        const std::string key = right || fromRight ? "bouncer" : left ? "bouncel" : "bounce";
         const float time = mAnimation->getCurrentTime(mCurrentWeapon);
-        const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + (fast ? " start" : " max attack"));
+        // The resting shaft can already straddle a close wall. Let the
+        // halberd wind up before testing the actual forward cut.
+        const char* begin = fast ? (halberd ? " swing" : " start") : " max attack";
+        const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + begin);
         const float stop = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + (fast ? " stop" : " large follow stop"));
         // Strike-only KFs retain recoil on their underlying equipment set.
         const bool armed = start >= 0.f && time >= start && stop > start && time < stop
@@ -9906,8 +9946,15 @@ namespace MWMechanics
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0 || !isBrutalWallWeapon()
             || mBrutalWallBodyHit
-            || (mUpperBodyState != UpperBodyState::AttackRelease && mUpperBodyState != UpperBodyState::AttackEnd))
+            || (mBrutalCombo == BrutalCombo::None && mUpperBodyState != UpperBodyState::AttackRelease
+                && mUpperBodyState != UpperBodyState::AttackEnd))
             return false;
+        std::optional<MWRender::Animation::ScopedDeferActiveGroupReset> join;
+        if (isBrutalHalberd())
+        {
+            join.emplace(*mAnimation);
+            cancelBrutalCombo();
+        }
         mReadyToHit = false;
         mAttackStrength = mAttackWindUp = -1.f;
         mBrutalOffhandType = -1;
@@ -10077,6 +10124,8 @@ namespace MWMechanics
         stats.mBrutalShieldRush = !falling && shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
             && updateCarriedLeftVisible(mWeaponTypeId);
         applyMeleeImpact(falling ? ESM::Weapon::AT_Chop : ESM::Weapon::AT_Slash);
+        if (isBrutalHalberd())
+            mBrutalWallBodyHit = !mAttackVictim.isEmpty();
         stats.mBrutalShieldRush = false;
         stats.mBrutalRushStrike = false;
         stats.mBrutalFallStrike = false;

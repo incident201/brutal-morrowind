@@ -477,7 +477,7 @@ namespace MWRender
             {
                 BladeMeshVisitor mesh(node);
                 node->accept(mesh);
-                if (hasPairedViewmodel())
+                if (hasPairedViewmodel() || mViewmodelSet == BrutalViewmodel_Halberd)
                     weapon.recoilHull = mesh.buildRecoilHull();
                 mesh.limitSamples();
                 weapon.tip = mesh.tip;
@@ -586,7 +586,10 @@ namespace MWRender
         const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         const bool shortBlade = right != inventory.end() && right->getType() == ESM::Weapon::sRecordId
             && right->get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::ShortBladeOneHand;
-        const bool paired = hasPairedViewmodel();
+        // Broad axe heads need hull clearance and a bounded change of pose,
+        // including the halberd even though its rig is a polearm.
+        const bool halberd = mViewmodelSet == BrutalViewmodel_Halberd;
+        const bool paired = hasPairedViewmodel() || halberd;
         const bool pairedGrasp = hasPolearmViewmodel() || paired;
         const auto recoil = [&](bool fresh) {
             if (!weapon.materialWitness || weapon.recoilAge < 0.f || stats.isDead()
@@ -665,11 +668,13 @@ namespace MWRender
             up -= contact.normal * (up * contact.normal);
             if (up.normalize() < .01f)
                 up = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), cameraWorld);
-            osg::Vec3f axis = bladeDirection ^ up;
+            // Turn the long head back along the incident plane. Rotating
+            // toward screen-up instead would turn a horizontal cut into a lift.
+            osg::Vec3f axis = bladeDirection ^ (halberd ? contact.normal : up);
             float axisLength = axis.normalize();
             if (axisLength < .01f)
             {
-                axis = bladeDirection ^ contact.normal;
+                axis = bladeDirection ^ (halberd ? up : contact.normal);
                 axisLength = axis.normalize();
             }
             if (!fresh && weapon.recoilFoldValid)
@@ -691,14 +696,21 @@ namespace MWRender
             float minAuthoredHandDepth = std::numeric_limits<float>::infinity();
             for (const auto& reach : reaches)
                 minAuthoredHandDepth = std::min(minAuthoredHandDepth, -(reach.wrist * view).z());
-            const float minimumHandDepth = std::max(
-                float(near) + 4.f,
-                std::isfinite(minAuthoredHandDepth) ? std::min(17.f, minAuthoredHandDepth - 2.f) : 12.f);
+            // The rear fist pulls back beside the body. Give it room to
+            // withdraw before rotating the axe to make up the difference.
+            const float handDepth = halberd ? 12.f : 17.f;
+            const float minimumHandDepth = std::max(float(near) + 4.f,
+                std::isfinite(minAuthoredHandDepth) ? std::min(handDepth, minAuthoredHandDepth - 2.f) : 12.f);
             const osg::Vec3f normalRaw = osg::Matrixf::transform3x3(contact.normal, inverseProjection);
             const float normalTowardEye = osg::Matrixf::transform3x3(normalRaw, view).z();
             float bestMovement = std::numeric_limits<float>::infinity();
             const auto fitStarted = std::chrono::steady_clock::now();
             const auto& envelope = weapon.recoilHull.empty() ? weapon.vertices : weapon.recoilHull;
+            // Vertex travel alone misses a roll about the long shaft. Compare
+            // the complete rotation against the last displayed pose, including
+            // when the clearance solver tries a different fold plane.
+            const osg::Quat lastFold = halberd && !fresh
+                ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(osg::DegreesToRadians(float(degrees)), foldAxis)
@@ -726,7 +738,11 @@ namespace MWRender
                 for (const auto& vertex : envelope)
                 {
                     const auto point = vertex * visible;
-                    nearest = std::min(nearest, -(point * view).z());
+                    // The ends of a halberd can pass beside or behind the
+                    // camera. Keep the whole hull clear of the eye and wall
+                    // without levering the shaft upright to keep it on screen.
+                    const osg::Vec3f inView = point * view;
+                    nearest = std::min(nearest, halberd ? inView.length() : -inView.z());
                     movement += (point - vertex * matrix).length2();
                     if (!fresh)
                     {
@@ -748,8 +764,13 @@ namespace MWRender
                 }
                 // A tiny improvement to the retreat envelope must not flip
                 // the broad side of a hammer through the other hand.
-                const float jump = paired
+                float jump = paired
                     ? std::max(std::sqrt(travel2) - 720.f * duration, 0.f) : 0.f;
+                if (halberd && !fresh)
+                {
+                    const float turnStep = angleBetween(lastFold, turn.getRotate());
+                    jump += 30.f * std::max(turnStep - osg::DegreesToRadians(600.f) * duration, 0.f);
+                }
                 const float shortage = std::max(required - safeBudget, 0.f);
                 const float withdrawalPenalty = paired
                     ? 2.f * shortage + 35.f * std::max(shortage - retreat, 0.f)
@@ -1031,6 +1052,12 @@ namespace MWRender
             if (!castSolid(hit, from, to))
                 return;
             const float ratio = std::clamp(((hit.mHitPos - from) * (to - from)) / (to - from).length2(), 0.f, 1.f);
+            const osg::Vec3f materialPoint = localFrom * (1.f - ratio) + localTo * ratio;
+            // A back-step windup can leave the butt across the plane as the
+            // head starts forward. Require an actual inward sweep behind the
+            // grip. A static edge there cannot establish a new impact.
+            if (halberd && !motion && materialPoint.y() < 0.f)
+                return;
             const float when = motion ? t0 + ratio * (t1 - t0) : t1;
             if (when >= earliest)
                 return;
@@ -1057,15 +1084,20 @@ namespace MWRender
             const float vertical = delta * aimUp;
             if (vz < minContactDepth)
                 return;
-            if (horizontal > vz * maxHorizTan
-                || vertical > vz * maxUpTan
-                || vertical < -vz * maxDownTan)
+            // The head of a long halberd reaches a close, frontal wall
+            // outside the aim cone. Waiting for the haft to enter the cone
+            // would require a large, instantaneous correction on contact.
+            const bool outside = horizontal > vz * maxHorizTan || vertical > vz * maxUpTan
+                || vertical < -vz * maxDownTan;
+            if (outside && (!halberd || normalFacing < .80f))
                 return;
             // When aiming down an open corridor or doorway, protruding wall ribs and
             // arch edges must not cancel swings unless a head-on obstacle intrudes
             // directly into the close central strike path.
             const float planeAimDist = ((hit.mHitPos - eye) * normal) / (camForward * normal);
             const bool aimObstructed = planeAimDist > 0.f && isAimBlockedWithin(std::min(planeAimDist, 130.f) + 24.f);
+            if (outside && (!aimObstructed || std::abs(aimRayDistance - planeAimDist) > 12.f))
+                return;
             const bool closeCentralObstacle
                 = vz <= 60.f && horizontal <= 18.f && std::abs(vertical) <= 22.f && normalFacing >= 0.80f;
             if (!aimObstructed && !closeCentralObstacle)
@@ -1077,7 +1109,7 @@ namespace MWRender
             contact.sweepTo = to;
             contact.sweepFraction = ratio;
             contact.kind = motion ? "motion" : "edge";
-            weapon.materialPoint = localFrom * (1.f - ratio) + localTo * ratio;
+            weapon.materialPoint = materialPoint;
         };
         struct Segment
         {

@@ -74,3 +74,18 @@ blending_rules:
     easing: sineInOut
     duration: 0
     clock: animation
+  - from: '*'
+    to: 'weapononehand:bouncer start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:bounce start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation
+  - from: '*'
+    to: 'weapononehand:bouncel start'
+    easing: sineInOut
+    duration: 0.14
+    clock: animation

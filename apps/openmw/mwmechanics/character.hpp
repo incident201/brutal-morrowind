@@ -669,6 +669,7 @@ namespace MWMechanics
         bool isBrutalDaggerSet() const;
         bool isBrutalChainStaff() const;
         bool usesBrutalPairedWeapon() const;
+        bool isBrutalHalberd() const;
         bool isBrutalWallWeapon() const;
         void startBrutalFastClip(const std::string& key, BrutalFast phase);
         void startBrutalFastNext();
