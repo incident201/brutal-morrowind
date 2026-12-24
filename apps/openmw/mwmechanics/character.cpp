@@ -9532,6 +9532,43 @@ namespace MWMechanics
     void CharacterController::startBrutalFastClip(const std::string& key, BrutalFast phase)
     {
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        std::string start = key + " start";
+        float startPoint = 0.f;
+        const bool spear = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal spear grip");
+        if (spear && phase == BrutalFast::Attack)
+        {
+            // B and C recoil to shoulder height. A fresh click can also select C or D
+            // from idle, or interrupt the descent at any point in the grace period.
+            float height = 0.f;
+            if ((mBrutalFast == BrutalFast::Attack || mBrutalFast == BrutalFast::End)
+                && brutalActiveKey(mBrutalFastClip + " raised"))
+            {
+                height = 1.f;
+                if (mBrutalFast == BrutalFast::End)
+                {
+                    const std::string end = mCurrentWeapon + ": fastend" + mBrutalFastClip.back();
+                    const float lower = mAnimation->getTextKeyTime(end + " lower");
+                    const float stop = mAnimation->getTextKeyTime(end + " stop");
+                    if (stop > lower)
+                        height = std::clamp((stop - mAnimation->getCurrentTime(mCurrentWeapon)) / (stop - lower), 0.f, 1.f);
+                }
+            }
+            const bool lift = brutalActiveKey(key + " lift");
+            const std::string entry = key + (lift ? " lift" : " lower");
+            const float progress = lift ? height : 1.f - height;
+            if (progress < 1.f && (lift || brutalActiveKey(entry)))
+            {
+                const std::string group = mCurrentWeapon + ": ";
+                const float begin = mAnimation->getTextKeyTime(group + entry);
+                const float ready = mAnimation->getTextKeyTime(group + start);
+                const float stop = mAnimation->getTextKeyTime(group + key + " stop");
+                if (begin < ready && ready < stop)
+                {
+                    start = entry;
+                    startPoint = progress * (ready - begin) / (stop - begin);
+                }
+            }
+        }
         if (phase == BrutalFast::Attack)
         {
             mBrutalStrokeInterrupted = false;
@@ -9554,13 +9591,13 @@ namespace MWMechanics
         // stroke. Do not select an intervening idle as the blend source.
         const bool strikes = usesBrutalStrikeSet();
         std::optional<MWRender::Animation::ScopedDeferActiveGroupReset> join;
-        if (strikes)
+        if (strikes || spear)
             join.emplace(*mAnimation);
         const float speed = phase == BrutalFast::Attack && !strikes && usesBrutalPairedWeapon() ? .86f : 1.f;
         mAnimation->disable(mCurrentWeapon);
         playBlendedAnimation(mCurrentWeapon, priority,
             sliding ? MWRender::BlendMask_LeftArm | MWRender::BlendMask_RightArm : int(MWRender::BlendMask_All), false,
-            speed, key + " start", key + " stop", 0.f, 0);
+            speed, start, key + " stop", startPoint, 0);
         mBrutalFast = phase;
     }
 
@@ -9673,7 +9710,9 @@ namespace MWMechanics
         const bool finished = !animPlaying || complete >= 1.f;
         const std::string group = mCurrentWeapon + ": ";
         const char letter = static_cast<char>('a' + std::max(mBrutalFastIndex, 1) - 1);
-        const std::string endKey = std::string("fastend") + (!recoverBeforeCharge && !dagger ? 'a' : letter);
+        // Side sweeps share the combo counter but always finish in middle guard.
+        const bool sweep = mBrutalFastClip.starts_with("faststrafe");
+        const std::string endKey = std::string("fastend") + ((!recoverBeforeCharge && !dagger) || sweep ? 'a' : letter);
         const bool hasEnd = (recoverBeforeCharge || dagger || mBrutalFastIndex == 1)
             && brutalActiveKey(endKey + " start");
         const auto refresh = [&] { animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete); };
@@ -9918,11 +9957,15 @@ namespace MWMechanics
         // final cut of the quick chain descends straight from overhead.
         const bool fromRight = halberd && (fast ? brutalActiveKey(attack + " thrust hit")
                                                  : attack == "thrust" || attack == "chop");
-        const std::string key = right || fromRight ? "bouncer" : left ? "bouncel" : "bounce";
+        std::string key = right || fromRight ? "bouncer" : left ? "bouncel" : "bounce";
+        const bool jab = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal spear grip")
+            && (fast ? brutalActiveKey(attack + " thrust hit") : attack == "thrust");
+        if (jab)
+            key = !fast || brutalActiveKey(attack + " lift") ? "bouncehigh" : "bouncejab";
         const float time = mAnimation->getCurrentTime(mCurrentWeapon);
-        // The resting shaft can already straddle a close wall. Let the
-        // halberd wind up before testing the actual forward cut.
-        const char* begin = fast ? (halberd ? " swing" : " start") : " max attack";
+        // A resting polearm can already straddle a close wall. Wait for
+        // the actual forward drive before testing the shaft.
+        const char* begin = fast ? (halberd || jab ? " swing" : " start") : " max attack";
         const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + begin);
         const float stop = mAnimation->getTextKeyTime(mCurrentWeapon + ": " + attack + (fast ? " stop" : " large follow stop"));
         // Strike-only KFs retain recoil on their underlying equipment set.
@@ -9950,7 +9993,7 @@ namespace MWMechanics
                 && mUpperBodyState != UpperBodyState::AttackEnd))
             return false;
         std::optional<MWRender::Animation::ScopedDeferActiveGroupReset> join;
-        if (isBrutalHalberd())
+        if (isBrutalHalberd() || key == "bouncejab" || key == "bouncehigh")
         {
             join.emplace(*mAnimation);
             cancelBrutalCombo();

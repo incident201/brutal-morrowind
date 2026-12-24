@@ -186,6 +186,27 @@ namespace MWRender
             }
         };
 
+        constexpr float sGuideTravel = 21.f;
+
+        // A thrust can recoil through the open guide, just as on the drive.
+        // Keep its wrist near the authored station and cap the slide at the
+        // intersection of the shaft with the arm's reach sphere.
+        osg::Vec3f guideSlide(const osg::Vec3f& wrist, const osg::Vec3f& shoulder, float reach,
+            const osg::Matrixf& correction, osg::Vec3f shaft)
+        {
+            shaft.normalize();
+            const osg::Vec3f target = wrist * correction;
+            const osg::Vec3f offset = target - shoulder;
+            const float along = offset * shaft;
+            const float room = std::sqrt(std::max(0.f, reach * reach - offset.length2() + along * along)) - along;
+            return shaft * std::clamp((wrist - target) * shaft, 0.f, std::clamp(room, 0.f, sGuideTravel));
+        }
+
+        bool isSpearRecoil(std::string_view key)
+        {
+            return key == "bouncejab" || key == "bouncehigh";
+        }
+
         osg::Matrixf between(const Pose& a, const Pose& b, float t)
         {
             osg::Quat rotation, scaleRotation;
@@ -288,24 +309,52 @@ namespace MWRender
         }
         std::array<GripArm, 2> arms;
         osg::Matrixf fitted;
-        if (!solveSharedGripArms(getNodeMap(), total, pivot, sourceLocal, arms, fitted, {}, armCount, leftOnly))
+        GripArmLimits limits;
+        const bool jab = mViewmodelSet == BrutalViewmodel_Spear && isSpearRecoil(mSwordWallContact.key);
+        if (jab)
+        {
+            // The rear wrist can pass directly beside the shoulder on a
+            // deep withdrawal. Keep the elbow out along the guard's bend
+            // plane until the correction has eased back to the authored pose.
+            const float yaw = mPtr.getRefData().getPosition().rot[2];
+            const osg::Vec3f right(std::cos(yaw), -std::sin(yaw), 0.f);
+            const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+            const float weight = std::min((pivot * total - pivot).length() / 4.f, 1.f);
+            limits.elbows[0] = { right + forward * .23f - osg::Z_AXIS * .76f, float(osg::PI) * weight };
+        }
+        if (!solveSharedGripArms(getNodeMap(), total, pivot, sourceLocal, arms, fitted, limits, armCount, leftOnly))
             return false;
         if (applied)
             *applied = fitted;
-        if (auditArms)
+        if (twoHanded && (auditArms || jab))
         {
-            if (twoHanded)
+            const auto* weaponNode = getWeaponNode();
+            if (weaponNode && !weaponNode->getParentalNodePaths().empty())
             {
-                const auto* weaponNode = getWeaponNode();
-                if (weaponNode && !weaponNode->getParentalNodePaths().empty())
+                const osg::Matrixf item = osg::computeLocalToWorld(weaponNode->getParentalNodePaths().front());
+                const osg::Matrixf currentHand = osg::computeLocalToWorld(arms[0].bones[2]->getParentalNodePaths().front());
+                const osg::Matrixf sourceItem = item * osg::Matrixf::inverse(currentHand) * arms[0].world[2];
+                sourceGrip = arms[1].world[2] * osg::Matrixf::inverse(sourceItem);
+                if (jab)
                 {
-                    const osg::Matrixf item = osg::computeLocalToWorld(weaponNode->getParentalNodePaths().front());
-                    const osg::Matrixf currentHand
-                        = osg::computeLocalToWorld(arms[0].bones[2]->getParentalNodePaths().front());
-                    const osg::Matrixf sourceItem = item * osg::Matrixf::inverse(currentHand) * arms[0].world[2];
-                    sourceGrip = arms[1].world[2] * osg::Matrixf::inverse(sourceItem);
+                    const auto& arm = arms[1].world;
+                    const float reach = (arm[1].getTrans() - arm[0].getTrans()).length()
+                        + (arm[2].getTrans() - arm[1].getTrans()).length() - .05f;
+                    const auto slide = guideSlide(arm[2].getTrans(), arm[0].getTrans(), reach, fitted,
+                        osg::Matrixf::transform3x3(osg::Y_AXIS, sourceItem * fitted));
+                    const std::array<osg::Matrixf, 2> goals{ fitted, fitted * osg::Matrixf::translate(slide) };
+                    std::array<GripArm, 2> guided;
+                    float clamp = 0.f;
+                    if (solveGripArms(getNodeMap(), fitted, sourceLocal, guided, clamp, limits, &goals) && clamp < .005f)
+                    {
+                        arms[1] = guided[1];
+                        sourceGrip = arm[2] * goals[1] * osg::Matrixf::inverse(sourceItem * fitted);
+                    }
                 }
             }
+        }
+        if (auditArms)
+        {
             for (unsigned side = 0; side < armCount; ++side)
                 for (unsigned joint = 0; joint < arms[side].bones.size(); ++joint)
                     checked.push_back({ arms[side].bones[joint], arms[side].world[joint], arms[side].result[joint] });
@@ -423,9 +472,19 @@ namespace MWRender
             // Interpolate in a nearby frame. A world-space rotation about an
             // exterior pivot has a huge cancelling translation; interpolating
             // those independently sends the hands thousands of units away.
-            const osg::Matrixf tail = osg::Matrixf::translate(-mSwordWallCorrectionOrigin)
-                * between(Pose(mSwordWallLastCorrection), Pose(osg::Matrixf()), t * t * (3.f - 2.f * t))
+            const float blend = t * t * (3.f - 2.f * t);
+            osg::Matrixf tail = osg::Matrixf::translate(-mSwordWallCorrectionOrigin)
+                * between(Pose(mSwordWallLastCorrection), Pose(osg::Matrixf()), blend)
                 * osg::Matrixf::translate(mSwordWallCorrectionOrigin);
+            if (mViewmodelSet == BrutalViewmodel_Spear && isSpearRecoil(mSwordWallContact.key))
+            {
+                // A deep pull puts the rear fist behind the shoulder. Route
+                // the grip back below the socket so the elbow never folds
+                // through full flexion on the way back to middle guard.
+                const float withdrawn = mSwordWallLastCorrection.getTrans().length();
+                const float dip = std::clamp((withdrawn - 4.f) * .65f, 0.f, 10.f);
+                tail.setTrans(tail.getTrans() - osg::Z_AXIS * (4.f * blend * (1.f - blend) * dip));
+            }
             applySwordWallCorrection(tail, frameStamp, &mSwordWallAppliedTail);
             if (t >= 1.f)
             {
@@ -611,6 +670,7 @@ namespace MWRender
                 weapon.recoilAge = -1.f;
                 return;
             }
+            const bool jab = mViewmodelSet == BrutalViewmodel_Spear && isSpearRecoil(contact.key);
             const auto smooth = [](float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3.f - 2.f * t); };
             const float age = weapon.recoilAge;
             const float retreat = age < .1f ? 8.f * smooth(age / .1f)
@@ -620,9 +680,10 @@ namespace MWRender
             {
                 osg::Vec3f shoulder, wrist;
                 float minimum, maximum;
+                bool constrainDepth;
             };
             std::vector<Reach> reaches;
-            const auto addReach = [&](const char* prefix) {
+            const auto addReach = [&](const char* prefix, bool constrainDepth = true) {
                 std::array<osg::Vec3f, 3> joints;
                 unsigned index = 0;
                 for (const char* suffix : { "UpperArm", "Forearm", "Hand" })
@@ -642,12 +703,12 @@ namespace MWRender
                             + 2.f * upperLength * foreLength * std::cos(osg::DegreesToRadians(150.f))));
                     const float minimum = std::min(std::max(std::abs(upperLength - foreLength) + .05f, naturalMin),
                         std::max(std::abs(upperLength - foreLength) + .01f, currentDist - .01f));
-                    reaches.push_back({ joints[0], joints[2], minimum, upperLength + foreLength - .05f });
+                    reaches.push_back({ joints[0], joints[2], minimum, upperLength + foreLength - .05f, constrainDepth });
                 }
             };
             if (pairedGrasp)
             {
-                addReach("Bip01 R ");
+                addReach("Bip01 R ", !jab);
                 addReach("Bip01 L ");
             }
             else
@@ -709,7 +770,7 @@ namespace MWRender
             // Vertex travel alone misses a roll about the long shaft. Compare
             // the complete rotation against the last displayed pose, including
             // when the clearance solver tries a different fold plane.
-            const osg::Quat lastFold = halberd && !fresh
+            const osg::Quat lastFold = (halberd || jab) && !fresh
                 ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Matrixf turn = osg::Matrixf::translate(-pivot)
@@ -727,7 +788,11 @@ namespace MWRender
                 if (normalTowardEye > .05f)
                     for (const auto& reach : reaches)
                     {
-                        const float turnedDepth = -((reach.wrist * turn) * view).z();
+                        // The rear fist already lies beside the eye or hip.
+                        // Clamping its depth forces an axial jab to rotate upright.
+                        if (!reach.constrainDepth)
+                            continue;
+                        const float turnedDepth = -((reach.wrist * turn) * view).z() + (jab ? sGuideTravel : 0.f);
                         safeBudget = std::min(
                             safeBudget, std::max(turnedDepth - minimumHandDepth, 0.f) / normalTowardEye);
                     }
@@ -742,7 +807,7 @@ namespace MWRender
                     // camera. Keep the whole hull clear of the eye and wall
                     // without levering the shaft upright to keep it on screen.
                     const osg::Vec3f inView = point * view;
-                    nearest = std::min(nearest, halberd ? inView.length() : -inView.z());
+                    nearest = std::min(nearest, (halberd || jab) ? inView.length() : -inView.z());
                     movement += (point - vertex * matrix).length2();
                     if (!fresh)
                     {
@@ -755,18 +820,22 @@ namespace MWRender
                 float handDepthPenalty = 0.f;
                 for (const auto& reach : reaches)
                 {
-                    const osg::Vec3f wristTarget = reach.wrist * adjusted;
+                    osg::Vec3f wristTarget = reach.wrist * adjusted;
+                    if (jab && reach.constrainDepth)
+                        wristTarget += guideSlide(reach.wrist, reach.shoulder, reach.maximum, adjusted,
+                            osg::Matrixf::transform3x3(bladeDirection, adjusted));
                     const float distance = (wristTarget - reach.shoulder).length();
                     reachPenalty += std::max(distance - reach.maximum, 0.f)
                         + std::max(reach.minimum - distance, 0.f);
                     const float wristDepth = -(wristTarget * view).z();
-                    handDepthPenalty += std::max(minimumHandDepth - wristDepth, 0.f);
+                    if (reach.constrainDepth)
+                        handDepthPenalty += std::max(minimumHandDepth - wristDepth, 0.f);
                 }
                 // A tiny improvement to the retreat envelope must not flip
                 // the broad side of a hammer through the other hand.
-                float jump = paired
+                float jump = (paired || jab)
                     ? std::max(std::sqrt(travel2) - 720.f * duration, 0.f) : 0.f;
-                if (halberd && !fresh)
+                if ((halberd || jab) && !fresh)
                 {
                     const float turnStep = angleBetween(lastFold, turn.getRotate());
                     jump += 30.f * std::max(turnStep - osg::DegreesToRadians(600.f) * duration, 0.f);

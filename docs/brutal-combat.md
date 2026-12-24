@@ -4,11 +4,25 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 71**. For
-older imports, select **Import and play** once to generate the new NPC
-animations. Check the installed package with
+The nextgen engine and launcher expect **Dark Messiah recipe 72**. For
+older imports, select **Import and play** once to generate the new first-person
+spear animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
+
+## First-person spear
+
+The left palm supports the shaft from beneath. The right hand drives the
+point through that guide, which closes at impact. Two middle thrusts lead
+into two high thrusts. The second recovery raises the spear, the third
+holds the high line and the fourth returns it to the hip. Stopping early
+lowers the spear after a short pause. A delayed click can resume partway
+through that return. Isolated clicks still cycle through the four jabs.
+
+Standing, forward and backward charged thrusts draw to the shoulder.
+The quick and charged lateral cuts retain the staff swing and contact
+timings. Entry and exit pass through middle guard. A wall interrupts a
+thrust with a recovery matched to its middle or high line.
 
 ## Picking up and kicking scenery
 

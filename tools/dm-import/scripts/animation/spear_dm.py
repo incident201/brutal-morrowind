@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Build first-person spear strokes from the second jab of DM's charged staff attack.
+"""Build a sliding spear grip and a middle-to-high first-person thrust chain.
 
-Forward jabs start in the same right-side guard and aim along several lines.
-Both palms keep their orientation and finger curl. The shaft slides a short
-distance through the lead palm only during a charged draw. Sidesteps use
-the donor's lateral swings.
-The running carry moves the closed grip with the player's stride.
-The rear hand regrips on parry. Draw and sheathe join the guard on continuous paths.
+The staff supplies the native arm rig, contact frame and lateral cuts. The
+rear palm drives the shaft through the forward guide. The same guard curve
+connects interrupted high jabs, fresh taps, side attacks and idle.
 """
 import argparse
 import hashlib
@@ -27,19 +24,16 @@ from import_staff_native_grasp import swing as rotate_between
 # The straight jab inside DM's charged staff attack, relative to its hit2 key.
 READY_BEFORE_HIT = .032   # both palms on the shaft, elbows still bent
 JAB_END = .06             # brief impact lock after charged hit before crisp recovery
-QUICK_CHAMBER = 4. / 60.  # exact 60Hz frame: snappy pull-back & strike-line alignment
-QUICK_DRIVE = 6. / 60.    # exact 60Hz frame: explosive forward thrust (hit at 0.167s)
-QUICK_FOLLOW = .028       # short stiff follow-through braking after contact
-QUICK_SETTLE = .040       # compact impact settle (no dead midair pause)
-QUICK_RETURN = .235       # crisp elastic recovery back to guard
-QUICK_CONTACT = .915      # contact while tip still carries high forward speed
-CHARGED_DRIVE = .125      # violent accelerating lunge to contact (~260 u/s at hit)
-CHARGED_FOLLOW = .038     # impact penetration/brake after hit
-CHARGED_RETURN = .36      # strong controlled recovery (no dead tail)
-CHARGE_DRAW_SLIDE = 6.5   # shaft slides back through braced lead palm while coiling
-CHARGE_DRIVE_SLIDE = -6.8 # shaft shoots forward through lead palm on full lunge (keeps hands cleanly spaced)
-QUICK_DRAW_SLIDE = 4.0    # shaft pulls back through lead palm during micro-chamber
-QUICK_DRIVE_SLIDE = -5.4  # shaft slides forward through lead palm on quick thrust
+QUICK_CHAMBER = 4. / 60.
+QUICK_DRIVE = 6. / 60.
+QUICK_FOLLOW = .028
+QUICK_SETTLE = .040
+QUICK_RETURN = .235
+CHARGED_DRIVE = .125
+CHARGED_FOLLOW = .038
+CHARGED_RETURN = .36
+GUARD_CHANGE = .20
+HIGH_PAUSE = .12
 RATE = 60.
 # A charged release moves the wrist through its most tightly bent pose quickly.
 # Extra samples keep the shaft and closed hand together between rotation keys.
@@ -63,23 +57,19 @@ SWING_JOIN, SWING_LEAVE = .5, .24     # after 'slash start' / after 'slash hit2'
 JOIN, LEAVE = .53, .54                # blend lengths into and out of the swing
 DIP = (0., 6., -16.)                  # the hands' detour under the eye during those blends
 DRAW_EARLY = .1                       # leave DM's draw this long before the attach key
-# Tight, realistic human aim cluster around the crosshair at contact (rig units
-# at the far aim plane, ~1.5-3.0 deg off-center instead of robotic 1-pixel or
-# sloppy 10-deg sideways flop).
-AIM = {'fasta': (1.8, 3.0), 'fastb': (-3.6, 2.0), 'fastc': (-1.4, -3.4),
-       'fastd': (3.6, -1.6), 'fastloopa': (-2.2, 3.4),
-       'thrust': (0., 0.), 'neutral': (0., -.1)}
-# Distinct chamber offsets (anchor_x, anchor_draw, anchor_z, axial_roll_deg)
-# so each quick thrust attacks from its own martial angle along a locked line.
+# Shaft station in eye space (right, forward, up), target on the far
+# plane (right, up), guide slide, high-grip weight, rear shoulder yaw.
+MIDDLE = (6., 27., -10., .3, -.7, 0., 0., 0.)
+HIGH = (9., 23., 2.4, .2, 1.4, 1.5, 1., -4.)
 CHAMBERS = {
-    'fasta':     (1.2, 7.2, -0.4,  -4.),   # crisp centerline-right straight
-    'fastb':     (2.6, 7.6,  2.3,   5.),   # high-right shoulder thrust downward-in
-    'fastc':     (2.2, 7.6, -3.4,  -8.),   # low-right hip thrust upward-in
-    'fastd':     (4.4, 7.8,  0.8,   6.),   # wide outside-right sharp inward thrust
-    'fastloopa': (1.4, 6.8, -1.5,  -3.),   # tight low-inside rising thrust
-    'thrust':    (2.2, 12.0, -2.4, -6.),   # deep coiled heavy lunge
-    'neutral':   (2.2, 12.0, -2.4, -6.),
+    'fasta':     (5.8, 26.5, -9.8,   1.3,   .4,   .6, 0.,  -1.),
+    'fastb':     (6.6, 25.5, -8.8,  -2.6,  1.5,  1.5, .1,  -4.),
+    'fastc':     (10., 21.,   3.8,   3.8,  1.8,  3., 1.,   -5.),
+    'fastd':     (8.4, 21.,   4.6,    .4, -4.1,  3., 1.,   -6.),
+    'fastloopa': (5.,  25., -10.4,  -2.7, -1.8,  1., 0.,   -3.),
+    'thrust':    (11., 13.,   4.2,    .2,  -.6, 10., 1.,  -12.),
 }
+CHAMBERS['neutral'] = CHAMBERS['thrust']
 
 
 def recovery_clock(elapsed, duration):
@@ -255,14 +245,20 @@ def build(arms, body=None):
     thumb_opposition = (-21., 3., 13.)
     palm_anchor = np.array(profile['shaft_anchor_native_hand']) + (.44, -.87, 0.)
     lead_station = -7.
-    for side, station, roll in (('L', lead_station, 158.), ('R', -26., -40.)):
+    source_pose = Pose(rig, channels, ready_time)
+    eye = source_pose.world('Camera')[:3, 3]
+    rest = np.array(MIDDLE[:3])
+    drive_axis = unit(np.array((MIDDLE[3], 92., MIDDLE[4])) - rest)
+    guard_frame = rotate_between(contact_item[:3, 1], drive_axis) @ contact_item[:3, :3]
+    # The calibrated positive finger axis runs from pinky to index. Match
+    # it to the point on BOTH hands. Roll only sets the supporting surface.
+    for side, station, inward in (('L', lead_station, (.61, 0., .79)), ('R', -28., (-.44, 0., .90))):
         grasp = grasps[side]
         reflection = mirror_local if side == 'R' else np.eye(3)
-        rotation = turn_about(shaft_axis, roll) @ turn_about((1., 0., 0.), 180.) @ grasp.grip[:3, :3]
-        axis = rotation @ reflection @ profile['shaft_axis_native_hand_reference']
-        rotation = rotate_between(axis, shaft_axis * np.sign(axis[1])) @ rotation
-        anchor = rotation @ reflection @ palm_anchor
-        grasp.grip = matrix(rotation, station * shaft_axis - anchor)
+        reference = reflection @ profile['shaft_axis_native_hand_reference']
+        radial = reflection @ palm_anchor
+        rotation = basis(shaft_axis, guard_frame.T @ inward) @ basis(reference, radial).T
+        grasp.grip = matrix(rotation, station * shaft_axis - rotation @ radial)
         for digit, bends in enumerate(finger_curl):
             for joint, (suffix, degrees) in enumerate(zip(('', '1', '2'), bends)):
                 name = f'Bip01 {side} Finger{digit}{suffix}'
@@ -273,21 +269,13 @@ def build(arms, body=None):
                               @ turn_about((1., 0., 0.), 3.))
                 grasp.fingers[name][:3, :3] = reflection @ closed @ reflection
 
-    # Balanced martial guard: top of the braced lead hand stays visible gripping
-    # the shaft at the lower edge of view without exposing the rigid wrist seam.
-    source_pose = Pose(rig, channels, ready_time)
-    eye = source_pose.world('Camera')[:3, 3]
-    rest = np.array((8.2, 24.0, -10.9))
-    aim_point = np.array((1.5, 101., -.6))
-    line_of_aim = aim_point - rest
-    drive_axis = unit(line_of_aim)
     bind_pose = Pose(rig, {}, 0.)
     bind_wrists = {side: bind_pose.local(grasp.names[-1])[:3, :3] for side, grasp in grasps.items()}
     right_fingers_open = {name: bind_pose.local(name) for name in grasps['R'].fingers}
     left_fingers_open = {name: bind_pose.local(name) for name in grasps['L'].fingers}
 
     def fitted_grip(item, lead_slide=0., r_clav_yaw=0., regrip=0., left_release=0.,
-                    r_pronation=None, r_slide=0., r_clav_pitch=0.):
+                    r_pronation=None, r_slide=0., r_clav_pitch=0., high=0., opening=0.):
         result = {n: source_pose.local(n) for n in animated}
         for side, grasp in grasps.items():
             clavicle, upper, fore, wrist = grasp.names
@@ -306,7 +294,9 @@ def build(arms, body=None):
             offset = matrix(np.eye(3), shoulder - grasp.shoulder)
             mount = item.copy()
             if side == 'L':
-                mount[:3, 3] += item[:3, 1] * lead_slide
+                # Keep the palm centre on the shaft while turning from
+                # underhand support to the side of the high line.
+                mount = item @ matrix(turn_about(shaft_axis, 9. * high), shaft_axis * lead_slide)
             elif regrip:
                 # Pivot about the shaft centre and move the rear hand slightly
                 # forward. The lead hand continues to carry the spear.
@@ -326,10 +316,11 @@ def build(arms, body=None):
             if side == 'L':
                 # Keep the lead elbow naturally low and out of view instead of
                 # chicken-winging up into the frame.
-                pole = np.array((-.8, -.5, -1.5))
+                pole = np.array((-1., .38, -.67))
             else:
-                outward = np.array((.8, -.7, -1.15))
-                pole = 1.75 * outward - hand[:3, :3] @ grasp.palm_along
+                # Follow the point with the driving elbow on the high line.
+                push = high * ease(r_clav_yaw / 12.)
+                pole = np.array((1., .23 - .42 * push, -.76 + .48 * push))
                 if regrip:
                     wrist_axis = unit(hand[:3, 3] - shoulder)
                     pole = turn_about(wrist_axis, 48. * regrip) @ pole
@@ -343,7 +334,7 @@ def build(arms, body=None):
             else:
                 chain, _ = grasp.fit(inverse(offset) @ mount, elbow_hint=grasp.shoulder + pole, swivels=np.zeros(1))
             worlds = [offset @ joint for joint in chain[1:]]
-            pronation = 1. if side == 'L' else (r_pronation if r_pronation is not None else .66 * regrip)
+            pronation = 1. if side == 'L' else (r_pronation if r_pronation is not None else 1. - .34 * regrip)
             if pronation:
                 # Share axial rotation with the forearm around its bone axis.
                 fore_w, hand_w = worlds[1].copy(), worlds[2]
@@ -360,153 +351,85 @@ def build(arms, body=None):
                 opening = .42 * np.sin(np.pi * regrip)
                 for name, closed in grasp.fingers.items():
                     result[name] = blend(closed, right_fingers_open[name], opening)
-            elif side == 'L' and left_release > 0.:
-                opening = min(1., left_release * 1.15) * .68
+            elif side == 'L' and (left_release > 0. or opening > 0.):
+                release = min(1., left_release * 1.15) * .68
                 for name, closed in grasp.fingers.items():
-                    result[name] = blend(closed, left_fingers_open[name], opening)
+                    # Retain thumb/index contact and soften the other
+                    # fingers during travel. Close on the actual hit key.
+                    digit = int(name.split('Finger')[1][0])
+                    loose = (.02, .055, .105, .13, .15)[digit] * opening
+                    result[name] = blend(closed, left_fingers_open[name], max(release, loose))
         result[ITEM] = inverse(LocalPose(rig, result).world(rig.parents[ITEM])) @ item
         return result
 
-    def spear_pose(anchor_offset, aim_offset=(0., 0.), lead_slide=0., roll_deg=0., r_clav_yaw=0.):
-        anchor = eye + rest + np.asarray(anchor_offset, dtype=float)
-        target_world = eye + aim_point + np.array((aim_offset[0], 0., aim_offset[1]))
-        axis = unit(target_world - anchor)
-        rotation = turn_about(axis, roll_deg) @ rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
-        item = matrix(rotation, anchor - lead_station * axis)
-        return fitted_grip(item, lead_slide=lead_slide, r_clav_yaw=r_clav_yaw)
+    def line_pose(state, travel=0., opening=0.):
+        x, y, z, tx, tz, slide, high, yaw = state
+        station = np.array((x, y, z))
+        axis = unit(np.array((tx, 92., tz)) - station)
+        rotation = rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
+        item = matrix(rotation, eye + station + (travel - lead_station) * axis)
+        return fitted_grip(item, lead_slide=slide, r_clav_yaw=yaw, high=high, opening=opening)
 
-    def locked_line_pose(chamber, target, progress, slide_from, slide_to, travel,
-                         roll_from, roll_to, clav_from, clav_to, dip_z=0.):
-        """Drive the spear strictly straight along the chamber->target strike line."""
-        cx, cdraw, cz, _ = chamber
-        chamber_anchor = np.array((cx, 0., cz)) - drive_axis * cdraw
-        target_world = eye + aim_point + np.array((target[0], 0., target[1]))
-        strike_axis = unit(target_world - (eye + rest + chamber_anchor))
-        anchor = eye + rest + chamber_anchor + strike_axis * (travel * progress) + np.array((0., 0., dip_z))
-        axis = strike_axis
-        roll_deg = lerp(roll_from, roll_to, progress)
-        rotation = turn_about(axis, roll_deg) @ rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
-        item = matrix(rotation, anchor - lead_station * axis)
-        return fitted_grip(item,
-                           lead_slide=lerp(slide_from, slide_to, progress),
-                           r_clav_yaw=lerp(clav_from, clav_to, progress))
+    middle, high_guard = np.array(MIDDLE), np.array(HIGH)
+    guard_local = line_pose(middle)
 
-    guard_local = spear_pose((0., 0., 0.))
+    def change_guard(height):
+        return line_pose(lerp(middle, high_guard, ease(height)))
+
+    def drive(name, elapsed, recovery, charged=False):
+        chamber = np.array(CHAMBERS[name])
+        hit, follow, settle, duration = ((CHARGED_DRIVE, CHARGED_FOLLOW, JAB_END, CHARGED_RETURN)
+                                        if charged else (QUICK_DRIVE, QUICK_FOLLOW, QUICK_SETTLE, QUICK_RETURN))
+        # One scalar for shaft, guiding palm and shoulder. The last part of
+        # the drive brakes beyond contact, without displacing the tip sideways.
+        reach = (46. if charged else 44.) - chamber[1]
+        contact = 1. - (2.35 if charged else 1.75) / reach
+        if elapsed < hit:
+            u = elapsed / hit
+            slope = 2. * (1. - contact) * hit / follow
+            travel = u * u * (contact * (3. - 2. * u) - slope * (1. - u))
+            opening = 1. - ease((u - .62) / .38)
+        elif elapsed < hit + follow:
+            travel = 1. - (1. - contact) * (1. - (elapsed - hit) / follow) ** 2
+            opening = 0.
+        else:
+            travel, opening = 1., 0.
+        # Pull back first along the same axis. Transfer weight to the guide
+        # while the rear hand is travelling back, keeping the point on aim.
+        back = (elapsed - hit - settle) / duration
+        retract = ease(back)
+        travel *= 1. - retract
+        state = chamber.copy()
+        state[5] = lerp(chamber[5], -13. if charged else -11., travel)
+        state[7] = lerp(chamber[7], 18. if charged else 12., travel)
+        if back > 0.:
+            shift = ease((back - (.28 if charged else .10)) / (.72 if charged else .90))
+            state = lerp(state, recovery, shift)
+            opening = ease(back / .22) * (1. - ease((back - .64) / .36))
+        return line_pose(state, reach * travel, opening)
 
     def quick_jab(elapsed, name):
-        chamber = CHAMBERS[name]
-        target = AIM[name]
-        cx, cdraw, cz, croll = chamber
-        chamber_anchor = np.array((cx, 0., cz)) - drive_axis * cdraw
-        # Total forward spear travel from chamber along the locked strike line: ~26.5 units.
-        travel = cdraw + 19.0
-        drive_end = QUICK_CHAMBER + QUICK_DRIVE
-        follow_end = drive_end + QUICK_FOLLOW
-        settle_end = drive_end + QUICK_SETTLE
-
         if elapsed < QUICK_CHAMBER:
-            # Snappy micro-chamber: pull back through lead palm and align on strike line.
+            start = high_guard if name in ('fastc', 'fastd') else middle
             w = ease(elapsed / QUICK_CHAMBER)
-            return spear_pose(
-                chamber_anchor * w,
-                aim_offset=(target[0] * w, target[1] * w),
-                lead_slide=QUICK_DRAW_SLIDE * w,
-                roll_deg=croll * w,
-                r_clav_yaw=-6. * w,
-            )
-        if elapsed < drive_end:
-            # Explosive locked-axis drive: accelerates continuously into contact.
-            u = (elapsed - QUICK_CHAMBER) / QUICK_DRIVE
-            p = QUICK_CONTACT * (u * u * (2.2 - 1.2 * u))
-            return locked_line_pose(chamber, target, p, QUICK_DRAW_SLIDE, QUICK_DRIVE_SLIDE,
-                                    travel, croll, -0.25 * croll, -6., 10.)
-        if elapsed < follow_end:
-            # Stiff impact follow-through: brakes rapidly over ~28ms with subtle weight dip.
-            u = (elapsed - drive_end) / QUICK_FOLLOW
-            rem = 1. - u
-            p = 1. - (1. - QUICK_CONTACT) * rem * rem
-            dip = -.45 * np.sin(np.pi * u)
-            return locked_line_pose(chamber, target, p, QUICK_DRAW_SLIDE, QUICK_DRIVE_SLIDE,
-                                    travel, croll, -0.25 * croll, -6., 10., dip_z=dip)
-        if elapsed < settle_end:
-            # Brief firm recoil rebound (12ms) — no frozen midair stall.
-            u = (elapsed - follow_end) / max(1e-5, settle_end - follow_end)
-            p = 1. - .05 * ease(u)
-            return locked_line_pose(chamber, target, p, QUICK_DRAW_SLIDE, QUICK_DRIVE_SLIDE,
-                                    travel, croll, -0.25 * croll, -6., 10.)
-        # Crisp elastic recovery back to guard with a subtle lower recovery arc.
-        u = min(1., (elapsed - settle_end) / QUICK_RETURN)
-        w = ease(u)
-        target_world = eye + aim_point + np.array((target[0], 0., target[1]))
-        strike_axis = unit(target_world - (eye + rest + chamber_anchor))
-        end_anchor = chamber_anchor + strike_axis * (travel * .95)
-        arc = np.array((.6, 0., -1.2)) * np.sin(np.pi * w)
-        return spear_pose(
-            lerp(end_anchor, np.zeros(3), w) + arc,
-            aim_offset=(target[0] * (1. - w), target[1] * (1. - w)),
-            lead_slide=lerp(lerp(QUICK_DRAW_SLIDE, QUICK_DRIVE_SLIDE, .95), 0., w),
-            roll_deg=lerp(-0.25 * croll, 0., w),
-            r_clav_yaw=lerp(10., 0., w),
-        )
+            state = lerp(start, np.array(CHAMBERS[name]), w)
+            if name == 'fastb':
+                # Disengage around the other weapon, pivoting in the guide.
+                arc = np.pi * w
+                state[3] += 2.4 * np.sin(2. * arc)
+                state[4] -= 3.6 * np.sin(arc)
+            return line_pose(state, opening=w)
+        recovery = high_guard if name in ('fastb', 'fastc') else middle
+        return drive(name, elapsed - QUICK_CHAMBER, recovery)
 
     def charged_chamber_pose(draw, breath=0.):
-        cx, cdraw, cz, croll = CHAMBERS['thrust']
-        chamber_anchor = np.array((cx, 0., cz)) - drive_axis * cdraw
-        # Subtle taut breathing while holding charge (periodic at 0/1).
-        b_shift = np.array((.18 * breath, -.45 * breath, .35 * breath))
-        return spear_pose(
-            chamber_anchor * draw + b_shift,
-            aim_offset=(0., -.8 * draw + .25 * breath),
-            lead_slide=CHARGE_DRAW_SLIDE * draw + .35 * breath,
-            roll_deg=croll * draw + .45 * breath,
-            r_clav_yaw=-10. * draw - .6 * breath,
-        )
-
-    def charged_jab(elapsed, name):
-        chamber = CHAMBERS[name]
-        target = AIM[name]
-        cx, cdraw, cz, croll = chamber
-        chamber_anchor = np.array((cx, 0., cz)) - drive_axis * cdraw
-        # Full heavy lunge: ~33.5 units along locked axis through the braced front hand.
-        travel = cdraw + 21.5
-        follow_end = CHARGED_DRIVE + CHARGED_FOLLOW
-        hold_end = CHARGED_DRIVE + JAB_END
-        contact_p = .90
-        if elapsed < CHARGED_DRIVE:
-            # Violent accelerating lunge — peak speed at 'hit', NOT zero!
-            u = elapsed / CHARGED_DRIVE
-            p = contact_p * (u * u * (2.25 - 1.25 * u))
-            return locked_line_pose(chamber, target, p, CHARGE_DRAW_SLIDE, CHARGE_DRIVE_SLIDE,
-                                    travel, croll, 3., -10., 14.)
-        if elapsed < follow_end:
-            # Heavy penetration brake + subtle forward weight dip.
-            u = (elapsed - CHARGED_DRIVE) / CHARGED_FOLLOW
-            rem = 1. - u
-            p = 1. - (1. - contact_p) * rem * rem
-            dip = -.85 * np.sin(np.pi * .5 * u)
-            return locked_line_pose(chamber, target, p, CHARGE_DRAW_SLIDE, CHARGE_DRIVE_SLIDE,
-                                    travel, croll, 3., -10., 14., dip_z=dip)
-        if elapsed < hold_end:
-            # Brief planted recoil before pulling the spear free.
-            u = (elapsed - follow_end) / max(1e-5, hold_end - follow_end)
-            p = 1. - .06 * ease(u)
-            dip = -.85 * (1. - .4 * ease(u))
-            return locked_line_pose(chamber, target, p, CHARGE_DRAW_SLIDE, CHARGE_DRIVE_SLIDE,
-                                    travel, croll, 3., -10., 14., dip_z=dip)
-        # Decisive withdrawal back to guard.
-        u = min(1., (elapsed - hold_end) / CHARGED_RETURN)
-        w = ease(u)
-        target_world = eye + aim_point + np.array((target[0], 0., target[1]))
-        strike_axis = unit(target_world - (eye + rest + chamber_anchor))
-        end_anchor = chamber_anchor + strike_axis * (travel * .94) + np.array((0., 0., -.51))
-        arc = np.array((1.0, 0., -1.5)) * np.sin(np.pi * w)
-        return spear_pose(
-            lerp(end_anchor, np.zeros(3), w) + arc,
-            aim_offset=(target[0] * (1. - w), target[1] * (1. - w)),
-            lead_slide=lerp(lerp(CHARGE_DRAW_SLIDE, CHARGE_DRIVE_SLIDE, .94), 0., w),
-            roll_deg=lerp(3., 0., w),
-            r_clav_yaw=lerp(14., 0., w),
-        )
+        # Raise to the shoulder before drawing the butt towards the ear.
+        # A tap shares the opening of this windup before the button is released.
+        state = lerp(middle, high_guard, ease((draw - .14) / .56))
+        pull = ease((draw - .28) / .72)
+        state = lerp(state, np.array(CHAMBERS['thrust']), pull)
+        state[:3] += np.array((.12, -.18, .16)) * breath
+        return line_pose(state, opening=pull)
 
     cursor = max(float(t) for t, _ in text.keys) + 1.
     hit = QUICK_CHAMBER + QUICK_DRIVE
@@ -515,11 +438,40 @@ def build(arms, body=None):
               (hit, 'thrust hit'), (hit + QUICK_FOLLOW, 'weight forward'),
               (hit + QUICK_SETTLE + .025, 'settle end'), (length, 'stop')]
     for letter in 'abcd':
+        raised = letter in 'bc'
         for name in (('fasta', 'fastloopa') if letter == 'a' else ('fast' + letter,)):
-            section(cursor, length, lambda e, clip=name: quick_jab(e, clip), name, events, rate=CHARGED_SAMPLE_RATE)
+            # An isolated high jab needs a lift. A buffered continuation skips
+            # this prefix and starts exactly where the preceding return ended.
+            if letter in 'cd':
+                section(cursor, GUARD_CHANGE, lambda e: change_guard(e / GUARD_CHANGE), name, [(0., 'lift')])
+                cursor += GUARD_CHANGE
+            markers = events + ([(length, 'raised')] if raised else [])
+            section(cursor, length, lambda e, clip=name: quick_jab(e, clip), name, markers, rate=CHARGED_SAMPLE_RATE)
             cursor += length + .2
-        section(cursor, .05, lambda e: guard_local, 'fastend' + letter, [(0., 'start'), (.05, 'stop')])
-        cursor += .25
+        end = HIGH_PAUSE + GUARD_CHANGE if raised else .05
+        recovery = [(0., 'start'), (end, 'stop')]
+        if raised:
+            recovery.append((HIGH_PAUSE, 'lower'))
+        section(cursor, end, (lambda e: change_guard(1. - (e - HIGH_PAUSE) / GUARD_CHANGE))
+                if raised else (lambda e: guard_local), 'fastend' + letter, recovery)
+        cursor += end + .2
+
+    # Recoil follows the jab's line, including the sliding guide. The wall
+    # solver supplies the actual surface normal and clearance at contact.
+    def rebound(elapsed, raised):
+        start = high_guard if raised else middle
+        pulled = np.array((10., 16., 3.8, 2., 6., 8., 1., -10.) if raised else
+                          (7., 22., -10.6, 3., 4., 4., 0., -8.))
+        if elapsed < .15:
+            weight = 1. - (1. - elapsed / .15) ** 2
+            return line_pose(lerp(start, pulled, weight), opening=weight)
+        back = ease((elapsed - .15) / .34)
+        return line_pose(lerp(pulled, middle, back), opening=1. - back)
+
+    for name in ('bouncejab', 'bouncehigh'):
+        section(cursor, .49, lambda e, raised=name == 'bouncehigh': rebound(e, raised),
+                name, [(0., 'start'), (.49, 'stop')])
+        cursor += .69
 
     # Charged thrust: deep coiled draw with shaft sliding through lead palm,
     # taut breathing hold, and violent accelerating release.
@@ -528,7 +480,7 @@ def build(arms, body=None):
     for kind in ('thrust', 'neutral'):
         start, maximum, release = (marks[kind + ' ' + k] for k in ('start', 'max attack', 'min hit'))
         section(start, maximum - start,
-                lambda e, s=maximum - start: charged_chamber_pose(ease(e / s) ** 1.15),
+                lambda e, s=maximum - start: charged_chamber_pose(e / s),
                 kind, [(0., 'start'), (marks[kind + ' min attack'] - start, 'min attack'), (maximum - start, 'max attack')])
         hold, hold_stop = marks[kind + ' hold start'], marks[kind + ' hold stop']
         hold_len = hold_stop - hold
@@ -538,7 +490,7 @@ def build(arms, body=None):
                 kind + ' hold',
                 [(0., 'start'), (0., 'loop start'), (hold_len * .5, 'breath'),
                  (hold_len, 'loop stop'), (hold_len, 'stop')])
-        section(release, total, lambda e, clip=kind: charged_jab(e, clip),
+        section(release, total, lambda e, clip=kind: drive(clip, e, middle, charged=True),
                 kind, [(0., 'min hit'), (0., 'plant'), (CHARGED_DRIVE, 'hit'),
                        (CHARGED_DRIVE + CHARGED_FOLLOW, 'weight forward'),
                        (CHARGED_DRIVE + JAB_END + .04, 'settle end'),
@@ -556,7 +508,9 @@ def build(arms, body=None):
         pose and the guard can be near 180 degrees, so the shortest way round
         changes side from one sample to the next. Each channel keeps the side
         it starts on for the whole transition."""
-        def __init__(self, held=True, dip=DIP, follow_elbows=False):
+        def __init__(self, held=True, dip=DIP, follow_elbows=False, regrip=None, detour=None):
+            self.detour = detour
+            self.regrip = regrip
             self.signs = {}
             self.held = held
             self.dip = np.array(dip)
@@ -622,8 +576,14 @@ def build(arms, body=None):
 
             upper_world = joint(upper + ' bend', first, shoulder, from_upper, to_upper)
             fore_world = joint(fore + ' bend', second, elbow, from_fore, to_fore)
+            # The hand changing sides briefly releases the shaft. Carry its
+            # local wrist bend with the forearm instead of interpolating the
+            # opposed grips in shaft space through a full wrist rotation.
+            wrist_local = inverse(fore_world) @ hand
+            if self.regrip == side:
+                wrist_local = self.turn(wrist + ' release', start.local(wrist), end.local(wrist), weight)
             return {clavicle: inverse(parent) @ clavicle_world, upper: inverse(clavicle_world) @ upper_world,
-                    fore: inverse(upper_world) @ fore_world, wrist: inverse(fore_world) @ hand}
+                    fore: inverse(upper_world) @ fore_world, wrist: wrist_local}
 
         def __call__(self, a, b, w):
             w = min(1., max(0., w))
@@ -642,6 +602,13 @@ def build(arms, body=None):
                 hand = grasp.names[-1]
                 grip = self.turn('grip ' + side, inverse(A.world(ITEM)) @ A.world(hand),
                                  inverse(B.world(ITEM)) @ B.world(hand), w)
+                if side == self.regrip:
+                    release = .52 * np.sin(np.pi * w)
+                    if self.detour is not None:
+                        # Pass under the other fist while reaching for the butt.
+                        grip[:3, 3] += spear[:3, :3].T @ self.detour * np.sin(np.pi * w)
+                    for name in grasp.fingers:
+                        out[name] = blend(out[name], bind_pose.local(name), release)
                 neck = now.world(rig.parents[grasp.names[0]])
                 if self.follow_elbows:
                     out.update(self.arm(side, A, B, now, grasp, spear @ grip, w, neck))
@@ -658,7 +625,7 @@ def build(arms, body=None):
     swing, wound = marks['slash start'], marks['slash max attack']
     joined = swing + SWING_JOIN
     section(swing, wound - swing,
-            lambda e, mix=Mix(follow_elbows=True):
+            lambda e, mix=Mix(follow_elbows=True, regrip='L'):
                 mix(guard_local, at(joined + e / (wound - swing) * (wound - joined)), ease(e / JOIN)),
             'slash', [(0., 'start'), (marks['slash min attack'] - swing, 'min attack'),
                       (wound - swing, 'max attack')])
@@ -673,8 +640,11 @@ def build(arms, body=None):
         recovery = SWEEP_ENTRY + stop - start
         duration = recovery + SWEEP_RETURN
 
-        def sweep(e, a=start, b=stop, mix_in=Mix(dip=SWEEP_DIP, follow_elbows=True),
-                  mix_out=Mix(dip=SWEEP_DIP, follow_elbows=True)):
+        left = name == 'faststrafeleft'
+        entry = Mix(dip=SWEEP_DIP, follow_elbows=True, regrip='R' if left else 'L',
+                    detour=None if left else np.array((-9., -2., -4.)))
+
+        def sweep(e, a=start, b=stop, mix_in=entry, mix_out=Mix(dip=SWEEP_DIP, follow_elbows=True)):
             time, weight = sweep_clock(e, a, b)
             if weight == 0.:
                 return guard_local
@@ -683,6 +653,8 @@ def build(arms, body=None):
                 return authored
             return (mix_in if e < SWEEP_ENTRY else mix_out)(guard_local, authored, weight)
 
+        section(cursor, GUARD_CHANGE, lambda e: change_guard(1. - e / GUARD_CHANGE), name, [(0., 'lower')])
+        cursor += GUARD_CHANGE
         section(cursor, duration, sweep, name,
                 [(0., 'start'), (SWEEP_ENTRY, 'swing'), (SWEEP_ENTRY + lead, kind + ' hit'),
                  (recovery, 'recovery'), (duration, 'stop')])
@@ -728,6 +700,11 @@ def build(arms, body=None):
                    r"\g<1>0.045", rules)
     for name in ('fastloopa', *SWEEPS):
         rules += f"  - from: '*'\n    to: 'weapononehand:{name} start'\n    easing: linear\n    duration: 0.045\n"
+    for key in ('fastc lift', 'fastd lift', *(name + ' lower' for name in SWEEPS)):
+        rules += f"  - from: '*'\n    to: 'weapononehand:{key}'\n    easing: linear\n    duration: 0.045\n"
+    for key in ('bouncejab', 'bouncehigh'):
+        rules += (f"  - from: '*'\n    to: 'weapononehand:{key} start'\n"
+                  "    easing: sineInOut\n    duration: 0.12\n    clock: animation\n")
     (target / 'weapononehand.yaml').write_text(rules)
 
     # The rear hand regrips during the raise while the lead hand guides the
@@ -803,7 +780,7 @@ def build(arms, body=None):
                 rot = turn_about(axis, roll_deg) @ rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
                 item = matrix(rot, anchor - lead_station * axis)
                 return fitted_grip(item, lead_slide=5.0 * w * (1. - rel), r_clav_yaw=-12. * w,
-                                   left_release=rel, r_pronation=.5 * rel, r_slide=0., r_clav_pitch=0.)
+                                   left_release=rel, r_pronation=1., r_slide=0., r_clav_pitch=0.)
             if elapsed < rush_hit:
                 # Explosive full-body lunge along the locked strike line.
                 u = (elapsed - RUSH_COIL) / RUSH_DRIVE
@@ -815,7 +792,7 @@ def build(arms, body=None):
                 rot = turn_about(rush_axis, roll_deg) @ rotate_between(contact_item[:3, 1], rush_axis) @ contact_item[:3, :3]
                 item = matrix(rot, anchor - lead_station * rush_axis)
                 return fitted_grip(item, lead_slide=0., r_clav_yaw=lerp(-12., 28., p),
-                                   left_release=rel, r_pronation=.85 * p,
+                                   left_release=rel, r_pronation=1. - .15 * p,
                                    r_slide=rush_r_slide * p, r_clav_pitch=-9. * p)
             if elapsed < rush_hold_start:
                 # Impact penetration into fully outstretched straight-arm lock.
@@ -857,7 +834,7 @@ def build(arms, body=None):
             rot = turn_about(axis, roll_deg) @ rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
             item = matrix(rot, anchor - lead_station * axis)
             return fitted_grip(item, lead_slide=0., r_clav_yaw=lerp(26.5, 0., w),
-                               left_release=rel, r_pronation=.85 * (1. - w),
+                               left_release=rel, r_pronation=.85 + .15 * w,
                                r_slide=rush_r_slide * (1. - w), r_clav_pitch=-8. * (1. - w))
 
         rush_times = np.linspace(0., rush_stop, int(np.ceil(rush_stop * CHARGED_SAMPLE_RATE)) + 1)
@@ -907,7 +884,7 @@ def build(arms, body=None):
         if mode == 'sprint':
             # Couched ram carry: dropped & tucked firmly into right ribs/hip,
             # rigid forward-low point, heavy rhythmic pump synced to footfalls.
-            base_shift = np.array((2.4, -3.2, -3.4))
+            base_shift = np.array((2.4, -4.1, -3.4))
             travel = base_shift + np.array((
                 .85 * np.sin(stride),
                 1.35 * np.cos(plant - .25),
@@ -996,9 +973,9 @@ def build(arms, body=None):
     manifest = json.loads(manifest_path.read_text())
     for path in sorted(target.iterdir()):
         manifest['outputs'][path.relative_to(arms).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    manifest['spear'] = {'base': 'brutal_fp_staff', 'jab': 'dm staff charged attack, second jab',
+    manifest['spear'] = {'base': 'brutal_fp_staff', 'jab': 'sliding middle and high guards',
                          'ready_before_hit': READY_BEFORE_HIT, 'quick_hit': hit, 'quick_stop': length,
-                         'aim': AIM, 'chambers': CHAMBERS}
+                         'middle': MIDDLE, 'high': HIGH, 'chambers': CHAMBERS}
     manifest_path.write_text(json.dumps(manifest, indent=1) + '\n')
 
 
