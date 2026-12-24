@@ -952,10 +952,16 @@ namespace MWRender
             };
             const bool lockFold = !fresh && weapon.recoilFoldValid;
             const int prevDegrees = lockFold ? std::clamp(weapon.recoilFoldDegrees, -maxDegrees, maxDegrees) : 0;
-            const float maxRate = age <= .05f ? 600.f : 420.f;
-            const int minStep = age <= .05f ? 10 : 6;
+            // On a middle jab, keep the upward deflection as the wrist
+            // comes back past the shoulder. Reduce the turn rate once the
+            // extra retreat starts to unwind so the elbow follows smoothly.
+            const bool upwardJab = lockFold && jab && !highJab && prevDegrees >= 0;
+            const bool returning = upwardJab && age > .25f;
+            const float maxRate = returning ? 240.f : (age <= .05f ? 600.f : 420.f);
+            const int minStep = returning ? 3 : (age <= .05f ? 10 : 6);
             const int maxStep = std::max(minStep, int(std::ceil(std::max(duration, 1.f / 120.f) * maxRate)));
-            const int minDeg = lockFold ? std::max(-maxDegrees, prevDegrees - maxStep) : -maxDegrees;
+            const int lower = upwardJab ? 0 : -maxDegrees;
+            const int minDeg = lockFold ? std::max(lower, prevDegrees - maxStep) : lower;
             const int maxDeg = lockFold ? std::min(maxDegrees, prevDegrees + maxStep) : maxDegrees;
             if (axisLength >= .01f)
                 search(axis, maximumWithdrawal, prevDegrees, minDeg, maxDeg);
@@ -994,11 +1000,11 @@ namespace MWRender
                     }
                 }
             }
-            if (bestPenalty > .001f)
+            // A vertical cut can turn edge-on to face-on and need another
+            // fold plane. On a withdrawing jab this unrestricted search can
+            // reverse the shaft in one frame, bypassing the slew limit above.
+            if (bestPenalty > .001f && !(jab && lockFold))
             {
-                // A vertical swing can turn an edge-on blade face-on in a
-                // single frame. A fixed world-space fold plane then cannot
-                // bring the tip back, even with full wrist withdrawal.
                 osg::Vec3f outward = bladeDirection ^ normalRaw;
                 if (outward.normalize() > .01f)
                     search(outward, fallbackWithdrawal, 0, -maxDegrees, maxDegrees);
