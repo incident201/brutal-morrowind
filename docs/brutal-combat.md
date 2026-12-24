@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 75**. For
+The nextgen engine and launcher expect **Dark Messiah recipe 76**. For
 older imports, select **Import and play** once to generate the new first-person
 spear animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
@@ -23,6 +23,9 @@ thumb toward the butt and the little finger toward the point. The right
 hand alone delivers the third and fourth jabs from the shoulder.
 Each jab has its own point of aim, wrist roll and withdrawal arc.
 The point carries through the hit and springs back as the wrist yields.
+The shoulder turns farther forward on high jabs. A charged thrust has
+the longest extension and holds it briefly before the catch. The extra
+extension leaves the weapon reach stat and hit timing unchanged.
 
 A pause after the second or third jab lowers the point. The left palm
 catches the shaft near the hip. A delayed click can reverse that motion.

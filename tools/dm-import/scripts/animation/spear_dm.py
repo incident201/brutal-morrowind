@@ -489,7 +489,16 @@ def build(arms, body=None):
         hit, follow, settle, duration = ((CHARGED_DRIVE, CHARGED_FOLLOW, JAB_END, CHARGED_RETURN)
                                         if charged else (QUICK_DRIVE, QUICK_FOLLOW, QUICK_SETTLE, QUICK_RETURN))
         high = bool(chamber[6])
-        reach = (51.5 if high else 45.) - chamber[1]
+        # Drive the shoulder forward with the rear fist. Steer the high
+        # grip inward on extension, leaving a bend in the elbow at full reach.
+        # Depth is the forward station in eye space before the aiming rotation.
+        if charged:
+            depth, yaw, inward = 62.1, 55., 1.75
+        elif high:
+            depth, yaw, inward = 57.7, 37., 1.4
+        else:
+            depth, yaw, inward = 52.3, 14., 0.
+        reach = depth - chamber[1]
         # Accelerate late, brake over the first two frames after the hit,
         # then let the wrist yield slightly before the longer withdrawal.
         penetration = 3.7 if high else 2.4
@@ -502,6 +511,10 @@ def build(arms, body=None):
         yield_weight = ease((elapsed - hit - follow) / (settle - follow))
         travel -= .04 * yield_weight
         back = (elapsed - hit - settle) / duration
+        if charged and back > 0.:
+            # Linger at full extension before the catch. Keep the same
+            # contact, chain and recovery keys as the shorter stroke.
+            back *= .45 + .55 * back
         retract = ease(back)
         travel *= 1. - retract
 
@@ -513,8 +526,10 @@ def build(arms, body=None):
         state[3] += bias * arc
         state[4] -= .75 * arc + .85 * ease(after) - .45 * yield_weight
         roll = twist * (1. - 1.45 * ease(u)) * (1. - retract)
-        state[5] = lerp(chamber[5], -12., travel)
-        state[7] = lerp(chamber[7], 24. if high else 14., travel)
+        state[0] -= inward * travel
+        # Let more shaft pass through the guide before it locks at impact.
+        state[5] = lerp(chamber[5], -13.2, travel)
+        state[7] = lerp(chamber[7], yaw, travel)
         opening = 1. - ease((u - .62) / .38)
         release = float(high)
         overhand = None
