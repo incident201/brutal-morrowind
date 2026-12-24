@@ -257,15 +257,15 @@ def build(arms, body=None):
     # the shaft. Curling only about local Z leaves the tip jutting rearward.
     thumb_opposition = (-21., 3., 13.)
     palm_anchor = np.array(profile['shaft_anchor_native_hand']) + (.44, -.87, 0.)
-    lead_station = -7.
+    lead_station, rear_station = -7., -28.
     source_pose = Pose(rig, channels, ready_time)
     eye = source_pose.world('Camera')[:3, 3]
     rest = np.array(MIDDLE[:3])
     drive_axis = unit(np.array((MIDDLE[3], 92., MIDDLE[4])) - rest)
     guard_frame = rotate_between(contact_item[:3, 1], drive_axis) @ contact_item[:3, :3]
     # The calibrated positive finger axis runs from pinky to index. Match
-    # it to the point on BOTH hands. Roll only sets the supporting surface.
-    for side, station, inward in (('L', lead_station, (.61, 0., .79)), ('R', -28., (-.44, 0., .90))):
+    # it to the point on both hands in the middle guard.
+    for side, station, inward in (('L', lead_station, (.61, 0., .79)), ('R', rear_station, (-.44, 0., .90))):
         grasp = grasps[side]
         reflection = mirror_local if side == 'R' else np.eye(3)
         reference = reflection @ profile['shaft_axis_native_hand_reference']
@@ -282,6 +282,37 @@ def build(arms, body=None):
                               @ turn_about((1., 0., 0.), 3.))
                 grasp.fingers[name][:3, :3] = reflection @ closed @ reflection
 
+    # Pivot through the shaft inside the fist. The little finger leads
+    # and the thumb faces the butt in the one-handed overhand grip.
+    seat = rear_station * shaft_axis
+    radial = seat - grasps['R'].grip[:3, 3]
+    pivot = unit(radial - shaft_axis * (radial @ shaft_axis))
+
+    # The bind fingers curl into the shaft during the turn. Extend the
+    # four fingers from the measured closed grasp, keeping the thumb opposed.
+    spread = {}
+    extensions = ((54., 60., 24.), (48., 58., 24.), (44., 60., 22.), (40., 45., 37.))
+    for digit, bends in enumerate(extensions, 1):
+        for suffix, bend in zip(('', '1', '2'), bends):
+            name = f'Bip01 R Finger{digit}{suffix}'
+            opened = grasps['R'].fingers[name].copy()
+            opened[:3, :3] = opened[:3, :3] @ turn_about((0., 0., 1.), -bend)
+            spread[name] = opened
+
+    def overhand_mount(high, push, peel):
+        # Roll out over the fingers. Following the opposite semicircle
+        # twists the forearm across the shaft on the way back down.
+        roll = -26. * high + 10. * push
+        turn = (turn_about(shaft_axis, roll) @ turn_about(pivot, -180. * high)
+                @ turn_about(shaft_axis, -15. * peel))
+        # Let go briefly. Pass the open hand under the airborne shaft.
+        # Clear the thumb as the fist opens and closes, then seat the
+        # shaft at exactly the same station for both closed grips.
+        across = 6.8 * (1. - high) * peel
+        clearance = 7.6 * peel ** 2
+        pad = seat + across * np.cross(shaft_axis, pivot) + clearance * pivot
+        return matrix(turn, seat - turn @ pad + 1.5 * peel ** 2 * shaft_axis)
+
     bind_pose = Pose(rig, {}, 0.)
     bind_wrists = {side: bind_pose.local(grasp.names[-1])[:3, :3] for side, grasp in grasps.items()}
     right_fingers_open = {name: bind_pose.local(name) for name in grasps['R'].fingers}
@@ -295,6 +326,8 @@ def build(arms, body=None):
     def fitted_grip(item, lead_slide=0., r_clav_yaw=0., regrip=0., left_release=0.,
                     r_pronation=None, r_slide=0., r_clav_pitch=0., high=0., opening=0., free_hand=None):
         result = {n: source_pose.local(n) for n in animated}
+        push = high * ease(r_clav_yaw / 12.)
+        peel = np.sin(np.pi * high) if 0. < high < 1. else 0.
         for side, grasp in grasps.items():
             clavicle, upper, fore, wrist = grasp.names
             opposite = clavicle.replace(' L ', ' R ') if side == 'L' else clavicle.replace(' R ', ' L ')
@@ -317,6 +350,8 @@ def build(arms, body=None):
                 # Pivot about the shaft centre and move the rear hand slightly
                 # forward. The lead hand continues to carry the spear.
                 mount = item @ matrix(turn_about(shaft_axis, 110. * regrip), shaft_axis * (5. * regrip))
+            elif high:
+                mount = item @ overhand_mount(high, push, peel)
             elif r_slide:
                 # Slide the right hand toward the butt end for maximum reach on
                 # the one-handed outstretched rush lunge.
@@ -334,8 +369,7 @@ def build(arms, body=None):
                 pole = np.array((-1., .38, -.67))
             else:
                 # Follow the point with the driving elbow on the high line.
-                push = high * ease(r_clav_yaw / 12.)
-                pole = np.array((1., .23 - .42 * push, -.76 + .48 * push))
+                pole = np.array((1., .23 + .66 * push, -.76 - .29 * push))
                 if regrip:
                     wrist_axis = unit(hand[:3, 3] - shoulder)
                     pole = turn_about(wrist_axis, 48. * regrip) @ pole
@@ -362,10 +396,11 @@ def build(arms, body=None):
                 result[name] = inverse(parent) @ world
                 parent = world
             result.update(grasp.fingers)
-            if side == 'R' and 0. < regrip < 1.:
-                opening = .42 * np.sin(np.pi * regrip)
-                for name, closed in grasp.fingers.items():
-                    result[name] = blend(closed, right_fingers_open[name], opening)
+            if side == 'R' and (0. < regrip < 1. or peel):
+                target = right_fingers_open if regrip else spread
+                loosen = .42 * np.sin(np.pi * regrip) if regrip else min(1., 2.8 * peel)
+                for name, opened in target.items():
+                    result[name] = blend(grasp.fingers[name], opened, loosen)
             elif side == 'L' and (left_release > 0. or opening > 0.):
                 release = min(1., left_release * 1.15) * .68
                 for name, closed in grasp.fingers.items():
@@ -377,27 +412,31 @@ def build(arms, body=None):
         result[ITEM] = inverse(LocalPose(rig, result).world(rig.parents[ITEM])) @ item
         return result
 
-    def line_pose(state, travel=0., opening=0., release=0., roll=0.):
+    def line_pose(state, travel=0., opening=0., release=0., roll=0., overhand=None):
         x, y, z, tx, tz, slide, high, yaw = state
         station = np.array((x, y, z))
         axis = unit(np.array((tx, 92., tz)) - station)
         rotation = rotate_between(contact_item[:3, 1], axis) @ contact_item[:3, :3]
         rotation = turn_about(axis, roll) @ rotation
         item = matrix(rotation, eye + station + (travel - lead_station) * axis)
-        return fitted_grip(item, lead_slide=slide, r_clav_yaw=yaw, high=high, opening=opening,
-                           left_release=release, free_hand=low_hand)
+        return fitted_grip(item, lead_slide=slide, r_clav_yaw=yaw, opening=opening,
+                           high=high if overhand is None else overhand, left_release=release, free_hand=low_hand)
 
     middle, high_guard = np.array(MIDDLE), np.array(HIGH)
     guard_local = line_pose(middle)
 
     def lift(progress):
-        # The palm peels away first. Reverse the same timing on the catch
+        # The left palm peels away first. Reverse the timing on the catch
         # so the left hand never reaches up to meet the descending shaft.
-        return ease((progress - .27) / .73), ease(progress / RELEASE_END)
+        # Start the toss while the guide is still low. The small arc adds
+        # lift during the release and eases off as the fingers close.
+        turn = ease(progress)
+        height = ease((progress - .2) / .8) + .13 * np.sin(np.pi * turn) ** 2
+        return height, ease(progress / RELEASE_END), turn
 
     def change_guard(progress):
-        height, release = lift(progress)
-        return line_pose(lerp(middle, high_guard, height), release=release)
+        height, release, overhand = lift(progress)
+        return line_pose(lerp(middle, high_guard, height), release=release, overhand=overhand)
 
     def drive(name, elapsed, recovery, charged=False):
         chamber = np.array(CHAMBERS[name])
@@ -433,16 +472,17 @@ def build(arms, body=None):
         state[7] = lerp(chamber[7], 24. if high else 14., travel)
         opening = 1. - ease((u - .62) / .38)
         release = float(high)
+        overhand = None
         if back > 0.:
             shift = retract
             if recovery[6] != chamber[6]:
-                height, release = lift(1. - back if high else back)
+                height, release, overhand = lift(1. - back if high else back)
                 shift = 1. - height if high else height
             state = lerp(state, recovery, shift)
             state[0] += bias * np.sin(np.pi * retract)
             state[2] -= 1.25 * np.sin(np.pi * retract)
             opening = ease(back / .22) * (1. - ease((back - .64) / .36))
-        return line_pose(state, reach * travel, opening, release, roll)
+        return line_pose(state, reach * travel, opening, release, roll, overhand)
 
     def quick_jab(elapsed, name):
         if elapsed < QUICK_CHAMBER:
@@ -460,12 +500,12 @@ def build(arms, body=None):
 
     def charged_chamber_pose(name, draw, breath=0.):
         # A tap shares the opening of the windup before button release.
-        height, release = lift((draw - .14) / .56)
+        height, release, overhand = lift((draw - .14) / .56)
         state = lerp(middle, high_guard, height)
         pull = ease((draw - .28) / .72)
         state = lerp(state, np.array(CHAMBERS[name]), pull)
         state[:3] += np.array((.12, -.18, .16)) * breath
-        return line_pose(state, release=release, roll=STRIKES[name][2] * pull)
+        return line_pose(state, release=release, overhand=overhand, roll=STRIKES[name][2] * pull)
 
     cursor = max(float(t) for t, _ in text.keys) + 1.
     hit = QUICK_CHAMBER + QUICK_DRIVE
@@ -484,13 +524,18 @@ def build(arms, body=None):
             markers = events + ([(length, 'raised')] if raised else [])
             section(cursor, length, lambda e, clip=name: quick_jab(e, clip), name, markers, rate=CHARGED_SAMPLE_RATE)
             cursor += length + .2
-        end = HIGH_PAUSE + GUARD_CHANGE if raised else .05
-        recovery = [(0., 'start'), (end, 'stop')]
+        end_name = 'fastend' + letter
         if raised:
-            recovery.append((HIGH_PAUSE, 'lower'))
-        section(cursor, end, (lambda e: change_guard(1. - (e - HIGH_PAUSE) / GUARD_CHANGE))
-                if raised else (lambda e: guard_local), 'fastend' + letter, recovery)
-        cursor += end + .2
+            # Put a closed-fist key exactly on the interruption point.
+            section(cursor, HIGH_PAUSE, lambda e: change_guard(1.), end_name, [(0., 'start')])
+            cursor += HIGH_PAUSE
+            section(cursor, GUARD_CHANGE, lambda e: change_guard(1. - e / GUARD_CHANGE),
+                    end_name, [(0., 'lower'), (GUARD_CHANGE, 'stop')])
+            cursor += GUARD_CHANGE
+        else:
+            section(cursor, .05, lambda e: guard_local, end_name, [(0., 'start'), (.05, 'stop')])
+            cursor += .05
+        cursor += .2
 
     # Recoil preserves the grip of the interrupted jab. The wall
     # solver supplies the actual surface normal and clearance at contact.
@@ -502,8 +547,8 @@ def build(arms, body=None):
             weight = 1. - (1. - elapsed / .15) ** 2
             return line_pose(lerp(start, pulled, weight), opening=weight, release=float(raised))
         if raised:
-            height, release = lift((.49 - elapsed) / .34)
-            return line_pose(lerp(middle, pulled, height), release=release)
+            height, release, overhand = lift((.49 - elapsed) / .34)
+            return line_pose(lerp(middle, pulled, height), release=release, overhand=overhand)
         back = ease((elapsed - .15) / .34)
         return line_pose(lerp(pulled, middle, back), opening=1. - back)
 

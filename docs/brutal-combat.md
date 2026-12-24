@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 73**. For
+The nextgen engine and launcher expect **Dark Messiah recipe 74**. For
 older imports, select **Import and play** once to generate the new first-person
 spear animations. Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
@@ -14,9 +14,11 @@ and [engine](../components/misc/darkmessiahdata.hpp) must agree.
 
 In middle guard the right hand drives the shaft through the left palm.
 The guide closes at impact on the first two jabs. As the second jab
-withdraws, the left hand drops away before the right raises the spear
-to the shoulder. The right hand alone delivers the third and fourth
-jabs. Each has its own point of aim, wrist roll and withdrawal arc.
+withdraws, the left hand drops away. The right gives the shaft a short
+toss and opens underneath it. The fingers close over the top with the
+thumb toward the butt and the little finger toward the point. The right
+hand alone delivers the third and fourth jabs from the shoulder.
+Each jab has its own point of aim, wrist roll and withdrawal arc.
 The point carries through the hit and springs back as the wrist yields.
 
 A pause after the second or third jab lowers the point. The left palm
