@@ -315,13 +315,13 @@ namespace MWRender
         if (jab)
         {
             // The rear wrist can pass directly beside the shoulder on a
-            // deep withdrawal. Keep the elbow out along the guard's bend
-            // plane until the correction has eased back to the authored pose.
+            // deep withdrawal. Match the rear elbow pole in spear_dm.py
+            // as the wrist returns directly to the low grip.
             const float yaw = mPtr.getRefData().getPosition().rot[2];
             const osg::Vec3f right(std::cos(yaw), -std::sin(yaw), 0.f);
             const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
             const float weight = std::min((pivot * total - pivot).length() / 4.f, 1.f);
-            limits.elbows[0] = { right + forward * .23f - osg::Z_AXIS * .76f, float(osg::PI) * weight };
+            limits.elbows[0] = { right - forward * .35f - osg::Z_AXIS * .28f, float(osg::PI) * weight };
         }
         if (!solveSharedGripArms(getNodeMap(), total, pivot, sourceLocal, arms, fitted, limits, armCount, leftOnly))
             return false;
@@ -505,18 +505,9 @@ namespace MWRender
             // exterior pivot has a huge cancelling translation; interpolating
             // those independently sends the hands thousands of units away.
             const float blend = t * t * (3.f - 2.f * t);
-            osg::Matrixf tail = osg::Matrixf::translate(-mSwordWallCorrectionOrigin)
+            const osg::Matrixf tail = osg::Matrixf::translate(-mSwordWallCorrectionOrigin)
                 * between(Pose(mSwordWallLastCorrection), Pose(osg::Matrixf()), blend)
                 * osg::Matrixf::translate(mSwordWallCorrectionOrigin);
-            if (mViewmodelSet == BrutalViewmodel_Spear && isSpearRecoil(mSwordWallContact.key))
-            {
-                // A deep pull puts the rear fist behind the shoulder. Route
-                // the grip back below the socket so the elbow never folds
-                // through full flexion on the way back to middle guard.
-                const float withdrawn = mSwordWallLastCorrection.getTrans().length();
-                const float dip = std::clamp((withdrawn - 4.f) * .65f, 0.f, 10.f);
-                tail.setTrans(tail.getTrans() - osg::Z_AXIS * (4.f * blend * (1.f - blend) * dip));
-            }
             applySwordWallCorrection(tail, frameStamp, &mSwordWallAppliedTail);
             if (t >= 1.f)
             {

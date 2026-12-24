@@ -785,7 +785,7 @@ def build(arms, body=None):
             # Delaying that change until the sweep bends the wrist sideways.
             guard = guard_local
             if mix_in.regrip == 'L':
-                guard = line_pose(middle, middle_weight=1. - ease(weight / .28))
+                guard = line_pose(middle, middle_weight=(1. - weight)**4)
             return (mix_in if e < SWEEP_ENTRY else mix_out)(guard, authored, weight)
 
         section(cursor, GUARD_CHANGE, lambda e: change_guard(1. - e / GUARD_CHANGE), name, [(0., 'lower')])
