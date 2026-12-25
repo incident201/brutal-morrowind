@@ -122,6 +122,7 @@ Ordinary content and graphics mods for OpenMW generally work without issues, whi
 | **N'Garde — Active Block and Parry** | 🔴 Incompatible | Direct combat conflict. Conflicting Lua hooks are **auto-paused** while Brutal block, parry, or NPC AI is enabled, and restored when disabled. |
 | **Hit Reactions Animated (HRA 2.0.7)** | 🔴 Incompatible | Conflicts with hit/death animations and stagger. Actor scripts are **auto-paused** while Brutal is enabled (menu and Max Yari's Script Services remain active). |
 | **ReAnimation v3 (3.3.2)** | 🔴 Incompatible | Conflicts with FP/NPC animation handlers (even with classic FP selected). Handlers and Core/FBA FP clips are **auto-paused** while Brutal is enabled; the API and separate thrown-weapon mesh patches remain active. |
+| **Precision & Momentum (2.0.5)** | 🔴 Incompatible | Direct combat, cleave, weakpoint, and time-scale conflict. Local and global scripts are **auto-paused** while Brutal is enabled (menu settings remain preserved) and resume when Brutal is disabled. |
 
 Mods not listed above have not been formally tested — compatibility reports, other body-replacer issues, and bug reports are always welcome.
 

@@ -682,7 +682,8 @@ namespace MWRender
             const osg::Vec3f& eye, const osg::Quat& view,
             const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
             const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
-            const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted);
+            const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
+            float realDuration = -1.f);
         osg::ref_ptr<osg::Callback> makeHeldObjectCullCallback() const;
         bool sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
         void finishSwordWallSweep(bool blocked)

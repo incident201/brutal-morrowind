@@ -129,8 +129,17 @@ namespace MWPhysics
         // Main-thread state. Workers only use the ActorFrameData snapshot. Pending
         // changes are consumed after previous simulation results have been synced.
         void addExternalVelocity(const osg::Vec3f& delta);
+        void rejectOpposingLocomotion(const osg::Vec3f& pushDir);
         void clearExternalVelocity();
         osg::Vec3f consumeExternalVelocity(bool& clear);
+        osg::Vec3f consumeRejectLocomotionDir();
+        const osg::Vec3f& getPushbackResistDir() const { return mPushbackResistDir; }
+        float getPushbackResistTime() const { return mPushbackResistTime; }
+        void setPushbackResist(const osg::Vec3f& dir, float time)
+        {
+            mPushbackResistDir = dir;
+            mPushbackResistTime = time;
+        }
         bool isExternalVelocityResetPending() const { return mClearExternalVelocity; }
         const osg::Vec3f& getExternalVelocity() const { return mExternalVelocity; }
         const osg::Vec3f& getSimulationVelocity() const { return mSimulationVelocity; }
@@ -240,6 +249,9 @@ namespace MWPhysics
         osg::Vec3f mExternalVelocity{ 0.f, 0.f, 0.f };
         osg::Vec3f mLocomotionVelocity{ 0.f, 0.f, 0.f };
         osg::Vec3f mPendingExternalVelocity{ 0.f, 0.f, 0.f };
+        osg::Vec3f mPendingRejectLocomotionDir{ 0.f, 0.f, 0.f };
+        osg::Vec3f mPushbackResistDir{ 0.f, 0.f, 0.f };
+        float mPushbackResistTime = 0.f;
         bool mClearExternalVelocity = false;
         bool mOnGround;
         bool mOnSlope;

@@ -529,7 +529,8 @@ namespace MWRender
         const osg::Vec3f& eye, const osg::Quat& view,
         const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
         const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
-        const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted)
+        const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
+        float realDuration)
     {
         if (mViewMode != VM_FirstPerson || !mObjectRoot)
             return HeldGripResult::Waiting;
@@ -974,7 +975,8 @@ namespace MWRender
                 outside[axis] = std::max(0.f, std::abs(delta[axis]) - grip.half[axis]);
             return outside.length2() >= 36.f;
         };
-        const double elapsed = frameStamp.getSimulationTime() - mHeldGripSimulationTime;
+        const double elapsed = realDuration >= 0.f ? realDuration
+                                                   : (frameStamp.getSimulationTime() - mHeldGripSimulationTime);
         const bool history = !picking && mHeldGripSimulationTime >= 0. && elapsed >= 0. && elapsed <= .15
             && pickupTransform == mHeldGripPickupTransform;
         osg::Vec3f fittedRetreat;

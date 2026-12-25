@@ -282,6 +282,26 @@ namespace MWLua
             static const VFS::Path::Normalized overrides("scripts/brutal_morrowind/reanimation_overrides.lua");
             return overrides;
         }
+        if (path.value() == "scripts/bodyweakpoints/player.lua")
+        {
+            static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_bw_player.lua");
+            return pm;
+        }
+        if (path.value() == "scripts/bodyweakpoints/npc.lua")
+        {
+            static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_bw_npc.lua");
+            return pm;
+        }
+        if (path.value() == "scripts/weaponcleave/player.lua")
+        {
+            static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_wc_player.lua");
+            return pm;
+        }
+        if (path.value() == "scripts/weaponcleave/actor.lua")
+        {
+            static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_wc_actor.lua");
+            return pm;
+        }
         return path;
     }
 

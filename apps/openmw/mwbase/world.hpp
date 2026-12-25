@@ -457,6 +457,7 @@ namespace MWBase
         virtual void setDynamicObjectSleeping(const MWWorld::Ptr& ptr, bool sleeping) {}
         virtual void queueMovement(const MWWorld::Ptr& ptr, const osg::Vec3f& velocity) = 0;
         virtual void addActorExternalVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& delta) = 0;
+        virtual void rejectActorOpposingLocomotion(const MWWorld::Ptr& ptr, const osg::Vec3f& pushDir) = 0;
         virtual void clearActorExternalVelocity(const MWWorld::Ptr& ptr) = 0;
         ///< Queues movement for \a ptr (in local space), to be applied in the next call to
         /// doPhysics.

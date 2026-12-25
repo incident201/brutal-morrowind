@@ -549,10 +549,27 @@ namespace MWPhysics
             mPendingExternalVelocity *= 2000.f / speed;
     }
 
+    void Actor::rejectOpposingLocomotion(const osg::Vec3f& pushDir)
+    {
+        osg::Vec3f dir(pushDir.x(), pushDir.y(), 0.f);
+        if (!dir.valid() || !std::isfinite(dir.x()) || !std::isfinite(dir.y()) || dir.normalize() < 1e-4f)
+            return;
+        mPendingRejectLocomotionDir = dir;
+        const float pendingAlong = mPendingExternalVelocity.x() * dir.x() + mPendingExternalVelocity.y() * dir.y();
+        if (pendingAlong < 0.f)
+        {
+            mPendingExternalVelocity.x() -= dir.x() * pendingAlong;
+            mPendingExternalVelocity.y() -= dir.y() * pendingAlong;
+        }
+    }
+
     void Actor::clearExternalVelocity()
     {
         mSimulationVelocity=osg::Vec3f();
         mPendingExternalVelocity = osg::Vec3f();
+        mPendingRejectLocomotionDir = osg::Vec3f();
+        mPushbackResistDir = osg::Vec3f();
+        mPushbackResistTime = 0.f;
         mSlideActorContactTime = 0.f;
         mClearExternalVelocity = true;
     }
@@ -564,6 +581,13 @@ namespace MWPhysics
         clear = mClearExternalVelocity;
         mClearExternalVelocity = false;
         return delta;
+    }
+
+    osg::Vec3f Actor::consumeRejectLocomotionDir()
+    {
+        const osg::Vec3f dir = mPendingRejectLocomotionDir;
+        mPendingRejectLocomotionDir = osg::Vec3f();
+        return dir;
     }
 
     void Actor::setInertialForce(const osg::Vec3f& force)

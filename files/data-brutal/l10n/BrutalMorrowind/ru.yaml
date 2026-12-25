@@ -181,3 +181,4 @@ cameraMotionMovement: Покачивание камеры при движени�
 cameraMotionMovementDescription: "Наклоны камеры Dark Messiah при движении вбок, назад и приземлении. С видимым телом взгляд всегда держится на его торсе: шаги и приседание двигают его вместе с телом. Движения камеры при действиях остаются."
 hraPaused: "Hit Reactions Animated приостановлен, пока включён Brutal Morrowind."
 reAnimationPaused: "ReAnimation v3 приостановлен, пока включён Brutal Morrowind."
+precisionAndMomentumPaused: "Precision & Momentum приостановлен, пока включён Brutal Morrowind."

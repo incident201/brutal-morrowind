@@ -2991,6 +2991,20 @@ namespace MWRender
                 overrides.push_back({"brutal_sprint*", "", "*", "", .22f, "sineInOut", false});
                 overrides.push_back({"*", "", "brutal_sprint*", "", .22f, "sineInOut", false});
             }
+            if (base)
+            {
+                // Grab and throw keep real-time speed during finisher slow motion; blend on clip clock
+                // so global smooth animation transitions never turn a fade into a multi-second pause.
+                for (const auto* grab : { "brutal_grab_solo", "brutal_grab_dual", "brutal_grab_weapon" })
+                {
+                    overrides.push_back({ "*", "", grab, "pickup start", .18f, "linear", true });
+                    overrides.push_back({ "*", "", grab, "hold start", .18f, "linear", true });
+                    overrides.push_back({ "*", "", grab, "raise start", .08f, "linear", true });
+                    overrides.push_back({ "*", "", grab, "drop start", .12f, "linear", true });
+                }
+                for (const auto* thr : { "brutal_throw_solo", "brutal_throw_dual", "brutal_throw_weapon" })
+                    overrides.push_back({ "*", "", thr, "start", .05f, "linear", true });
+            }
             overrides.push_back({"", "", "*", "", 0.f, "linear", false});
             rules->addOverrideRules(SceneUtil::AnimBlendRules(overrides));
             return rules;

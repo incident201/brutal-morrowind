@@ -182,6 +182,23 @@ namespace MWPhysics
         osg::Vec3f velocity;
         osg::Vec3f slideSupportNormal;
 
+        bool resistOpposing = false;
+        if (actor.mPushbackResistTime > 0.f && actor.mPushbackResistDir.length2() > 0.5f)
+        {
+            const float pushSpeed = actor.mExternalVelocity.x() * actor.mPushbackResistDir.x()
+                + actor.mExternalVelocity.y() * actor.mPushbackResistDir.y();
+            if (pushSpeed > 60.f && !actor.mFlying && actor.mPosition.z() >= swimlevel)
+            {
+                resistOpposing = true;
+                actor.mPushbackResistTime = std::max(0.f, actor.mPushbackResistTime - time);
+            }
+            else
+            {
+                actor.mPushbackResistTime = 0.f;
+                actor.mPushbackResistDir = osg::Vec3f();
+            }
+        }
+
         // Dead and paralyzed actors underwater will float to the surface,
         // if the CharacterController tells us to do so
         if (actor.mMovement.z() > 0 && actor.mInert && actor.mPosition.z() < swimlevel)
@@ -201,6 +218,16 @@ namespace MWPhysics
             osg::Vec3f wish = osg::Quat(actor.mRotation.y(), osg::Vec3f(0, 0, -1)) * actor.mMovement;
             const float jump = wish.z();
             wish.z() = 0.f;
+            if (resistOpposing)
+            {
+                const float wishAlong = wish.x() * actor.mPushbackResistDir.x()
+                    + wish.y() * actor.mPushbackResistDir.y();
+                if (wishAlong < 0.f)
+                {
+                    wish.x() -= actor.mPushbackResistDir.x() * wishAlong;
+                    wish.y() -= actor.mPushbackResistDir.y() * wishAlong;
+                }
+            }
             const bool grounded = actor.mIsOnGround && !actor.mIsOnSlope;
             osg::Vec3f& moving = actor.mLocomotionVelocity;
             if (actor.mBrutalRushing)
@@ -274,6 +301,16 @@ namespace MWPhysics
         else
         {
             velocity = (osg::Quat(actor.mRotation.y(), osg::Vec3f(0, 0, -1))) * actor.mMovement;
+            if (resistOpposing)
+            {
+                const float velAlong = velocity.x() * actor.mPushbackResistDir.x()
+                    + velocity.y() * actor.mPushbackResistDir.y();
+                if (velAlong < 0.f)
+                {
+                    velocity.x() -= actor.mPushbackResistDir.x() * velAlong;
+                    velocity.y() -= actor.mPushbackResistDir.y() * velAlong;
+                }
+            }
 
             if ((velocity.z() > 0.f && actor.mIsOnGround && !actor.mIsOnSlope)
                 || (velocity.z() > 0.f && velocity.z() + actor.mInertia.z() <= -velocity.z() && actor.mIsOnSlope))

@@ -115,8 +115,20 @@ namespace MWPhysics
     }
 
     void PhysicsTaskScheduler::holdObject(const std::shared_ptr<Object>& object,
-        const std::vector<osg::Vec3f>& vertices, float mass, const JPH::Body* owner)
+        const std::vector<osg::Vec3f>& vertices, float mass, const JPH::Body* owner,
+        osg::Vec3f* initialLinearVel, osg::Vec3f* initialAngularVel)
     {
+        if (initialLinearVel)
+            *initialLinearVel = {};
+        if (initialAngularVel)
+            *initialAngularVel = {};
+        if (auto* prev = object->getCollisionObject(); prev && prev->IsDynamic())
+        {
+            if (initialLinearVel)
+                *initialLinearVel = Misc::Convert::toOsg(prev->GetLinearVelocity());
+            if (initialAngularVel)
+                *initialAngularVel = Misc::Convert::toOsg(prev->GetAngularVelocity());
+        }
         object->commitPositionChange();
         // Both hands support the complete sack. Keep one kinematic hull for
         // the grip, camera and placement sweep until the hands let go.
@@ -134,8 +146,13 @@ namespace MWPhysics
 
     float PhysicsTaskScheduler::holdDetachedFragment(const std::vector<JPH::Body*>& parts,
         const std::vector<RagdollEnhancement::ConeTwist*>& joints, const JPH::Body* owner,
-        osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform)
+        osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform,
+        osg::Vec3f* initialLinearVel, osg::Vec3f* initialAngularVel)
     {
+        if (initialLinearVel)
+            *initialLinearVel = {};
+        if (initialAngularVel)
+            *initialAngularVel = {};
         if (hasHeldObject() || parts.empty() || std::any_of(parts.begin(), parts.end(), [&](const auto* body) {
             return !body || !body->IsDynamic() || inverseMass(*body) <= 0.f;
         }))
@@ -143,6 +160,10 @@ namespace MWPhysics
         auto* root = parts.front();
         pickupTransform.makeRotate(Misc::Convert::toOsg(root->GetRotation()));
         pickupTransform.setTrans(Misc::Convert::toOsg(root->GetCenterOfMassPosition()));
+        if (initialLinearVel)
+            *initialLinearVel = Misc::Convert::toOsg(root->GetLinearVelocity());
+        if (initialAngularVel)
+            *initialAngularVel = Misc::Convert::toOsg(root->GetAngularVelocity());
         const auto inverse = root->GetInverseCenterOfMassTransform();
         std::vector<HeldState::Part> fragment;
         JPH::AABox bounds;

@@ -4338,9 +4338,9 @@ namespace MWPhysics
             // capsule can end at a broad clothing/cut surface that is not a handle.
             if (arm && bodies.size() == 2)
                 std::swap(bodies[0], bodies[1]);
-            osg::Vec3f lo, hi;
+            osg::Vec3f lo, hi, initLin, initAng;
             const float mass = mTaskScheduler->holdDetachedFragment(
-                bodies, ragdoll.detachedJoints(fragment), owner, lo, hi, mHeldPickupTransform);
+                bodies, ragdoll.detachedJoints(fragment), owner, lo, hi, mHeldPickupTransform, &initLin, &initAng);
             if (mass <= 0.f)
                 return false;
             mHeldObject = ptr;
@@ -4348,6 +4348,16 @@ namespace MWPhysics
             mHeldMass = mass;
             mHeldPoseReady = false;
             mHeldVelocity = {};
+            mHeldPickupCoastDist = 0.f;
+            mHeldPickupContacted = false;
+            auto clampVel = [](osg::Vec3f v, float limit) {
+                if (!v.valid() || !std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z()))
+                    return osg::Vec3f();
+                const float len = v.length();
+                return len > limit ? v * (limit / len) : v;
+            };
+            mHeldPickupLinearVel = clampVel(initLin, 200.f);
+            mHeldPickupAngularVel = clampVel(initAng, 12.f);
             mHeldGrip = {};
             auto& grip = mHeldGrip;
             grip.center = grip.contact = (lo + hi) * .5f;
@@ -4427,10 +4437,29 @@ namespace MWPhysics
                                         : std::clamp(weight * .5f, .25f, 50.f));
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
-        mTaskScheduler->holdObject(object, vertices, mass, owner);
+        osg::Vec3f initLin, initAng;
+        mTaskScheduler->holdObject(object, vertices, mass, owner, &initLin, &initAng);
         mHeldObject = ptr;
         mHeldFragment = 0;
         mHeldMass = mass;
+        mHeldPickupCoastDist = 0.f;
+        mHeldPickupContacted = false;
+        if (pocketTake)
+        {
+            mHeldPickupLinearVel = {};
+            mHeldPickupAngularVel = {};
+        }
+        else
+        {
+            auto clampVel = [](osg::Vec3f v, float limit) {
+                if (!v.valid() || !std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z()))
+                    return osg::Vec3f();
+                const float len = v.length();
+                return len > limit ? v * (limit / len) : v;
+            };
+            mHeldPickupLinearVel = clampVel(initLin, 200.f);
+            mHeldPickupAngularVel = clampVel(initAng, 12.f);
+        }
         const osg::Vec3f half = object->getDynamicHalfExtents();
         const float radius = half.length();
         bool isMeleeWeapon = false;
@@ -4923,12 +4952,57 @@ namespace MWPhysics
         return true;
     }
 
+    bool PhysicsSystem::advanceHeldPickupCoast(float simDuration)
+    {
+        if (!hasHeldObject() || mHeldPickupContacted || mHeldGrip.pocketTake || simDuration <= 0.f)
+            return false;
+        if (mHeldPickupLinearVel.length2() < 1e-4f && mHeldPickupAngularVel.length2() < 1e-4f)
+            return false;
+        mHeldPickupLinearVel.z() -= Constants::GravityUnits * simDuration;
+        osg::Vec3f step = mHeldPickupLinearVel * simDuration;
+        const float remaining = std::max(0.f, 28.f - mHeldPickupCoastDist);
+        if (remaining <= 1e-4f)
+        {
+            mHeldPickupLinearVel = {};
+            mHeldPickupAngularVel = {};
+            return false;
+        }
+        const float stepLen = step.length();
+        if (stepLen > remaining)
+            step *= remaining / stepLen;
+        osg::Quat rot = mHeldPickupTransform.getRotate();
+        const float omega = mHeldPickupAngularVel.length();
+        if (omega > 1e-4f)
+        {
+            rot = osg::Quat(omega * simDuration, mHeldPickupAngularVel / omega) * rot;
+            const float norm = rot.length();
+            if (norm > 1e-5f)
+                rot /= norm;
+        }
+        const osg::Vec3f pos = mHeldPickupTransform.getTrans();
+        const float fraction = step.length2() > 1e-6f ? sweepHeldObject(pos, pos + step, rot) : 1.f;
+        const osg::Vec3f moved = step * std::max(0.f, fraction - (fraction < 1.f ? 0.02f : 0.f));
+        if (fraction < 1.f)
+        {
+            mHeldPickupLinearVel = {};
+            mHeldPickupAngularVel = {};
+        }
+        mHeldPickupTransform.makeRotate(rot);
+        mHeldPickupTransform.setTrans(pos + moved);
+        mHeldPickupCoastDist += moved.length();
+        return true;
+    }
+
     void PhysicsSystem::teleportHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation)
     {
         // Never feed the inter-cell displacement into the release velocity or
         // interpolate a pickup from the old world space.
         mHeldVelocity = {};
         mHeldPoseReady = false;
+        mHeldPickupLinearVel = {};
+        mHeldPickupAngularVel = {};
+        mHeldPickupCoastDist = 0.f;
+        mHeldPickupContacted = true;
         mHeldPickupTransform.makeRotate(rotation);
         mHeldPickupTransform.setTrans(origin);
         placeHeldObject(origin, rotation, 0.f);
@@ -4995,6 +5069,10 @@ namespace MWPhysics
             mHeldFragment = 0;
             mHeldPoseReady = false;
             mHeldVelocity = {};
+            mHeldPickupLinearVel = {};
+            mHeldPickupAngularVel = {};
+            mHeldPickupCoastDist = 0.f;
+            mHeldPickupContacted = false;
             mHeldGrip = {};
             return released;
         }
@@ -5106,6 +5184,10 @@ namespace MWPhysics
                 found->second->syncDetachedFragmentTransforms(mHeldFragment);
         mHeldObject = MWWorld::Ptr();
         mHeldFragment = 0;
+        mHeldPickupLinearVel = {};
+        mHeldPickupAngularVel = {};
+        mHeldPickupCoastDist = 0.f;
+        mHeldPickupContacted = false;
         return released;
     }
 

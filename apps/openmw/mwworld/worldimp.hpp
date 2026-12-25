@@ -578,6 +578,7 @@ namespace MWWorld
         void setDynamicObjectSleeping(const Ptr& ptr, bool sleeping) override;
         void queueMovement(const Ptr& ptr, const osg::Vec3f& velocity) override;
         void addActorExternalVelocity(const Ptr& ptr, const osg::Vec3f& delta) override;
+        void rejectActorOpposingLocomotion(const Ptr& ptr, const osg::Vec3f& pushDir) override;
         void clearActorExternalVelocity(const Ptr& ptr) override;
         ///< Queues movement for \a ptr (in local space), to be applied in the next call to
         /// doPhysics.

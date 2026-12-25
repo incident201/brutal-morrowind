@@ -181,3 +181,4 @@ cameraMotionMovement: Camera motion when moving
 cameraMotionMovementDescription: "Dark Messiah's head tilt while strafing, backing up and landing. With the first-person body the view always rides its torso, so steps and crouching move it with the body. Action camera motion stays."
 hraPaused: "Hit Reactions Animated is paused while Brutal Morrowind is enabled."
 reAnimationPaused: "ReAnimation v3 is paused while Brutal Morrowind is enabled."
+precisionAndMomentumPaused: "Precision & Momentum is paused while Brutal Morrowind is enabled."

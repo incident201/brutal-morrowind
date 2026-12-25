@@ -2226,12 +2226,13 @@ namespace MWMechanics
     }
 
     void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
-        const osg::Vec3f& pushDirection)
+        const osg::Vec3f& pushDirection, bool adrenalineCounter)
     {
         const bool isBash = impact == GuardImpact::Shield || impact == GuardImpact::Haft;
         // A short shove or the first beat of an axe combo must not launch
         // the target beyond the follow-up. Both can still be timed-blocked.
-        const bool shortPush = impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick;
+        const bool shortPush = (impact == GuardImpact::Haft && !adrenalineCounter) || impact == GuardImpact::OpeningKick;
+        const bool counterHaft = impact == GuardImpact::Haft && adrenalineCounter;
         const bool hands = impact == GuardImpact::Shove;
         const bool shoulder = impact == GuardImpact::Shoulder;
         const float damage = hands ? 3.f : shortPush ? 4.f : isBash ? 7.f : 6.f;
@@ -2268,10 +2269,17 @@ namespace MWMechanics
             targetStats.setFatigue(fatigue);
         };
 
-        const float fullPushSpeed = hands ? 320.f : shoulder ? 480.f : shortPush ? 175.f : isBash ? 440.f : 540.f;
-        const float timedPushSpeed = hands ? 160.f : shoulder ? 240.f : shortPush ? 70.f : isBash ? 220.f : 260.f;
-        const float knockdownPushSpeed = hands ? 260.f : isBash ? 340.f : 380.f;
+        const float fullPushSpeed = hands ? 320.f : shoulder ? 480.f : shortPush ? 175.f
+            : counterHaft ? 400.f : isBash ? 440.f : 540.f;
+        const float timedPushSpeed = hands ? 160.f : shoulder ? 240.f : shortPush ? 70.f
+            : counterHaft ? 200.f : isBash ? 220.f : 260.f;
+        const float knockdownPushSpeed = hands ? 260.f : counterHaft ? 320.f : isBash ? 340.f : 380.f;
         auto applyPlayerImpactPush = [&]() {
+            if (isPlayer && !godmode)
+            {
+                targetStats.mBrutalRushing = false;
+                world->rejectActorOpposingLocomotion(target, pushDirection);
+            }
             const bool knockedDown = playerWasExhausted && rollExhaustedPlayerGuardBreakerKnockdown(target);
             if (knockedDown)
             {
@@ -2311,7 +2319,14 @@ namespace MWMechanics
                     env.getLuaManager()->perfectShieldBlock(target, attacker, nextCombatAttackId());
             }
             if (!godmode)
+            {
+                if (isPlayer)
+                {
+                    targetStats.mBrutalRushing = false;
+                    world->rejectActorOpposingLocomotion(target, pushDirection);
+                }
                 world->addActorExternalVelocity(target, pushDirection * timedPushSpeed);
+            }
             target.getClass().skillUsageSucceeded(target, ESM::Skill::Block, ESM::Skill::Block_Success);
             return;
         }

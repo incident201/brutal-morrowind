@@ -137,7 +137,7 @@ namespace MWMechanics
 
     enum class GuardImpact { Shield, Kick, Haft, OpeningKick, Shove, Shoulder };
     void applyBrutalNpcGuardBreakerHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, GuardImpact impact,
-        const osg::Vec3f& pushDirection);
+        const osg::Vec3f& pushDirection, bool adrenalineCounter = false);
     // Strong NPC visual defences against ordinary player kicks (never bypasses super-kick or rear/broken-guard kicks).
     bool tryBlockPlayerKickWithShield(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
         const osg::Vec3f& direction, const osg::Vec3f& contactPos);

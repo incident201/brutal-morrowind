@@ -493,16 +493,36 @@ namespace
                 frameData.mInertia = actor->getInertialForce();
                 frameData.mExternalVelocity = actor->getExternalVelocity();
                 frameData.mLocomotionVelocity = actor->getLocomotionVelocity();
+                frameData.mPushbackResistDir = actor->getPushbackResistDir();
+                frameData.mPushbackResistTime = actor->getPushbackResistTime();
                 // Never consume an increment during a render frame with no physics
                 // step: Sync deliberately does not publish results for such frames.
                 if (mAdvanceSimulation)
                 {
                     bool clear = false;
                     const osg::Vec3f delta = actor->consumeExternalVelocity(clear);
+                    const osg::Vec3f rejectDir = actor->consumeRejectLocomotionDir();
                     if (clear)
                     {
                         frameData.mExternalVelocity = osg::Vec3f();
                         frameData.mLocomotionVelocity = osg::Vec3f();
+                        frameData.mPushbackResistDir = osg::Vec3f();
+                        frameData.mPushbackResistTime = 0.f;
+                    }
+                    else if (rejectDir.length2() > 0.5f)
+                    {
+                        auto rejectHorizontal = [&](osg::Vec3f& v) {
+                            const float along = v.x() * rejectDir.x() + v.y() * rejectDir.y();
+                            if (along < 0.f)
+                            {
+                                v.x() -= rejectDir.x() * along;
+                                v.y() -= rejectDir.y() * along;
+                            }
+                        };
+                        rejectHorizontal(frameData.mLocomotionVelocity);
+                        rejectHorizontal(frameData.mExternalVelocity);
+                        frameData.mPushbackResistDir = rejectDir;
+                        frameData.mPushbackResistTime = 0.22f;
                     }
                     if (actor->updateSlidingState(frameData.mBrutalSliding && !clear)
                         && frameData.mIsOnGround && !frameData.mIsOnSlope && !frameData.mInert
@@ -785,6 +805,7 @@ namespace
                     actor->setInertialForce(frameData.mInertia);
                     actor->setExternalVelocity(frameData.mExternalVelocity);
                     actor->setLocomotionVelocity(frameData.mLocomotionVelocity);
+                    actor->setPushbackResist(frameData.mPushbackResistDir, frameData.mPushbackResistTime);
                     actor->setSlideActorContactTime(positionAccepted ? frameData.mSlideActorContactTime : 0.f);
                     if (frameData.mIsPlayer)
                     {

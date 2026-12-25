@@ -206,10 +206,12 @@ namespace MWPhysics
         void wakeDynamicProp(const std::shared_ptr<Object>& object);
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveDynamicPropBoxes(float dt) const;
         void holdObject(const std::shared_ptr<Object>& object, const std::vector<osg::Vec3f>& vertices,
-            float mass, const JPH::Body* owner);
+            float mass, const JPH::Body* owner, osg::Vec3f* initialLinearVel = nullptr,
+            osg::Vec3f* initialAngularVel = nullptr);
         float holdDetachedFragment(const std::vector<JPH::Body*>& bodies,
             const std::vector<RagdollEnhancement::ConeTwist*>& joints,
-            const JPH::Body* owner, osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform);
+            const JPH::Body* owner, osg::Vec3f& minimum, osg::Vec3f& maximum, osg::Matrixf& pickupTransform,
+            osg::Vec3f* initialLinearVel = nullptr, osg::Vec3f* initialAngularVel = nullptr);
         void setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object);
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
             const osg::Quat& rotation) const;

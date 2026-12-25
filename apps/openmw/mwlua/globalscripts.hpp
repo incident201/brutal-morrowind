@@ -52,6 +52,22 @@ namespace MWLua
             callEngineHandlers(mOnProjectileHit, projectile, hitResult);
         }
 
+    protected:
+        const VFS::Path::Normalized& entryPoint(const VFS::Path::Normalized& path) const override
+        {
+            if (path.value() == "scripts/bodyweakpoints/global.lua")
+            {
+                static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_bw_global.lua");
+                return pm;
+            }
+            if (path.value() == "scripts/weaponcleave/global.lua")
+            {
+                static const VFS::Path::Normalized pm("scripts/brutal_morrowind/pm_wc_global.lua");
+                return pm;
+            }
+            return path;
+        }
+
     private:
         EngineHandlerList mObjectActiveHandlers{ "onObjectActive" };
         EngineHandlerList mActorActiveHandlers{ "onActorActive" };

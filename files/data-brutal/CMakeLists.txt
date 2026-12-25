@@ -55,6 +55,14 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/ngarde_compat_player.lua
     scripts/brutal_morrowind/object_grab.lua
     scripts/brutal_morrowind/player.lua
+    scripts/brutal_morrowind/pm_bw_global.lua
+    scripts/brutal_morrowind/pm_bw_npc.lua
+    scripts/brutal_morrowind/pm_bw_player.lua
+    scripts/brutal_morrowind/pm_compat_global.lua
+    scripts/brutal_morrowind/pm_compat_local.lua
+    scripts/brutal_morrowind/pm_wc_actor.lua
+    scripts/brutal_morrowind/pm_wc_global.lua
+    scripts/brutal_morrowind/pm_wc_player.lua
     scripts/brutal_morrowind/ragdoll_global.lua
     scripts/brutal_morrowind/ragdoll_local.lua
     scripts/brutal_morrowind/reanimation_api.lua

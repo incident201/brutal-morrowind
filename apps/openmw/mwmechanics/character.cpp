@@ -5720,6 +5720,15 @@ namespace MWMechanics
                 return false;
             if (!getAttackingOrSpell() && fullyCharged && startAdrenalineFinisher())
                 return false;
+            if (!getAttackingOrSpell() && fullyCharged && mPtr == getPlayer() && !mWeapon.isEmpty()
+                && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Melee)
+            {
+                const auto& powerStats = mPtr.getClass().getCreatureStats(mPtr);
+                if (!powerStats.mPowerStrike.token.empty()
+                    && powerStats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon
+                    && powerStats.mBrutalPowerCounter.token != powerStats.mPowerStrike.token)
+                    tryBeginInFlightAdrenalineCounter();
+            }
             const auto& releasePowerCounter = mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter;
             const bool pendingAdrenalineCounter = mPtr == getPlayer()
                 && releasePowerCounter.outcome == CreatureStats::BrutalPowerCounter::Outcome::Countered
@@ -6248,13 +6257,17 @@ namespace MWMechanics
             if (std::exchange(stats.mBrutalInterruptMelee, false) && isBrutalMeleeAttackActive()
                 && !mGroundFinisher && mBackstab.mPhase == BrutalBackstabPhase::None
                 && mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None
-                && mBrutalCombo == BrutalCombo::None && !stats.inPairedAnimation())
+                && (mBrutalCombo == BrutalCombo::None || mBrutalCombo == BrutalCombo::Rush)
+                && !stats.inPairedAnimation())
             {
                 // A released swing keeps its authored recovery but loses all pending contacts/queue.
                 // A still-held charge has no released recovery to preserve.
                 mBrutalStrokeInterrupted = true;
                 stats.mBrutalPowerCounter = {};
-                finalizeMeleeStroke(true);
+                if (mBrutalCombo == BrutalCombo::Rush)
+                    cancelBrutalCombo();
+                else
+                    finalizeMeleeStroke(true);
                 if (mUpperBodyState == UpperBodyState::AttackWindUp)
                     cancelAttackForKick();
                 mReadyToHit = false;
@@ -8425,6 +8438,7 @@ namespace MWMechanics
         mBrutalNpcActionGroup.clear();
         mBrutalSpellShove = false;
         mBrutalCounterStride = 1.f;
+        mBrutalNpcActionAdrenalineCounter = false;
         mBrutalNpcActionTarget = {};
         mBrutalNpcActionWeapon = {};
         mBrutalNpcActionShield = {};
@@ -8693,7 +8707,7 @@ namespace MWMechanics
             const float reach = guardBreakerReach(action);
             const float contact
                 = mAnimation->getTextKeyTime(group, "hit") - mAnimation->getTextKeyTime(group, "start");
-            const float travel = sampleBrutalNpcActionPos(action, contact).y();
+            const float travel = sampleBrutalNpcActionPos(action, std::max(0.05f, contact - 0.03f)).y();
             // The horizontal step cannot close a vertical gap. Leave room
             // for the physics tick preceding the impact key.
             constexpr float inset = 16.f;
@@ -8707,6 +8721,7 @@ namespace MWMechanics
         if (interruptDodge || (forced && mBrutalNpcAction != BrutalNpcAction::None))
             cancelBrutalNpcAction();
         mBrutalCounterStride = stride;
+        mBrutalNpcActionAdrenalineCounter = adrenalineCounter;
         if (minorRecovery || forced || mHitState == CharState_Block)
         {
             // The stock shield recoil uses Priority_Block above the authored
@@ -9064,7 +9079,7 @@ namespace MWMechanics
         if (!away)
             return;
         stats.mBrutalBlockedByTarget = 0;
-        applyBrutalNpcGuardBreakerHit(mPtr, target, impact, *away);
+        applyBrutalNpcGuardBreakerHit(mPtr, target, impact, *away, mBrutalNpcActionAdrenalineCounter);
     }
 
     void CharacterController::hitBrutalNpcActionStrike(float strength, float extraPush)
@@ -10358,6 +10373,15 @@ namespace MWMechanics
                     {
                         refresh();
                         return;
+                    }
+                    if (mBrutalFast == BrutalFast::TransitionHold && mPtr == getPlayer() && !mWeapon.isEmpty()
+                        && getWeaponType(mWeaponTypeId)->mWeaponClass == ESM::WeaponType::Melee)
+                    {
+                        const auto& powerStats = mPtr.getClass().getCreatureStats(mPtr);
+                        if (!powerStats.mPowerStrike.token.empty()
+                            && powerStats.mPowerStrike.weapon.ptrOrEmpty() == mWeapon
+                            && powerStats.mBrutalPowerCounter.token != powerStats.mPowerStrike.token)
+                            tryBeginInFlightAdrenalineCounter();
                     }
                     const auto& releasePowerCounter = mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter;
                     const bool pendingAdrenalineCounter = mPtr == getPlayer()

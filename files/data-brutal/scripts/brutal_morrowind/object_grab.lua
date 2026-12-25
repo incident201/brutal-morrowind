@@ -23,6 +23,7 @@ local state = 'idle'
 local heldItem, requestedItem = nil, nil
 local heldFragment = nil
 local pendingWakeItem = nil
+local activeAnimGroup, activeAnimBaseSpeed, activeAnimSpeed = nil, 1, nil
 local dualGrip = false
 local meleeWeapon = false
 local pocketTake = false
@@ -56,6 +57,11 @@ local function throwGroup()
     return dualGrip and THROW_DUAL or THROW_SOLO
 end
 
+local function grabTimeScale()
+    local scale = core.getSimulationTimeScale()
+    return (scale > 0 and scale < 1) and scale or 1
+end
+
 local function useDmAnims()
     return settings.get('firstPersonAnimations') == 'darkMessiah'
         and animation.hasGroup(self, grabGroup())
@@ -74,13 +80,16 @@ local function playSection(group, startKey, stopKey, loops, autoDisable, speed)
     local other = group == grabGroup() and throwGroup() or grabGroup()
     animation.cancel(self, other)
     animation.cancel(self, group)
+    local base = speed or 1
+    local effective = (state == 'holding') and base or (base / grabTimeScale())
+    activeAnimGroup, activeAnimBaseSpeed, activeAnimSpeed = group, base, effective
     I.AnimationController.playBlendedAnimation(group, {
         priority = animation.PRIORITY.Scripted,
         blendMask = animation.BLEND_MASK.UpperBody,
         startKey = startKey,
         stopKey = stopKey,
         startPoint = 0,
-        speed = speed or 1,
+        speed = effective,
         autoDisable = autoDisable == true,
         loops = loops or 0,
         forceLoop = (loops or 0) > 0,
@@ -88,6 +97,7 @@ local function playSection(group, startKey, stopKey, loops, autoDisable, speed)
 end
 
 local function cancelAnims()
+    activeAnimGroup, activeAnimBaseSpeed, activeAnimSpeed = nil, 1, nil
     for _, g in ipairs({ GRAB_SOLO, GRAB_DUAL, GRAB_WEAPON, THROW_SOLO, THROW_DUAL, THROW_WEAPON }) do
         animation.cancel(self, g)
     end
@@ -442,7 +452,24 @@ local function onUpdate(dt)
         return
     end
     if dt <= 0 then return end
-    stateTime = stateTime + dt
+    local scale = grabTimeScale()
+    local realDt = dt / scale
+    local timedTransition = state == 'picking' or state == 'taking' or state == 'book_reach'
+        or state == 'raising' or state == 'throwing' or state == 'dropping'
+    if timedTransition then
+        stateTime = stateTime + realDt
+        if activeAnimGroup and useDmAnims() then
+            local desiredSpeed = activeAnimBaseSpeed / scale
+            if activeAnimSpeed ~= desiredSpeed and animation.getCompletion(self, activeAnimGroup) ~= nil then
+                animation.setSpeed(self, activeAnimGroup, desiredSpeed)
+                activeAnimSpeed = desiredSpeed
+            end
+        end
+    elseif state == 'book_reading' then
+        stateTime = stateTime + realDt
+    else
+        stateTime = stateTime + dt
+    end
 
     if state == 'dropping' then
         local dur = textKeyDuration(grabGroup(), 'drop start', 'drop stop', dualGrip and 0.25 or 0.22)
@@ -558,6 +585,11 @@ local function onUpdate(dt)
         end
         if heldItem and stateTime >= pickDur then
             state, stateTime = 'holding', 0
+            if activeAnimGroup and activeAnimSpeed ~= 1 and useDmAnims()
+                and animation.getCompletion(self, activeAnimGroup) ~= nil then
+                animation.setSpeed(self, activeAnimGroup, 1)
+                activeAnimBaseSpeed, activeAnimSpeed = 1, 1
+            end
             if throwAfterPickup then
                 local released = throwQueued
                 local fromUse = throwFromUse

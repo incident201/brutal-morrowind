@@ -1573,6 +1573,19 @@ namespace MWWorld
             actor->addExternalVelocity(delta);
     }
 
+    void World::rejectActorOpposingLocomotion(const Ptr& ptr, const osg::Vec3f& pushDir)
+    {
+        if (ptr.getClass().isActor())
+        {
+            const auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (stats.isHeldByNpc()
+                || (!stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty() && !stats.mBrutalClinchApplyingLossDamage))
+                return;
+        }
+        if (auto* actor = mPhysics->getActor(ptr); actor && actor->isActive() && actor->getCollisionMode())
+            actor->rejectOpposingLocomotion(pushDir);
+    }
+
     void World::clearActorExternalVelocity(const Ptr& ptr)
     {
         if (auto* actor = mPhysics->getActor(ptr))
@@ -5703,11 +5716,16 @@ namespace MWWorld
 
     void World::samplePlayerObjectGrip(float duration, const osg::FrameStamp& frameStamp)
     {
+        const bool paused = mTimeManager->isPaused();
+        const float timeScale = mTimeManager->getSimulationTimeScale();
+        const float realDuration = paused
+            ? 0.f
+            : (timeScale > 0.f && timeScale < 1.f ? duration / std::clamp(timeScale, 0.01f, 1.f) : duration);
         const Ptr player = getPlayerPtr();
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
         if (animation)
         {
-            animation->advanceHeldGripFade(mTimeManager->isPaused() ? 0.f : duration);
+            animation->advanceHeldGripFade(realDuration);
             animation->setHeldGripHidden(false);
         }
         const Ptr item = mPhysics->getHeldObject();
@@ -5754,6 +5772,7 @@ namespace MWWorld
         mHadHeldObject = true;
         if (animation)
         {
+            const bool coasted = !paused && duration > 0.f && mPhysics->advanceHeldPickupCoast(duration);
             osg::Vec3f position;
             osg::Quat rotation;
             bool lifted = false;
@@ -5765,19 +5784,33 @@ namespace MWWorld
                 return mPhysics->heldObjectPoseClear(origin, orientation, eye);
             };
             const auto result = animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
-                eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted);
+                eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted, realDuration);
             // Failed visual fitting changes visibility, never ownership of the item.
             if (result == MWRender::NpcAnimation::HeldGripResult::Occluded)
                 animation->setHeldGripHidden(true);
             if (result != MWRender::NpcAnimation::HeldGripResult::Waiting)
             {
-                mPhysics->placeHeldObject(position, rotation, mTimeManager->isPaused() ? 0.f : duration);
+                if (lifted)
+                    mPhysics->markHeldPickupContacted();
+                mPhysics->placeHeldObject(position, rotation, realDuration);
                 if (corpse)
                     mPhysics->poseHeldFragment(*corpse);
                 else
                 {
                     mRendering->moveObject(item, position);
                     mRendering->rotateObject(item, rotation);
+                }
+            }
+            else if (coasted)
+            {
+                const auto& pickup = mPhysics->getHeldPickupTransform();
+                mPhysics->placeHeldObject(pickup.getTrans(), pickup.getRotate(), 0.f);
+                if (corpse)
+                    mPhysics->poseHeldFragment(*corpse);
+                else
+                {
+                    mRendering->moveObject(item, pickup.getTrans());
+                    mRendering->rotateObject(item, pickup.getRotate());
                 }
             }
             if (lifted && result != MWRender::NpcAnimation::HeldGripResult::Waiting
@@ -5806,9 +5839,9 @@ namespace MWWorld
         const float release = animation ? animation->getTextKeyTime(group + ": release") : -1.f;
         const float time = animation ? animation->getCurrentTime(group) : -1.f;
         const bool atRelease = release >= 0.f && time + .0001f >= release;
-        if (mTimeManager->isPaused())
+        if (paused)
             return;
-        mHeldThrow->wait += duration;
+        mHeldThrow->wait += realDuration;
         if (release >= 0.f && !atRelease && mHeldThrow->wait < .45f)
             return;
         clearHeldVisual();

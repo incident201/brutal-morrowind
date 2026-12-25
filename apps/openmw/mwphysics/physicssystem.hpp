@@ -112,6 +112,8 @@ namespace MWPhysics
         osg::Vec3f mInertia;
         osg::Vec3f mExternalVelocity;
         osg::Vec3f mLocomotionVelocity;
+        osg::Vec3f mPushbackResistDir{ 0.f, 0.f, 0.f };
+        float mPushbackResistTime = 0.f;
         osg::Vec3f mSimulationVelocity;
         const bool mKineticMovement;
         const bool mBrutalRushing;
@@ -377,6 +379,8 @@ namespace MWPhysics
             unsigned fragment = 0, bool pocketTake = false);
         const HeldObjectGrip& getHeldGrip() const { return mHeldGrip; }
         const osg::Matrixf& getHeldPickupTransform() const { return mHeldPickupTransform; }
+        bool advanceHeldPickupCoast(float simDuration);
+        void markHeldPickupContacted() { mHeldPickupContacted = true; }
         unsigned getHeldFragment() const { return mHeldFragment; }
         void poseHeldFragment(MWRender::Animation& animation) const;
         void teleportHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation);
@@ -717,6 +721,9 @@ namespace MWPhysics
         float mHeldMass = 0.f;
         HeldObjectGrip mHeldGrip;
         osg::Matrixf mHeldPickupTransform;
+        osg::Vec3f mHeldPickupLinearVel, mHeldPickupAngularVel;
+        float mHeldPickupCoastDist = 0.f;
+        bool mHeldPickupContacted = false;
         osg::Vec3f mHeldLastCenter, mHeldVelocity;
         bool mHeldPoseReady = false;
 
