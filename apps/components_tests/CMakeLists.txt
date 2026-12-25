@@ -91,6 +91,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     vfs/testpathutil.cpp
 
+    sceneutil/batchmaterial.cpp
     sceneutil/osgacontroller.cpp
     sceneutil/riggeometry.cpp
     sceneutil/textkeymap.cpp

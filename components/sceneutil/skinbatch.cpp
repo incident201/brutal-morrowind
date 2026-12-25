@@ -1103,7 +1103,12 @@ namespace SceneUtil
         // (skipping any NodeMask == 0 subtrees such as hidden dismemberment originals).
         struct CollectVisitor : osg::NodeVisitor
         {
-            std::vector<RigGeometry*> rigs;
+            struct CollectedRig
+            {
+                RigGeometry* rig = nullptr;
+                osg::NodePath path;
+            };
+            std::vector<CollectedRig> rigs;
             CollectVisitor()
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
             {
@@ -1119,16 +1124,18 @@ namespace SceneUtil
                 if (d.getNodeMask() == 0)
                     return;
                 if (auto* r = dynamic_cast<RigGeometry*>(&d))
-                    rigs.push_back(r);
+                    rigs.push_back(CollectedRig{ r, getNodePath() });
             }
         };
         CollectVisitor collector;
+        collector.pushOntoNodePath(skel);
         skel->osg::Group::traverse(collector);
+        collector.popFromNodePath();
         if (collector.rigs.empty())
         {
             for (RigGeometry* r : queuedRigs)
                 if (r && isRigVisibleInSkeleton(*r, skel))
-                    collector.rigs.push_back(r);
+                    collector.rigs.push_back(CollectVisitor::CollectedRig{ r, {} });
         }
 
         struct Candidate
@@ -1158,10 +1165,18 @@ namespace SceneUtil
         std::unordered_map<std::string, PartAccum> partMap;
         std::vector<std::string> partOrder;
 
-        for (RigGeometry* rig : collector.rigs)
+        for (const auto& entry : collector.rigs)
         {
+            RigGeometry* rig = entry.rig;
             if (!rig || rig->mSkeleton.get() != skel || !rig->mSourceGeometry || !rig->mData)
                 continue;
+            if (!rig->hasValidSkinTransformCache(*skel) && !entry.path.empty())
+            {
+                rig->buildSkinTransformCache(entry.path);
+                rig->mSkinTransform = rig->evaluateCachedSkinTransform();
+                rig->mBatchLocalToSkeleton = rig->evaluateRigToSkeletonMatrix();
+                rig->mBatchLocalToSkeletonIsIdentity = rig->mBatchLocalToSkeleton.isIdentity();
+            }
             if (!rig->hasValidSkinTransformCache(*skel) || rig->mNodes.empty())
             {
                 batch->incomplete = true;

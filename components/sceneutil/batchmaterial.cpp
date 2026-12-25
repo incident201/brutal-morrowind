@@ -126,8 +126,11 @@ namespace SceneUtil
         bool isActiveSubBatchTexture(
             const osg::StateAttribute::TypeMemberPair& tm, const osg::StateSet::RefAttributePair& ap) noexcept
         {
+            // In OSG, setTextureAttribute() defaults OverrideValue to OFF (0), which still binds
+            // the attribute identically to ON (1); only INHERIT defers to parent state (and
+            // OVERRIDE/PROTECTED are rejected by isEligibleForStaticBatch).
             return tm.first == osg::StateAttribute::TEXTURE && tm.second == 0
-                && (ap.second & osg::StateAttribute::ON) != 0 && ap.first != nullptr;
+                && (ap.second & osg::StateAttribute::INHERIT) == 0 && ap.first != nullptr;
         }
 
         void appendStateAttribute(std::string& out, const osg::StateAttribute* attr)
@@ -260,7 +263,6 @@ namespace SceneUtil
                 {
                     appendBytes(out, static_cast<std::uint8_t>(1));
                     appendString(out, img->getFileName());
-                    appendBytes(out, img);
                     appendBytes(out, img->getModifiedCount());
                 }
                 else
@@ -399,7 +401,6 @@ namespace SceneUtil
 
             const auto& texAttrs = ss->getTextureAttributeList();
             std::uint8_t texUnitMask = 0;
-            std::array<osg::StateAttribute::OverrideValue, BatchTextureUnits> texUnitFlags{};
             appendBytes(key, static_cast<std::uint32_t>(texAttrs.size()));
             for (std::size_t u = 0; u < texAttrs.size(); ++u)
             {
@@ -407,11 +408,7 @@ namespace SceneUtil
                 for (const auto& [tm, ap] : texAttrs[u])
                 {
                     if (isActiveSubBatchTexture(tm, ap))
-                    {
                         texUnitMask |= static_cast<std::uint8_t>(1u << u);
-                        if (u < BatchTextureUnits)
-                            texUnitFlags[u] = ap.second;
-                    }
                     else
                         ++nonTexCount;
                 }
@@ -427,7 +424,6 @@ namespace SceneUtil
                 }
             }
             appendBytes(key, texUnitMask);
-            appendBytes(key, texUnitFlags);
 
             // Non-material uniforms (e.g. alphaRef, custom mod uniforms) stay in partition key
             const auto& uniforms = ss->getUniformList();
@@ -475,7 +471,6 @@ namespace SceneUtil
                     {
                         appendBytes(key, static_cast<std::uint8_t>(u));
                         appendBytes(key, tm.second);
-                        appendBytes(key, ap.second);
                         appendStateAttribute(key, ap.first.get());
                     }
                 }

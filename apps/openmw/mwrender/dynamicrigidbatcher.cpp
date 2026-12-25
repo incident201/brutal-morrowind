@@ -731,7 +731,7 @@ namespace MWRender
                     if (cur == 0)
                         continue; // Never clobber an externally hidden node (NodeMask == 0).
                     rec.savedMask = cur;
-                    node->setNodeMask(Mask_ObjectPickOnly | (cur & Mask_UpdateVisitor));
+                    node->setNodeMask(Mask_ObjectPickOnly);
                 }
             }
             entry.hiddenActive = true;
@@ -1563,8 +1563,11 @@ namespace MWRender
             if (!entry.pieces.empty() || entry.needsRecollect)
             {
                 osg::Group* objRoot = anim->getObjectRoot();
+                auto hasStateSetCallback = [](const osg::StateSet* ss) noexcept {
+                    return ss && (ss->getUpdateCallback() || ss->getEventCallback());
+                };
                 bool dirty = entry.needsRecollect || base->getStateSet() != entry.baseStateSet
-                    || SceneUtil::BatchStateUtil::hasDynamicCallbacks(base->getStateSet());
+                    || hasStateSetCallback(base->getStateSet());
                 if (!dirty)
                 {
                     for (const HiddenNodeRecord& rec : entry.hiddenNodes)
@@ -1583,7 +1586,7 @@ namespace MWRender
                     {
                         auto* grp = wg.group.get();
                         if (!grp || grp->getNumChildren() != wg.numChildren || grp->getStateSet() != wg.stateSet
-                            || SceneUtil::BatchStateUtil::hasDynamicCallbacks(grp->getStateSet()))
+                            || hasStateSetCallback(grp->getStateSet()))
                         {
                             dirty = true;
                             break;
@@ -1606,7 +1609,7 @@ namespace MWRender
                         auto* parent = piece.directParent.get();
                         if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
                             || isRigidBloodSurface(geom) || geom->getStateSet() != piece.stateSet
-                            || SceneUtil::BatchStateUtil::hasDynamicCallbacks(geom->getStateSet())
+                            || hasStateSetCallback(geom->getStateSet())
                             || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
                             || geom->getDrawCallback()
                             || (parent

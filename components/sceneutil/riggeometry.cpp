@@ -1779,7 +1779,7 @@ namespace SceneUtil
         const unsigned int traversalNumber = nv->getTraversalNumber();
         const unsigned int poseVersion = skel->getPoseVersion();
         const bool active = skel->getActive();
-        if (!active && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion)
+        if (!active && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion && hasValidSkinTransformCache(*skel))
         {
             if (prof)
                 RenderProfiler::current().rigUpdateBoundsMs += RenderProfiler::elapsedMs(start);
