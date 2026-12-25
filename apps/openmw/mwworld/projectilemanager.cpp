@@ -970,6 +970,10 @@ namespace MWWorld
         }
         const bool deadActorHit = actorHit && target.getClass().getCreatureStats(target).isDead();
         MWMechanics::ProjectileOutcome outcome = MWMechanics::ProjectileOutcome::Body;
+        const MWWorld::SafePtr safeTarget(target);
+        const MWWorld::SafePtr safeCaster(caster);
+        MWWorld::Ptr liveTarget = target;
+        MWWorld::Ptr liveCaster = caster;
         if (!deadActorHit)
         {
             if (finisherHit && target.getClass().isNpc()
@@ -981,7 +985,18 @@ namespace MWWorld
             outcome = MWMechanics::projectileHit(caster, target, bow, projectile, hitPosition, attackStrength, attackWindUp,
                 flightPath, attackId, finisherHit, contact ? &*contact : nullptr, shieldHit, kineticEnergyScale,
                 finisherResisted, counterAlreadyChecked);
+            liveTarget = safeTarget.ptrOrEmpty();
+            liveCaster = safeCaster.ptrOrEmpty();
         }
+        const bool validTarget = !liveTarget.isEmpty() && liveTarget.isInCell()
+            && !liveTarget.mRef->isDeleted() && liveTarget.getRefData().isEnabled();
+        if (!validTarget)
+        {
+            liveTarget = MWWorld::Ptr();
+            animation = nullptr;
+        }
+        else if (actorHit)
+            animation = world->getAnimation(liveTarget);
         const auto applyDynamicPropHit = [&](const MWWorld::Ptr& struck, const osg::Vec3f& contactPos,
                                              const osg::Vec3f& flightDir) -> bool {
             if (!Settings::game().mBrutalDynamicProps || struck.isEmpty() || !struck.getClass().isItem(struck)
@@ -1022,8 +1037,8 @@ namespace MWWorld
                 if (dir.normalize() > 1e-3f)
                 {
                     const bool targetIsItem
-                        = !target.isEmpty() && target.getClass().isItem(target) && mPhysics->canHoldObject(target);
-                    MWWorld::Ptr struck = targetIsItem ? target : MWWorld::Ptr();
+                        = validTarget && liveTarget.getClass().isItem(liveTarget) && mPhysics->canHoldObject(liveTarget);
+                    MWWorld::Ptr struck = targetIsItem ? liveTarget : MWWorld::Ptr();
                     osg::Vec3f contactPos = hitPosition;
                     if (struck.isEmpty())
                     {
@@ -1046,7 +1061,7 @@ namespace MWWorld
         const auto report = [&](std::string_view result, std::string_view material, const MWWorld::Ptr& item,
                                 const osg::Vec3f& where) {
             MWBase::Environment::get().getLuaManager()->missileLanded(
-                caster, target, item, id, result, material, where);
+                liveCaster, liveTarget, item, id, result, material, where);
         };
         if (hitWater || velocity.length2() < 1e-4f)
         {
@@ -1091,8 +1106,11 @@ namespace MWWorld
         {
             switch (outcome)
             {
-                case MWMechanics::ProjectileOutcome::Body:
                 case MWMechanics::ProjectileOutcome::Missed:
+                    glance(hitPosition, shieldHit ? hitNormal : -flight, 0.1f, false, {},
+                        shieldHit ? "shield" : "flesh");
+                    return;
+                case MWMechanics::ProjectileOutcome::Body:
                 case MWMechanics::ProjectileOutcome::NoActor:
                 {
                     if (shieldHit)
@@ -1101,28 +1119,28 @@ namespace MWWorld
                         return;
                     }
                     // The player's own body is never shown with missiles in it (it would fill the view).
-                    if (target == MWMechanics::getPlayer())
+                    if (validTarget && liveTarget == MWMechanics::getPlayer())
                     {
                         playMissileSound(hitPosition, "Brutal Arrow Flesh");
                         report("body", "flesh", {}, hitPosition);
                         return;
                     }
                     const ESM::RefId item = enchanted ? ESM::RefId() : id;
-                    if (contact && !lowEnergy)
+                    if (validTarget && animation != nullptr && contact && !lowEnergy)
                     {
                         const auto attachment = animation->attachStuckProjectile(model, *contact, flight, item);
                         if (attachment == MWRender::ProjectileAttachment::Attached)
                         {
                             if (!item.empty())
-                                target.getClass().getContainerStore(target).add(item, 1);
+                                liveTarget.getClass().getContainerStore(liveTarget).add(item, 1);
                             playMissileSound(contact->mPosition, "Brutal Arrow Flesh");
                             if (deadActorHit)
                             {
-                                mPhysics->applyProjectileRagdollHit(target, contact->mPosition, velocity, projectile);
-                                const bool redBlood = target.getClass().isNpc()
-                                    ? target.get<ESM::NPC>()->mBase->mBloodType == 0
-                                    : (target.getType() == ESM::REC_CREA
-                                        && target.get<ESM::Creature>()->mBase->mBloodType == 0);
+                                mPhysics->applyProjectileRagdollHit(liveTarget, contact->mPosition, velocity, projectile);
+                                const bool redBlood = liveTarget.getClass().isNpc()
+                                    ? liveTarget.get<ESM::NPC>()->mBase->mBloodType == 0
+                                    : (liveTarget.getType() == ESM::REC_CREA
+                                        && liveTarget.get<ESM::Creature>()->mBase->mBloodType == 0);
                                 if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
                                 {
                                     if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(animation))
@@ -1142,7 +1160,7 @@ namespace MWWorld
                 }
                 case MWMechanics::ProjectileOutcome::Shield:
                 {
-                    auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(animation);
+                    auto* npc = validTarget ? dynamic_cast<MWRender::WeaponActorAnimation*>(animation) : nullptr;
                     if (npc != nullptr && !lowEnergy)
                     {
                         const auto attachment = npc->attachStuckProjectileToShield(
@@ -1173,11 +1191,11 @@ namespace MWWorld
         const MWRender::RenderingManager::SurfaceResult surface
             = mRendering->castRayForSurface(hitPosition - flight * 24.f, hitPosition + flight * 64.f);
         const bool targetIsItem
-            = !target.isEmpty() && target.getClass().isItem(target) && mPhysics->canHoldObject(target);
+            = validTarget && liveTarget.getClass().isItem(liveTarget) && mPhysics->canHoldObject(liveTarget);
         const bool surfaceIsItem = !surface.mObject.isEmpty() && surface.mObject.getClass().isItem(surface.mObject)
             && mPhysics->canHoldObject(surface.mObject);
-        const MWWorld::Ptr struck = targetIsItem ? target
-            : (surfaceIsItem ? surface.mObject : (!surface.mObject.isEmpty() ? surface.mObject : target));
+        const MWWorld::Ptr struck = targetIsItem ? liveTarget
+            : (surfaceIsItem ? surface.mObject : (!surface.mObject.isEmpty() ? surface.mObject : liveTarget));
         if (targetIsItem || surfaceIsItem)
         {
             const osg::Vec3f contactPos
@@ -1235,13 +1253,15 @@ namespace MWWorld
     {
         for (auto& state : mProjectiles)
         {
+            if (state.mToDelete)
+                continue;
             state.mCasterHandle = state.getCaster();
             mPhysics->setCaster(state.mProjectileId, state.mCasterHandle);
         }
 
         for (auto& state : mMagicBolts)
         {
-            if (!state.mCaster.isSet())
+            if (state.mToDelete || !state.mCaster.isSet())
                 continue;
 
             state.mCasterHandle = state.getCaster();
@@ -1260,9 +1280,17 @@ namespace MWWorld
         periodicCleanup(dt);
         if (!mProjectiles.empty() && MWMechanics::physicalProjectiles())
         {
-            osg::BoundingBox projBounds;
             const float step = std::clamp(dt, 0.f, 0.5f);
             const float gravityDrop = 0.5f * MWMechanics::getProjectileGravity() * step * step;
+            auto mechanics = MWBase::Environment::get().getMechanicsManager();
+            const Ptr player = MWMechanics::getPlayer();
+            const bool playerValid = !player.isEmpty() && player.isInCell();
+            const osg::Vec3f playerPos = playerValid ? player.getRefData().getPosition().asVec3() : osg::Vec3f();
+
+            mShieldActorsDedup.clear();
+            mShieldActorsScratch.clear();
+            bool playerAdded = false;
+
             for (const auto& state : mProjectiles)
             {
                 if (state.mToDelete)
@@ -1272,13 +1300,45 @@ namespace MWWorld
                     continue;
                 const osg::Vec3f from = proj->getSimulationPosition();
                 const osg::Vec3f to = from + state.mVelocity * step - osg::Vec3f(0.f, 0.f, gravityDrop);
-                projBounds.expandBy(from);
-                projBounds.expandBy(to);
+                const osg::Vec3f center = (from + to) * 0.5f;
+                const float radius = std::min((to - from).length() * 0.5f + 256.f, 72000.f);
+                const osg::Vec3f lo(std::min(from.x(), to.x()) - 256.f, std::min(from.y(), to.y()) - 256.f,
+                    std::min(from.z(), to.z()) - 256.f);
+                const osg::Vec3f hi(std::max(from.x(), to.x()) + 256.f, std::max(from.y(), to.y()) + 256.f,
+                    std::max(from.z(), to.z()) + 256.f);
+
+                mShieldActorScratch.clear();
+                mechanics->getActorsInRange(center, radius, mShieldActorScratch);
+                for (const Ptr& actor : mShieldActorScratch)
+                {
+                    const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
+                    if (pos.x() < lo.x() || pos.x() > hi.x() || pos.y() < lo.y() || pos.y() > hi.y()
+                        || pos.z() < lo.z() || pos.z() > hi.z())
+                        continue;
+                    if (mShieldActorsDedup.insert(actor.mRef).second)
+                        mShieldActorsScratch.push_back(actor);
+                }
+                if (playerValid && !playerAdded
+                    && playerPos.x() >= lo.x() && playerPos.x() <= hi.x()
+                    && playerPos.y() >= lo.y() && playerPos.y() <= hi.y()
+                    && playerPos.z() >= lo.z() && playerPos.z() <= hi.z()
+                    && (playerPos - center).length2() <= radius * radius)
+                {
+                    if (mShieldActorsDedup.insert(player.mRef).second)
+                        mShieldActorsScratch.push_back(player);
+                    playerAdded = true;
+                }
             }
-            if (projBounds.valid())
+
+            if (!mShieldActorsScratch.empty())
             {
-                const float radius = std::min(projBounds.radius() + 256.f, 72000.f);
-                auto shields = collectProjectileShields(projBounds.center(), radius);
+                std::vector<MWPhysics::ProjectileShield> shields;
+                shields.reserve(mShieldActorsScratch.size());
+                for (const Ptr& actor : mShieldActorsScratch)
+                {
+                    if (auto shield = collectActorProjectileShield(actor))
+                        shields.push_back(std::move(*shield));
+                }
                 mPhysics->setProjectileShields(shields.empty() ? nullptr
                     : std::make_shared<const std::vector<MWPhysics::ProjectileShield>>(std::move(shields)));
             }
@@ -1322,21 +1382,21 @@ namespace MWWorld
         {
             mCleanupTimer = 2.0f;
 
-            auto isCleanable = [](const ProjectileManager::State& state) -> bool {
-                const float farawayThreshold = 72000.0f;
-                osg::Vec3 playerPos = MWMechanics::getPlayer().getRefData().getPosition().asVec3();
+            const osg::Vec3 playerPos = MWMechanics::getPlayer().getRefData().getPosition().asVec3();
+            auto isCleanable = [&playerPos](const ProjectileManager::State& state) -> bool {
+                constexpr float farawayThreshold = 72000.0f;
                 return (state.mNode->getPosition() - playerPos).length2() >= farawayThreshold * farawayThreshold;
             };
 
             for (auto& projectileState : mProjectiles)
             {
-                if (isCleanable(projectileState))
+                if (!projectileState.mToDelete && isCleanable(projectileState))
                     cleanupProjectile(projectileState);
             }
 
             for (auto& magicBoltState : mMagicBolts)
             {
-                if (isCleanable(magicBoltState))
+                if (!magicBoltState.mToDelete && isCleanable(magicBoltState))
                     cleanupMagicBolt(magicBoltState);
             }
         }
@@ -1351,6 +1411,11 @@ namespace MWWorld
                 continue;
 
             auto* projectile = mPhysics->getProjectile(magicBoltState.mProjectileId);
+            if (!projectile)
+            {
+                magicBoltState.mToDelete = true;
+                continue;
+            }
             if (!projectile->isActive())
                 continue;
             // If the actor caster is gone, the magic bolt needs to be removed from the scene during the next frame.
@@ -1480,6 +1545,11 @@ namespace MWWorld
                 continue;
 
             auto* projectile = mPhysics->getProjectile(projectileState.mProjectileId);
+            if (!projectile)
+            {
+                projectileState.mToDelete = true;
+                continue;
+            }
             if (!projectile->isActive())
                 continue;
             if (projectileState.mNeedsInitialWaterCheck)
@@ -1541,6 +1611,11 @@ namespace MWWorld
                 continue;
 
             auto* projectile = mPhysics->getProjectile(projectileState.mProjectileId);
+            if (!projectile)
+            {
+                projectileState.mToDelete = true;
+                continue;
+            }
 
             const auto pos = projectile->getSimulationPosition();
             projectileState.mNode->setPosition(pos);
@@ -1626,6 +1701,11 @@ namespace MWWorld
                 continue;
 
             auto* projectile = mPhysics->getProjectile(magicBoltState.mProjectileId);
+            if (!projectile)
+            {
+                magicBoltState.mToDelete = true;
+                continue;
+            }
 
             const auto pos = projectile->getSimulationPosition();
             magicBoltState.mNode->setPosition(pos);
@@ -1666,16 +1746,30 @@ namespace MWWorld
                 cast.mSourceName = magicBoltState.mSourceName;
                 cast.mItem = magicBoltState.mItem;
                 // Grab original effect list so the indices are correct
-                const ESM::EffectList* effects;
+                const ESM::EffectList* effects = nullptr;
                 if (const ESM::Spell* spell = esmStore.get<ESM::Spell>().search(magicBoltState.mSpellId))
                     effects = &spell->mEffects;
                 else
                 {
-                    MWWorld::ManualRef ref(esmStore, magicBoltState.mSpellId);
-                    const MWWorld::Ptr& ptr = ref.getPtr();
-                    effects = &esmStore.get<ESM::Enchantment>().find(ptr.getClass().getEnchantment(ptr))->mEffects;
+                    try
+                    {
+                        MWWorld::ManualRef ref(esmStore, magicBoltState.mSpellId);
+                        const MWWorld::Ptr& ptr = ref.getPtr();
+                        if (const ESM::Enchantment* ench
+                            = esmStore.get<ESM::Enchantment>().search(ptr.getClass().getEnchantment(ptr)))
+                            effects = &ench->mEffects;
+                    }
+                    catch (const std::exception& e)
+                    {
+                        Log(Debug::Warning) << "Failed to resolve magic bolt effects for '"
+                                            << magicBoltState.mSpellId << "': " << e.what();
+                    }
                 }
-                cast.inflict(target, *effects, ESM::RT_Target);
+                if (effects != nullptr)
+                    cast.inflict(target, *effects, ESM::RT_Target);
+                else
+                    Log(Debug::Warning) << "Missing magic bolt spell/enchantment record '"
+                                        << magicBoltState.mSpellId << "'";
             }
             else
             {
@@ -1734,6 +1828,9 @@ namespace MWWorld
         for (auto& mMagicBolt : mMagicBolts)
             cleanupMagicBolt(mMagicBolt);
         mMagicBolts.clear();
+        mShieldActorScratch.clear();
+        mShieldActorsScratch.clear();
+        mShieldActorsDedup.clear();
         mPhysics->setProjectileShields(nullptr);
     }
 

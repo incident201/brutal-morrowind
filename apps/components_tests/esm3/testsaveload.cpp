@@ -1574,6 +1574,86 @@ namespace ESM
                 EXPECT_FALSE(loaded.mWristWound.active());
                 EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 15.f);
             }
+
+            // Finite out-of-range BDRP slot (>= 19), BFLE flee timer, BFFB bonus, and BDTM timestamp
+            // must be discarded individually while preserving valid neighbours and round-tripping cleanly.
+            {
+                CreatureStats base;
+                base.blank();
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                base.save(writer);
+                writer.writeHNT("BFLE", 1e200);
+                writer.writeHNT("BFFB", 1e20f);
+                writer.writeHNT("BSXE", true);
+                writer.writeFormId(FormId{ 51u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(19)); // out of range (>= InventoryStore::Slots)
+                writer.writeHNT("BDTM", 12.0);
+                writer.writeFormId(FormId{ 52u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(999)); // out of range
+                writer.writeHNT("BDTM", 12.0);
+                writer.writeFormId(FormId{ 53u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(16));
+                writer.writeHNT("BDTM", -5.0); // negative timestamp
+                writer.writeFormId(FormId{ 54u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(16));
+                writer.writeHNT("BDTM", 1e200); // huge timestamp
+                writer.writeFormId(FormId{ 55u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(18)); // max valid slot (Slot_Ammunition)
+                writer.writeHNT("BDTM", 123.5);
+                writer.writeHNT("EQIP", int32_t(888));
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), "creaturestats-upper-bounds");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                CreatureStats loaded;
+                loaded.blank();
+                SaveRecovery::Report report;
+                loaded.load(reader);
+                EXPECT_EQ(report.mDiscarded, 6u);
+                EXPECT_EQ(loaded.mBrutalFleeUntil, 0.0);
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 0.f);
+                EXPECT_TRUE(loaded.mBrutalStaminaExhausted);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 1u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mItem, (FormId{ 55u, -1 }));
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mSlot, 18);
+                EXPECT_DOUBLE_EQ(loaded.mBrutalDroppedGear[0].mDroppedAt, 123.5);
+                int32_t sentinel = 0;
+                reader.getHNT(sentinel, "EQIP");
+                EXPECT_EQ(sentinel, 888);
+
+                // Second save and reload after recovery reports zero discards.
+                ESMWriter writer2;
+                auto stream2 = std::make_unique<std::stringstream>();
+                writer2.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer2.save(*stream2);
+                writer2.startRecord(fakeRecordId);
+                loaded.save(writer2);
+                writer2.endRecord(fakeRecordId);
+
+                ESMReader reader2;
+                reader2.open(std::move(stream2), "creaturestats-upper-bounds-resave");
+                ASSERT_EQ(reader2.getRecName(), fakeRecordId);
+                reader2.getRecHeader();
+
+                CreatureStats reloaded;
+                reloaded.blank();
+                SaveRecovery::Report secondReport;
+                reloaded.load(reader2);
+                EXPECT_EQ(secondReport.mDiscarded, 0u);
+                EXPECT_TRUE(reloaded.mBrutalStaminaExhausted);
+                ASSERT_EQ(reloaded.mBrutalDroppedGear.size(), 1u);
+                EXPECT_EQ(reloaded.mBrutalDroppedGear[0].mItem, (FormId{ 55u, -1 }));
+                EXPECT_EQ(reloaded.mBrutalDroppedGear[0].mSlot, 18);
+                EXPECT_DOUBLE_EQ(reloaded.mBrutalDroppedGear[0].mDroppedAt, 123.5);
+            }
         }
 
         TEST(Esm3SaveLoadBrutalHardeningTest, releasedEquipmentRejectsOversizedStringSubrecordsBeforeAllocation)

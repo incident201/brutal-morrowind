@@ -278,11 +278,14 @@ namespace MWRender
         mPlayerDeathView->grabEye = mPosition;
         // The normal gameplay camera sits behind the full-body brow. Use
         // the front of the head for the lift and the subsequent fall.
-        if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
+        if (!mTrackingPtr.isEmpty())
         {
-            const osg::Quat heading(-mTrackingPtr.getRefData().getPosition().rot[2], osg::Z_AXIS);
-            const auto eye = osg::Vec3d(head->getTrans()) + heading * osg::Vec3d(0., 8., 8.);
-            mPlayerDeathView->eyeInHead = eye * osg::Matrixd::inverse(*head);
+            if (const auto head = mAnimation ? mAnimation->getBoneWorldMatrix("Bip01 Head") : std::nullopt)
+            {
+                const osg::Quat heading(-mTrackingPtr.getRefData().getPosition().rot[2], osg::Z_AXIS);
+                const auto eye = osg::Vec3d(head->getTrans()) + heading * osg::Vec3d(0., 8., 8.);
+                mPlayerDeathView->eyeInHead = eye * osg::Matrixd::inverse(*head);
+            }
         }
         updatePlayerDeathView();
     }

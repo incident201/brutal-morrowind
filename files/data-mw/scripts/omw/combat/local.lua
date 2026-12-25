@@ -18,9 +18,13 @@ if isPlayer then
     godMode = function() return require('openmw.debug').isGodMode() end
 end
 
+local function getBrutalOption(name)
+    return type(Actor.getBrutalOption) == 'function' and Actor.getBrutalOption(name) or false
+end
+
 local function useBrutalImpactSound(attack)
     return (attack.brutalKick or attack.brutalBash == 'Brutal Shield Metal' or attack.brutalBash == 'Brutal Shield Wood')
-        and Actor.getBrutalOption('combatSounds')
+        and getBrutalOption('combatSounds')
 end
 
 local function applyArmor(attack)
@@ -142,7 +146,7 @@ local function onHit(data)
     -- Knocked down actors can't speak, so queue the stagger after the hit to keep its battle cry, and the pain line
     -- after the stagger, so that a knockdown silences it like in Morrowind.
     -- Brutal resolves reactions and filtered hit voice once in native onHit, using damage after armor and difficulty.
-    if successful and not Actor.getBrutalOption('enabled') then
+    if successful and not getBrutalOption('enabled') then
         if not data.ignoreStagger and not isLethal(data) then
             I.Combat.applyStagger(data, rawHealthDamage)
         end

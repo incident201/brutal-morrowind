@@ -393,7 +393,7 @@ namespace MWRender
         const bool mSkyBlending;
 
         void intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
-            std::span<const MWWorld::Ptr> ignoreList);
+            std::span<const MWWorld::Ptr> ignoreList, const std::vector<MWWorld::Ptr>* candidateActors = nullptr);
 
         osg::ref_ptr<osgUtil::IntersectionVisitor> getIntersectionVisitor(osgUtil::Intersector* intersector,
             bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},

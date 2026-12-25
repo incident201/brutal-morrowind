@@ -76,6 +76,7 @@ namespace MWInput
         std::filesystem::path mUserFile;
 
         bool mDragDrop;
+        bool mSwallowedRightMouse = false;
     };
 }
 #endif

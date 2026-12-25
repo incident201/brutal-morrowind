@@ -22,7 +22,6 @@
 #include <Jolt/Renderer/DebugRenderer.h>
 
 #include <Jolt/Core/FixedSizeFreeList.h>
-#include <Jolt/Core/Mutex.h>
 #include <Jolt/Core/Reference.h>
 #include <Jolt/Core/UnorderedMap.h>
 
@@ -78,11 +77,10 @@ namespace MWRender
         osg::ref_ptr<osg::StateSet> stateSet;
         Batch mEmptyBatch;
 
-        bool mDebugOn = false;
+        std::atomic<bool> mDebugOn{ false };
         bool mInitialized = false;
 
         std::mutex mCollisionMutex;
-        JPH::Mutex mPrimitivesLock;
 
         JPH::BodyManager::DrawSettings mBodyDrawSettings;
 

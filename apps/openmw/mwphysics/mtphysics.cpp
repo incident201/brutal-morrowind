@@ -90,18 +90,11 @@ namespace
     void pushDynamicPropsForActors(JPH::PhysicsSystem& world, std::vector<MWPhysics::Simulation>& simulations,
         const auto& dynamicTransforms, const auto& flights)
     {
-        // Precompute a coarse envelope of all live dynamic PROP bodies once per substep
-        // so actors outside it skip per-actor BroadPhase CollideAABox queries completely.
-        JPH::AABox propEnvelope;
-        for (const auto& [body, _] : dynamicTransforms)
-        {
-            if (!body || !body->IsDynamic() || !body->IsInBroadPhase()
-                || body->GetObjectLayer() != MWPhysics::ObjectLayers::PROP)
-                continue;
-            propEnvelope.Encapsulate(body->GetWorldSpaceBounds());
-        }
-        if (!propEnvelope.IsValid())
+        if (dynamicTransforms.empty() || simulations.empty())
             return;
+
+        JPH::AABox propEnvelope;
+        bool envelopeBuilt = false;
 
         // Do not change a throw before the solver sees its first contact.
         // Overlap with the owner's crown is normal during an overhead release.
@@ -138,6 +131,20 @@ namespace
                 || frameData.mSkipCollisionDetection
                 || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::ObjectLayers::ACTOR)
                 continue;
+
+            if (!envelopeBuilt)
+            {
+                envelopeBuilt = true;
+                for (const auto& [body, _] : dynamicTransforms)
+                {
+                    if (!body || !body->IsDynamic() || !body->IsInBroadPhase()
+                        || body->GetObjectLayer() != MWPhysics::ObjectLayers::PROP)
+                        continue;
+                    propEnvelope.Encapsulate(body->GetWorldSpaceBounds());
+                }
+                if (!propEnvelope.IsValid())
+                    return;
+            }
 
             const osg::Vec3f pos = frameData.mPosition;
             const osg::Vec3f prevPos = actor->getPreviousPosition();
@@ -299,20 +306,11 @@ namespace
     void pushWaterRagdollsForActors(JPH::PhysicsSystem& world, float waterHeight,
         std::vector<MWPhysics::Simulation>& simulations, const auto& ragdollTransforms, MWPhysics::BodyPushes& pushes)
     {
-        // Precompute a coarse envelope of ragdoll bodies near/below water once per substep.
-        // Bodies at or above waterHeight + 24 can never satisfy isWaterborneRagdoll().
-        JPH::AABox waterRagdollEnvelope;
-        for (const auto& [body, _] : ragdollTransforms)
-        {
-            if (!body || !body->IsDynamic() || !body->IsInBroadPhase()
-                || body->GetObjectLayer() != MWPhysics::ObjectLayers::RAGDOLL)
-                continue;
-            const JPH::AABox bounds = body->GetWorldSpaceBounds();
-            if (bounds.mMin.GetZ() < waterHeight + 24.f)
-                waterRagdollEnvelope.Encapsulate(bounds);
-        }
-        if (!waterRagdollEnvelope.IsValid())
+        if (ragdollTransforms.empty() || simulations.empty())
             return;
+
+        JPH::AABox waterRagdollEnvelope;
+        bool envelopeBuilt = false;
 
         const JPH::SpecifiedBroadPhaseLayerFilter movingFilter(MWPhysics::BroadPhaseLayers::MOVING);
         const JPH::SpecifiedObjectLayerFilter ragdollFilter(MWPhysics::ObjectLayers::RAGDOLL);
@@ -334,6 +332,22 @@ namespace
                 || frameData.mSkipCollisionDetection
                 || actor->getCollisionObject()->GetObjectLayer() != MWPhysics::ObjectLayers::ACTOR)
                 continue;
+
+            if (!envelopeBuilt)
+            {
+                envelopeBuilt = true;
+                for (const auto& [body, _] : ragdollTransforms)
+                {
+                    if (!body || !body->IsDynamic() || !body->IsInBroadPhase()
+                        || body->GetObjectLayer() != MWPhysics::ObjectLayers::RAGDOLL)
+                        continue;
+                    const JPH::AABox bounds = body->GetWorldSpaceBounds();
+                    if (bounds.mMin.GetZ() < waterHeight + 24.f)
+                        waterRagdollEnvelope.Encapsulate(bounds);
+                }
+                if (!waterRagdollEnvelope.IsValid())
+                    return;
+            }
 
             const osg::Vec3f pos = frameData.mPosition;
             const osg::Vec3f prevPos = actor->getPreviousPosition();
@@ -788,7 +802,7 @@ namespace
                 if (mAdvanceSimulation)
                 {
                     MWWorld::Ptr standingOn;
-                    if (frameData.mStandingOn != nullptr)
+                    if (!frameData.mStandingOn.IsInvalid())
                     {
                         auto* const ptrHolder
                             = static_cast<MWPhysics::PtrHolder*>(scheduler->getUserPointer(frameData.mStandingOn));
@@ -821,7 +835,7 @@ namespace
                         stats.mActorPushTarget = {};
                         stats.mActorPushDir = {};
                         stats.mActorPushSpeed = 0.f;
-                        if (positionAccepted && frameData.mActorPush.body != nullptr)
+                        if (positionAccepted && !frameData.mActorPush.body.IsInvalid())
                         {
                             auto* const pushedHolder
                                 = static_cast<MWPhysics::PtrHolder*>(scheduler->getUserPointer(frameData.mActorPush.body));
@@ -1095,6 +1109,13 @@ namespace MWPhysics
     PtrHolder* PhysicsTaskScheduler::getUserPointer(const JPH::Body* object) const
     {
         return object ? Misc::Convert::toPointerFromUserData<PtrHolder>(object->GetUserData()) : nullptr;
+    }
+
+    PtrHolder* PhysicsTaskScheduler::getUserPointer(JPH::BodyID id) const
+    {
+        if (id.IsInvalid())
+            return nullptr;
+        return getUserPointer(mWorld.GetBodyLockInterfaceNoLock().TryGetBody(id));
     }
 
     void PhysicsTaskScheduler::updateSingleAabb(const std::shared_ptr<PtrHolder>& ptr)
@@ -1403,7 +1424,7 @@ namespace MWPhysics
         {
             const auto tHist0 = Misc::FrameClock::now();
             for (const auto& [body, prop] : mDynamicTransforms)
-                if (!prop.publishedSleep)
+                if (!prop.publishedSleep && body->IsDynamic() && body != mHeldState.body)
                     static_cast<Object*>(getUserPointer(body))->captureDynamicTransform();
             tel.transformHistoryMs += msSince(tHist0, Misc::FrameClock::now());
         }
@@ -1636,14 +1657,14 @@ namespace MWPhysics
                     mCrowdCalmTime += subDt;
                     if (mCrowdCalmTime >= 0.75f && mCrowdSleepCooldown <= 0.f)
                     {
-                        std::vector<JPH::Body*> eligibleBodies;
-                        eligibleBodies.reserve(activeNow);
+                        mCrowdSleepCandidates.clear();
+                        mCrowdSleepCandidates.reserve(activeNow);
                         for (const auto* action : mRagdollActions)
-                            action->collectGlobalCrowdSleepBodies(eligibleBodies, mWaterEnabled, mWaterHeight);
-                        std::vector<JPH::BodyID> toSleep;
-                        toSleep.reserve(eligibleBodies.size());
+                            action->collectGlobalCrowdSleepBodies(mCrowdSleepCandidates, mWaterEnabled, mWaterHeight);
+                        mCrowdSleepIds.clear();
+                        mCrowdSleepIds.reserve(mCrowdSleepCandidates.size());
                         auto& iface = mWorld.GetBodyInterfaceNoLock();
-                        for (JPH::Body* body : eligibleBodies)
+                        for (JPH::Body* body : mCrowdSleepCandidates)
                         {
                             if (!body || !body->IsActive() || !body->IsDynamic())
                                 continue;
@@ -1651,12 +1672,12 @@ namespace MWPhysics
                                 continue;
                             iface.SetLinearAndAngularVelocity(
                                 body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
-                            toSleep.push_back(body->GetID());
+                            mCrowdSleepIds.push_back(body->GetID());
                         }
-                        if (!toSleep.empty())
+                        if (!mCrowdSleepIds.empty())
                         {
-                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
-                            mCrowdSleepCooldown = toSleep.size() >= activeNow ? 2.0f : 0.5f;
+                            iface.DeactivateBodies(mCrowdSleepIds.data(), static_cast<int>(mCrowdSleepIds.size()));
+                            mCrowdSleepCooldown = mCrowdSleepIds.size() >= activeNow ? 2.0f : 0.5f;
                         }
                         mCrowdCalmTime = 0.f;
                     }
@@ -1668,15 +1689,15 @@ namespace MWPhysics
                     // severed limbs are still moving under hits/kicks/footsteps, put calm
                     // neighbours (>= 0.75s at rest) back to sleep so they return to CorpseBatcher
                     // instead of holding a 1000-body Jolt island awake.
-                    std::vector<JPH::Body*> calmBodies;
+                    mCrowdSleepCandidates.clear();
                     for (const auto* action : mRagdollActions)
-                        action->collectCalmBodies(calmBodies);
-                    if (calmBodies.size() >= 11)
+                        action->collectCalmBodies(mCrowdSleepCandidates);
+                    if (mCrowdSleepCandidates.size() >= 11)
                     {
-                        std::vector<JPH::BodyID> toSleep;
-                        toSleep.reserve(calmBodies.size());
+                        mCrowdSleepIds.clear();
+                        mCrowdSleepIds.reserve(mCrowdSleepCandidates.size());
                         auto& iface = mWorld.GetBodyInterfaceNoLock();
-                        for (JPH::Body* body : calmBodies)
+                        for (JPH::Body* body : mCrowdSleepCandidates)
                         {
                             if (!body || !body->IsActive() || !body->IsDynamic())
                                 continue;
@@ -1684,10 +1705,10 @@ namespace MWPhysics
                                 continue;
                             iface.SetLinearAndAngularVelocity(
                                 body->GetID(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
-                            toSleep.push_back(body->GetID());
+                            mCrowdSleepIds.push_back(body->GetID());
                         }
-                        if (!toSleep.empty())
-                            iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
+                        if (!mCrowdSleepIds.empty())
+                            iface.DeactivateBodies(mCrowdSleepIds.data(), static_cast<int>(mCrowdSleepIds.size()));
                     }
                 }
             }

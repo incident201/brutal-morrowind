@@ -12,6 +12,7 @@ local camera = require('openmw.camera')
 local I = require('openmw.interfaces')
 local settings = require('scripts.brutal_morrowind.settings')
 local C = require('scripts.brutal_morrowind.config')
+local materialUtil = require('scripts.brutal_morrowind.material_util')
 local cooldown, windup = 0, nil
 local activeKick, activeKickSpeed
 local nativeKickSweep = type(types.Actor.armBrutalPlayerKick) == 'function'
@@ -22,7 +23,7 @@ local lastKickContact, lastKickDirection = nil, nil
 -- so its blow lands within the two real seconds. Returns the world time scale.
 local function kickTimeScale()
     local scale = core.getSimulationTimeScale()
-    return (scale > 0 and scale < 1) and scale or 1
+    return (scale > 0 and scale < 1) and math.max(0.01, scale) or 1
 end
 local lastResult, strikes = 'ready', 0
 local ragdollHits = 0
@@ -136,19 +137,27 @@ local function handleNpcMoveConsole(mode, command, selectedObject)
 end
 
 local function sliding()
-    return I.BrutalSlide and I.BrutalSlide.status().phase ~= 0
+    if not I.BrutalSlide then return false end
+    if I.BrutalSlide.getPhase then return I.BrutalSlide.getPhase() ~= 0 end
+    return I.BrutalSlide.status().phase ~= 0
 end
 local function pairedAction()
     if types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self) then return true end
     if not I.BrutalClinch then return false end
+    if I.BrutalClinch.isBusy then return I.BrutalClinch.isBusy() end
     local s=I.BrutalClinch.status()
     return s.active or s.pending
 end
 local function carrying()
-    return I.BrutalObjectGrab and I.BrutalObjectGrab.status().active
+    if not I.BrutalObjectGrab then return false end
+    if I.BrutalObjectGrab.isActive then return I.BrutalObjectGrab.isActive() end
+    return I.BrutalObjectGrab.status().active
 end
 local function crouched()
-    return self.controls.sneak or (I.BrutalSlide and I.BrutalSlide.status().low)
+    if self.controls.sneak then return true end
+    if not I.BrutalSlide then return false end
+    if I.BrutalSlide.isLow then return I.BrutalSlide.isLow() end
+    return I.BrutalSlide.status().low
 end
 
 local function propAimVectors()
@@ -582,6 +591,8 @@ local function tryKick()
             if I.BrutalAdrenaline then
                 if type(I.BrutalAdrenaline.canSuperKick) == 'function' then
                     superKickReady = I.BrutalAdrenaline.canSuperKick() == true
+                elseif type(I.BrutalAdrenaline.isReady) == 'function' then
+                    superKickReady = I.BrutalAdrenaline.isReady() == true
                 else
                     superKickReady = I.BrutalAdrenaline.status().ready == true
                 end
@@ -655,16 +666,11 @@ local function strikeActor(target, direction, slide, chargeStamina)
     return true
 end
 
--- Dark Messiah's shield sounds come in metal and wood; match the families the engine uses.
-local METAL = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish'}
+-- Dark Messiah's shield sounds come in metal and wood; share classification with combat_effects.
 local function shieldSound()
     local shield = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedLeft)
     if not shield or not types.Armor.objectIsInstance(shield) then return nil end
-    local name = (shield.recordId .. ' ' .. (types.Armor.record(shield).model or '')):lower()
-    for _, family in ipairs(METAL) do
-        if name:find(family, 1, true) then return 'Brutal Shield Metal' end
-    end
-    return 'Brutal Shield Wood'
+    return materialUtil.isMetalItem(shield) and 'Brutal Shield Metal' or 'Brutal Shield Wood'
 end
 
 -- Shield bash: attack while the shield is raised. The guard stays up throughout.

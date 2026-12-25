@@ -770,7 +770,10 @@ namespace MWLua
             }, "StartNpcLimbSevering");
         };
         api["getNpcRagdollEnhancementState"] = [lua=context.mLua](const GObject& object) -> sol::object {
-            const auto values = MWBase::Environment::get().getWorld()->getNpcRagdollEnhancementState(object.ptr());
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return sol::nil;
+            const auto values = MWBase::Environment::get().getWorld()->getNpcRagdollEnhancementState(ptr);
             if (values.empty()) return sol::nil;
             sol::table state(lua->unsafeState(), sol::create);
             for (const auto& [name, value] : values) state[name] = value;
@@ -778,7 +781,10 @@ namespace MWLua
         };
         api["getNpcRagdollDroppedItems"] = [lua=context.mLua](const GObject& object) {
             sol::table result(lua->unsafeState(), sol::create);
-            const auto entries = MWBase::Environment::get().getWorld()->getNpcRagdollDroppedItems(object.ptr());
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return result;
+            const auto entries = MWBase::Environment::get().getWorld()->getNpcRagdollDroppedItems(ptr);
             int index = 1;
             for (const auto& entry : entries)
             {
@@ -801,7 +807,9 @@ namespace MWLua
             return result;
         };
         api["getReleasedEquipmentState"] = [lua=context.mLua](const GObject& object) -> sol::object {
-            const auto ptr = object.ptr();
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return sol::nil;
             const auto data = MWBase::Environment::get().getWorld()->getReleasedEquipmentState(ptr);
             if (data.size() < 5)
                 return sol::nil;
@@ -839,7 +847,12 @@ namespace MWLua
         api["applyNpcRagdollImpact"] = [context](const GObject& object, int part,
             Misc::FiniteVec3f pointValue, Misc::FiniteVec3f impulseValue, double eventId) {
             const osg::Vec3f point = pointValue, impulse = impulseValue;
-            const auto& target = object.ptr();
+            if (impulse.length2() > 200000.f * 200000.f || !std::isfinite(eventId) || eventId < 1
+                || eventId > 9007199254740991.0 || std::floor(eventId) != eventId)
+                throw std::runtime_error("Ragdoll impact requires a bounded impulse and a positive integer event ID");
+            const auto target = object.ptrOrEmpty();
+            if (target.isEmpty())
+                return;
             const auto status = MWBase::Environment::get().getWorld()->getNpcRagdollStatus(target);
             // The start action may itself still be queued. In that case the
             // actual rig length is checked when the impact action executes.
@@ -848,9 +861,6 @@ namespace MWLua
             const auto limit = status.mExists ? status.mParts : maxParts;
             if (part < 1 || static_cast<std::size_t>(part) > limit)
                 throw std::runtime_error("Ragdoll impact part is outside the physical body array");
-            if (impulse.length2() > 200000.f * 200000.f || !std::isfinite(eventId) || eventId < 1
-                || eventId > 9007199254740991.0 || std::floor(eventId) != eventId)
-                throw std::runtime_error("Ragdoll impact requires a bounded impulse and a positive integer event ID");
             context.mLuaManager->addAction([object, part, point, impulse, id=std::uint64_t(eventId)] {
                 const auto ptr = object.ptrOrEmpty();
                 if (!ptr.isEmpty()) MWBase::Environment::get().getWorld()->applyNpcRagdollImpact(ptr, part - 1, point, impulse, id);
@@ -927,7 +937,10 @@ namespace MWLua
             return result;
         };
         api["getNpcRagdollStatus"] = [lua = context.mLua](const GObject& object) -> sol::object {
-            const auto status = MWBase::Environment::get().getWorld()->getNpcRagdollStatus(object.ptr());
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return sol::nil;
+            const auto status = MWBase::Environment::get().getWorld()->getNpcRagdollStatus(ptr);
             if (!status.mExists)
                 return sol::nil;
             sol::table result(lua->unsafeState(), sol::create);
@@ -938,8 +951,11 @@ namespace MWLua
             return result;
         };
         api["getNpcRagdollState"] = [lua=context.mLua](const GObject& object) -> sol::object {
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return sol::nil;
             auto world = MWBase::Environment::get().getWorld();
-            const auto data = world->getNpcRagdollState(object.ptr());
+            const auto data = world->getNpcRagdollState(ptr);
             if (data.mParts == 0)
                 return sol::nil;
             sol::table state(lua->unsafeState(), sol::create);
@@ -950,7 +966,7 @@ namespace MWLua
             state["wallPinCarrying"] = data.mWallPinCarrying;
             state["wallPinPart"] = data.mWallPinPart;
             state["wallPinPos"] = data.mWallPinPos;
-            const auto dynamics=world->getNpcRagdollDynamics(object.ptr());
+            const auto dynamics=world->getNpcRagdollDynamics(ptr);
             if (dynamics.size()>=8) {
                 state["center"]=dynamics[0];state["velocity"]=dynamics[1];state["inheritedVelocity"]=dynamics[2];
                 state["initialVelocity"]=dynamics[3];state["impulse"]=dynamics[4];state["contact"]=dynamics[5];
@@ -1010,7 +1026,7 @@ namespace MWLua
                 bones[i + 1] = std::move(bone);
             }
             state["bones"] = std::move(bones);
-            if (const auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(object.ptr())))
+            if (const auto* animation = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(ptr)))
             {
                 sol::table geometry(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getDecapitationStats())
@@ -1026,7 +1042,7 @@ namespace MWLua
                 sol::table cutSurfaces(lua->unsafeState(), sol::create);
                 for (const auto& [name, value] : animation->getBisectionSurfacesForAudit()) cutSurfaces[name] = value;
                 state["bisectionSurfaces"] = std::move(cutSurfaces);
-                const auto status = world->getNpcRagdollStatus(object.ptr());
+                const auto status = world->getNpcRagdollStatus(ptr);
                 state["limbsMask"] = status.mLimbsMask;
                 state["torsoDetached"] = status.mTorsoDetached;
                 sol::table limbs(lua->unsafeState(), sol::create);
@@ -1042,7 +1058,7 @@ namespace MWLua
                     fragAlpha[frag] = val;
                 state["detachedFragmentAlpha"] = std::move(fragAlpha);
                 state["detachedVisibilityValidNodes"] = animation->getDetachedVisibilityValidNodes();
-                if (const auto* baseNode = object.ptr().getRefData().getBaseNode())
+                if (const auto* baseNode = ptr.getRefData().getBaseNode())
                     state["baseNodeMask"] = baseNode->getNodeMask();
             }
             return state;
@@ -1103,7 +1119,10 @@ namespace MWLua
             const float mass = massValue;
             if (mass < 0.05f || mass > 500.f || impulse.length2() > mass * mass * 2000.f * 2000.f)
                 throw std::runtime_error("Dynamic prop: mass must be 0.05..500 and impulse/mass <= 2000");
-            const auto type = object.ptr().getType();
+            const auto ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty())
+                return;
+            const auto type = ptr.getType();
             if (type != ESM::REC_STAT && type != ESM::REC_CONT
                 && type != ESM::REC_MISC && type != ESM::REC_BOOK && type != ESM::REC_WEAP
                 && type != ESM::REC_ARMO && type != ESM::REC_CLOT && type != ESM::REC_ALCH

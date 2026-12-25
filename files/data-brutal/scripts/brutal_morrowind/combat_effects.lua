@@ -1,4 +1,5 @@
 local settings=require('scripts.brutal_morrowind.settings')
+local materialUtil=require('scripts.brutal_morrowind.material_util')
 -- Observe the completed ordinary Combat path; never apply a second damage event.
 local self = require('openmw.self')
 local core = require('openmw.core')
@@ -117,48 +118,9 @@ local function direction(attack)
     return util.vector3(0, 1, 0)
 end
 
-local metals = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish',
-    'imperial', 'nordic', 'indoril', 'herhand', 'royal', 'metal', 'chain', 'plate', 'brass', 'bronze', 'dwrv'}
-local nonmetal = {'wood', 'chitin', 'bone', 'glass', 'crystal', 'bamboo', 'leather', 'cloth',
-    'fur', 'hide', 'netch', 'boiled', 'studded', 'dreugh'}
-local function mentions(name, materials)
-    for _, material in ipairs(materials) do
-        if string.find(name, material, 1, true) then return true end
-    end
-    return false
-end
-local function materialName(record)
-    return string.lower((record.id or '') .. ' ' .. (record.model or ''))
-end
-local function metal(item)
-    if not item or not item:isValid() then return false end
-    local record
-    if types.Armor.objectIsInstance(item) then record = types.Armor.record(item)
-    elseif types.Weapon.objectIsInstance(item) then record = types.Weapon.record(item)
-    else return false end
-    if not record then return false end
-    -- Morrowind has no per-armor physics material. Match known metal families;
-    -- reject explicit nonmetal materials before checking broad faction names.
-    local name = materialName(record)
-    if mentions(name, nonmetal) then return false end
-    return mentions(name, metals)
-end
-
-local weaponMetals = {'metal', 'bronze', 'brass', 'nordic', 'adamant', 'dwrv'}
+local metal = materialUtil.isMetalItem
 local function weaponClash(attack)
-    local weapon = attack.weapon
-    if not weapon or not weapon:isValid() or not types.Weapon.objectIsInstance(weapon) then return false end
-    if mentions(materialName(types.Weapon.record(weapon)), nonmetal) then return false end
-    local record = types.Weapon.records[attack.brutalGuardWeapon]
-    if not record then return false end
-    local name = materialName(record)
-    -- The wooden staff borrows a steel battle axe texture. Conversely an
-    -- iron spear has an explicitly wooden shaft. Check both the record and
-    -- the diffuse map on the triangle that actually stopped this strike.
-    local texture = string.lower(attack.brutalGuardTexture or '')
-    if mentions(name, nonmetal) or mentions(texture, nonmetal) then return false end
-    return mentions(name, metals) or mentions(texture, metals)
-        or mentions(name, weaponMetals) or mentions(texture, weaponMetals)
+    return materialUtil.isMetalWeaponClash(attack.weapon, attack.brutalGuardWeapon, attack.brutalGuardTexture)
 end
 
 local function actorBloodType(actor)
@@ -685,7 +647,7 @@ return {
                     limbPoseWait = .25
                 end
             end
-            if restoreLimbs then
+            if restoreLimbs and settings.get('dismemberment') then
                 restoreLimbs=false
                 if confirmedLimbMask~=0 then requestLimbs(confirmedLimbMask,nil,limbPose,true) end
             end
@@ -697,14 +659,14 @@ return {
                 if #pose==60 then torsoPoseData=pose end
                 torsoPoseWait=.25
             end
-            if restoreBisection then
+            if restoreBisection and settings.get('dismemberment') then
                 restoreBisection = false
                 if torsoSelected then requestBisection(util.vector3(0, 0, 0), nil, torsoPoseData,true) end
             end
             if decapSelected and not dead then
                 decapSelected, restoreDecapitation, headDone = false, false, false
             end
-            if restoreDecapitation then
+            if restoreDecapitation and settings.get('dismemberment') then
                 restoreDecapitation = false
                 if decapSelected then requestDecapitation(util.vector3(0, 0, 0),nil,true) end
             end

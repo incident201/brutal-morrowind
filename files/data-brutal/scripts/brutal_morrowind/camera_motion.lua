@@ -141,8 +141,12 @@ if okImpulse and nativeImpulse and nativeImpulse.available and I.AnimationContro
     -- attack never feels like slamming on the brakes.
     I.AnimationController.addTextKeyHandler('brutal_rush', function(_, key)
         if key ~= 'start' and key ~= 'swing' then return end
-        if not settings.get('enabled') or settings.get('firstPersonAnimations') ~= 'darkMessiah' then return end
-        if types.Actor.isDead(self) or not types.Actor.isOnGround(self) or types.Actor.isSwimming(self) then return end
+        if not settings.get('enabled') or not settings.get('movementEnabled')
+            or settings.get('firstPersonAnimations') ~= 'darkMessiah' then return end
+        if I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self)
+            or not types.Actor.isOnGround(self) or types.Actor.isSwimming(self)
+            or types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
+            or (I.BrutalClinch and I.BrutalClinch.isActive()) then return end
         local weapon = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
         if not weapon or not types.Weapon.objectIsInstance(weapon)
             or types.Weapon.record(weapon).type ~= types.Weapon.TYPE.SpearTwoWide then return end
@@ -242,7 +246,22 @@ if data and data.sets then
     end
 end
 
-local function sample(clip,t)
+local function zeroPose(t)
+    for k=1,6 do t[k]=0 end
+    return t
+end
+local function copyPose(dst,src)
+    for k=1,6 do dst[k]=src[k] end
+    return dst
+end
+local sampleBuf={0,0,0,0,0,0}
+local moveOut={0,0,0,0,0,0}
+local actionBuf={0,0,0,0,0,0}
+local joinBuf={0,0,0,0,0,0}
+local mixOut={0,0,0,0,0,0}
+local lastActionBuf={0,0,0,0,0,0}
+
+local function sample(clip,t,out)
     local frames=clip.frames
     local n=#frames
     if n==1 then return frames[1] end
@@ -251,15 +270,15 @@ local function sample(clip,t)
     local i=math.floor(position)
     local a,b=frames[i+1],frames[math.min(i+2,n)]
     local f=position-i
-    local out={}
-    for k=1,6 do out[k]=a[k]+(b[k]-a[k])*f end
-    return out
+    local dst=out or sampleBuf
+    for k=1,6 do dst[k]=a[k]+(b[k]-a[k])*f end
+    return dst
 end
 local function length(clip) return (#clip.frames-1)/clip.fps end
-local function mix(a,b,w)
-    local out={}
-    for k=1,6 do out[k]=a[k]+(b[k]-a[k])*w end
-    return out
+local function mix(a,b,w,out)
+    local dst=out or mixOut
+    for k=1,6 do dst[k]=a[k]+(b[k]-a[k])*w end
+    return dst
 end
 
 -- Movement layer: one weight per clip, faded towards the current target.
@@ -309,7 +328,7 @@ local function movementSample(dt)
     -- The torso, hands and steps follow the animated stride, even when a
     -- Fortify effect lets a sprint cover more ground in each cycle.
     local cadence
-    local total,out=0,{0,0,0,0,0,0}
+    local total,out=0,zeroPose(moveOut)
     for _,name in ipairs(movementClips) do
         local w=weights[name] or 0
         if name==target or w>0 then
@@ -318,7 +337,7 @@ local function movementSample(dt)
             if w>0 then
                 cadence=cadence or types.Actor.getKineticCadence(self)
                 phases[name]=(phases[name] or 0)+dt*cadence
-                local s=sample(data.clips[name],phases[name])
+                local s=sample(data.clips[name],phases[name],sampleBuf)
                 for k=1,3 do out[k]=out[k]+s[k]*w end
                 total=total+w
             else phases[name]=0 end
@@ -342,7 +361,7 @@ local function movementSample(dt)
         landingTime=landingTime+dt
         if landingTime>=length(clip) then landing=nil
         else
-            local s=sample(clip,landingTime)
+            local s=sample(clip,landingTime,sampleBuf)
             for k=1,6 do out[k]=out[k]+s[k] end
         end
     end
@@ -353,7 +372,7 @@ end
 local function weaponKind(weapon)
     return weapon and types.Weapon.objectIsInstance(weapon) and types.Weapon.record(weapon).type
 end
-local function folder(ground)
+local function folder()
     local kind=weaponKind(types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight))
     local W=types.Weapon.TYPE
     local staff=kind==W.SpearTwoWide or kind==W.BluntTwoWide
@@ -378,15 +397,38 @@ local function groupSample(group,parts,t)
         if s and e and e>s and t>=s and t<=e then
             local clip=data.clips[part.clip]
             if clip then
-                return sample(clip,math.min((t-s)/(e-s)*part.duration,length(clip)))
+                return sample(clip,math.min((t-s)/(e-s)*part.duration,length(clip)),actionBuf)
             end
         end
     end
     return nil
 end
 local actionGroups={}
-for _,groups in pairs(data and data.sets or {}) do
-    for group in pairs(groups) do actionGroups[group]=true end
+local orderedActionSets={}
+if data and data.sets then
+    local base=data.sets.brutal_fp or {}
+    for family,groups in pairs(data.sets) do
+        local familyKeys,baseKeys={},{}
+        for group in pairs(groups) do
+            actionGroups[group]=true
+            familyKeys[#familyKeys+1]=group
+        end
+        table.sort(familyKeys)
+        if groups~=base then
+            for group in pairs(base) do
+                if not groups[group] then baseKeys[#baseKeys+1]=group end
+            end
+            table.sort(baseKeys)
+        end
+        local list={}
+        for _,group in ipairs(familyKeys) do
+            list[#list+1]={group=group,parts=groups[group]}
+        end
+        for _,group in ipairs(baseKeys) do
+            list[#list+1]={group=group,parts=base[group]}
+        end
+        orderedActionSets[family]=list
+    end
 end
 local function hasAction(times)
     for group in pairs(times) do
@@ -398,7 +440,10 @@ local function actionSample()
     -- Sample only the winning arm action. A charge underneath a jump, parry or
     -- kick must not add another turn, and the old sword head curves must stay out.
     local gaze=animation._getAttackView(self)
-    if gaze then return {gaze.x,gaze.y,gaze.z,0,0,0},'attack' end
+    if gaze then
+        actionBuf[1],actionBuf[2],actionBuf[3],actionBuf[4],actionBuf[5],actionBuf[6]=gaze.x,gaze.y,gaze.z,0,0,0
+        return actionBuf,'attack'
+    end
     local sets=data.sets or {}
     -- Query the current groups once per frame. Keep the existing clip priority
     -- and text-key timing, including groups provided by replacement animations.
@@ -418,7 +463,7 @@ local function actionSample()
     end
     local impaleTime=times[IMPALE_SWORD]
     local groundTime=times[GROUND_FINISHER]
-    local family=folder(groundTime~=nil)
+    local family=folder()
     local set,base=sets[family] or {},sets.brutal_fp or {}
     if impaleTime then
         local parts=set[IMPALE_SWORD] or base[IMPALE_SWORD]
@@ -439,27 +484,42 @@ local function actionSample()
                 local fade=stop and math.max(0,math.min(1,math.min(groundTime,stop-groundTime)/.30)) or 0
                 weight=fade*fade*(3-2*fade)
             end
-            return {motion[1]*(polearm and .85 or .55),motion[2]*.55,motion[3],
-                    motion[4]*.45,motion[5]*.45+6*weight,motion[6]*.45-10*weight},'ground'
+            actionBuf[1]=motion[1]*(polearm and .85 or .55)
+            actionBuf[2]=motion[2]*.55
+            actionBuf[3]=motion[3]
+            actionBuf[4]=motion[4]*.45
+            actionBuf[5]=motion[5]*.45+6*weight
+            actionBuf[6]=motion[6]*.45-10*weight
+            return actionBuf,'ground'
         end
     end
-    for _,groups in ipairs({set,base}) do
-        for group,parts in pairs(groups) do
-            local t=(groups==set or not set[group]) and times[group]
+    local ordered=orderedActionSets[family] or orderedActionSets.brutal_fp
+    if ordered then
+        for i=1,#ordered do
+            local entry=ordered[i]
+            local t=times[entry.group]
             if t then
-                local motion=groupSample(group,parts,t)
+                local motion=groupSample(entry.group,entry.parts,t)
                 if motion then return motion,false end
             end
         end
-        if groups==base then break end
     end
     return nil
 end
 
 local current={0,0,0,0,0,0}
 local applied={0,0,0,0,0,0}
-local actionWeight,lastAction,focusedAction=0,ZERO,false
+local actionWeight,focusedAction=0,false
 local pulseState=nil
+local transientActive=false
+local function resetTransientState()
+    for k in pairs(weights) do weights[k]=nil end
+    for k in pairs(phases) do phases[k]=nil end
+    landing,landingTime,airborne,actionWeight,focusedAction,pulseState=nil,0,0,0,false,nil
+    zeroPose(lastActionBuf)
+    zeroPose(current)
+    transientActive=false
+end
 -- A late continuation can cut from a half-returned pose into the next
 -- stroke. Follow that cut at a bounded speed. The uninterrupted view
 -- curves, including the quickest hammer accent, stay below this rate.
@@ -468,24 +528,26 @@ local function joinStroke(previous,action,dt)
     local distance=math.sqrt(x*x+y*y+z*z)
     local step=math.rad(165)*dt
     if distance<=step then return action end
-    return mix(previous,action,step/distance)
+    return mix(previous,action,step/distance,joinBuf)
 end
 local function applyPose(out)
     local dp,dy,dr=out[1]-applied[1],out[2]-applied[2],out[3]-applied[3]
     local dx,dyo,dz=out[4]-applied[4],out[5]-applied[5],out[6]-applied[6]
+    if dp==0 and dy==0 and dr==0 and dx==0 and dyo==0 and dz==0 then return end
     if dp~=0 then camera.setExtraPitch(camera.getExtraPitch()+dp) end
     if dy~=0 then camera.setExtraYaw(camera.getExtraYaw()+dy) end
     if dr~=0 then camera.setExtraRoll(camera.getExtraRoll()+dr) end
     if dx~=0 or dyo~=0 or dz~=0 then
         camera.setFirstPersonOffset(camera.getFirstPersonOffset()+util.vector3(dx,dyo,dz))
     end
-    applied={out[1],out[2],out[3],out[4],out[5],out[6]}
+    copyPose(applied,out)
 end
 return {
     interfaceName='BrutalCameraMotion',
     interface={version=2,pulse=function(pitch,roll,z,duration)
         if type(duration)~='number' or duration<=0 then return end
         pulseState={pitch=tonumber(pitch) or 0,roll=tonumber(roll) or 0,z=tonumber(z) or 0,duration=duration,elapsed=0}
+        transientActive=true
     end,status=function()
         local moving={}
         for name,w in pairs(weights) do if w>0 then moving[name]=w end end
@@ -498,7 +560,7 @@ return {
         -- menus re-applies the frozen camera pose without jumping to zero or
         -- double-accumulating across paused frames.
         onUpdate=function(dt)
-            if dt>0 then applied={0,0,0,0,0,0} end
+            if dt>0 then zeroPose(applied) end
         end,
         onFrame=function(dt)
             local werewolf=types.NPC.isWerewolf(self)
@@ -511,27 +573,25 @@ return {
                 or werewolf or physical
                 or settings.get('firstPersonAnimations')~='darkMessiah'
                 or (I.BrutalClinch and I.BrutalClinch.isActive()) then
-                if werewolf or physical then
-                    weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
-                end
-                current={0,0,0,0,0,0}
-                applyPose(current)
+                if transientActive or pulseState then resetTransientState() end
+                applyPose(ZERO)
                 return
             end
             if dt<=0 or I.UI.getMode() then
                 applyPose(current)
                 return
             end
+            transientActive=true
             dt=math.min(dt,.1)
-            local out=settings.get('cameraMotionMovement') and movementSample(dt) or {0,0,0,0,0,0}
+            local out=settings.get('cameraMotionMovement') and movementSample(dt) or zeroPose(moveOut)
             local action,focus=actionSample()
             if action and actionWeight>0 and (focus=='attack' or focusedAction=='attack') then
-                action=joinStroke(lastAction,action,dt)
+                action=joinStroke(lastActionBuf,action,dt)
             end
             -- Actions replace the movement clip, with DM's .2 s transitions either way.
-            if action then lastAction=action;focusedAction=focus;actionWeight=math.min(1,actionWeight+dt/FADE)
+            if action then copyPose(lastActionBuf,action);focusedAction=focus;actionWeight=math.min(1,actionWeight+dt/FADE)
             else actionWeight=math.max(0,actionWeight-dt/FADE) end
-            if actionWeight>0 then out=mix(out,lastAction,actionWeight) end
+            if actionWeight>0 then out=mix(out,lastActionBuf,actionWeight,mixOut) end
             if actionWeight>0 and focusedAction then
                 local pitch=camera.getPitch()+camera.getExtraPitch()-applied[1]
                 local limit=math.pi/2-.001
@@ -548,12 +608,12 @@ return {
                     out[6]=out[6]+pulseState.z*w
                 end
             end
-            current=out
+            copyPose(current,out)
             applyPose(current)
         end,
         onLoad=function()
-            weights,phases,landing,airborne,actionWeight,focusedAction,pulseState={},{},nil,0,0,false,nil
-            current,applied={0,0,0,0,0,0},{0,0,0,0,0,0}
+            resetTransientState()
+            zeroPose(applied)
         end,
     },
 }

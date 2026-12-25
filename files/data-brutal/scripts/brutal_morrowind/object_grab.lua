@@ -59,7 +59,7 @@ end
 
 local function grabTimeScale()
     local scale = core.getSimulationTimeScale()
-    return (scale > 0 and scale < 1) and scale or 1
+    return (scale > 0 and scale < 1) and math.max(0.01, scale) or 1
 end
 
 local function useDmAnims()
@@ -187,15 +187,22 @@ local function canAct(forPickup)
         or camera.getMode() ~= camera.MODE.FirstPerson then
         return false
     end
-    if I.BrutalSlide and I.BrutalSlide.status().phase ~= 0 then return false end
+    if I.BrutalSlide then
+        local phase = I.BrutalSlide.getPhase and I.BrutalSlide.getPhase() or I.BrutalSlide.status().phase
+        if phase ~= 0 then return false end
+    end
     if I.BrutalClinch then
-        local c = I.BrutalClinch.status()
-        if c.active or c.pending then return false end
+        if I.BrutalClinch.isBusy then
+            if I.BrutalClinch.isBusy() then return false end
+        else
+            local c = I.BrutalClinch.status()
+            if c.active or c.pending then return false end
+        end
     end
     return true
 end
 
-local function fireRelease(throwSpeed, adrenaline, id, leaveInPlace)
+local function fireRelease(throwSpeed, adrenaline, id, leaveInPlace, expectedObject)
     local eyePos, forward = aimVectors()
     core.sendGlobalEvent('BrutalGrabRelease', {
         player = self,
@@ -205,6 +212,7 @@ local function fireRelease(throwSpeed, adrenaline, id, leaveInPlace)
         adrenaline = adrenaline == true,
         throwId = id,
         leaveInPlace = leaveInPlace == true,
+        expectedObject = expectedObject,
     })
 end
 
@@ -623,6 +631,7 @@ return {
         throwStart = function() return beginThrowWindup() end,
         throwRelease = function() return queueThrowRelease() end,
         throwNow = function() return startThrow() end,
+        isActive = function() return state ~= 'idle' end,
         status = function()
             return {
                 state = state,
@@ -668,7 +677,7 @@ return {
         BrutalObjectHeld = function(data)
             if (state ~= 'picking' and state ~= 'taking' and state ~= 'book_reach')
                 or not data or data.object ~= requestedItem then
-                if data and data.object then fireRelease(0, false) end
+                if data and data.object then fireRelease(0, false, nil, false, data.object) end
                 return
             end
             heldItem = data.object

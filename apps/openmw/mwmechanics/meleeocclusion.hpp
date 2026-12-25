@@ -38,7 +38,8 @@ namespace MWMechanics
         ignoreScratch.clear();
         ignoreScratch.push_back(attacker);
         ignoreScratch.push_back(target);
-        while (true)
+        constexpr int maxRecasts = 16;
+        for (int iteration = 0; iteration < maxRecasts; ++iteration)
         {
             // Actor-only geometry supplements the existing rendered contact and
             // world-cover checks; the target's shield may extend outside its hull.
@@ -56,6 +57,7 @@ namespace MWMechanics
                 return true;
             ignoreScratch.push_back(hit.mHitObject);
         }
+        return true;
     }
 
     inline bool isNpcMeleeOccluded(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, const osg::Vec3f& contact,

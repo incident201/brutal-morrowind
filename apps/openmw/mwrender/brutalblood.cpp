@@ -61,26 +61,12 @@ namespace MWRender
         constexpr std::size_t AnchorBytes = 8 * sizeof(std::uint32_t);
 
         using BucketKey = std::tuple<int, int, int>;
-        struct SplatBucketCache
-        {
-            std::map<BucketKey, std::vector<osg::ref_ptr<osg::MatrixTransform>>> buckets;
-            std::set<BucketKey> dirty;
-            bool rebuildAll = true;
-        };
-        std::unordered_map<const BrutalBlood*, SplatBucketCache> sBucketCaches;
 
         BucketKey splatBucket(const osg::Node* node)
         {
             const auto origin = static_cast<const osg::MatrixTransform*>(node)->getMatrix().getTrans();
             return { int(std::floor(origin.x() / 1024)), int(std::floor(origin.y() / 1024)),
                 int(std::floor(origin.z() / 1024)) };
-        }
-
-        void markBucketDirty(const BrutalBlood* self, const osg::Node* node)
-        {
-            if (!node)
-                return;
-            sBucketCaches[self].dirty.insert(splatBucket(node));
         }
 
         template <class Callback>
@@ -661,7 +647,6 @@ namespace MWRender
 
     BrutalBlood::~BrutalBlood()
     {
-        sBucketCaches.erase(this);
         if (sInstance == this)
             sInstance = nullptr;
         mParent->removeChild(mSplatRoot);
@@ -677,7 +662,8 @@ namespace MWRender
         if (style >= Style_Count)
             return false;
         if (mStyleAvailable[style] < 0)
-            mStyleAvailable[style] = mResourceSystem->getVFS()->exists(VFS::Path::Normalized(texturePath(style)));
+            mStyleAvailable[style] = mResourceSystem && mResourceSystem->getVFS()
+                && mResourceSystem->getVFS()->exists(VFS::Path::Normalized(texturePath(style)));
         return mStyleAvailable[style] == 1;
     }
 
@@ -940,7 +926,26 @@ namespace MWRender
 
     BrutalBlood::ItemBlood& BrutalBlood::createItem(ESM::RefNum key)
     {
-        return mItems[key];
+        auto [it, inserted] = mItems.try_emplace(key);
+        if (inserted && mItems.size() > MaxSavedItems)
+        {
+            auto victim = mItems.end();
+            for (auto candidate = mItems.begin(); candidate != mItems.end(); ++candidate)
+            {
+                if (candidate == it)
+                    continue;
+                if (candidate->second.marks.empty() && candidate->second.dripUntil < mRealTime)
+                {
+                    victim = candidate;
+                    break;
+                }
+                if (victim == mItems.end() || candidate->second.revision < victim->second.revision)
+                    victim = candidate;
+            }
+            if (victim != mItems.end())
+                mItems.erase(victim);
+        }
+        return it->second;
     }
 
     bool BrutalBlood::isBloody(ESM::RefNum key) const
@@ -1404,6 +1409,16 @@ namespace MWRender
     {
         if (!mAccess.collectStatic)
             return;
+        if (splat.mark == Mark::Imported && !hasStyle(splat.style))
+        {
+            mRetryAt[splat.id] = std::numeric_limits<float>::max();
+            return;
+        }
+        if (splat.mark != Mark::Imported && !mResourceSystem)
+        {
+            mRetryAt[splat.id] = std::numeric_limits<float>::max();
+            return;
+        }
         const auto start = std::chrono::steady_clock::now();
         struct Timer
         {
@@ -1503,7 +1518,10 @@ namespace MWRender
             }
         }
         if (!look)
+        {
+            mRetryAt[splat.id] = std::numeric_limits<float>::max();
             return;
+        }
         osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(osg::Matrix::translate(origin));
         transform->setNodeMask(Mask_Effect);
         transform->setStateSet(look);
@@ -1522,13 +1540,20 @@ namespace MWRender
         }
         else
         {
-            markBucketDirty(this, built.node.get());
+            markBucketDirty(built.node.get());
             mSplatBatchesDirty = true;
         }
         built.fadeLevel = int(std::lround(fade * FadeLevels));
         built.dryLevel = int(std::lround(dry * DryLevels));
         mBuilt.emplace(splat.id, std::move(built));
         ++mBuiltCount;
+    }
+
+    void BrutalBlood::markBucketDirty(const osg::Node* node)
+    {
+        if (!node)
+            return;
+        mBucketCache.dirty.insert(splatBucket(node));
     }
 
     void BrutalBlood::rebuildSplatBatches()
@@ -1538,7 +1563,7 @@ namespace MWRender
         // Spatial cells retain useful culling and precision in large exteriors.
         // Overlapping splats sharing a StateSet are split into separate layers so
         // each layer's multiply + fog-restore passes run atomically per pixel.
-        auto& cache = sBucketCaches[this];
+        auto& cache = mBucketCache;
         const bool fullRebuild = cache.rebuildAll || !mSplatBatches;
         if (fullRebuild)
         {
@@ -1683,7 +1708,7 @@ namespace MWRender
             }
             else
             {
-                markBucketDirty(this, found->second.node.get());
+                markBucketDirty(found->second.node.get());
                 mSplatBatchesDirty = true;
             }
             mBuilt.erase(found);
@@ -1704,12 +1729,9 @@ namespace MWRender
         }
         if (mSplatBatches)
             mDeferredDrops[mDeferredDropSlot].emplace_back(mSplatBatches);
-        if (auto it = sBucketCaches.find(this); it != sBucketCaches.end())
-        {
-            it->second.buckets.clear();
-            it->second.dirty.clear();
-            it->second.rebuildAll = true;
-        }
+        mBucketCache.buckets.clear();
+        mBucketCache.dirty.clear();
+        mBucketCache.rebuildAll = true;
         mSplatRoot->removeChildren(0, mSplatRoot->getNumChildren());
         mSplatBatches = nullptr;
         mSplatBatchesDirty = false;
@@ -1720,20 +1742,12 @@ namespace MWRender
     void BrutalBlood::clear()
     {
         unloadSplats();
-        for (auto& [_, stateSet] : mStates)
-            if (stateSet)
-                mDeferredDrops[mDeferredDropSlot].emplace_back(std::move(stateSet));
-        mStates.clear();
-        for (auto& [_, look] : mProceduralLooks)
-            if (look)
-                mDeferredDrops[mDeferredDropSlot].emplace_back(std::move(look));
-        mProceduralLooks.clear();
         mSplats.clear();
         mItems.clear();
         mPoolSources.clear();
         mShoes.clear();
         mSteps.clear();
-        mNextScan = mNextContactScan = mRealTime;
+        mNextScan = mNextContactScan = mNextItemPrune = mRealTime;
         mLastHour = -1;
     }
 
@@ -1754,7 +1768,7 @@ namespace MWRender
             mSplatRoot->removeChild(built.node);
             built.node->setStateSet(built.look);
             built.growth = nullptr;
-            markBucketDirty(this, built.node.get());
+            markBucketDirty(built.node.get());
             mSplatBatchesDirty = true;
             return;
         }
@@ -1787,22 +1801,26 @@ namespace MWRender
         mElapsedHours = elapsed;
 
         // Weapon smears that are gone for good. Reload is cheap: drop them.
-        for (auto it = mItems.begin(); it != mItems.end();)
+        if (elapsed >= 0.01 || mRealTime >= mNextItemPrune)
         {
-            auto& marks = it->second.marks;
-            const auto before = marks.size();
-            marks.erase(std::remove_if(marks.begin(), marks.end(),
-                            [&](const WeaponMark& m) {
-                                return hour - m.hour + it->second.wash >= WeaponLifetimeHours;
-                            }),
-                marks.end());
-            if (marks.size() != before)
-                it->second.revision = nextRevision();
-            // Rendered smears notice the missing entry and clear themselves.
-            if (marks.empty() && it->second.dripUntil < mRealTime)
-                it = mItems.erase(it);
-            else
-                ++it;
+            mNextItemPrune = mRealTime + .25f;
+            for (auto it = mItems.begin(); it != mItems.end();)
+            {
+                auto& marks = it->second.marks;
+                const auto before = marks.size();
+                marks.erase(std::remove_if(marks.begin(), marks.end(),
+                                [&](const WeaponMark& m) {
+                                    return hour - m.hour + it->second.wash >= WeaponLifetimeHours;
+                                }),
+                    marks.end());
+                if (marks.size() != before)
+                    it->second.revision = nextRevision();
+                // Rendered smears notice the missing entry and clear themselves.
+                if (marks.empty() && it->second.dripUntil < mRealTime)
+                    it = mItems.erase(it);
+                else
+                    ++it;
+            }
         }
 
         const bool enabled = worldBloodEnabled();
@@ -1899,6 +1917,7 @@ namespace MWRender
                         osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
                         color->push_back(osg::Vec4f(fade, dry, stamp.opacity, 1.f));
                         next->setColorArray(color, osg::Array::BIND_OVERALL);
+                        mDeferredDrops[mDeferredDropSlot].emplace_back(previous);
                         node->replaceChild(previous, next);
                     }
                 }
@@ -1906,7 +1925,7 @@ namespace MWRender
                     stamp.node->setStateSet(stateSet);
                 if (!stamp.growth)
                 {
-                    markBucketDirty(this, stamp.node.get());
+                    markBucketDirty(stamp.node.get());
                     mSplatBatchesDirty = true;
                 }
                 built->second.fadeLevel = fadeLevel;
@@ -2198,6 +2217,11 @@ namespace MWRender
                                     a.uv = { u, v };
                                     anchors->push_back(a);
                                 }
+                                if (!SceneUtil::SurfaceDecals::validateAnchors(*anchors, MaxWeaponMarkVertices))
+                                {
+                                    ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                    return;
+                                }
                                 if (key.isSet() && pendingBytes + bytes <= remainingGeometry
                                     && (items.size() < MaxSavedItems || items.contains(key)))
                                 {
@@ -2369,7 +2393,7 @@ namespace MWRender
                         a.uv = { u, v };
                         anchors->push_back(a);
                     }
-                    if (!validAnchors)
+                    if (!validAnchors || !SceneUtil::SurfaceDecals::validateAnchors(*anchors, MaxWeaponMarkVertices))
                     {
                         ESM::SaveRecovery::discard("Invalid weapon blood mark");
                         continue;

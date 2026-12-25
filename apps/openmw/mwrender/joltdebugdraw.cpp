@@ -112,9 +112,14 @@ namespace MWRender
     {
         if (mLinesGeometry)
         {
-            mParentNode->removeChild(mLinesGeometry);
-            mParentNode->removeChild(mTrisGeometry);
-            mParentNode->removeChild(mShapesRoot);
+            if (mParentNode)
+            {
+                mParentNode->removeChild(mLinesGeometry);
+                mParentNode->removeChild(mTrisGeometry);
+                mParentNode->removeChild(mShapesRoot);
+            }
+            if (mShapesRoot)
+                mShapesRoot->removeChildren(0, mShapesRoot->getNumChildren());
             mLinesGeometry = nullptr;
             mLinesVertices = nullptr;
             mLinesColors = nullptr;
@@ -122,11 +127,16 @@ namespace MWRender
             mTrisGeometry = nullptr;
             mTrisVertices = nullptr;
             mTrisDrawArrays = nullptr;
+            mShapesRoot = nullptr;
+            stateSet = nullptr;
+            mEmptyBatch = Batch();
         }
     }
 
     void JoltDebugDrawer::addCollision(const osg::Vec3f& orig, const osg::Vec3f& normal)
     {
+        if (!mDebugOn.load(std::memory_order_relaxed))
+            return;
         std::scoped_lock lock(mCollisionMutex);
         mCollisionViews.emplace_back(orig, normal);
     }
@@ -180,9 +190,10 @@ namespace MWRender
 
     void JoltDebugDrawer::setDebugMode(int isOn)
     {
-        mDebugOn = (isOn != 0);
+        const bool enabled = (isOn != 0);
+        mDebugOn.store(enabled, std::memory_order_relaxed);
 
-        if (!mDebugOn)
+        if (!enabled)
             destroyGeometry();
         else
         {
@@ -199,7 +210,7 @@ namespace MWRender
 
     int JoltDebugDrawer::getDebugMode() const
     {
-        return mDebugOn;
+        return mDebugOn.load(std::memory_order_relaxed) ? 1 : 0;
     }
 
     void JoltDebugDrawer::DrawLine(JPH::RVec3Arg inFrom, JPH::RVec3Arg inTo, JPH::ColorArg inColor)

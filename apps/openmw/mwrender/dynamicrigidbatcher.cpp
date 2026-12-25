@@ -717,23 +717,29 @@ namespace MWRender
                 {
                     const osg::Node::NodeMask cur = node->getNodeMask();
                     if (cur == 0)
+                    {
+                        rec.appliedMask = 0;
                         continue; // Never clobber an externally hidden node (NodeMask == 0).
+                    }
                     rec.savedMask = cur;
-                    node->setNodeMask(Mask_ObjectPickOnly);
+                    rec.appliedMask = Mask_ObjectPickOnly | (cur & Mask_UpdateVisitor);
+                    node->setNodeMask(rec.appliedMask);
                 }
             }
             entry.hiddenActive = true;
         }
         else
         {
-            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            for (HiddenNodeRecord& rec : entry.hiddenNodes)
             {
                 if (auto node = rec.node.get())
                 {
-                    // Preserve external disable (NodeMask == 0) if someone explicitly hid the node.
-                    if ((node->getNodeMask() & Mask_ObjectPickOnly) != 0)
+                    // Only restore when the node still holds the exact hidden mask we applied,
+                    // preserving external disables (0) and external resets (~0u).
+                    if (rec.appliedMask != 0 && node->getNodeMask() == rec.appliedMask)
                         node->setNodeMask(rec.savedMask);
                 }
+                rec.appliedMask = 0;
             }
             entry.hiddenActive = false;
         }
@@ -751,22 +757,27 @@ namespace MWRender
                 {
                     const osg::Node::NodeMask cur = node->getNodeMask();
                     if (cur == 0)
+                    {
+                        rec.appliedMask = 0;
                         continue; // Never clobber an externally hidden node (NodeMask == 0).
+                    }
                     rec.savedMask = cur;
-                    node->setNodeMask(Mask_ActorPickOnly | (cur & Mask_UpdateVisitor));
+                    rec.appliedMask = Mask_ActorPickOnly | (cur & Mask_UpdateVisitor);
+                    node->setNodeMask(rec.appliedMask);
                 }
             }
             entry.hiddenActive = true;
         }
         else
         {
-            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            for (HiddenNodeRecord& rec : entry.hiddenNodes)
             {
                 if (auto node = rec.node.get())
                 {
-                    if ((node->getNodeMask() & Mask_ActorPickOnly) != 0)
+                    if (rec.appliedMask != 0 && node->getNodeMask() == rec.appliedMask)
                         node->setNodeMask(rec.savedMask);
                 }
+                rec.appliedMask = 0;
             }
             entry.hiddenActive = false;
         }
@@ -1561,15 +1572,22 @@ namespace MWRender
             }
 
             // Re-validate prop subtree mutations (child mask changes, detached/replaced
-            // children, dynamic StateSet callbacks, or rigid blood decals).
+            // children, dynamic StateSet/attribute/uniform/texture callbacks, or rigid blood decals).
             if (!entry.pieces.empty() || entry.needsRecollect)
             {
                 osg::Group* objRoot = anim->getObjectRoot();
-                auto hasStateSetCallback = [](const osg::StateSet* ss) noexcept {
-                    return ss && (ss->getUpdateCallback() || ss->getEventCallback());
+                // O(1) steady-state check: pointer change triggers full BatchStateUtil::hasDynamicCallbacks
+                // via collectPropEntry(), while OSG's requiresUpdateTraversal/requiresEventTraversal flags
+                // catch in-place callbacks attached to StateSet, StateAttribute, Uniform, or Texture.
+                auto stateSetChangedOrDynamic = [](const osg::StateSet* ss,
+                                                    const osg::observer_ptr<const osg::StateSet>& cached) -> bool {
+                    if (ss != cached.get())
+                        return true;
+                    if (!ss)
+                        return false;
+                    return ss->requiresUpdateTraversal() || ss->requiresEventTraversal();
                 };
-                bool dirty = entry.needsRecollect || base->getStateSet() != entry.baseStateSet
-                    || hasStateSetCallback(base->getStateSet());
+                bool dirty = entry.needsRecollect || stateSetChangedOrDynamic(base->getStateSet(), entry.baseStateSet);
                 if (!dirty)
                 {
                     for (const HiddenNodeRecord& rec : entry.hiddenNodes)
@@ -1587,8 +1605,8 @@ namespace MWRender
                     for (const WatchedGroup& wg : entry.watchedGroups)
                     {
                         auto* grp = wg.group.get();
-                        if (!grp || grp->getNumChildren() != wg.numChildren || grp->getStateSet() != wg.stateSet
-                            || hasStateSetCallback(grp->getStateSet()))
+                        if (!grp || grp->getNumChildren() != wg.numChildren
+                            || stateSetChangedOrDynamic(grp->getStateSet(), wg.stateSet))
                         {
                             dirty = true;
                             break;
@@ -1610,8 +1628,8 @@ namespace MWRender
                         auto* geom = piece.sourceGeom.get();
                         auto* parent = piece.directParent.get();
                         if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
-                            || isRigidBloodSurface(geom) || geom->getStateSet() != piece.stateSet
-                            || hasStateSetCallback(geom->getStateSet())
+                            || isRigidBloodSurface(geom)
+                            || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet)
                             || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
                             || geom->getDrawCallback()
                             || (parent

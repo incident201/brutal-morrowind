@@ -27,6 +27,16 @@ local function draw(amount,capacity,visible,time)
     if type(capacity)~='number' or capacity~=capacity or capacity<=0 then capacity=100 end
     local ready=amount>=capacity
     local pulse=ready and math.floor((0.5+0.5*math.sin(time*4))*12)/12 or 0
+    if element then
+        shown=true
+        if amount==lastAmount and ready==lastReady and pulse==lastPulse then
+            local screen=hudLayerSize()
+            if lastScreen and screen and screen.x==lastScreen.x and screen.y==lastScreen.y then return end
+            lastScreen=screen
+            element:update()
+            return
+        end
+    end
     local screen=hudLayerSize()
     local height=math.floor(INNER*math.max(0,math.min(1,amount/capacity))+.5)
     local fillColor=ready and util.color.rgb(GOLD.r+(BRIGHT.r-GOLD.r)*pulse,GOLD.g+(BRIGHT.g-GOLD.g)*pulse,
@@ -46,9 +56,6 @@ local function draw(amount,capacity,visible,time)
         lastAmount,lastReady,lastPulse,lastScreen=amount,ready,pulse,screen
         return
     end
-    shown=true
-    local screenChanged=not lastScreen or (screen and (screen.x~=lastScreen.x or screen.y~=lastScreen.y))
-    if not screenChanged and amount==lastAmount and ready==lastReady and pulse==lastPulse then return end
     local fill=element.layout.content.fill.props
     fill.position=v2(1,1+INNER-height)
     fill.size=v2(WIDTH-2,height)

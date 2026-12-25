@@ -13,6 +13,7 @@
 #include <components/esm3/stolenitems.hpp>
 
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/settings/values.hpp>
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -895,13 +896,16 @@ namespace MWMechanics
 
     void MechanicsManager::playerLoaded()
     {
-        // A living physical knockdown is transient: its physics bodies and camera
-        // recovery are not serialized. Do not restart one from a saved stance.
-        auto& stats = getPlayer().getClass().getCreatureStats(getPlayer());
-        if (!stats.isDead() && stats.getFatigue().getCurrent() >= 0.f && stats.getFatigue().getBase() > 0.f)
+        if (Settings::game().mBrutalEnabled && Settings::game().mBrutalRagdoll)
         {
-            stats.setKnockedDown(false);
-            stats.setHitRecovery(false);
+            // A living physical knockdown is transient: its physics bodies and camera
+            // recovery are not serialized. Do not restart one from a saved stance.
+            auto& stats = getPlayer().getClass().getCreatureStats(getPlayer());
+            if (!stats.isDead() && stats.getFatigue().getCurrent() >= 0.f && stats.getFatigue().getBase() > 0.f)
+            {
+                stats.setKnockedDown(false);
+                stats.setHitRecovery(false);
+            }
         }
         mUpdatePlayer = true;
         mClassSelected = true;
@@ -1950,6 +1954,7 @@ namespace MWMechanics
     {
         mActors.clear();
         mStolenItems.clear();
+        resetCombatAttackId();
         mClassSelected = false;
         mRaceSelected = false;
     }

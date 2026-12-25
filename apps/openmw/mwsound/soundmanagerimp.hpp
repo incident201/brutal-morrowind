@@ -66,13 +66,18 @@ namespace MWSound
 
         Misc::ObjectPool<Stream> mStreams;
 
-        typedef std::pair<SoundPtr, SoundBuffer*> SoundBufferRefPair;
-        typedef std::vector<SoundBufferRefPair> SoundBufferRefPairList;
+        struct ActiveSoundEntry
+        {
+            SoundPtr mSound;
+            SoundBuffer* mBuffer = nullptr;
+            ESM::RefId mSoundId;
+        };
+        typedef std::vector<ActiveSoundEntry> ActiveSoundEntryList;
 
         struct ActiveSound
         {
             const MWWorld::CellStore* mCell = nullptr;
-            SoundBufferRefPairList mList;
+            ActiveSoundEntryList mList;
         };
 
         typedef std::map<const MWWorld::LiveCellRefBase*, ActiveSound> SoundMap;
@@ -135,9 +140,9 @@ namespace MWSound
         bool remove3DSoundAtDistance(PlayMode mode, const MWWorld::ConstPtr& ptr) const;
 
         Sound* playSound(SoundBuffer* sfx, float volume, float pitch, Type type = Type::Sfx,
-            PlayMode mode = PlayMode::Normal, float offset = 0);
+            PlayMode mode = PlayMode::Normal, float offset = 0, const ESM::RefId& soundId = ESM::RefId());
         Sound* playSound3D(const MWWorld::ConstPtr& ptr, SoundBuffer* sfx, float volume, float pitch, Type type,
-            PlayMode mode, float offset, SoundBuffer* parameters = nullptr);
+            PlayMode mode, float offset, SoundBuffer* parameters = nullptr, const ESM::RefId& soundId = ESM::RefId());
         SoundBuffer* loadBrutalSound(const ESM::RefId& soundId, bool allowOrdinaryReplacements,
             float& volume, float& pitch, SoundBuffer*& parameters);
 
@@ -167,7 +172,7 @@ namespace MWSound
         DecoderPtr getStreamDecoder();
         friend class OpenALOutput;
 
-        void stopSound(SoundBuffer* sfx, const MWWorld::ConstPtr& ptr);
+        void stopSound(SoundBuffer* sfx, const MWWorld::ConstPtr& ptr, const ESM::RefId& soundId = ESM::RefId());
         ///< Stop the given object from playing given sound buffer.
 
     public:

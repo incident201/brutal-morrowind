@@ -40,6 +40,8 @@ namespace MWMechanics
 
     bool canCompressLethalMagic(const MWWorld::Ptr& target);
     bool isHealthDamageMagicEffect(ESM::RefId effectId);
+    bool isAppliedLethalMagicEffect(std::int32_t flags);
+    bool shouldScaleLethalMagicDamage(ESM::RefId effectId, bool affectsBaseValues);
     void attributeLethalMagicKill(
         const MWWorld::Ptr& victim, const MWWorld::Ptr& fallbackAttacker, bool exactAttacker = false);
     BrutalLethalMagicResult compressLethalMagicDamage(const MWWorld::Ptr& target,
@@ -53,6 +55,7 @@ namespace MWMechanics
     std::uint64_t nextCombatAttackId();
     std::uint64_t getLastCombatAttackId();
     void restoreCombatAttackId(std::uint64_t id);
+    void resetCombatAttackId();
     bool supportsRangedFinisher(ESM::RefId weaponType);
 
     struct MeleeSweepHitInfo;

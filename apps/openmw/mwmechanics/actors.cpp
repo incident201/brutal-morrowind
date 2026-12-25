@@ -569,7 +569,7 @@ namespace MWMechanics
         if (greetingState == GreetingState::InProgress && !checkAnimationPlaying(actor, "idle2"))
             playAnimationGroup(actor, "idle2", 0, 1);
 
-        if (greetingState == GreetingState::InProgress)
+        if (Settings::game().mBrutalEnabled && greetingState == GreetingState::InProgress)
         {
             const MWWorld::Ptr player = getPlayer();
             const osg::Vec3f dir = player.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3();
@@ -598,20 +598,33 @@ namespace MWMechanics
 
         if (actorState.isTurningToPlayer())
         {
-            const float currentYaw = actor.getRefData().getPosition().rot[2];
-            const float diff = static_cast<float>(Misc::normalizeAngle(actorState.getAngleToPlayer() - currentYaw));
-            const float absDiff = std::abs(diff);
-            if (absDiff < osg::DegreesToRadians(3.f))
+            if (!Settings::game().mBrutalEnabled)
             {
-                actorState.setTurningToPlayer(false);
+                // Reduce the turning animation glitch by using a *HUGE* value of
+                // epsilon...  TODO: a proper fix might be in either the physics or the
+                // animation subsystem
+                if (zTurn(actor, actorState.getAngleToPlayer(), osg::DegreesToRadians(5.f)))
+                {
+                    actorState.setTurningToPlayer(false);
+                }
             }
             else
             {
-                const float dt = MWBase::Environment::get().getFrameDuration();
-                const float speedScale = std::clamp(absDiff / osg::DegreesToRadians(35.f), 0.35f, 1.f);
-                const float limit = osg::DegreesToRadians(220.f) * speedScale * dt;
-                auto& movement = actor.getClass().getMovementSettings(actor);
-                movement.mRotation[2] = absDiff > limit ? osg::sign(diff) * limit : diff;
+                const float currentYaw = actor.getRefData().getPosition().rot[2];
+                const float diff = static_cast<float>(Misc::normalizeAngle(actorState.getAngleToPlayer() - currentYaw));
+                const float absDiff = std::abs(diff);
+                if (absDiff < osg::DegreesToRadians(3.f))
+                {
+                    actorState.setTurningToPlayer(false);
+                }
+                else
+                {
+                    const float dt = MWBase::Environment::get().getFrameDuration();
+                    const float speedScale = std::clamp(absDiff / osg::DegreesToRadians(35.f), 0.35f, 1.f);
+                    const float limit = osg::DegreesToRadians(220.f) * speedScale * dt;
+                    auto& movement = actor.getClass().getMovementSettings(actor);
+                    movement.mRotation[2] = absDiff > limit ? osg::sign(diff) * limit : diff;
+                }
             }
         }
 
@@ -694,11 +707,19 @@ namespace MWMechanics
             float angle = std::atan2(from, to);
             actorState.setAngleToPlayer(angle);
             double deltaAngle = Misc::normalizeAngle(angle - actor.getRefData().getPosition().rot[2]);
-            const double startThreshold = Settings::game().mSmoothMovement
-                ? osg::DegreesToRadians(60.0)
-                : osg::DegreesToRadians(12.0);
-            if (std::abs(deltaAngle) > startThreshold)
-                actorState.setTurningToPlayer(true);
+            if (!Settings::game().mBrutalEnabled)
+            {
+                if (!Settings::game().mSmoothMovement || std::abs(deltaAngle) > osg::DegreesToRadians(60.0))
+                    actorState.setTurningToPlayer(true);
+            }
+            else
+            {
+                const double startThreshold = Settings::game().mSmoothMovement
+                    ? osg::DegreesToRadians(60.0)
+                    : osg::DegreesToRadians(12.0);
+                if (std::abs(deltaAngle) > startThreshold)
+                    actorState.setTurningToPlayer(true);
+            }
         }
     }
 
@@ -1973,6 +1994,12 @@ namespace MWMechanics
 
     void Actors::updatePeacefulYield(float duration)
     {
+        if (!Settings::game().mBrutalEnabled)
+        {
+            mPushYieldTime = 0.f;
+            mPushYieldTarget = {};
+            return;
+        }
         if (duration <= 0.f || !MWBase::Environment::get().getMechanicsManager()->isAIActive())
             return;
 
@@ -2088,7 +2115,7 @@ namespace MWMechanics
 
     void Actors::updatePeacefulSqueezePose(float duration) const
     {
-        if (duration <= 0.f)
+        if (!Settings::game().mBrutalEnabled || duration <= 0.f)
             return;
 
         const MWWorld::Ptr player = getPlayer();
@@ -2456,9 +2483,17 @@ namespace MWMechanics
                 }
             }
 
-            if (aiActive)
-                updatePeacefulYield(duration);
-            updatePeacefulSqueezePose(duration);
+            if (Settings::game().mBrutalEnabled)
+            {
+                if (aiActive)
+                    updatePeacefulYield(duration);
+                updatePeacefulSqueezePose(duration);
+            }
+            else
+            {
+                mPushYieldTime = 0.f;
+                mPushYieldTarget = {};
+            }
 
             if (Settings::game().mNPCsAvoidCollisions)
                 predictAndAvoidCollisions(duration);
@@ -2633,10 +2668,10 @@ namespace MWMechanics
 
             if (stats.mBrutalDeferredDeathVoiceTicks > 0)
             {
-                if (--stats.mBrutalDeferredDeathVoiceTicks == 0
-                    && Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt)
+                if (--stats.mBrutalDeferredDeathVoiceTicks == 0)
                     MWBase::Environment::get().getDialogueManager()->say(
-                        actor.getPtr(), ESM::RefId::stringRefId("hit"), true);
+                        actor.getPtr(), ESM::RefId::stringRefId("hit"),
+                        Settings::game().mBrutalEnabled && Settings::game().mBrutalDeathVoiceInterrupt);
             }
 
             MWBase::Environment::get().getWorld()->removeActorPath(actor.getPtr());
@@ -3455,7 +3490,7 @@ namespace MWMechanics
     {
         finishPlayerGrab();
         mNextGrabCheck = 0.;
-        finishSwordClinch("loaded");
+        finishSwordClinch("loaded", false, false);
         AiCombat::clearBrutalPickupClaims();
         mSwordClinchUseHeld = false;
         mIndex.clear();

@@ -198,22 +198,6 @@ namespace MWSound
             const auto found = replacementById.find(soundId);
             return found == replacementById.end() ? nullptr : found->second;
         }
-
-        std::string_view brutalVariantCategory(std::string_view resourceName)
-        {
-            constexpr std::string_view prefix = "sound/brutal_dm/";
-            constexpr std::string_view ext = ".wav";
-            if (!resourceName.starts_with(prefix) || !resourceName.ends_with(ext))
-                return {};
-            const std::string_view stem = resourceName.substr(prefix.size(), resourceName.size() - prefix.size() - ext.size());
-            if (stem.size() <= 3)
-                return {};
-            const std::size_t suffixPos = stem.size() - 3;
-            if (stem[suffixPos] != '_' || stem[suffixPos + 1] != '0'
-                || stem[suffixPos + 2] < '1' || stem[suffixPos + 2] > '9')
-                return {};
-            return stem.substr(0, suffixPos);
-        }
     }
 
     // For combining PlayMode and Type flags
@@ -589,13 +573,14 @@ namespace MWSound
         return false;
     }
 
-    Sound* SoundManager::playSound(SoundBuffer* sfx, float volume, float pitch, Type type, PlayMode mode, float offset)
+    Sound* SoundManager::playSound(SoundBuffer* sfx, float volume, float pitch, Type type, PlayMode mode, float offset,
+        const ESM::RefId& soundId)
     {
         if (!mOutput->isInitialized())
             return nullptr;
 
         // Only one copy of given sound can be played at time, so stop previous copy
-        stopSound(sfx, MWWorld::ConstPtr());
+        stopSound(sfx, MWWorld::ConstPtr(), soundId);
 
         SoundPtr sound = getSoundRef();
         sound->init([&] {
@@ -610,7 +595,7 @@ namespace MWSound
             return nullptr;
 
         Sound* result = sound.get();
-        mActiveSounds[nullptr].mList.emplace_back(std::move(sound), sfx);
+        mActiveSounds[nullptr].mList.push_back(ActiveSoundEntry{ std::move(sound), sfx, soundId });
         mSoundBuffers.use(*sfx);
         return result;
     }
@@ -641,11 +626,11 @@ namespace MWSound
         if (!sfx)
             return nullptr;
 
-        return playSound(sfx, volume, pitch, type, mode, offset);
+        return playSound(sfx, volume, pitch, type, mode, offset, soundId);
     }
 
     Sound* SoundManager::playSound3D(const MWWorld::ConstPtr& ptr, SoundBuffer* sfx, float volume, float pitch,
-        Type type, PlayMode mode, float offset, SoundBuffer* parameters)
+        Type type, PlayMode mode, float offset, SoundBuffer* parameters, const ESM::RefId& soundId)
     {
         if (!mOutput->isInitialized())
             return nullptr;
@@ -653,7 +638,7 @@ namespace MWSound
         if (!parameters) parameters = sfx;
 
         // Only one copy of given sound can be played at time on ptr, so stop previous copy
-        stopSound(sfx, ptr);
+        stopSound(sfx, ptr, soundId);
 
         const osg::Vec3f objpos(ptr.getRefData().getPosition().asVec3());
         const float squaredDist = (mListenerPos - objpos).length2();
@@ -695,7 +680,7 @@ namespace MWSound
         auto it = mActiveSounds.find(ptr.mRef);
         if (it == mActiveSounds.end())
             it = mActiveSounds.emplace(ptr.mRef, ActiveSound{ ptr.mCell, {} }).first;
-        it->second.mList.emplace_back(std::move(sound), sfx);
+        it->second.mList.push_back(ActiveSoundEntry{ std::move(sound), sfx, soundId });
         mSoundBuffers.use(*sfx);
         return result;
     }
@@ -710,7 +695,7 @@ namespace MWSound
             return nullptr;
 
         // Cosmetic randomness keeps its own generator and the established variant/pitch order.
-        static uint32_t state = 0x9e3779b9u;
+        thread_local uint32_t state = 0x9e3779b9u;
         const auto random = [] {
             state ^= state << 13;
             state ^= state >> 17;
@@ -744,12 +729,12 @@ namespace MWSound
         SoundBuffer* parameters = nullptr;
         if (!ptr.isEmpty())
             if (SoundBuffer* replacement = loadBrutalSound(soundId, ptr.getClass().isNpc(), volume, pitch, parameters))
-                return playSound3D(ptr, replacement, volume, pitch, type, mode, offset, parameters);
+                return playSound3D(ptr, replacement, volume, pitch, type, mode, offset, parameters, soundId);
 
         SoundBuffer* sfx = mSoundBuffers.load(soundId);
         if (!sfx)
             return nullptr;
-        return playSound3D(ptr, sfx, volume, pitch, type, mode, offset);
+        return playSound3D(ptr, sfx, volume, pitch, type, mode, offset, nullptr, soundId);
     }
 
     Sound* SoundManager::playSound3D(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView fileName, float volume,
@@ -806,7 +791,7 @@ namespace MWSound
             return nullptr;
 
         Sound* result = sound.get();
-        mActiveSounds[nullptr].mList.emplace_back(std::move(sound), sfx);
+        mActiveSounds[nullptr].mList.push_back(ActiveSoundEntry{ std::move(sound), sfx, soundId });
         mSoundBuffers.use(*sfx);
         return result;
     }
@@ -817,19 +802,18 @@ namespace MWSound
             mOutput->finishSound(sound);
     }
 
-    void SoundManager::stopSound(SoundBuffer* sfx, const MWWorld::ConstPtr& ptr)
+    void SoundManager::stopSound(SoundBuffer* sfx, const MWWorld::ConstPtr& ptr, const ESM::RefId& soundId)
     {
         SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
         if (snditer != mActiveSounds.end())
         {
-            const std::string_view family
-                = sfx ? brutalVariantCategory(sfx->getResourceName().value()) : std::string_view();
-            for (SoundBufferRefPair& snd : snditer->second.mList)
+            for (ActiveSoundEntry& snd : snditer->second.mList)
             {
-                if (snd.second == sfx
-                    || (!family.empty() && snd.second
-                        && brutalVariantCategory(snd.second->getResourceName().value()) == family))
-                    mOutput->finishSound(snd.first.get());
+                const bool matches = !soundId.empty()
+                    ? (!snd.mSoundId.empty() ? snd.mSoundId == soundId : (sfx != nullptr && snd.mBuffer == sfx))
+                    : (sfx != nullptr && snd.mBuffer == sfx);
+                if (matches)
+                    mOutput->finishSound(snd.mSound.get());
             }
         }
     }
@@ -839,22 +823,8 @@ namespace MWSound
         if (!mOutput->isInitialized())
             return;
 
-        if (SoundBuffer* sfx = mSoundBuffers.lookup(soundId))
-            stopSound(sfx, ptr);
-
-        if (const BrutalReplacement* replacement = findBrutalReplacement(soundId))
-        {
-            SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
-            if (snditer != mActiveSounds.end())
-            {
-                const std::string_view category = replacement->mCategory;
-                for (SoundBufferRefPair& snd : snditer->second.mList)
-                {
-                    if (snd.second && brutalVariantCategory(snd.second->getResourceName().value()) == category)
-                        mOutput->finishSound(snd.first.get());
-                }
-            }
-        }
+        SoundBuffer* const sfx = mSoundBuffers.lookup(soundId);
+        stopSound(sfx, ptr, soundId);
     }
 
     void SoundManager::stopSound3D(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView fileName)
@@ -874,8 +844,8 @@ namespace MWSound
         SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
         if (snditer != mActiveSounds.end())
         {
-            for (SoundBufferRefPair& snd : snditer->second.mList)
-                mOutput->finishSound(snd.first.get());
+            for (ActiveSoundEntry& snd : snditer->second.mList)
+                mOutput->finishSound(snd.mSound.get());
         }
         SaySoundMap::iterator sayiter = mSaySoundsQueue.find(ptr.mRef);
         if (sayiter != mSaySoundsQueue.end())
@@ -891,8 +861,8 @@ namespace MWSound
         {
             if (ref != nullptr && ref != MWMechanics::getPlayer().mRef && sound.mCell == cell)
             {
-                for (SoundBufferRefPair& sndbuf : sound.mList)
-                    mOutput->finishSound(sndbuf.first.get());
+                for (ActiveSoundEntry& sndbuf : sound.mList)
+                    mOutput->finishSound(sndbuf.mSound.get());
             }
         }
 
@@ -914,17 +884,14 @@ namespace MWSound
         SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
         if (snditer != mActiveSounds.end())
         {
-            SoundBuffer* sfx = mSoundBuffers.lookup(soundId);
-            const BrutalReplacement* replacement = findBrutalReplacement(soundId);
-            const std::string_view category = replacement ? std::string_view(replacement->mCategory) : std::string_view();
-            if (sfx == nullptr && category.empty())
-                return;
-            for (SoundBufferRefPair& sndbuf : snditer->second.mList)
+            SoundBuffer* const sfx = mSoundBuffers.lookup(soundId);
+            for (ActiveSoundEntry& sndbuf : snditer->second.mList)
             {
-                if ((sfx != nullptr && sndbuf.second == sfx)
-                    || (!category.empty() && sndbuf.second
-                        && brutalVariantCategory(sndbuf.second->getResourceName().value()) == category))
-                    sndbuf.first->setFadeout(duration);
+                const bool matches = !sndbuf.mSoundId.empty()
+                    ? sndbuf.mSoundId == soundId
+                    : (sfx != nullptr && sndbuf.mBuffer == sfx);
+                if (matches)
+                    sndbuf.mSound->setFadeout(duration);
             }
         }
     }
@@ -939,8 +906,8 @@ namespace MWSound
                 return false;
 
             return std::find_if(snditer->second.mList.cbegin(), snditer->second.mList.cend(),
-                       [this, sfx](const SoundBufferRefPair& snd) -> bool {
-                           return snd.second == sfx && mOutput->isSoundPlaying(snd.first.get());
+                       [this, sfx](const ActiveSoundEntry& snd) -> bool {
+                           return snd.mBuffer == sfx && mOutput->isSoundPlaying(snd.mSound.get());
                        })
                 != snditer->second.mList.cend();
         }
@@ -952,18 +919,13 @@ namespace MWSound
         SoundMap::const_iterator snditer = mActiveSounds.find(ptr.mRef);
         if (snditer != mActiveSounds.end())
         {
-            SoundBuffer* sfx = mSoundBuffers.lookup(soundId);
-            const BrutalReplacement* replacement = findBrutalReplacement(soundId);
-            const std::string_view category = replacement ? std::string_view(replacement->mCategory) : std::string_view();
-            if (!sfx && category.empty())
-                return false;
-
+            SoundBuffer* const sfx = mSoundBuffers.lookup(soundId);
             return std::find_if(snditer->second.mList.cbegin(), snditer->second.mList.cend(),
-                       [this, sfx, category](const SoundBufferRefPair& snd) -> bool {
-                           const bool matches = (sfx != nullptr && snd.second == sfx)
-                               || (!category.empty() && snd.second
-                                   && brutalVariantCategory(snd.second->getResourceName().value()) == category);
-                           return matches && mOutput->isSoundPlaying(snd.first.get());
+                       [this, sfx, &soundId](const ActiveSoundEntry& snd) -> bool {
+                           const bool matches = !snd.mSoundId.empty()
+                               ? snd.mSoundId == soundId
+                               : (sfx != nullptr && snd.mBuffer == sfx);
+                           return matches && mOutput->isSoundPlaying(snd.mSound.get());
                        })
                 != snditer->second.mList.cend();
         }
@@ -1184,10 +1146,10 @@ namespace MWSound
                 if (snditer != mActiveSounds.end())
                 {
                     const auto pairiter = std::find_if(snditer->second.mList.begin(), snditer->second.mList.end(),
-                        [this](const SoundBufferRefPairList::value_type& item) -> bool {
-                            return mNearWaterSound == item.first.get();
+                        [this](const ActiveSoundEntry& item) -> bool {
+                            return mNearWaterSound == item.mSound.get();
                         });
-                    if (pairiter != snditer->second.mList.end() && pairiter->second != sfx)
+                    if (pairiter != snditer->second.mList.end() && pairiter->mBuffer != sfx)
                         soundIdChanged = true;
                 }
             }
@@ -1290,10 +1252,10 @@ namespace MWSound
         while (snditer != mActiveSounds.end())
         {
             MWWorld::ConstPtr ptr = snditer->first;
-            SoundBufferRefPairList::iterator sndidx = snditer->second.mList.begin();
+            ActiveSoundEntryList::iterator sndidx = snditer->second.mList.begin();
             while (sndidx != snditer->second.mList.end())
             {
-                Sound* sound = sndidx->first.get();
+                Sound* sound = sndidx->mSound.get();
 
                 if (sound->getIs3D())
                 {
@@ -1316,7 +1278,7 @@ namespace MWSound
                         mUnderwaterSound = nullptr;
                     if (sound == mNearWaterSound)
                         mNearWaterSound = nullptr;
-                    mSoundBuffers.release(*sndidx->second);
+                    mSoundBuffers.release(*sndidx->mBuffer);
                     sndidx = snditer->second.mList.erase(sndidx);
                 }
                 else
@@ -1440,9 +1402,9 @@ namespace MWSound
         mOutput->startUpdate();
         for (SoundMap::value_type& snd : mActiveSounds)
         {
-            for (SoundBufferRefPair& sndbuf : snd.second.mList)
+            for (ActiveSoundEntry& sndbuf : snd.second.mList)
             {
-                Sound* sound = sndbuf.first.get();
+                Sound* sound = sndbuf.mSound.get();
                 sound->setBaseVolume(volumeFromType(sound->getPlayType()));
                 mOutput->updateSound(sound);
             }
@@ -1597,10 +1559,10 @@ namespace MWSound
 
         for (SoundMap::value_type& snd : mActiveSounds)
         {
-            for (SoundBufferRefPair& sndbuf : snd.second.mList)
+            for (ActiveSoundEntry& sndbuf : snd.second.mList)
             {
-                mOutput->finishSound(sndbuf.first.get());
-                mSoundBuffers.release(*sndbuf.second);
+                mOutput->finishSound(sndbuf.mSound.get());
+                mSoundBuffers.release(*sndbuf.mBuffer);
             }
         }
         mActiveSounds.clear();

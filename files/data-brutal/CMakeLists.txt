@@ -49,6 +49,7 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/hra_stagger.lua
     scripts/brutal_morrowind/input_bindings.lua
     scripts/brutal_morrowind/kick_global.lua
+    scripts/brutal_morrowind/material_util.lua
     scripts/brutal_morrowind/mercy_compat.lua
     scripts/brutal_morrowind/native_impulse.lua
     scripts/brutal_morrowind/ngarde_compat_global.lua

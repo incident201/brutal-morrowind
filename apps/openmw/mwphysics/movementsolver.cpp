@@ -327,25 +327,8 @@ namespace MWPhysics
         const float velLen = velocity.length();
         if (worldData.mIsInStorm && velLen > 0.f)
         {
-            const MWWorld::ESMStore* store = MWBase::Environment::get().getESMStore();
-            thread_local const MWWorld::ESMStore* cachedStore = nullptr;
-            thread_local float cachedStormWalkMult = 1.f;
-            if (store != cachedStore)
-            {
-                cachedStore = store;
-                cachedStormWalkMult = 1.f;
-                if (store)
-                {
-                    if (const ESM::GameSetting* gmst = store->get<ESM::GameSetting>().search("fStromWalkMult"))
-                    {
-                        const float value = gmst->mValue.getFloat();
-                        if (std::isfinite(value))
-                            cachedStormWalkMult = value;
-                    }
-                }
-            }
             const float angleCos = worldData.mStormDirection * velocity / velLen;
-            velocity *= 1.f + cachedStormWalkMult * angleCos;
+            velocity *= 1.f + worldData.mStormWalkMult * angleCos;
         }
 
         Stepper stepper(collisionWorld, actor.mCollisionObject->GetID(), actor.mWaterlevel);
@@ -455,7 +438,7 @@ namespace MWPhysics
                     actor.mExternalImpactSpeed = closingSpeed;
                     actor.mExternalImpactPosition = tracer.mHitPoint;
                     actor.mExternalImpactNormal = origPlaneNormal;
-                    actor.mExternalImpactObject = tracer.mHitObject;
+                    actor.mExternalImpactObject = tracer.mHitObject ? tracer.mHitObject->GetID() : JPH::BodyID();
                 }
                 if (!isWalkableSlope(origPlaneNormal) && closingSpeed > 0.f)
                 {
@@ -500,7 +483,8 @@ namespace MWPhysics
                         wish.z() = 0.f;
                         const float closing = std::max(-(origVelocity * hNormal), -(wish * hNormal));
                         if (closing > 1.f && closing > actor.mActorPush.speed)
-                            actor.mActorPush = { tracer.mHitObject, -hNormal, closing };
+                            actor.mActorPush = { tracer.mHitObject ? tracer.mHitObject->GetID() : JPH::BodyID(),
+                                -hNormal, closing };
                     }
                 }
 
@@ -658,7 +642,7 @@ namespace MWPhysics
                     isOnGround = true;
                     isOnSlope = !isWalkableSlope(tracer.mPlaneNormal);
                     if (!actor.mFlying)
-                        actor.mStandingOn = tracer.mHitObject;
+                        actor.mStandingOn = tracer.mHitObject ? tracer.mHitObject->GetID() : JPH::BodyID();
 
                     if (tracer.mHitObjectLayer == ObjectLayers::WATER)
                         actor.mWalkingOnWater = true;
@@ -790,7 +774,7 @@ namespace MWPhysics
         const auto offset = push.direction * distance;
         frame.mPosition += offset;
         frame.mSimulationVelocity += offset / push.slideStep;
-        frame.mStandingOn = support.mHitObject;
+        frame.mStandingOn = support.mHitObject ? support.mHitObject->GetID() : JPH::BodyID();
         frame.mWalkingOnWater = support.mHitObjectLayer == ObjectLayers::WATER;
         frame.mBrutalSlideGroundPoint = support.mHitPoint;
         frame.mBrutalSlideGroundNormal = support.mPlaneNormal;
@@ -811,18 +795,19 @@ namespace MWPhysics
 
             bool ShouldCollideLocked(const JPH::Body& body) const override
             {
-                if (&body == mFrame.mCaster || &body == mFrame.mCollisionObject)
+                if ((!mFrame.mCaster.IsInvalid() && body.GetID() == mFrame.mCaster)
+                    || &body == mFrame.mCollisionObject)
                     return false;
                 const Projectile& shot = *mFrame.mProjectile;
                 const auto group = Layers::group(body.GetObjectLayer());
                 const auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData());
                 if (group == Layers::ACTOR)
-                    return shot.isValidTarget(&body);
+                    return shot.isValidTarget(body.GetID());
                 if (group == Layers::PROJECTILE)
                 {
                     const auto* other = static_cast<const Projectile*>(holder);
-                    return other->isActive() && other->getCasterCollisionObject()
-                        && shot.isValidTarget(other->getCasterCollisionObject());
+                    return other->isActive() && !other->getCasterBodyId().IsInvalid()
+                        && shot.isValidTarget(other->getCasterBodyId());
                 }
                 if (group == Layers::RAGDOLL)
                 {

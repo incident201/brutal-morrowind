@@ -83,9 +83,11 @@ namespace MWPhysics
         static JPH::ShapeRefC itemHull(
             const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
         void restoreDynamicProperties(float mass);
+        void syncDynamicMassProperties();
         void applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         bool isDynamic() const { return mDynamicShape != nullptr && mDynamicMass > 0.f; }
+        bool isSimulatingDynamic() const { return isDynamic() && mPhysicsBody != nullptr && mPhysicsBody->IsDynamic(); }
         bool isSheet() const { return mSheet; }
         JPH::Vec3 getSheetNormal() const { return mSheetNormal; }
         static bool isPaperProp(const MWWorld::Ptr& ptr);
@@ -129,6 +131,7 @@ namespace MWPhysics
         JPH::ShapeRefC scaledShape(bool movement = false) const;
         float mDynamicInitialScale = 1.f;
         float mDynamicMass = 0.f;
+        bool mMassPropertiesDirty = false;
         JPH::RMat44 mDynamicTransform{JPH::RMat44::sIdentity()};
         bool mDynamicTransformReady = false;
         bool mSheet = false;

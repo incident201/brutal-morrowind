@@ -1316,7 +1316,8 @@ namespace MWRender
             bool outside(const osg::Node& node) const
             {
                 // In particular, do not force a bound update on a skipped ragdoll.
-                if (node.getNodeMask() == Mask_Actor || node.getNodeMask() == Mask_ActorPickOnly)
+                if (const auto mask = node.getNodeMask();
+                    mask != ~0u && (mask & (Mask_Actor | Mask_ActorPickOnly)) != 0)
                 {
                     const auto* actor = dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(&node);
                     if (!actor || actor->isRagdollPose())
@@ -1438,7 +1439,8 @@ namespace MWRender
                 return;
             }
             const auto* previous = mSplitActor;
-            if (transform.getNodeMask() == Mask_Actor || transform.getNodeMask() == Mask_ActorPickOnly)
+            if (const auto mask = transform.getNodeMask();
+                mask != ~0u && (mask & (Mask_Actor | Mask_ActorPickOnly)) != 0)
             {
                 if (mSkipRagdolls)
                 {
@@ -1715,7 +1717,7 @@ namespace MWRender
     }
 
     void RenderingManager::intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
-        std::span<const MWWorld::Ptr> ignoreList)
+        std::span<const MWWorld::Ptr> ignoreList, const std::vector<MWWorld::Ptr>* candidateActors)
     {
         const osg::Vec3f segment = dest - origin;
         const float lengthSquared = segment.length2();
@@ -1725,11 +1727,16 @@ namespace MWRender
             // the next animation update. Insert the actual guard surfaces in
             // front-to-back order, retaining their owner even if that owner's
             // body is outside this ray and another actor stands behind it.
-            std::vector<MWWorld::Ptr> actors;
-            MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
-                origin, std::sqrt(lengthSquared) + 128.f, actors);
+            std::vector<MWWorld::Ptr> localActors;
+            const std::vector<MWWorld::Ptr>* actors = candidateActors;
+            if (!actors)
+            {
+                MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
+                    origin, std::sqrt(lengthSquared) + 128.f, localActors);
+                actors = &localActors;
+            }
             float closest = result.mHit ? result.mRatio : 1.f;
-            for (const auto& actor : actors)
+            for (const auto& actor : *actors)
             {
                 if (actor == MWMechanics::getPlayer()
                     || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor))
@@ -1774,6 +1781,38 @@ namespace MWRender
         mIntersectionVisitor->setSkipRagdolls(true);
         mIntersectionVisitor->mMelee.emplace(origin, ends);
 
+        std::vector<MWWorld::Ptr> guardActors;
+        if (Settings::game().mDarkMessiahNpcCombat && !ends.empty())
+        {
+            float maxLengthSquared = 0.f;
+            for (const auto& end : ends)
+                maxLengthSquared = std::max(maxLengthSquared, (end - origin).length2());
+            if (maxLengthSquared > 1e-6f)
+            {
+                std::vector<MWWorld::Ptr> nearbyActors;
+                MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
+                    origin, std::sqrt(maxLengthSquared) + 128.f, nearbyActors);
+                const MWWorld::Ptr player = MWMechanics::getPlayer();
+                guardActors.reserve(nearbyActors.size());
+                for (const auto& actor : nearbyActors)
+                {
+                    if (actor == player
+                        || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor)))
+                        continue;
+                    const auto& stats = actor.getClass().getCreatureStats(actor);
+                    if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                            && !stats.mBrutalBlockAttackBracing))
+                        continue;
+                    const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
+                    if (!npc || !npc->hasNpcGuardMeshForCombat()
+                        || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
+                            && !npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
+                        continue;
+                    guardActors.push_back(actor);
+                }
+            }
+        }
+
         bool done = false;
         for (std::size_t next = 0; !done && next < ends.size();)
         {
@@ -1797,8 +1836,8 @@ namespace MWRender
             {
                 auto* ray = static_cast<Ray*>(rays[i].get());
                 auto hit = getIntersectionResult(ray, visitor, {}, true);
-                if (Settings::game().mDarkMessiahNpcCombat)
-                    intersectMeleeGuards(hit, origin, samples[i], {});
+                if (!guardActors.empty())
+                    intersectMeleeGuards(hit, origin, samples[i], {}, &guardActors);
                 if (hit.mHit && accept(hit))
                 {
                     done = true;
@@ -1888,6 +1927,7 @@ namespace MWRender
         const bool animalCutsEnabled = Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
             && Settings::game().mBrutalRagdoll;
 
+        std::vector<const RefnumMarker*> refnumMarkers;
         auto classifier = [&](osgUtil::IntersectionVisitor& iv,
                               osg::Drawable* drawable) -> SwordSegmentIntersector::DrawableClassification {
             constexpr auto nonObjectWorldMask = Mask_Terrain | Mask_Water;
@@ -1897,7 +1937,7 @@ namespace MWRender
             bool hasNonObjectWorld = false;
             bool hasStaticMask = false;
             bool hasActorOrObjectMask = false;
-            std::vector<const RefnumMarker*> refnumMarkers;
+            refnumMarkers.clear();
             auto scanNode = [&](osg::Node* node) {
                 const auto nodeMask = node->getNodeMask();
                 if (nodeMask != ~0u)

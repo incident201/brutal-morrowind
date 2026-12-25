@@ -112,7 +112,7 @@ namespace MWRender
         // body point. Its length constrains the guard at close quarters.
         void setNpcGuardTarget(bool enabled, bool shield, const osg::Vec3f& worldPoint,
             const osg::Vec3f& incomingDirection, const osg::Vec3f& strokeDirection = {}, bool urgent = false);
-        const NpcGuardGeometry& getNpcGuardGeometryForAudit() const { return mNpcGuardGeometry; }
+        const NpcGuardGeometry& getNpcGuardGeometryForAudit() const;
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshForAudit(
             const osg::Vec3f& origin, const osg::Vec3f& end) const;
         // Combat keeps the last actual item-to-actor pose and reprojects it
@@ -240,9 +240,14 @@ namespace MWRender
 
         // Source matrices are restored before every update and blend capture. The
         // fit is applied only after the whole scene has evaluated its current pose.
+        void restoreGuardPoses() override
+        {
+            restoreNpcGuardPose();
+            restoreNpcTwoHandGuardPose();
+        }
         struct NpcGuardPose;
         std::shared_ptr<NpcGuardPose> mNpcGuardPose;
-        NpcGuardGeometry mNpcGuardGeometry;
+        mutable NpcGuardGeometry mNpcGuardGeometry;
         void restoreNpcGuardPose();
         void fitNpcGuardPose(osg::NodeVisitor& visitor);
         void updateNpcGuardPose(float duration);

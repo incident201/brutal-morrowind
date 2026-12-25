@@ -1,3 +1,4 @@
+#include "apps/openmw/mwphysics/creaturecuts.hpp"
 #include "apps/openmw/mwphysics/creaturerig.hpp"
 #include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
@@ -1099,5 +1100,55 @@ namespace
         const std::vector<std::array<unsigned, 3>> triangles{ { 0, 1, 2 } };
         const std::vector<int> actions{ -1 };
         EXPECT_EQ(MWRender::countSeamTearEdges(*positions, triangles, actions, osg::Vec3f(), osg::Vec3f(0, 0, 1)), 0u);
+    }
+
+    TEST(CreatureCutsBounds, HitPartGuardsEmptyZonesAndOutOfBoundsWeldedParent)
+    {
+        MWPhysics::CreatureRig rig;
+        MWPhysics::CreatureRigPart pelvis;
+        pelvis.mBone = "Bip01 Pelvis";
+        MWPhysics::CreatureRigPart head;
+        head.mBone = "Bip01 Head";
+        MWPhysics::CreatureRigPart tail;
+        tail.mBone = "Bip01 Tail";
+        tail.mIsTail = true;
+        rig.mParts = { pelvis, head, tail };
+        rig.mWeldedBones = {
+            { "Jaw", 1, {} },
+            { "BadNegative", -1, {} },
+            { "BadOob", 99, {} },
+            { "WeldedTail", 2, {} },
+        };
+
+        // Empty mZones (e.g. mMask == 0): must never read out of bounds.
+        MWPhysics::CreatureCuts emptyCuts;
+        EXPECT_EQ(emptyCuts.hitPart(rig, "Bip01 Pelvis"), -1);
+        EXPECT_EQ(emptyCuts.hitPart(rig, "Bip01 Tail"), -1);
+        EXPECT_EQ(emptyCuts.hitPart(rig, "Jaw"), -1);
+        EXPECT_EQ(emptyCuts.hitPart(rig, "BadNegative"), -1);
+        EXPECT_EQ(emptyCuts.hitPart(rig, "BadOob"), -1);
+
+        // Short mZones (smaller than rig.mParts) + valid and out-of-range zone bits.
+        MWPhysics::CreatureCuts partialCuts;
+        partialCuts.mMask = 16u;
+        partialCuts.mZones = { 1u << 10, 16u }; // index 0 has invalid bit >= 6, index 1 is Head, index 2 OOB
+        EXPECT_EQ(partialCuts.hitPart(rig, "Bip01 Pelvis"), -1);
+        EXPECT_EQ(partialCuts.hitPart(rig, "Bip01 Head"), ESM::PRT_Head);
+        EXPECT_EQ(partialCuts.hitPart(rig, "Jaw"), ESM::PRT_Head);
+        EXPECT_EQ(partialCuts.hitPart(rig, "Bip01 Tail"), -1);
+        EXPECT_EQ(partialCuts.hitPart(rig, "WeldedTail"), -1);
+        EXPECT_EQ(partialCuts.hitPart(rig, "BadNegative"), -1);
+        EXPECT_EQ(partialCuts.hitPart(rig, "BadOob"), -1);
+
+        // Full mZones with tail (zone == 0, mIsTail == true).
+        MWPhysics::CreatureCuts fullCuts;
+        fullCuts.mMask = 16u;
+        fullCuts.mZones = { 32u, 16u, 0u };
+        EXPECT_EQ(fullCuts.hitPart(rig, "Bip01 Pelvis"), ESM::PRT_Cuirass);
+        EXPECT_EQ(fullCuts.hitPart(rig, "Bip01 Head"), ESM::PRT_Head);
+        EXPECT_EQ(fullCuts.hitPart(rig, "Jaw"), ESM::PRT_Head);
+        EXPECT_EQ(fullCuts.hitPart(rig, "Bip01 Tail"), ESM::PRT_Tail);
+        EXPECT_EQ(fullCuts.hitPart(rig, "WeldedTail"), ESM::PRT_Tail);
+        EXPECT_EQ(fullCuts.hitPart(rig, "BadOob"), -1);
     }
 }

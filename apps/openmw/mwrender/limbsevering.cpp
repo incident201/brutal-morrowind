@@ -80,8 +80,15 @@ namespace MWRender
             }
         };
 
+        bool validIndices(std::size_t size, const auto& vertex)
+        {
+            return vertex.indices[0] < size && vertex.indices[1] < size && vertex.indices[2] < size;
+        }
+
         osg::Vec3f interpolate(const osg::Vec3Array& points, const auto& vertex)
         {
+            if (!validIndices(points.size(), vertex))
+                return {};
             const auto& a = points[vertex.indices[0]];
             return a + (points[vertex.indices[1]] - a) * vertex.weights.y()
                 + (points[vertex.indices[2]] - a) * vertex.weights.z();
@@ -131,7 +138,7 @@ namespace MWRender
 
         std::optional<osg::Matrixf> pose(std::string_view name, unsigned region, const BoneWorld& skeleton) const
         {
-            const auto found = bonePoses.find(std::string(name));
+            const auto found = bonePoses.find(name);
             if (found == bonePoses.end()) return skeleton(name);
             const auto& bone = found->second;
             if (bone.region == region)
@@ -470,51 +477,56 @@ namespace MWRender
                 const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
                 const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
                 const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
-                auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
-                auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
+                auto* outP = dynamic_cast<osg::Vec3Array*>(buffer->getVertexArray());
+                auto* outN = dynamic_cast<osg::Vec3Array*>(buffer->getNormalArray());
                 auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
-                if (p)
-                    for (std::size_t i = 0; i < vertices.size(); ++i)
+                if (!p || !outP || outP->size() < vertices.size())
+                    return false;
+                const bool hasOutN = outN && outN->size() >= vertices.size() && n && n->size() == p->size();
+                const bool hasOutT = outT && outT->size() >= vertices.size() && t && t->size() == p->size();
+                for (std::size_t i = 0; i < vertices.size(); ++i)
+                {
+                    const auto& vertex = vertices[i];
+                    // Rigid seams follow their cap. Articulated seams
+                    // use the same interpolants as the surrounding skin.
+                    if (source->rigidRim(vertex))
                     {
-                        const auto& vertex = vertices[i];
-                        // Rigid seams follow their cap. Articulated seams
-                        // use the same interpolants as the surrounding skin.
-                        if (source->rigidRim(vertex))
+                        const auto transform = source->boundaryTransform(vertex, side, source->bones);
+                        (*outP)[i] = vertex.vertex.p * transform;
+                        if (outN && outN->size() >= vertices.size())
                         {
-                            const auto transform = source->boundaryTransform(vertex, side, source->bones);
-                            (*outP)[i] = vertex.vertex.p * transform;
-                            if (outN)
-                            {
-                                (*outN)[i] = osg::Matrixd::transform3x3(vertex.vertex.n, transform);
-                                (*outN)[i].normalize();
-                            }
-                            if (outT)
-                            {
-                                const auto& tangent = vertex.vertex.tex[7];
-                                auto xyz = osg::Matrixd::transform3x3(
-                                    osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), transform);
-                                xyz.normalize();
-                                (*outT)[i] = osg::Vec4f(xyz, tangent.w());
-                            }
-                            continue;
-                        }
-                        (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
-                        if (outN && n && n->size() == p->size())
-                        {
-                            (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                            (*outN)[i] = osg::Matrixd::transform3x3(vertex.vertex.n, transform);
                             (*outN)[i].normalize();
                         }
-                        if (outT && t && t->size() == p->size())
+                        if (outT && outT->size() >= vertices.size())
                         {
-                            osg::Vec4f tangent;
-                            for (unsigned j = 0; j < 3; ++j)
-                                tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
+                            const auto& tangent = vertex.vertex.tex[7];
                             auto xyz = osg::Matrixd::transform3x3(
-                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
+                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), transform);
                             xyz.normalize();
                             (*outT)[i] = osg::Vec4f(xyz, tangent.w());
                         }
+                        continue;
                     }
+                    if (!validIndices(p->size(), vertex))
+                        continue;
+                    (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
+                    if (hasOutN)
+                    {
+                        (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                        (*outN)[i].normalize();
+                    }
+                    if (hasOutT)
+                    {
+                        osg::Vec4f tangent;
+                        for (unsigned j = 0; j < 3; ++j)
+                            tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
+                        auto xyz = osg::Matrixd::transform3x3(
+                            osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
+                        xyz.normalize();
+                        (*outT)[i] = osg::Vec4f(xyz, tangent.w());
+                    }
+                }
                 outP->dirty();
                 if (outN)
                     outN->dirty();
@@ -602,10 +614,12 @@ namespace MWRender
 
             bool pose(osg::Geometry* buffer, unsigned frame) const override
             {
-                auto* points = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
-                auto* normals = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
+                if (mLinks.empty() || !buffer)
+                    return false;
+                auto* points = dynamic_cast<osg::Vec3Array*>(buffer->getVertexArray());
+                auto* normals = dynamic_cast<osg::Vec3Array*>(buffer->getNormalArray());
                 const auto bone = mLinks.begin()->first->bones(mAnchor);
-                if (!bone || !points || !normals)
+                if (!bone || !points || !normals || normals->size() < points->size())
                     return false;
                 const auto inverse = osg::Matrixd::inverse(*bone);
                 std::vector<std::uint64_t> revs;
@@ -619,15 +633,21 @@ namespace MWRender
                         return false;
                     if (frame != CutSurface::sQuery)
                         revs.push_back(mRegion < source->poseRevision.size() ? source->poseRevision[mRegion] : 0);
-                    const auto& skin = *static_cast<const osg::Vec3Array*>(sampled->getVertexArray());
+                    const auto* skin = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
+                    if (!skin)
+                        return false;
                     for (const auto& link : links)
-                        (*points)[link.output] = interpolate(skin, link) * inverse;
+                        if (link.output < points->size() && validIndices(skin->size(), link))
+                            (*points)[link.output] = interpolate(*skin, link) * inverse;
                 }
                 for (const auto& derived : mDerived)
                 {
+                    if (derived.output >= points->size())
+                        continue;
                     osg::Vec3f pos;
                     for (const auto& [src, w] : derived.terms)
-                        pos += (*points)[src] * w;
+                        if (src < points->size())
+                            pos += (*points)[src] * w;
                     (*points)[derived.output] = pos;
                 }
                 for (std::size_t i = 0; i + 2 < points->size(); i += 3)
@@ -721,17 +741,30 @@ namespace MWRender
             if (result->mLinks.empty() || uniqueLinked.empty())
                 return geometry;
             // Interior fan centers or tessellator Steiner vertices are not on a rim
-            // triangle. Bind them to the linked rim vertices so they never stay frozen
-            // at the initial cut pose when the ragdoll deforms.
+            // triangle. Bind them to the nearest linked rim vertices so they never stay
+            // frozen at the initial cut pose when the ragdoll deforms.
+            constexpr std::size_t MaxDerivedRimTerms = 8;
+            std::vector<std::pair<float, std::size_t>> candidates;
+            candidates.reserve(uniqueLinked.size());
             for (std::size_t i = 0; i < cap.size(); ++i)
             {
                 if (linked[i])
                     continue;
-                SkinCap::Derived derived{ i, {} };
-                float totalWeight = 0.f;
+                candidates.clear();
                 for (std::size_t src : uniqueLinked)
+                    candidates.emplace_back((cap[src].p - cap[i].p).length2(), src);
+                if (candidates.size() > MaxDerivedRimTerms)
                 {
-                    const float w = 1.f / ((cap[src].p - cap[i].p).length2() + 1e-4f);
+                    std::nth_element(candidates.begin(), candidates.begin() + MaxDerivedRimTerms, candidates.end(),
+                        [](const auto& a, const auto& b) { return a.first < b.first; });
+                    candidates.resize(MaxDerivedRimTerms);
+                }
+                SkinCap::Derived derived{ i, {} };
+                derived.terms.reserve(candidates.size());
+                float totalWeight = 0.f;
+                for (const auto& [dist2, src] : candidates)
+                {
+                    const float w = 1.f / (dist2 + 1e-4f);
                     derived.terms.emplace_back(src, w);
                     totalWeight += w;
                 }
@@ -1959,20 +1992,26 @@ namespace MWRender
                     tessellator.retessellatePolygons(*polygon);
                     osg::TriangleIndexFunctor<DecapitationGeometry::TriangleList> triangles;
                     polygon->accept(triangles);
-                    const auto* tessellated = static_cast<const osg::Vec3Array*>(polygon->getVertexArray());
+                    const auto* tessellated = dynamic_cast<const osg::Vec3Array*>(polygon->getVertexArray());
                     std::vector<Vertex> cap;
-                    for (auto tri : triangles.triangles)
+                    if (tessellated)
                     {
-                        const float signedArea = (((*tessellated)[tri[1]] - (*tessellated)[tri[0]])
-                            ^ ((*tessellated)[tri[2]] - (*tessellated)[tri[0]])) * cut.normal;
-                        if (std::abs(signedArea) < .001f) continue;
-                        if (signedArea < 0) std::swap(tri[1], tri[2]);
-                        if (side) std::swap(tri[1], tri[2]);
-                        for (unsigned index : tri)
+                        const std::size_t vertCount = tessellated->size();
+                        for (auto tri : triangles.triangles)
                         {
-                            const auto delta = (*tessellated)[index], p = delta + cut.center;
-                            cap.push_back({ p, side ? -cut.normal : cut.normal,
-                                osg::Vec2f(.5f + delta * u / (2 * radius), .5f + delta * v / (2 * radius)), osg::Vec4f(1, 1, 1, 1) });
+                            if (tri[0] >= vertCount || tri[1] >= vertCount || tri[2] >= vertCount)
+                                continue;
+                            const float signedArea = (((*tessellated)[tri[1]] - (*tessellated)[tri[0]])
+                                ^ ((*tessellated)[tri[2]] - (*tessellated)[tri[0]])) * cut.normal;
+                            if (std::abs(signedArea) < .001f) continue;
+                            if (signedArea < 0) std::swap(tri[1], tri[2]);
+                            if (side) std::swap(tri[1], tri[2]);
+                            for (unsigned index : tri)
+                            {
+                                const auto delta = (*tessellated)[index], p = delta + cut.center;
+                                cap.push_back({ p, side ? -cut.normal : cut.normal,
+                                    osg::Vec2f(.5f + delta * u / (2 * radius), .5f + delta * v / (2 * radius)), osg::Vec4f(1, 1, 1, 1) });
+                            }
                         }
                     }
                     if (cap.empty()) continue;
@@ -2191,7 +2230,9 @@ namespace MWRender
                 const auto* sample = source->sample(side, CutSurface::sQuery, fit, assemblyOrigin);
                 if (!sample)
                     continue;
-                const auto& skin = *static_cast<const osg::Vec3Array*>(sample->getVertexArray());
+                const auto* skin = dynamic_cast<const osg::Vec3Array*>(sample->getVertexArray());
+                if (!skin)
+                    continue;
                 const auto world = osg::Matrixd::inverse(source->toLocal[side]);
                 // Some creature skins include a permanent accessory bound
                 // to a helper outside the physical skeleton (Draugr Lord).
@@ -2235,7 +2276,7 @@ namespace MWRender
                             for (std::size_t i = 0; i < linkWeights.size(); ++i)
                             {
                                 const auto& weights = linkWeights[i];
-                                if (weights.empty() || region[i] != side)
+                                if (weights.empty() || region[i] != side || !validIndices(weights.size(), v))
                                     continue;
                                 const float influence = v.weights.x() * weights[v.indices[0]]
                                     + v.weights.y() * weights[v.indices[1]] + v.weights.z() * weights[v.indices[2]];
@@ -2250,7 +2291,7 @@ namespace MWRender
                     else
                     {
                         const unsigned corner = v.weights.y() > .5f ? 1 : v.weights.z() > .5f ? 2 : 0;
-                        part = owners[v.indices[corner]];
+                        part = v.indices[corner] < owners.size() ? owners[v.indices[corner]] : -1;
                         if (part < 0 && attachment >= 0)
                         {
                             part = attachment;
@@ -2259,9 +2300,10 @@ namespace MWRender
                         // A rigid accessory may already have a valid hand
                         // owner but was intentionally omitted from the live
                         // forearm hull so it could not prop up the whole body.
-                        if (detachedArm && !source->rig && part >= 0 && region[part] == side)
+                        if (detachedArm && !source->rig && part >= 0 && static_cast<std::size_t>(part) < region.size()
+                            && region[part] == side)
                             changed[part] = true;
-                        if (part >= 0 && region[part] != side)
+                        if (part >= 0 && static_cast<std::size_t>(part) < region.size() && region[part] != side)
                         {
                             changed[part] = true;
                             // Same missing joint as Source::pose. A piece of
@@ -2278,10 +2320,12 @@ namespace MWRender
                                 changed[part] = true;
                         }
                     }
-                    if (part >= 0)
+                    if (part >= 0 && static_cast<std::size_t>(part) < result.size())
                     {
+                        if (!source->rigidRim(v) && !validIndices(skin->size(), v))
+                            continue;
                         const auto point = source->rigidRim(v)
-                            ? v.vertex.p * source->boundaryTransform(v, side, fit) * world : interpolate(skin, v);
+                            ? v.vertex.p * source->boundaryTransform(v, side, fit) * world : interpolate(*skin, v);
                         result[part].push_back(point * inverseBones[part]);
                     }
                 }

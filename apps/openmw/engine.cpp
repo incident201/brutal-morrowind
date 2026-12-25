@@ -574,7 +574,7 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
                 mMechanicsManager->update(frametime, paused);
             }
 
-            updatePlayerDeath(frametime, paused);
+            updatePlayerDeath(mEnvironment.getRealFrameDuration(), paused);
         }
 
         // update physics
@@ -650,7 +650,7 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         const auto start = prof ? SceneUtil::RenderProfiler::Clock::now() : SceneUtil::RenderProfiler::Clock::time_point{};
         mWorld->sampleNpcRagdollAnimation(frametime);
         mWorld->samplePlayerSwordWallContact(frametime, *mViewer->getFrameStamp());
-        mWorld->samplePlayerObjectGrip(frametime, *mViewer->getFrameStamp());
+        mWorld->samplePlayerObjectGrip(frametime, mEnvironment.getRealFrameDuration(), *mViewer->getFrameStamp());
         // The shadow reads the final pose, including contacts and grips, before skinning.
         mWorld->getRenderingManager()->applyPlayerShadowPose();
         if (prof)
@@ -1378,10 +1378,11 @@ void OMW::Engine::go()
     const std::chrono::steady_clock::duration maxSimulationInterval(std::chrono::milliseconds(200));
     while (!mViewer->done() && !mStateManager->hasQuitRequest())
     {
-        const double dt = std::chrono::duration_cast<std::chrono::duration<double>>(
-                              std::min(frameRateLimiter.getLastFrameDuration(), maxSimulationInterval))
-                              .count()
-            * timeManager.getSimulationTimeScale();
+        const double realDt = std::chrono::duration_cast<std::chrono::duration<double>>(
+                                  std::min(frameRateLimiter.getLastFrameDuration(), maxSimulationInterval))
+                                  .count();
+        const double dt = realDt * timeManager.getSimulationTimeScale();
+        mEnvironment.setRealFrameDuration(static_cast<float>(realDt));
 
         mViewer->advance(timeManager.getRenderingSimulationTime());
 

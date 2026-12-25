@@ -43,19 +43,26 @@ local function headClips()
     end
     return head
 end
+local appliedPitch,appliedYaw,appliedRoll=0,0,0
+local function applyHead(p,y,r)
+    local dp,dy,dr=p-appliedPitch,y-appliedYaw,r-appliedRoll
+    if dp~=0 then camera.setExtraPitch(camera.getExtraPitch()+dp) end
+    if dy~=0 then camera.setExtraYaw(camera.getExtraYaw()+dy) end
+    if dr~=0 then camera.setExtraRoll(camera.getExtraRoll()+dr) end
+    appliedPitch,appliedYaw,appliedRoll=p,y,r
+end
 local function headMotion(state)
-    if not headLoaded or camera.getMode()~=camera.MODE.FirstPerson then return end
+    if not headLoaded or camera.getMode()~=camera.MODE.FirstPerson then applyHead(0,0,0);return end
     local clips,gripPitch=headClips()
     local clip=clips[state.group]
-    if not clip or not clip.frames or #clip.frames<1 then return end
+    if not clip or not clip.frames or #clip.frames<1 then applyHead(0,0,0);return end
     local position=math.max(0,math.min(#clip.frames-1,state.elapsed*clip.fps))
     local lo=math.floor(position)+1
     local a,b=clip.frames[lo],clip.frames[math.min(lo+1,#clip.frames)]
     local f=position-math.floor(position)
     local pitch,yaw,roll=a[1]+(b[1]-a[1])*f,a[2]+(b[2]-a[2])*f,a[3]+(b[3]-a[3])*f
-    -- The ordinary camera update clears extra angles before this onFrame.
-    -- Add the source head track after its usual bob/roll, without rotating the
-    -- physical body or applying a cumulative offset from the previous frame.
+    -- Track our applied contribution so paused/zero-dt frames never double-accumulate
+    -- extra camera angles when omw/camera/camera.lua skips its onUpdate reset.
     local gripOffset=0
     if gripPitch then
         -- Follow the grip during the contest and ease back into the authored
@@ -76,14 +83,16 @@ local function headMotion(state)
             end
         end
     end
-    camera.setExtraPitch(camera.getExtraPitch()+pitch+gripOffset)
-    camera.setExtraYaw(camera.getExtraYaw()+yaw)
-    camera.setExtraRoll(camera.getExtraRoll()+roll)
+    applyHead(pitch+gripOffset,yaw,roll)
 end
 return {
     interfaceName='BrutalClinch',
     interface={version=3,isActive=function()
         return available and types.Actor._isSwordClinchActive(self)
+    end,isBusy=function()
+        if not available then return false end
+        local s=getState(self)
+        return s.active==true or s.pending==true
     end,status=function()
         local s=available and getState(self) or {active=false,phase='idle'}
         s.available=available;s.configured=configuredMode~=nil;s.mode=configuredMode
@@ -112,10 +121,14 @@ return {
         elseif e.result=='cancel' then cancels=cancels+1 end
     end},
     engineHandlers={
+        onUpdate=function(dt)
+            if dt>0 then appliedPitch,appliedYaw,appliedRoll=0,0,0 end
+        end,
         onFrame=function()
             if not available then return end
             if not settings.get('clinchEnabled') then
                 if configuredMode~=nil then configure(self,{enabled=false});cancel(self);configuredMode=nil end
+                applyHead(0,0,0)
                 fx.destroy();return
             end
             local mode=settings.get('adrenalineMode')=='classic' and 'classic' or 'aggressive'
@@ -125,12 +138,13 @@ return {
             end
             local s=getState(self)
             local show=visible()
-            if s.active and show then headMotion(s) end
+            if s.active and show then headMotion(s) else applyHead(0,0,0) end
             if settings.get('clinchFxEnabled') then fx.draw(s,show) else fx.destroy() end
         end,
         onLoad=function()
             if available then cancel(self) end
             configuredMode=nil;awarded,lastResult=0,nil;wins,losses,cancels=0,0,0
+            appliedPitch,appliedYaw,appliedRoll=0,0,0
             fx.destroy()
         end,
     },

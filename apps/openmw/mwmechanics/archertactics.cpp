@@ -216,18 +216,26 @@ namespace MWMechanics
             {
                 const auto pos = position(actor);
                 float best = 240.f;
+                int queries = 0;
+                constexpr int maxQueries = 16;
                 for (const auto& shield : mShields)
                 {
+                    if (queries >= maxQueries)
+                        break;
                     const float along = forward * (shield - pos);
                     const float lateral = side * (shield - pos);
                     if (along < 60.f || along > 245.f || (clear && std::abs(lateral) < 110.f))
                         continue;
                     for (float offset : { -82.f, 82.f, -115.f, 115.f })
                     {
+                        if (queries >= maxQueries)
+                            break;
                         auto point = shield - forward * 108.f + side * offset;
                         const float travel = (point - pos).length();
-                        if (travel < 48.f || travel >= best || !available(point, now) || !stepTo(actor, pos, point)
-                            || !ArcherTactics::clearShot(actor, enemy, point, .9f))
+                        if (travel < 48.f || travel >= best || !available(point, now))
+                            continue;
+                        ++queries;
+                        if (!stepTo(actor, pos, point) || !ArcherTactics::clearShot(actor, enemy, point, .9f))
                             continue;
                         best = travel;
                         destination = point;

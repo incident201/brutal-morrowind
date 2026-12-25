@@ -291,15 +291,16 @@ namespace MWPhysics
 
     void Projectile::setCaster(const MWWorld::Ptr& caster)
     {
+        std::scoped_lock lock(mMutex);
         mCaster = caster;
-        mCasterColObj = [this, &caster]() -> const JPH::Body* {
+        mCasterColObj = [this, &caster]() -> JPH::BodyID {
             const Actor* actor = mPhysics->getActor(caster);
             if (actor)
-                return actor->getCollisionObject();
+                return actor->getCollisionObject() ? actor->getCollisionObject()->GetID() : JPH::BodyID();
             const Object* object = mPhysics->getObject(caster);
             if (object)
-                return object->getCollisionObject();
-            return nullptr;
+                return object->getCollisionObject() ? object->getCollisionObject()->GetID() : JPH::BodyID();
+            return JPH::BodyID();
         }();
     }
 
@@ -311,25 +312,31 @@ namespace MWPhysics
         for (const auto& ptr : targets)
         {
             const auto* physicActor = mPhysics->getActor(ptr);
-            if (physicActor)
-                mValidTargets.push_back(physicActor->getCollisionObject());
+            if (physicActor && physicActor->getCollisionObject())
+                mValidTargets.push_back(physicActor->getCollisionObject()->GetID());
             if (!ptr.isEmpty())
                 mValidTargetRefs.push_back(ptr.getCellRef().getRefNum());
         }
     }
 
-    bool Projectile::isValidTarget(const JPH::Body* target) const
+    bool Projectile::isValidTarget(JPH::BodyID targetId) const
     {
-        assert(target);
+        if (targetId.IsInvalid())
+            return false;
         std::scoped_lock lock(mMutex);
-        if (mCasterColObj == target)
+        if (!mCasterColObj.IsInvalid() && mCasterColObj == targetId)
             return false;
 
         if (mValidTargets.empty())
             return true;
 
         return std::any_of(mValidTargets.begin(), mValidTargets.end(),
-            [target](const JPH::Body* actor) { return target == actor; });
+            [targetId](JPH::BodyID actorId) { return targetId == actorId; });
+    }
+
+    bool Projectile::isValidTarget(const JPH::Body* target) const
+    {
+        return target && isValidTarget(target->GetID());
     }
 
     bool Projectile::isValidTargetPtr(const MWWorld::Ptr& target) const

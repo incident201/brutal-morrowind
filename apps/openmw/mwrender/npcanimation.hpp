@@ -198,6 +198,7 @@ namespace MWRender
 
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mClinchSourcePose;
         osg::observer_ptr<SceneUtil::Skeleton> mClinchAttackerSkeleton;
+        osg::observer_ptr<SceneUtil::Skeleton> mBackstabVictimSkeleton;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mKickSourcePose;
@@ -466,6 +467,7 @@ namespace MWRender
         static constexpr std::string_view sBrutalLeftWeaponBone = "Brutal Left Weapon";
         std::unique_ptr<std::vector<std::string_view>> mReAnimationSources;
         BrutalViewmodel mViewmodelSet = BrutalViewmodel_Default; // Clip set loaded for the first-person rig.
+        BrutalViewmodel mClinchBladeViewmodelSet = BrutalViewmodel_Default;
         osg::Vec3f mStableCrossbowEyeLocal{ 0.f, 0.f, 124.37f };
         // Dark Messiah bow: the nock in the right hand's frame and the arrow rest in the left hand's frame.
         struct ArrowMount

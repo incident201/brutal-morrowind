@@ -214,7 +214,7 @@ namespace MWPhysics
             osg::Vec3f* initialLinearVel = nullptr, osg::Vec3f* initialAngularVel = nullptr);
         void setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object);
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
-            const osg::Quat& rotation) const;
+            const osg::Quat& rotation, osg::Vec3f* outNormal = nullptr) const;
         bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         struct SpearFlightParams
         {
@@ -231,12 +231,13 @@ namespace MWPhysics
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
-            const SpearFlightParams& spear, bool leaveInPlace = false);
+            const SpearFlightParams& spear, bool leaveInPlace = false, bool keepActive = false);
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
-            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass, bool leaveInPlace = false)
+            const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
+            bool leaveInPlace = false, bool keepActive = false)
         {
             return releaseHeldObject(owner, linearVelocity, angularVelocity, thrown, adrenaline, mass,
-                SpearFlightParams{}, leaveInPlace);
+                SpearFlightParams{}, leaveInPlace, keepActive);
         }
         void setDynamicBodyVelocity(const JPH::Body* body, const osg::Vec3f& linear, const osg::Vec3f& angular);
         void excludeBodyCollision(const JPH::Body& a, const JPH::Body& b, float minimumTime = 0.5f);
@@ -297,6 +298,7 @@ namespace MWPhysics
         void updateSingleAabb(const std::shared_ptr<PtrHolder>& ptr);
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
+        PtrHolder* getUserPointer(JPH::BodyID id) const;
 
         PhysicsTelemetry collectTelemetry() const;
         std::vector<ActiveBodyDiagnostic> diagnoseActiveBodies(std::size_t maxCount = 256) const;
@@ -321,6 +323,7 @@ namespace MWPhysics
         struct ItemHull
         {
             std::vector<osg::Vec3f> mVertices;
+            std::uint64_t mHash = 0;
             float mScale = 0.f;
             bool mRelease = false;
             JPH::AABox mBounds;
@@ -449,6 +452,8 @@ namespace MWPhysics
         bool mHeavyPileSleep = false;
         float mCrowdCalmTime = 0.f;
         float mCrowdSleepCooldown = 0.f;
+        std::vector<JPH::Body*> mCrowdSleepCandidates;
+        std::vector<JPH::BodyID> mCrowdSleepIds;
         PhysicsTelemetry mFrameTelemetry;
     };
 

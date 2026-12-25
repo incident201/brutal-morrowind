@@ -228,7 +228,7 @@ namespace MWMechanics
         uint64_t mNextSwordClinchId = 0;
         bool mSwordClinchUseHeld = false;
         void updateSwordClinch(float duration, bool paused);
-        void finishSwordClinch(std::string_view reason, bool preserveRecovery = false);
+        void finishSwordClinch(std::string_view reason, bool preserveRecovery = false, bool emitEvents = true);
         void resolveSwordClinch(std::string_view result, std::string_view reason);
         bool validSwordClinch(bool geometry, std::string* reason = nullptr) const;
         void publishSwordClinch();

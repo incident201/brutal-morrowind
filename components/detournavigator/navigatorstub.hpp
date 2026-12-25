@@ -37,7 +37,6 @@ namespace DetourNavigator
         void addObject(const ObjectId /*id*/, const DoorShapes& /*shapes*/, const osg::Matrixd& /*transform*/,
             const UpdateGuard* /*guard*/) override
         {
-            assert(false);
         }
 
         void updateObject(const ObjectId /*id*/, const ObjectShapes& /*shapes*/, const osg::Matrixd& /*transform*/,

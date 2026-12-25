@@ -67,8 +67,12 @@ namespace MWRender
 
             explicit WeaponMeshVisitor(osg::Node* root)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
-                , mRootInverse(osg::Matrixf::inverse(osg::computeLocalToWorld(osg::NodePath{ root })))
             {
+                osg::Matrixd invRootD;
+                if (invRootD.invert(osg::computeLocalToWorld(osg::NodePath{ root })))
+                    mRootInverse = osg::Matrixf(invRootD);
+                else
+                    mRootInverse.makeIdentity();
                 setTraversalMask(~(Mask_UpdateVisitor | Mask_Effect | Mask_ParticleSystem));
             }
 
@@ -165,6 +169,7 @@ namespace MWRender
 
             void apply(osg::Geometry& geometry) override
             {
+                constexpr std::size_t kMaxCollectedEdges = 4096;
                 const auto* array = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
                 if (!array)
                     return;
@@ -181,10 +186,20 @@ namespace MWRender
                         bounds.expandBy(point);
                     }
                 }
+                if (edges.size() >= kMaxCollectedEdges)
+                    return;
                 osg::TriangleIndexFunctor<TrianglesCollector> triangles;
                 geometry.accept(triangles);
-                std::set<std::pair<unsigned int, unsigned int>> unique;
-                for (const auto& triangle : triangles.triangles)
+                if (triangles.triangles.empty())
+                    return;
+                const std::size_t remaining = kMaxCollectedEdges - edges.size();
+                const std::size_t stride
+                    = triangles.triangles.size() > remaining ? (triangles.triangles.size() / remaining) : 1;
+                std::vector<std::pair<unsigned int, unsigned int>> unique;
+                unique.reserve(std::min(triangles.triangles.size() * 3, remaining * 3));
+                for (std::size_t ti = 0; ti < triangles.triangles.size(); ti += stride)
+                {
+                    const auto& triangle = triangles.triangles[ti];
                     for (unsigned int i = 0; i < 3; ++i)
                     {
                         auto a = triangle[i], b = triangle[(i + 1) % 3];
@@ -192,9 +207,16 @@ namespace MWRender
                             continue;
                         if (a > b)
                             std::swap(a, b);
-                        if (isFiniteVec(points[a]) && isFiniteVec(points[b]) && unique.emplace(a, b).second)
-                            edges.emplace_back(points[a], points[b]);
+                        if (isFiniteVec(points[a]) && isFiniteVec(points[b]))
+                            unique.emplace_back(a, b);
                     }
+                }
+                std::sort(unique.begin(), unique.end());
+                unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+                const std::size_t edgeStride = unique.size() > remaining ? ((unique.size() + remaining - 1) / remaining) : 1;
+                edges.reserve(edges.size() + std::min(unique.size(), remaining));
+                for (std::size_t ei = 0; ei < unique.size() && edges.size() < kMaxCollectedEdges; ei += edgeStride)
+                    edges.emplace_back(points[unique[ei].first], points[unique[ei].second]);
             }
         };
 
@@ -596,16 +618,33 @@ namespace MWRender
         if (firstPersonViewmodel && camera)
         {
             const osg::Matrixd viewD(camera->getViewMatrix());
-            cameraWorldD = osg::Matrixd::inverse(viewD);
-            const osg::Vec3d viewPos = camera->getViewPosition();
-            if (std::isfinite(viewPos.length2()) && (cameraWorldD.getTrans() - viewPos).length2() < 1.0)
-                cameraWorldD.setTrans(viewPos);
-            invCameraWorldD = osg::Matrixd::inverse(cameraWorldD);
+            if (cameraWorldD.invert(viewD))
+            {
+                const osg::Vec3d viewPos = camera->getViewPosition();
+                if (std::isfinite(viewPos.length2()) && (cameraWorldD.getTrans() - viewPos).length2() < 1.0)
+                    cameraWorldD.setTrans(viewPos);
+                if (!invCameraWorldD.invert(cameraWorldD))
+                {
+                    cameraWorldD.makeIdentity();
+                    invCameraWorldD.makeIdentity();
+                }
+            }
+            else
+            {
+                cameraWorldD.makeIdentity();
+                invCameraWorldD.makeIdentity();
+            }
             cameraWorld = osg::Matrixf(cameraWorldD);
             double fov = firstPersonFov, aspect = 1.0, farClip = 8192.0;
             if (camera->getProjectionMatrix().getPerspective(fov, aspect, nearClip, farClip) && firstPersonFov > 1.f)
-                fovRatio = static_cast<float>(std::tan(osg::DegreesToRadians(fov) * 0.5)
-                    / std::tan(osg::DegreesToRadians(static_cast<double>(firstPersonFov)) * 0.5));
+            {
+                const double clampedFov = std::clamp(fov, 1.0, 179.0);
+                const double clampedFirstPersonFov = std::clamp(static_cast<double>(firstPersonFov), 1.0, 179.0);
+                const double ratio = std::tan(osg::DegreesToRadians(clampedFov) * 0.5)
+                    / std::tan(osg::DegreesToRadians(clampedFirstPersonFov) * 0.5);
+                if (std::isfinite(ratio) && ratio > 1e-4)
+                    fovRatio = static_cast<float>(ratio);
+            }
         }
 
         const osg::Matrixd matrixD = projectFirstPersonMatrixD(rawD, cameraWorldD, invCameraWorldD, fovRatio);
@@ -639,18 +678,26 @@ namespace MWRender
         const osg::Matrixd rootLocalD = osg::Matrixd::scale(osg::Vec3d(rootScale))
             * osg::Matrixd::rotate(rootAttitude) * osg::Matrixd::translate(osg::Vec3d(rootPosition));
         const osg::Matrixd rootWorldD = osg::computeLocalToWorld(rootPaths.front());
-        const osg::Matrixd parentD = osg::Matrixd::inverse(rootLocalD) * rootWorldD;
+        osg::Matrixd invRootLocalD, invRootWorldD, invPrevCameraD, invPreviousRootD;
+        if (!invRootLocalD.invert(rootLocalD) || !invRootWorldD.invert(rootWorldD))
+            return false;
+        const osg::Matrixd parentD = invRootLocalD * rootWorldD;
         const osg::Matrixd previousRootD = osg::Matrixd::scale(osg::Vec3d(state.previousRootScale))
             * osg::Matrixd::rotate(state.previousRootAttitude)
             * osg::Matrixd::translate(osg::Vec3d(state.previousRootPosition)) * parentD;
 
         const osg::Matrixd prevCameraD = state.previousCamera;
-        const osg::Matrixd invPrevCameraD = osg::Matrixd::inverse(prevCameraD);
+        const bool prevInvertible = invPrevCameraD.invert(prevCameraD) && invPreviousRootD.invert(previousRootD);
+        if (!prevInvertible)
+        {
+            invPrevCameraD.makeIdentity();
+            invPreviousRootD.makeIdentity();
+        }
         const osg::Matrixd previousD
             = projectFirstPersonMatrixD(state.previousMatrix, prevCameraD, invPrevCameraD, state.previousFovRatio);
         const osg::Matrixf previous(previousD);
-        const WeaponPoseDecomposed a(osg::Matrixf(state.previousMatrix * osg::Matrixd::inverse(previousRootD)));
-        const WeaponPoseDecomposed b(osg::Matrixf(rawD * osg::Matrixd::inverse(rootWorldD)));
+        const WeaponPoseDecomposed a(osg::Matrixf(state.previousMatrix * invPreviousRootD));
+        const WeaponPoseDecomposed b(osg::Matrixf(rawD * invRootWorldD));
         osg::Vec3d camTransA, camScaleA, camTransB, camScaleB;
         osg::Quat camRotA, camScaleRotA, camRotB, camScaleRotB;
         prevCameraD.decompose(camTransA, camRotA, camScaleA, camScaleRotA);
@@ -665,7 +712,8 @@ namespace MWRender
 
         const osg::Vec3f prevTip = osg::Vec3f(0.f, state.mesh.tip, 0.f) * previous;
         const osg::Vec3f currTip = osg::Vec3f(0.f, state.mesh.tip, 0.f) * matrix;
-        const bool validHistory = state.history && duration > 0.f && duration <= 0.15f && uniformScale(a.scale)
+        const bool validHistory = state.history && prevInvertible && duration > 0.f && duration <= 0.15f
+            && isFiniteVec(prevTip) && isFiniteVec(currTip) && uniformScale(a.scale)
             && uniformScale(b.scale) && (actorPosition - state.previousActorPosition).length2() < 128.f * 128.f
             && !(clipTime >= 0.f && state.previousClipTime >= 0.f && clipTime < state.previousClipTime - 0.001f)
             && angle <= osg::DegreesToRadians(100.f) && (currTip - prevTip).length2() <= 200.f * 200.f;
@@ -791,14 +839,14 @@ namespace MWRender
                 }
                 for (const auto& [i, j] : combatEdges)
                     add(osg::Vec3f(osg::Vec3d(combatVerts[i]) * cCurrD),
-                        osg::Vec3f(osg::Vec3d(combatVerts[j]) * cCurrD), t0, t1, false, combatVerts[i], combatVerts[j],
+                        osg::Vec3f(osg::Vec3d(combatVerts[j]) * cCurrD), t1, t1, false, combatVerts[i], combatVerts[j],
                         bucket, Source::Margin);
             }
             if (hasForwardBias)
             {
                 const osg::Vec3f handCurr = osg::Vec3f(osg::Vec3d(0.0, state.mesh.tip, 0.0) * cCurrD);
                 const osg::Vec3f reachCurr = handCurr + biasVec;
-                add(handCurr, reachCurr, t0, t1, false, { 0.f, state.mesh.tip, 0.f }, { 0.f, state.mesh.tip, 0.f },
+                add(handCurr, reachCurr, t1, t1, false, { 0.f, state.mesh.tip, 0.f }, { 0.f, state.mesh.tip, 0.f },
                     bucket, Source::Margin);
                 if (withMotion)
                 {
@@ -1750,14 +1798,17 @@ namespace MWRender
                         {
                             const bool eligible = config.checkActors && isAllowedActor(hitObj);
                             bool hitGuardSurface = false;
-                            bool recorded = false;
+                            bool blocksRay = false;
                             if (eligible && when <= earliestWall + 1e-3f)
                             {
                                 const bool guardActive
                                     = targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing;
                                 hitGuardSurface = guardActive
                                     && (layer.hitPart == ESM::PRT_Shield || layer.hitPart == ESM::PRT_Weapon);
-                                if (canImproveActorContact(hitObj, when, hitGuardSurface, seg.zone)
+                                const bool canImprove
+                                    = canImproveActorContact(hitObj, when, hitGuardSurface, seg.zone);
+                                const bool wouldStop = hitGuardSurface || !config.allowFollowThrough;
+                                if ((canImprove || wouldStop)
                                     && (!config.checkWallOcclusion
                                         || isClearSceneryLine(
                                             *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch))
@@ -1765,26 +1816,30 @@ namespace MWRender
                                         || !MWMechanics::isNpcMeleeOccluded(config.attacker, hitObj, layer.position,
                                             sweepTargets, occlusionIgnoreScratch)))
                                 {
-                                    SweepContact contact;
-                                    contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
-                                    contact.target = hitObj;
-                                    contact.position = layer.position;
-                                    contact.normal = normal;
-                                    contact.sweepFrom = seg.from;
-                                    contact.sweepTo = seg.to;
-                                    contact.sweepDir = sweepDir;
-                                    contact.materialPoint = materialPt;
-                                    contact.when = when;
-                                    contact.fraction = ratio;
-                                    contact.hitPart = layer.hitPart;
-                                    contact.zone = seg.zone;
-                                    contact.motion = seg.motion;
-                                    populateGuardMetadata(contact, hitObj, seg);
-                                    recordActorContact(contact);
-                                    recorded = true;
+                                    if (canImprove)
+                                    {
+                                        SweepContact contact;
+                                        contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
+                                        contact.target = hitObj;
+                                        contact.position = layer.position;
+                                        contact.normal = normal;
+                                        contact.sweepFrom = seg.from;
+                                        contact.sweepTo = seg.to;
+                                        contact.sweepDir = sweepDir;
+                                        contact.materialPoint = materialPt;
+                                        contact.when = when;
+                                        contact.fraction = ratio;
+                                        contact.hitPart = layer.hitPart;
+                                        contact.zone = seg.zone;
+                                        contact.motion = seg.motion;
+                                        populateGuardMetadata(contact, hitObj, seg);
+                                        recordActorContact(contact);
+                                    }
+                                    if (wouldStop)
+                                        blocksRay = true;
                                 }
                             }
-                            if (recorded && (hitGuardSurface || !config.allowFollowThrough))
+                            if (blocksRay)
                                 break;
                             continue;
                         }
@@ -1891,14 +1946,18 @@ namespace MWRender
                         const bool eligible = config.checkActors && isAllowedActor(hit.mHitObject);
                         bool hitGuardSurface = false;
                         bool recorded = false;
+                        bool blocksRay = false;
                         if (eligible && when <= earliestWall + 1e-3f)
                         {
                             const bool guardActive
                                 = targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing;
                             hitGuardSurface = guardActive
                                 && (hit.mHitPart == ESM::PRT_Shield || hit.mHitPart == ESM::PRT_Weapon);
+                            const bool canImprove
+                                = canImproveActorContact(hit.mHitObject, when, hitGuardSurface, seg.zone);
+                            const bool wouldStop = hitGuardSurface || !config.allowFollowThrough;
                             // Verify no solid scenery wall or living bystander sits between the attacker and this contact point.
-                            if (canImproveActorContact(hit.mHitObject, when, hitGuardSurface, seg.zone)
+                            if ((canImprove || wouldStop)
                                 && (!config.checkWallOcclusion
                                     || isClearSceneryLine(
                                         *world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch))
@@ -1906,28 +1965,32 @@ namespace MWRender
                                     || !MWMechanics::isNpcMeleeOccluded(config.attacker, hit.mHitObject, hit.mHitPos,
                                         sweepTargets, occlusionIgnoreScratch)))
                             {
-                                SweepContact contact;
-                                contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
-                                contact.target = hit.mHitObject;
-                                contact.position = hit.mHitPos;
-                                contact.normal = normal;
-                                contact.sweepFrom = seg.from;
-                                contact.sweepTo = seg.to;
-                                contact.sweepDir = sweepDir;
-                                contact.materialPoint = materialPt;
-                                contact.when = when;
-                                contact.fraction = ratio;
-                                contact.hitPart = hit.mHitPart;
-                                contact.zone = seg.zone;
-                                contact.motion = seg.motion;
-                                populateGuardMetadata(contact, hit.mHitObject, seg);
-                                recordActorContact(contact);
-                                recorded = true;
+                                if (canImprove)
+                                {
+                                    SweepContact contact;
+                                    contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
+                                    contact.target = hit.mHitObject;
+                                    contact.position = hit.mHitPos;
+                                    contact.normal = normal;
+                                    contact.sweepFrom = seg.from;
+                                    contact.sweepTo = seg.to;
+                                    contact.sweepDir = sweepDir;
+                                    contact.materialPoint = materialPt;
+                                    contact.when = when;
+                                    contact.fraction = ratio;
+                                    contact.hitPart = hit.mHitPart;
+                                    contact.zone = seg.zone;
+                                    contact.motion = seg.motion;
+                                    populateGuardMetadata(contact, hit.mHitObject, seg);
+                                    recordActorContact(contact);
+                                    recorded = true;
+                                }
+                                if (wouldStop)
+                                    blocksRay = true;
                             }
                         }
-                        // Recast past follow-through hits and rejected/occluded actors; stop only when a recorded hit stops the ray.
-                        const bool stopRay = recorded && (hitGuardSurface || !config.allowFollowThrough);
-                        if (!stopRay
+                        // Recast past follow-through hits and rejected/occluded actors; stop on guard or non-follow-through hits.
+                        if (!blocksRay
                             && std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) == segIgnore.end())
                         {
                             if (!recorded)
@@ -2109,7 +2172,7 @@ namespace MWRender
                     continue;
                 if (wallOnlyTrail && seg.combatOnly)
                     continue;
-                if (seg.motion || seg.bucket == 0 || seg.bucket == buckets.back())
+                if (seg.motion || seg.bucket == 0 || (!buckets.empty() && seg.bucket == buckets.back()))
                     config.debug->recordSweepTrail(
                         seg.from, seg.to, seg.zone, config.isPlayer, seg.motion, wallOnlyTrail);
             }

@@ -3,6 +3,7 @@
 #include "npcweaponpreload.hpp"
 #include "projectilemodel.hpp"
 #include "griparms.hpp"
+#include "npcguardik.hpp"
 #include "npcblood.hpp"
 #include "decapitation.hpp"
 #include "cutplane.hpp"
@@ -14,6 +15,7 @@
 #include "renderprewarm.hpp"
 #include <components/resource/imagemanager.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 #include <osg/BlendFunc>
@@ -1082,6 +1084,7 @@ namespace MWRender
 
     NpcAnimation::~NpcAnimation()
     {
+        restoreTransientPose();
         clearNpcGuardPose();
         clearNpcTwoHandGuardPose();
         clearCutBloodFlow();
@@ -1586,15 +1589,16 @@ namespace MWRender
                     targetFov = std::lerp(mFov, fov, progress * progress * (3.f - 2.f * progress));
                 }
             }
-            if (perspective && std::abs(fov - targetFov) > 0.001)
+            if (const auto* vp = cv->getViewport();
+                perspective && vp && vp->width() > 0 && vp->height() > 0 && std::abs(fov - targetFov) > 0.001)
             {
                 osg::ref_ptr<osg::RefMatrix> newProjectionMatrix = new osg::RefMatrix();
                 newProjectionMatrix->makePerspective(targetFov, aspect, zNear, zFar);
 
                 osg::Vec2f offset = mRenderingManager->getProjectionOffset();
 
-                double offsetX = (offset.x() / cv->getViewport()->width()) * 2.0;
-                double offsetY = (offset.y() / cv->getViewport()->height()) * 2.0;
+                double offsetX = (offset.x() / vp->width()) * 2.0;
+                double offsetY = (offset.y() / vp->height()) * 2.0;
 
                 const osg::Matrix translation = osg::Matrix::translate(offsetX, offsetY, 0.0);
                 newProjectionMatrix->postMult(translation);
@@ -3686,7 +3690,8 @@ namespace MWRender
                 addOrReplaceIndividualPart(ESM::PRT_Shield, MWWorld::InventoryStore::Slot_CarriedLeft, 1,
                     Misc::ResourceHelpers::correctMeshPath(light->mModel.getNormalized()), false, nullptr, true);
                 if (!mShadowOnly && mObjectParts[ESM::PRT_Shield])
-                    addExtraLight(mObjectParts[ESM::PRT_Shield]->getNode()->asGroup(), SceneUtil::LightCommon(*light));
+                    if (osg::Group* group = mObjectParts[ESM::PRT_Shield]->getNode()->asGroup())
+                        addExtraLight(group, SceneUtil::LightCommon(*light));
             }
         }
 
@@ -3761,7 +3766,11 @@ namespace MWRender
                 // scene/equipment setup; preparation performs no visible scene mutation.
                 const int failure = mDecapitationFailure;
                 if (rebuildStandaloneHead(true))
+                {
+                    if (sWarmedDecapSignatures.size() >= 256)
+                        sWarmedDecapSignatures.clear();
                     sWarmedDecapSignatures.insert(std::move(prewarmKey));
+                }
                 mDecapitationFailure = failure;
             }
         }
@@ -4189,6 +4198,9 @@ namespace MWRender
                 }
                 void apply(osg::Geometry& geom) override
                 {
+                    if (dynamic_cast<const SceneUtil::RigGeometry*>(&geom)
+                        || dynamic_cast<const SceneUtil::MorphGeometry*>(&geom))
+                        return;
                     if (inStrapState || stateSetHasStrapTexture(geom.getStateSet()))
                     {
                         osg::Group* directParent = nullptr;
@@ -4348,7 +4360,7 @@ namespace MWRender
             fitMeleeHandle(attached, model, bonename, grip, bonename == sBrutalLeftWeaponBone);
         }
         if (enchantedGlow)
-            mGlowUpdater = SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
+            registerEquipmentGlow(SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor));
 
         return std::make_unique<PartHolder>(std::move(attached), model);
     }
@@ -4373,14 +4385,7 @@ namespace MWRender
             if (!actor.mSkeleton || !actor.mObjectRoot)
                 return;
             actor.mSkeleton->bumpPoseVersion();
-            osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-            bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-            bounds.setTraversalNumber(visitor.getTraversalNumber());
-            thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
-            *reusableStamp = *visitor.getFrameStamp();
-            bounds.setFrameStamp(reusableStamp.get());
-            bounds.setNodeMaskOverride(~0u);
-            actor.mObjectRoot->accept(bounds);
+            NpcGuardIk::refreshBoundsAfterPose(actor.mObjectRoot.get(), visitor);
         };
         const auto applyArm = [&](const GripArm& arm) {
             if (arm.clavicle)
@@ -4444,6 +4449,7 @@ namespace MWRender
             if (solveGripArms(victim.getNodeMap(), correction,
                     [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, {}, nullptr, 1))
             {
+                mBackstabVictimSkeleton = victim.mSkeleton;
                 applyArm(arms[0]);
                 updateBounds(victim);
             }
@@ -4648,14 +4654,8 @@ namespace MWRender
                                 if (mBodyAwarenessAnimation->mSkeleton && mBodyAwarenessAnimation->mObjectRoot)
                                 {
                                     mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
-                                    osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-                                    bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-                                    bounds.setTraversalNumber(visitor.getTraversalNumber());
-                                    thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
-                                    *reusableStamp = *visitor.getFrameStamp();
-                                    bounds.setFrameStamp(reusableStamp.get());
-                                    bounds.setNodeMaskOverride(~0u);
-                                    mBodyAwarenessAnimation->mObjectRoot->accept(bounds);
+                                    NpcGuardIk::refreshBoundsAfterPose(
+                                        mBodyAwarenessAnimation->mObjectRoot.get(), visitor);
                                 }
                             }
                         }
@@ -4726,14 +4726,7 @@ namespace MWRender
             if (mSkeleton && mObjectRoot)
             {
                 mSkeleton->bumpPoseVersion();
-                osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-                bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-                bounds.setTraversalNumber(visitor.getTraversalNumber());
-                thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
-                *reusableStamp = *visitor.getFrameStamp();
-                bounds.setFrameStamp(reusableStamp.get());
-                bounds.setNodeMaskOverride(~0u);
-                mObjectRoot->accept(bounds);
+                NpcGuardIk::refreshBoundsAfterPose(mObjectRoot.get(), visitor);
             }
         }
     }
@@ -6463,7 +6456,11 @@ namespace MWRender
                 || (isPlaying("brutal_backstab_out") && !past("brutal_backstab_out", "brutal_backstab_out: show offhand"))
                 || (isPlaying("brutal_backstab_cancel")
                     && !past("brutal_backstab_cancel", "brutal_backstab_cancel: show offhand"));
-            mObjectParts[ESM::PRT_Shield]->getNode()->setNodeMask(hidden ? 0u : ~0u);
+            osg::Node* shieldNode = mObjectParts[ESM::PRT_Shield]->getNode();
+            if (hidden)
+                shieldNode->setNodeMask(0u);
+            else if (shieldNode->getNodeMask() == 0u)
+                shieldNode->setNodeMask(~0u);
         }
         if (mViewMode == VM_FirstPerson && !mBodyAwareness && mObjectParts[ESM::PRT_Weapon])
         {
@@ -6482,7 +6479,11 @@ namespace MWRender
                 && isPlaying("brutal_dagger_throw")
                 && past("brutal_dagger_throw", "brutal_dagger_throw: throw")
                 && !past("brutal_dagger_throw", "brutal_dagger_throw: show mainhand");
-            mObjectParts[ESM::PRT_Weapon]->getNode()->setNodeMask((hiddenGround || hiddenThrow) ? 0u : ~0u);
+            osg::Node* weaponNode = mObjectParts[ESM::PRT_Weapon]->getNode();
+            if (hiddenGround || hiddenThrow)
+                weaponNode->setNodeMask(0u);
+            else if (weaponNode->getNodeMask() == 0u)
+                weaponNode->setNodeMask(~0u);
         }
 
         updateRagdollGarmentCoverage(timepassed);
@@ -7619,6 +7620,8 @@ namespace MWRender
             mBowMountAdjust.makeIdentity();
             mNpcBowEquipped = false;
             mHasLastBowArrowAim = false;
+            mBowstringMorphs.clear();
+            mBowstringWeaponNode = nullptr;
         }
         if (type == ESM::PRT_Skirt || type == ESM::PRT_LKnee || type == ESM::PRT_RKnee)
             clearRagdollGarmentCoverage();
@@ -8568,8 +8571,12 @@ namespace MWRender
                     ? std::clamp((time - pullStart) / (maxAttack - pullStart), .06f, 1.f)
                     : 1.f;
                 const float hold = std::clamp((release - time) / std::max(.01f, release - stroke), 0.f, 1.f);
-                geom->getMorphTarget(1).setWeight(draw * hold);
-                geom->dirty();
+                const float newWeight = draw * hold;
+                if (std::abs(newWeight - geom->getMorphTarget(1).getWeight()) > 1e-4f)
+                {
+                    geom->getMorphTarget(1).setWeight(newWeight);
+                    geom->dirty();
+                }
             }
             const float w = geom->getMorphTarget(1).getWeight();
             osg::Vec3f desiredPull = morph.mLastDrawPull;
@@ -8580,15 +8587,29 @@ namespace MWRender
                 if (!paths.empty())
                 {
                     const osg::Matrixf morphToWorld = osg::computeLocalToWorld(paths.front());
-                    const osg::Vec3f nockLocal = nockWorld * osg::Matrixf::inverse(morphToWorld);
-                    osg::Vec3f rawPull = nockLocal - morph.mRestNock;
-                    // The steel shortbow has a rotated geometry node. Test
-                    // against this mesh's draw vector in morph-local space.
-                    if (rawPull * morph.mOrigNockDelta < 0.f)
-                        rawPull.set(0.f, 0.f, 0.f);
-                    const osg::Vec3f actualPull = rawPull * engage;
-                    morph.mLastDrawPull = actualPull;
-                    desiredPull = w > 0.05f ? actualPull / w : actualPull;
+                    osg::Matrixf invMorphToWorld;
+                    if (invMorphToWorld.invert(morphToWorld))
+                    {
+                        const osg::Vec3f nockLocal = nockWorld * invMorphToWorld;
+                        osg::Vec3f rawPull = nockLocal - morph.mRestNock;
+                        // The steel shortbow has a rotated geometry node. Test
+                        // against this mesh's draw vector in morph-local space.
+                        if (rawPull * morph.mOrigNockDelta < 0.f)
+                            rawPull.set(0.f, 0.f, 0.f);
+                        const osg::Vec3f actualPull = rawPull * engage;
+                        morph.mLastDrawPull = actualPull;
+                        // Smoothly blend in 1/w compensation as w rises from 0 to 0.25,
+                        // avoiding a 20x spike or snap discontinuity at small morph weights.
+                        const float denom = std::max(w, 0.25f);
+                        const float blendU = std::clamp(w / 0.25f, 0.f, 1.f);
+                        const float blendS = blendU * blendU * (3.f - 2.f * blendU);
+                        const float factor = 1.f + (1.f / denom - 1.f) * blendS;
+                        desiredPull = actualPull * factor;
+                        const float maxPull = std::max(morph.mOrigNockDelta.length() * 2.5f, 32.f);
+                        const float pullLen = desiredPull.length();
+                        if (pullLen > maxPull)
+                            desiredPull *= maxPull / pullLen;
+                    }
                 }
             }
 
@@ -8790,7 +8811,10 @@ namespace MWRender
                 // the camera before sweeping into view from the top-right; keep the long shaft hidden
                 // until the hand actually enters the frame so it doesn't poke in from the top-left sky.
                 const bool hideEarlyFast = fast && fastNock >= 0.f && time < fastNock - 0.04f;
-                mNockedArrow->setNodeMask(hideEarlyFast ? 0u : ~0u);
+                if (hideEarlyFast)
+                    mNockedArrow->setNodeMask(0u);
+                else if (mNockedArrow->getNodeMask() == 0u)
+                    mNockedArrow->setNodeMask(~0u);
 
                 const float stroke = mNpcBowEquipped ? getTextKeyTime("bowandarrow: shoot min hit") : maxAttack;
                 const bool launching = stroke >= 0.f && time > stroke + 0.005f;
@@ -8877,6 +8901,7 @@ namespace MWRender
                     bone->addChild(mNockedArrow);
                 bone->removeChild(arrow);
                 mNockedArrow->addChild(arrow);
+                mNockedArrow->setNodeMask(~0u);
                 if (mSkeleton)
                     mSkeleton->bumpStructureVersion();
                 osg::ComputeBoundsVisitor bounds;
@@ -8928,7 +8953,8 @@ namespace MWRender
             return nullptr;
 
         if (mNpcBowEquipped)
-            return getNodeMap().at("Bip01 R Hand").get();
+            if (const auto it = getNodeMap().find("Bip01 R Hand"); it != getNodeMap().end())
+                return it->second.get();
         // Try to find and attachment bone in actor's skeleton, otherwise fall back to the ArrowBone in weapon's mesh
         osg::Group* bone = getBoneByName(MWMechanics::getWeaponType(ammoType)->mAttachBone);
         if (bone == nullptr)

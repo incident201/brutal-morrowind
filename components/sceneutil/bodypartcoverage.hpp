@@ -53,7 +53,8 @@ namespace SceneUtil
             // retaining an eye-space plane across transforms, views or frames.
             // The StateGraph retains this immutable state through drawing.
             osg::ref_ptr<osg::StateSet> state = new osg::StateSet;
-            state->setAttributeAndModes(new osg::ClipPlane(1, *plane),
+            // Use clip plane 3: planes 0 (water), 1 (WaterAwareTransparentBin) and 2 (NpcAnimation) are taken.
+            state->setAttributeAndModes(new osg::ClipPlane(3, *plane),
                 osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
             cull->pushStateSet(state);
             traverse(node, visitor);

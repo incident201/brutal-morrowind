@@ -98,6 +98,8 @@ namespace LuaUtil
             case LUA_ERRRUN:
             {
                 sol::optional<std::string> error = sol::stack::check_get<std::string>(luaState);
+                if (lua_gettop(luaState) > 0)
+                    lua_pop(luaState, 1);
                 if (error)
                     throw std::runtime_error(*error);
             }

@@ -490,10 +490,11 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::add(
 
     // Taking a dropped shield also takes any missiles still in it. A missile
     // plucked out earlier has already been removed from the world.
-    if (itemPtr.isInCell() && itemPtr.getContainerStore() == nullptr)
+    if (itemPtr.isInCell() && itemPtr.getContainerStore() == nullptr && count >= itemPtr.getCellRef().getCount())
     {
         auto& environment = MWBase::Environment::get();
-        for (const auto& link : itemPtr.getRefData().getAnimationState().mShieldProjectiles)
+        const auto shieldProjectiles = itemPtr.getRefData().getAnimationState().mShieldProjectiles;
+        for (const auto& link : shieldProjectiles)
         {
             Ptr projectile = environment.getWorldModel()->getPtr(link.mReference);
             if (!projectile.isEmpty() && projectile.isInCell() && projectile.getType() == ESM::Weapon::sRecordId

@@ -426,6 +426,10 @@ namespace MWWorld
         if (mPhysics)
             mPhysics->clearHeldObject();
         mWallPins.clear();
+        mAttachedShieldProjectileRefs.clear();
+        mAttachedShieldProjectilesDirty = false;
+        mPropPromotionMergedBoxes.clear();
+        mPropPromotionCandidateCells.clear();
         mRagdollDroppedItems.clear();
         for (auto& [id, record] : mSeparatedCorpses)
             removeFragmentDisplay(mWorldModel.getPtr(id), record);
@@ -816,7 +820,14 @@ namespace MWWorld
                     mWorldScene->reloadTerrain();
             }
             if (reference.getCellRef().getCount())
+            {
+                if (reference.getType() == ESM::Armor::sRecordId)
+                {
+                    for (const auto& link : reference.getRefData().getAnimationState().mShieldProjectiles)
+                        mAttachedShieldProjectileRefs.insert(link.mReference);
+                }
                 releaseShieldProjectiles(reference);
+            }
         }
     }
 
@@ -863,6 +874,9 @@ namespace MWWorld
             mFragmentCellsChanged = true;
         }
         reference.getRefData().disable();
+        if (reference.getType() == ESM::Armor::sRecordId
+            && !reference.getRefData().getAnimationState().mShieldProjectiles.empty())
+            mAttachedShieldProjectilesDirty = true;
 
         if (reference.getCellRef().getRefNum().hasContentFile())
         {
@@ -1077,7 +1091,14 @@ namespace MWWorld
             if (ptr.getRefData().getReleasedMotion())
                 ptr.getRefData().setReleasedEquipment(nullptr);
             if (ptr.getType() == ESM::Armor::sRecordId)
-                ptr.getRefData().getAnimationState().mShieldProjectiles.clear();
+            {
+                auto& links = ptr.getRefData().getAnimationState().mShieldProjectiles;
+                for (const auto& link : links)
+                    mAttachedShieldProjectileRefs.erase(link.mReference);
+                links.clear();
+            }
+            else if (ptr.getType() == ESM::Weapon::sRecordId)
+                mAttachedShieldProjectileRefs.erase(ptr.getCellRef().getRefNum());
         }
     }
 
@@ -3946,8 +3967,9 @@ namespace MWWorld
         const bool released = mPhysics->releaseHeldObject(holder, eyePos, throwDir, 0.f, false, leaveInPlace);
         if (leaveInPlace && released && !heldItem.isEmpty() && heldItem.isInCell())
         {
-            mRendering->moveObject(heldItem, pickupTransform.getTrans());
-            mRendering->rotateObject(heldItem, pickupTransform.getRotate());
+            const osg::Vec3f pos = pickupTransform.getTrans();
+            const osg::Quat rot = pickupTransform.getRotate();
+            syncDynamicObject(heldItem, pos, rot, pos, rot, true);
         }
         return released;
     }
@@ -4010,22 +4032,41 @@ namespace MWWorld
         // the actual reference and the hand pose in camera space across the
         // synchronous load. No new pickup, theft check or grip-lost event.
         const Ptr original = mPhysics->getHeldObject();
-        const auto* node = original.getRefData().getBaseNode();
-        if (!node)
-            return change();
         const SafePtr held(original);
         const auto fragment = mPhysics->getHeldFragment();
         const auto id = original.getCellRef().getRefNum();
+
+        const auto dropGripAndNotify = [&](const Ptr& lostItem) {
+            clearHeldVisual();
+            resolveHeldThrow(false);
+            mLastHeldObject = {};
+            mHadHeldObject = false;
+            mPhysics->clearHeldObject();
+            const Ptr player = getPlayerPtr();
+            if (!player.isEmpty())
+                MWBase::Environment::get().getLuaManager()->objectGripLost(player, lostItem);
+        };
+
+        const auto* node = original.getRefData().getBaseNode();
+        if (!node)
+        {
+            dropGripAndNotify(original);
+            change();
+            updateSeparatedCorpses();
+            return;
+        }
+
         const auto* camera = mRendering->getCamera();
         const auto inverseView = camera->getOrient().inverse();
         const auto [origin, attitude] = fragment ? mPhysics->getHeldBodyPose()
             : std::make_pair(osg::Vec3f(node->getPosition()), node->getAttitude());
         const osg::Vec3f local = inverseView * (origin - osg::Vec3f(camera->getViewPosition()));
         const auto localRotation = attitude * inverseView;
-        clearHeldVisual();
+
         bool insertedSeparated = false;
         if (fragment)
         {
+            // Capture separated corpse before clearing held visual so the rig/pose snapshot stays intact.
             auto [it, inserted] = mSeparatedCorpses.try_emplace(id);
             insertedSeparated = inserted;
             if (!captureSeparatedCorpse(original, it->second))
@@ -4033,11 +4074,19 @@ namespace MWWorld
                 if (inserted)
                     mSeparatedCorpses.erase(it);
                 Log(Debug::Warning) << "Missing rig for held fragment of " << id;
-                return change();
+                dropGripAndNotify(original);
+                change();
+                updateSeparatedCorpses();
+                return;
             }
+            clearHeldVisual();
             // End the old body's kinematic binding while all its joints
             // still exist. The gameplay grip remains active through loading.
             mPhysics->clearHeldObject();
+        }
+        else
+        {
+            clearHeldVisual();
         }
         try
         {
@@ -4051,6 +4100,7 @@ namespace MWWorld
                     it != mSeparatedCorpses.end() && (insertedSeparated || it->second.destinations.empty()))
                     mSeparatedCorpses.erase(it);
             }
+            dropGripAndNotify(held.ptrOrEmpty());
             throw;
         }
 
@@ -4066,6 +4116,7 @@ namespace MWWorld
                 if (it != mSeparatedCorpses.end() && it->second.destinations.empty())
                     mSeparatedCorpses.erase(it);
             }
+            dropGripAndNotify(item);
             updateSeparatedCorpses();
             return;
         }
@@ -4081,7 +4132,10 @@ namespace MWWorld
         {
             const auto it = mSeparatedCorpses.find(id);
             if (it == mSeparatedCorpses.end())
+            {
+                dropGripAndNotify(item);
                 return;
+            }
             auto& record = it->second;
             const auto destination = player.getCell()->getCell()->getId();
             if (destination == record.ownerCell)
@@ -4094,12 +4148,16 @@ namespace MWWorld
             updateSeparatedCorpses();
             const auto updated = mSeparatedCorpses.find(id);
             if (updated == mSeparatedCorpses.end())
+            {
+                dropGripAndNotify(item);
                 return;
+            }
             if (updated->second.destinations.empty())
                 mSeparatedCorpses.erase(updated);
             if (!mPhysics->holdObject(item, player, nullptr, fragment))
             {
                 Log(Debug::Warning) << "Unable to rebind held fragment " << fragment << " of " << id;
+                dropGripAndNotify(item);
                 return;
             }
             mPhysics->teleportHeldObject(position, rotation);
@@ -4112,11 +4170,33 @@ namespace MWWorld
             updateSeparatedCorpses();
             if (!mPhysics->hasHeldObject())
             {
-                if ((item.getType() == ESM::REC_STAT || item.getType() == ESM::REC_CONT) && !prepareScenery(item))
+                if (item.isEmpty() || !item.isInCell() || !item.getRefData().isEnabled() || item.mRef->isDeleted())
+                {
+                    dropGripAndNotify(item);
                     return;
+                }
+                if (item.getType() == ESM::REC_STAT || item.getType() == ESM::REC_CONT)
+                {
+                    // Already-held scenery entering a new cell must not run safeSceneryPlacement()
+                    // at eye height in the doorway; validate liftability and activate directly.
+                    const auto* object = mPhysics->getObject(item);
+                    if (!Settings::game().mBrutalDynamicProps || !Settings::game().mBrutalEnabled
+                        || !object || !object->getScenery() || !object->sceneryLoad().liftable)
+                    {
+                        dropGripAndNotify(item);
+                        return;
+                    }
+                    if (!object->isDynamic())
+                        mPhysics->activateSceneryStack({ MWPhysics::PhysicsSystem::SceneryActivation{ item, {} } });
+                }
                 if (!mPhysics->holdObject(item, player))
+                {
+                    dropGripAndNotify(item);
                     return;
+                }
             }
+            mLastHeldObject = SafePtr(item);
+            mHadHeldObject = true;
             mPhysics->teleportHeldObject(position, rotation);
             syncDynamicObject(item, position, rotation, position, rotation, true);
         }
@@ -4261,9 +4341,12 @@ namespace MWWorld
                     const float depth = material == MWWorld::SurfaceMaterial::Earth
                         ? std::clamp(hit.weaponLength * .18f, 6.f, 14.f)
                         : std::clamp(hit.weaponLength * .14f, 5.f, 11.f);
+                    const SafePtr safeItem(hit.item);
                     const osg::Vec3f origin = point + flight * depth - flight * hit.weaponTipY;
                     syncDynamicObject(hit.item, origin, stuckRot, origin, stuckRot, true);
-                    mPhysics->stickDynamicObject(hit.item, origin, stuckRot);
+                    const Ptr movedItem = safeItem.ptrOrEmpty();
+                    if (!movedItem.isEmpty() && movedItem.isInCell() && !movedItem.mRef->isDeleted())
+                        mPhysics->stickDynamicObject(movedItem, origin, stuckRot);
                     playSound(point, material == MWWorld::SurfaceMaterial::Wood ? "Brutal Arrow Wood" : "Brutal Arrow Flesh");
                 }
                 else
@@ -4324,7 +4407,8 @@ namespace MWWorld
                                 ? MWWorld::SurfaceMaterial::Metal : MWWorld::SurfaceMaterial::Wood;
                             woodenShield = MWWorld::takesMissiles(MWWorld::classifySurface({}, shieldModel, fallback));
                         }
-                        if (hit.sharpWeapon && woodenShield && speed >= 320.f && !hit.item.isEmpty())
+                        if (hit.sharpWeapon && woodenShield && speed >= 320.f && !hit.item.isEmpty()
+                            && hit.item.isInCell() && !hit.item.mRef->isDeleted())
                         {
                             const auto model = hit.item.getClass().getCorrectedModel(hit.item);
                             const ESM::RefId itemId = hit.item.getCellRef().getRefId();
@@ -4333,9 +4417,20 @@ namespace MWWorld
                                     model, shieldPos, flight, enchanted ? ESM::RefId() : itemId)
                                 == MWRender::ProjectileAttachment::Attached)
                             {
-                                hit.victim.getClass().getContainerStore(hit.victim).add(
-                                    hit.item, std::max(1, hit.item.getCellRef().getCount()), false);
-                                deleteObject(hit.item);
+                                // Non-enchanted items are recorded in mEquippedShieldProjectiles and respawned
+                                // by releaseShieldProjectiles() on shield drop; do not duplicate in inventory.
+                                if (enchanted)
+                                    hit.victim.getClass().getContainerStore(hit.victim).add(hit.item, 1, false);
+                                const int count = hit.item.getCellRef().getCount();
+                                if (count > 1)
+                                {
+                                    hit.item.getCellRef().setCount(count - 1);
+                                    const osg::Vec3f deflect = (-flight) * std::clamp(speed * .22f, 90.f, 260.f)
+                                        + osg::Vec3f(0.f, 0.f, 35.f);
+                                    mPhysics->setDynamicObjectVelocity(hit.item, deflect, osg::Vec3f(5.f, -3.f, 2.f));
+                                }
+                                else
+                                    deleteObject(hit.item);
                                 playSound(shieldPos, "Brutal Arrow Wood");
                                 continue;
                             }
@@ -4351,22 +4446,27 @@ namespace MWWorld
                 }
             }
 
+            const SafePtr safeItem(hit.item);
+            const SafePtr safeVictim(hit.victim);
             const bool wasDead = !hit.victim.isEmpty() && hit.victim.getClass().isActor()
                 && hit.victim.getClass().getCreatureStats(hit.victim).isDead();
             const auto res = mPhysics->applyNpcThrownHit(hit);
             if (res.applied)
             {
+                Ptr item = safeItem.ptrOrEmpty();
+                Ptr victim = safeVictim.ptrOrEmpty();
                 bool wallPinStarted = false;
                 if (hit.spearWeapon && hit.sharpWeapon && hit.pinWeapon && speed >= 320.f
-                    && !hit.item.isEmpty() && hit.item.isInCell() && !hit.item.mRef->isDeleted()
-                    && mPhysics->canPinVictim(hit.victim))
+                    && !item.isEmpty() && item.isInCell() && !item.mRef->isDeleted()
+                    && !victim.isEmpty() && victim.isInCell() && !victim.mRef->isDeleted()
+                    && mPhysics->canPinVictim(victim))
                 {
-                    const auto& stats = hit.victim.getClass().getCreatureStats(hit.victim);
+                    const auto& stats = victim.getClass().getCreatureStats(victim);
                     const bool killedByThrow = !wasDead && stats.isDead();
                     if (hit.adrenaline || killedByThrow)
                     {
                         const float maxRange = hit.adrenaline ? 340.f : 220.f;
-                        std::vector<ConstPtr> ignore{ hit.victim, hit.item };
+                        std::vector<ConstPtr> ignore{ victim, item };
                         if (!hit.attacker.isEmpty())
                             ignore.push_back(hit.attacker);
                         const auto probe = mPhysics->probeWallPinSurface(hit.hitPos, flight, maxRange, ignore);
@@ -4375,36 +4475,42 @@ namespace MWWorld
                     }
                 }
 
-                lua->thrownObjectHit(hit.attacker, hit.item, hit.victim, hit.hitPos, hit.hitNormal, hit.velocity,
+                item = safeItem.ptrOrEmpty();
+                victim = safeVictim.ptrOrEmpty();
+                lua->thrownObjectHit(hit.attacker, item, victim, hit.hitPos, hit.hitNormal, hit.velocity,
                     hit.mass, hit.adrenaline, res.headHit, res.knockedDown || wallPinStarted, res.reaction, res.damage);
 
-                if (!wallPinStarted && hit.spearWeapon && !hit.item.isEmpty() && hit.item.isInCell()
-                    && !hit.item.mRef->isDeleted() && hit.victim != getPlayerPtr())
+                item = safeItem.ptrOrEmpty();
+                victim = safeVictim.ptrOrEmpty();
+                if (!wallPinStarted && hit.spearWeapon
+                    && !item.isEmpty() && item.isInCell() && !item.mRef->isDeleted()
+                    && !victim.isEmpty() && victim.isInCell() && !victim.mRef->isDeleted()
+                    && victim.getRefData().isEnabled() && victim != getPlayerPtr())
                 {
                     if (hit.sharpWeapon && speed >= 320.f)
                     {
-                        if (auto* animation = getAnimation(hit.victim))
+                        if (auto* animation = getAnimation(victim))
                         {
                             auto contact = animation->findProjectileContact(hit.hitPos, flight);
                             if (!contact)
                                 contact = animation->findProjectileContact(hit.hitPos + flight * 12.f, flight);
                             if (contact)
                             {
-                                const auto model = hit.item.getClass().getCorrectedModel(hit.item);
-                                const ESM::RefId itemId = hit.item.getCellRef().getRefId();
+                                const auto model = item.getClass().getCorrectedModel(item);
+                                const ESM::RefId itemId = item.getCellRef().getRefId();
                                 const float embed = std::clamp(
                                     hit.weaponLength * .42f * std::clamp(speed / 1200.f, .55f, 1.25f), 7.f, 28.f);
                                 if (animation->attachStuckProjectile(model, *contact, flight, itemId, nullptr, embed)
                                     == MWRender::ProjectileAttachment::Attached)
                                 {
-                                    hit.victim.getClass().getContainerStore(hit.victim).add(
-                                        hit.item, std::max(1, hit.item.getCellRef().getCount()), false);
-                                    deleteObject(hit.item);
+                                    victim.getClass().getContainerStore(victim).add(
+                                        item, std::max(1, item.getCellRef().getCount()), false);
+                                    deleteObject(item);
                                     playSound(contact->mPosition, "Brutal Arrow Flesh");
-                                    const bool redBlood = hit.victim.getClass().isNpc()
-                                        ? hit.victim.get<ESM::NPC>()->mBase->mBloodType == 0
-                                        : (hit.victim.getType() == ESM::REC_CREA
-                                            && hit.victim.get<ESM::Creature>()->mBase->mBloodType == 0);
+                                    const bool redBlood = victim.getClass().isNpc()
+                                        ? victim.get<ESM::NPC>()->mBase->mBloodType == 0
+                                        : (victim.getType() == ESM::REC_CREA
+                                            && victim.get<ESM::Creature>()->mBase->mBloodType == 0);
                                     if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
                                     {
                                         if (auto* actorAnim = dynamic_cast<MWRender::ActorAnimation*>(animation))
@@ -4967,6 +5073,14 @@ namespace MWWorld
             || !std::isfinite(rec.weaponRot.z()) || !std::isfinite(rec.weaponRot.w())
             || !std::isfinite(rec.weaponTipY) || !std::isfinite(rec.weaponLength) || !std::isfinite(rec.partClearance))
             return false;
+        const double rotLen2 = rec.weaponRot.length2();
+        if (!std::isfinite(rotLen2) || std::abs(rotLen2 - 1.0) >= 0.01)
+            return false;
+        rec.weaponRot /= std::sqrt(rotLen2);
+        if (rec.weaponTipY <= 0.f || rec.weaponTipY > 1024.f
+            || rec.weaponLength <= 0.f || rec.weaponLength > 1024.f
+            || rec.partClearance <= 0.f || rec.partClearance > 256.f)
+            return false;
         if (rec.wallNormal.normalize() < 1e-4f || rec.pinDir.normalize() < 1e-4f)
             return false;
         if ((weapon.getRefData().getPosition().asVec3() - rec.weaponOrigin).length2() > 24.f * 24.f)
@@ -5081,7 +5195,10 @@ namespace MWWorld
                 if (missile.isEmpty())
                     return false;
                 if (!missile.isInCell() || missile.mRef->isDeleted() || mPhysics->getObject(missile))
+                {
+                    mAttachedShieldProjectileRefs.erase(link.mReference);
                     return true;
+                }
                 const osg::Matrixf local(link.mTransform.data());
                 if (authoritativeChanged)
                 {
@@ -5149,8 +5266,10 @@ namespace MWWorld
 
         // Coalesce overlapping promotion boxes to avoid O(N_items * N_boxes) inner
         // checks when dozens of dynamic props move together in a pile.
-        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> merged;
-        merged.reserve(boxes.size());
+        auto& merged = mPropPromotionMergedBoxes;
+        merged.clear();
+        if (merged.capacity() < boxes.size())
+            merged.reserve(boxes.size());
         for (const auto& box : boxes)
         {
             bool combined = false;
@@ -5198,31 +5317,24 @@ namespace MWWorld
         };
 
         const auto& activeCells = mWorldScene->getActiveCells();
-        std::vector<ESM::RefNum> attachedShieldProjectiles;
-        bool shieldsChecked = false;
-        const auto collectShieldProjectiles = [&](const Ptr& item) {
-            if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
+        if (mAttachedShieldProjectilesDirty)
+        {
+            mAttachedShieldProjectileRefs.clear();
+            const auto collectShieldProjectiles = [&](const Ptr& item) {
+                if (item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled())
+                    return true;
+                for (const auto& link : item.getRefData().getAnimationState().mShieldProjectiles)
+                    mAttachedShieldProjectileRefs.insert(link.mReference);
                 return true;
-            const auto& links = item.getRefData().getAnimationState().mShieldProjectiles;
-            for (const auto& link : links)
-                attachedShieldProjectiles.push_back(link.mReference);
-            return true;
-        };
+            };
+            for (CellStore* cell : activeCells)
+                cell->forEachType<ESM::Armor>(collectShieldProjectiles);
+            mAttachedShieldProjectilesDirty = false;
+        }
 
         const auto isAttachedShieldProjectile = [&](const Ptr& item) {
-            if (item.getType() != ESM::REC_WEAP)
-                return false;
-            if (!shieldsChecked)
-            {
-                // Only a promotable weapon needs this scan. Its host shield may
-                // be across a cell boundary, outside the promotion boxes.
-                for (CellStore* cell : activeCells)
-                    cell->forEachType<ESM::Armor>(collectShieldProjectiles);
-                shieldsChecked = true;
-            }
-            const auto refNum = item.getCellRef().getRefNum();
-            return std::find(attachedShieldProjectiles.begin(), attachedShieldProjectiles.end(), refNum)
-                != attachedShieldProjectiles.end();
+            return item.getType() == ESM::REC_WEAP && !mAttachedShieldProjectileRefs.empty()
+                && mAttachedShieldProjectileRefs.contains(item.getCellRef().getRefNum());
         };
 
         const auto visit = [&](const Ptr& item) {
@@ -5251,8 +5363,10 @@ namespace MWWorld
             return true;
         };
 
-        std::vector<CellStore*> candidateCells;
-        candidateCells.reserve(activeCells.size());
+        auto& candidateCells = mPropPromotionCandidateCells;
+        candidateCells.clear();
+        if (candidateCells.capacity() < activeCells.size())
+            candidateCells.reserve(activeCells.size());
         for (CellStore* cell : activeCells)
         {
             const auto* cellRecord = cell->getCell();
@@ -5714,13 +5828,10 @@ namespace MWWorld
             MWBase::Environment::get().getLuaManager()->objectThrowResolved(getPlayerPtr(), throwId, released);
     }
 
-    void World::samplePlayerObjectGrip(float duration, const osg::FrameStamp& frameStamp)
+    void World::samplePlayerObjectGrip(float duration, float realFrameDuration, const osg::FrameStamp& frameStamp)
     {
         const bool paused = mTimeManager->isPaused();
-        const float timeScale = mTimeManager->getSimulationTimeScale();
-        const float realDuration = paused
-            ? 0.f
-            : (timeScale > 0.f && timeScale < 1.f ? duration / std::clamp(timeScale, 0.01f, 1.f) : duration);
+        const float realDuration = paused ? 0.f : realFrameDuration;
         const Ptr player = getPlayerPtr();
         auto* animation = dynamic_cast<MWRender::NpcAnimation*>(getAnimation(player));
         if (animation)
@@ -6113,8 +6224,17 @@ namespace MWWorld
         // Ragdolls already have exact per-limb convex hulls in Jolt's BVH.
         // Testing them via Jolt avoids brute-force CPU triangle intersection
         // over dozens of skinned meshes when looking at a pile of corpses.
+        auto isVisibleRagdollTarget = [](const MWWorld::Ptr& ptr) -> bool {
+            if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
+                return false;
+            const auto* base = ptr.getRefData().getBaseNode();
+            if (!base)
+                return false;
+            return (base->getNodeMask() & (MWRender::Mask_Actor | MWRender::Mask_ActorPickOnly | MWRender::Mask_Player))
+                != 0;
+        };
         const auto ragHit = mPhysics->castRagdollRay(rayFrom, rayTo, ignorePlayer);
-        if (ragHit.mHit)
+        if (ragHit.mHit && isVisibleRagdollTarget(ragHit.mHitObject))
         {
             const float ragDist2 = (ragHit.mHitPos - rayFrom).length2();
             const float osgDist2 = rayToObject.mHit ? (rayToObject.mHitPointWorld - rayFrom).length2()
@@ -6150,12 +6270,13 @@ namespace MWWorld
             from, to, ignorePlayer, ignoreActors, ignoreTerrain, ignoreList, melee, skipRagdolls, includeAdaptiveGuards);
         if (!ignoreActors && !skipRagdolls)
         {
-            const auto ragHit = mPhysics->castRagdollRay(from, to, ignorePlayer);
-            if (ragHit.mHit && !ragHit.mHitObject.isEmpty()
+            const auto ragHit = mPhysics->castRagdollRay(from, to, ignorePlayer, ignoreList);
+            if (ragHit.mHit && !ragHit.mHitObject.isEmpty() && ragHit.mHitObject.isInCell()
+                && !ragHit.mHitObject.mRef->isDeleted() && ragHit.mHitObject.getRefData().isEnabled()
                 && std::ranges::find(ignoreList, ragHit.mHitObject) == ignoreList.end())
             {
                 const auto* base = ragHit.mHitObject.getRefData().getBaseNode();
-                if (base && base->getNodeMask() == 0)
+                if (base && base->getNodeMask() == MWRender::Mask_ActorPickOnly)
                 {
                     const osg::Vec3f seg = to - from;
                     const float segLen2 = seg.length2();
@@ -6190,13 +6311,6 @@ namespace MWWorld
                 if (const auto* body = object->getCollisionObject())
                     res.mCollisionGroup = MWPhysics::Layers::group(body->GetObjectLayer());
         return res.mHit;
-    }
-
-    std::vector<float> World::findRenderingSegmentCandidates(
-        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets,
-        bool ignorePlayer, bool ignoreActors, std::span<const MWWorld::Ptr> ignoreList, bool skipRagdolls)
-    {
-        return mRendering->findSegmentCandidates(segments, buckets, ignorePlayer, ignoreActors, ignoreList, skipRagdolls);
     }
 
     int World::getObjectCollisionGroup(const Ptr& ptr) const
@@ -6474,6 +6588,7 @@ namespace MWWorld
                 auto& link = released.emplace_back();
                 link.mReference = missile.getCellRef().getRefNum();
                 std::copy_n(local.ptr(), link.mTransform.size(), link.mTransform.begin());
+                mAttachedShieldProjectileRefs.insert(link.mReference);
                 return true;
             }
             catch (const std::exception& error)
@@ -6735,6 +6850,7 @@ namespace MWWorld
         mStore.validateDynamic();
         mTimeManager->setup(mGlobalVariables);
         mProjectileManager->saveLoaded(reader);
+        mAttachedShieldProjectilesDirty = true;
     }
 
     void World::setupPlayer()

@@ -883,7 +883,7 @@ namespace MWPhysics
         if (bodies.empty())
             return;
         float reach = sStepSizeDown;
-        if (savedBottom)
+        if (savedBottom && std::isfinite(*savedBottom))
         {
             // The final compound hulls follow the restored animation. A
             // bind-pose estimate can leave a whole link below a thin mesh.
@@ -891,16 +891,21 @@ namespace MWPhysics
             float bottom = std::numeric_limits<float>::max();
             for (const auto* body : bodies)
                 bottom = std::min(bottom, shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()));
-            const float toAnchor = *savedBottom - bottom;
-            const float lift = std::max(toAnchor, straddledFloorLift(mWorld, constraints));
-            // A shortened limb may now be far above its former support.
-            // Sweep to the saved level, stopping at any intervening floor.
-            if (toAnchor < 0.f)
-                reach -= toAnchor;
-            if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
-                for (auto* body : bodies)
-                    mWorld.GetBodyInterfaceNoLock().SetPosition(body->GetID(), body->GetPosition() + JPH::Vec3(0, 0, lift),
-                        JPH::EActivation::DontActivate);
+            if (std::isfinite(bottom))
+            {
+                const float toAnchor = std::clamp(*savedBottom - bottom, -4096.f, 4096.f);
+                const float straddle = straddledFloorLift(mWorld, constraints);
+                const float lift = std::clamp(
+                    std::max(toAnchor, std::isfinite(straddle) ? straddle : 0.f), -4096.f, 4096.f);
+                // A shortened limb may now be far above its former support.
+                // Sweep to the saved level, stopping at any intervening floor.
+                if (toAnchor < 0.f)
+                    reach = std::min(reach - toAnchor, 4096.f);
+                if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
+                    for (auto* body : bodies)
+                        mWorld.GetBodyInterfaceNoLock().SetPosition(body->GetID(),
+                            body->GetPosition() + JPH::Vec3(0, 0, lift), JPH::EActivation::DontActivate);
+            }
         }
         if (placement == RagdollStart::Active || placement == RagdollStart::Placed)
             sanitizeRagdollSpawn(bodies, safeAnchor);
@@ -943,7 +948,8 @@ namespace MWPhysics
         if (!ids.empty())
             mWorld.GetBodyInterfaceNoLock().DeactivateBodies(ids.data(), static_cast<int>(ids.size()));
         for (auto* body : bodies)
-            mRagdollTransforms.at(body).reset(body->GetCenterOfMassTransform());
+            if (const auto it = mRagdollTransforms.find(body); it != mRagdollTransforms.end())
+                it->second.reset(body->GetCenterOfMassTransform());
     }
 
     void PhysicsTaskScheduler::removeRagdollBodies(const std::vector<JPH::Body*>& bodies,
@@ -1015,7 +1021,8 @@ namespace MWPhysics
         body.ResetForce();
         body.ResetTorque();
         bodies().InvalidateContactCache(body.GetID());
-        mRagdollTransforms.at(&body).reset(body.GetCenterOfMassTransform());
+        if (const auto it = mRagdollTransforms.find(&body); it != mRagdollTransforms.end())
+            it->second.reset(body.GetCenterOfMassTransform());
     }
 
     PhysicsTaskScheduler::RagdollDetachSnapshot PhysicsTaskScheduler::detachRagdollConstraint(
@@ -1283,6 +1290,8 @@ namespace MWPhysics
         bool corpseCut)
     {
         RagdollTorsoDetachSnapshot result;
+        if (!constraint || !oldAction || !newAction)
+            return result;
         const auto isUpper = [&](std::size_t i) { return split.detached(i); };
         using LimbSevering::finiteRigid;
         // Finish validation and allocation before changing the controller,
@@ -1432,7 +1441,9 @@ namespace MWPhysics
                 result.poseRestoreDisplacement = std::max(result.poseRestoreDisplacement,
                     static_cast<float>((desiredTransform.GetTranslation() - before.GetTranslation()).Length()));
                 const auto a = before.GetQuaternion(), b = desiredTransform.GetQuaternion();
-                const float cosine = std::clamp(std::abs(a.Dot(b)) / std::sqrt(a.LengthSq() * b.LengthSq()), float(0), float(1));
+                const float denom = std::sqrt(a.LengthSq() * b.LengthSq());
+                const float cosine
+                    = denom > 1e-12f ? std::clamp(std::abs(a.Dot(b)) / denom, float(0), float(1)) : float(1);
                 result.poseRestoreRotation = std::max(result.poseRestoreRotation, 2 * std::acos(cosine));
             }
             else if (launch)

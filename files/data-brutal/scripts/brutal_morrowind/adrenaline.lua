@@ -108,21 +108,22 @@ end
 local function penaltyMode()
     return settings.get('adrenalinePenalties') or 'standard'
 end
-local function clinchState()
-    return I.BrutalClinch and I.BrutalClinch.status() or nil
+local FORTIFY_HEALTH = core.magic and core.magic.EFFECT_TYPE and core.magic.EFFECT_TYPE.FortifyHealth or nil
+local function getFortifyHealthEffect()
+    return types.Actor.activeEffects(self):getEffect(FORTIFY_HEALTH)
 end
-local function clinchActive(state)
-    local s=state or clinchState()
+local function clinchActive()
+    if not I.BrutalClinch then return false end
+    if I.BrutalClinch.isActive then return I.BrutalClinch.isActive() == true end
+    local s=I.BrutalClinch.status()
     return s~=nil and s.active==true
 end
 local function effectivePlayerHealth()
     local stat=types.Actor.stats.dynamic.health(self)
     local cur,maxHp=stat.current,math.max(1,stat.base)
     local fortify=0
-    if types.Actor.activeEffects and core.magic and core.magic.EFFECT_TYPE and core.magic.EFFECT_TYPE.FortifyHealth then
-        local ok,eff=pcall(function()
-            return types.Actor.activeEffects(self):getEffect(core.magic.EFFECT_TYPE.FortifyHealth)
-        end)
+    if types.Actor.activeEffects and FORTIFY_HEALTH then
+        local ok,eff=pcall(getFortifyHealthEffect)
         if ok and eff and type(eff.magnitude)=='number' then fortify=eff.magnitude end
     end
     return cur-fortify,maxHp,cur
@@ -254,7 +255,8 @@ local function syncArrestEffect(show)
         arrestEffectState=active
     end
 end
-local function clearReservation()
+local function clearReservation(force)
+    if not force and not reservation and not reservedWeapon and not reservedProjectile then return end
     if available then
         local nativeToken=query(self)
         if nativeToken~='' then cancel(self,nativeToken) end
@@ -272,7 +274,7 @@ end
 local function disable()
     meter,S.decayElapsed,S.outOfCombatElapsed,S.actionPauseElapsed,pendingKick,pendingThrow=0,0,0,0,nil,nil
     clearTransientCombatState()
-    clearReservation()
+    clearReservation(true)
     cancelSlowMotion('disabled')
     hud.destroy();fx.destroy();syncArrestEffect(false)
 end
@@ -306,8 +308,7 @@ local function update(dt)
         cancelSlowMotion('death')
     else
         local combat=inCombat()
-        local cState=clinchState()
-        local inClinch=clinchActive(cState)
+        local inClinch=clinchActive()
         local rawAction=combatActionActive(inClinch)
         local fullInCombat=combat and meter>=C.CAPACITY
         if combat and not S.wasInCombat then
@@ -708,14 +709,24 @@ local function throwResolved(e)
         applyThrowSpend()
     end
 end
+local function isReady()
+    return meter>=C.CAPACITY and not pendingKick and not pendingThrow and not reservationSpent()
+end
 return {
     interfaceName='BrutalAdrenaline',
     interface={version=10,bonus=function() self:sendEvent('BrutalAdrenalineBonus',{}) end,fill=fill,
+        isReady=isReady,isActive=function() return slowActive or slowAttackId~=nil end,
+        getPhase=function()
+            if slowActive then return 'slow'
+            elseif slowAttackId~=nil then return 'slow_pending'
+            elseif isReady() then return 'ready'
+            else return 'charging' end
+        end,
         canSuperKick=canSuperKick,reserveSuperKick=reserveSuperKick,spendThrow=spendThrow,reserveThrow=reserveThrow,
         cancelThrow=function(id) throwResolved({throwId=id,released=false}) end,status=function()
         local now=core.getSimulationTime()
         local aggressive=isAggressive()
-        return {amount=meter,capacity=C.CAPACITY,ready=meter>=C.CAPACITY and not pendingKick and not pendingThrow and not reservationSpent(),apiAvailable=available,
+        return {amount=meter,capacity=C.CAPACITY,ready=isReady(),apiAvailable=available,
             superKickPending=pendingKick,superKicks=superKicks,rejectedKicks=rejectedKicks,lastKickId=lastKickId,
             token=available and query(self) or '',gains=gains,spent=spent,hudVisible=hud.isVisible(),
             fxVisible=fx.isVisible(),decayElapsed=S.decayElapsed,decayInterval=C.DECAY_INTERVAL,
@@ -829,7 +840,7 @@ return {
             pendingThrow=data and type(data.throwId)=='number' and data.throwId or nil
             loadingThrow=pendingThrow~=nil
             superKicks,rejectedKicks=0,0
-            clearReservation()
+            clearReservation(true)
             cancelSlowMotion('load')
             clearTransientCombatState()
             S.dmgLossTotal,S.healLossTotal,S.clinchLossTotal,S.lullLossTotal=0,0,0,0

@@ -417,7 +417,7 @@ namespace MWMechanics
             const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
             const float yaw = yawOf(delta);
             const auto turn = space.chooseTurn(yaw);
-            if (!turn || contact <= 0.f || release <= contact + .55f)
+            if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
             {
                 finishPlayerGrab();
                 return;
@@ -639,7 +639,7 @@ namespace MWMechanics
         const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
         const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
         const auto turn = space.chooseTurn(yaw);
-        if (!turn || contact <= 0.f || release <= contact + .55f)
+        if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
             return false;
 
         if (interruptDodge)
@@ -779,7 +779,7 @@ namespace MWMechanics
         const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
         const float yaw = yawOf(delta);
         const auto turn = space.chooseTurn(yaw);
-        if (!turn || contact <= 0.f || release <= contact + .55f)
+        if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
         {
             reason = "not enough clear space around actor to lift and throw player";
             return false;
@@ -823,8 +823,16 @@ namespace MWMechanics
 
     void Actors::dropHeldPlayer()
     {
+        if (!mPlayerGrab)
+            return;
         // Give a released body only enough separation to clear the hand.
         const auto& npc = mPlayerGrab->attacker;
+        const auto it = npc.isEmpty() ? mIndex.end() : mIndex.find(npc.mRef);
+        if (it == mIndex.end() || it->second->isInvalid())
+        {
+            finishPlayerGrab(std::nullopt);
+            return;
+        }
         finishPlayerGrab(forward(npc.getRefData().getPosition().rot[2]) * 12.f);
     }
 
@@ -834,16 +842,19 @@ namespace MWMechanics
             return;
         const auto g = *std::exchange(mPlayerGrab, std::nullopt);
         auto world = MWBase::Environment::get().getWorld();
-        const auto npc = mIndex.find(g.attacker.mRef);
-        if (npc != mIndex.end())
+        const auto npc = g.attacker.isEmpty() ? mIndex.end() : mIndex.find(g.attacker.mRef);
+        const bool attackerValid = npc != mIndex.end() && !npc->second->isInvalid()
+            && g.attacker.getRefData().getCustomData() != nullptr;
+        if (attackerValid)
         {
             auto& stats = g.attacker.getClass().getCreatureStats(g.attacker);
             stats.mBrutalGrab = Phase::None;
             stats.mBrutalGrabVelocity = {};
             npc->second->getCharacterController().finishPairedAnimation(launch && launch->z() > 0.f && !stats.isDead());
         }
-        const auto player = mIndex.find(g.player.mRef);
-        if (!g.holding || player == mIndex.end())
+        const auto player = g.player.isEmpty() ? mIndex.end() : mIndex.find(g.player.mRef);
+        if (!g.holding || player == mIndex.end() || player->second->isInvalid()
+            || g.player.getRefData().getCustomData() == nullptr)
             return;
         const double now = world->getTimeManager()->getSimulationTime();
         mNextGrabCheck = std::max(mNextGrabCheck, now + BrutalGrab::Cooldown);
@@ -853,7 +864,7 @@ namespace MWMechanics
         stats.mBrutalGrabber = {};
         auto& ctrl = player->second->getCharacterController();
         ctrl.finishPairedAnimation(false);
-        if (stats.isDead() || (launch && world->throwPlayer(g.attacker, *launch)))
+        if (stats.isDead() || (launch && attackerValid && world->throwPlayer(g.attacker, *launch)))
             return;
         if (auto* camera = world->getCamera())
             camera->endPlayerKnockdownView();

@@ -401,9 +401,27 @@ end
 -- while still probing once after activation in case a user renamed a mod file.
 local fallbackTimerGen = 0
 
+local function needsFallbackTick()
+    if types.Actor.isDead(omwself) then
+        return false
+    end
+    return mercy ~= nil or I.MercyCAO ~= nil or I.TakeCover ~= nil or I.FairCare ~= nil
+end
+
+local function stopFallbackTick()
+    fallbackActive = false
+    fallbackLastTime = nil
+    fallbackTimerGen = fallbackTimerGen + 1
+end
+
 local function scheduleFallbackTick(gen)
     async:newUnsavableSimulationTimer(0.016, function()
         if not fallbackActive or gen ~= fallbackTimerGen then
+            return
+        end
+        if not needsFallbackTick() then
+            releaseAll()
+            stopFallbackTick()
             return
         end
         local now = core.getSimulationTime()
@@ -413,7 +431,11 @@ local function scheduleFallbackTick(gen)
             onUpdate(dt)
         end
         if fallbackActive and gen == fallbackTimerGen then
-            scheduleFallbackTick(gen)
+            if needsFallbackTick() then
+                scheduleFallbackTick(gen)
+            else
+                stopFallbackTick()
+            end
         end
     end)
 end
@@ -423,14 +445,21 @@ local function probeRenamedMods()
     if anyKnownModContent or fallbackActive then
         return
     end
-    if mercy or I.MercyCAO or I.TakeCover or I.FairCare or I.NGardeFencer then
+    if I.NGardeFencer then
+        enforceNGardeStop()
+    end
+    if needsFallbackTick() then
         fallbackActive = true
         fallbackLastTime = core.getSimulationTime()
         fallbackTimerGen = fallbackTimerGen + 1
         local gen = fallbackTimerGen
         onUpdate(0.016)
         if fallbackActive and gen == fallbackTimerGen then
-            scheduleFallbackTick(gen)
+            if needsFallbackTick() then
+                scheduleFallbackTick(gen)
+            else
+                stopFallbackTick()
+            end
         end
     end
 end
@@ -458,18 +487,14 @@ local engineHandlers = {
     onInactive = function()
         releaseAll()
         ngardeStopped = false
-        fallbackActive = false
-        fallbackLastTime = nil
-        fallbackTimerGen = fallbackTimerGen + 1
+        stopFallbackTick()
     end,
     onLoad = function()
         restoreRange()
         mercyChecked = false
         mercy = nil
         ngardeStopped = false
-        fallbackActive = false
-        fallbackLastTime = nil
-        fallbackTimerGen = fallbackTimerGen + 1
+        stopFallbackTick()
         lastSuppress = nil
         lastManaged = nil
         lastBlockNative = nil
@@ -482,8 +507,6 @@ local engineHandlers = {
         wantPauseLocomotion = false
         prevLock = 0
         postActionTimer = 0
-        fallbackActive = false
-        fallbackLastTime = nil
         scheduleFallbackProbe()
     end,
     _onBrutalExternalAiUpdated = onExternalAiUpdated,

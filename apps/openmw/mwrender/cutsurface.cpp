@@ -202,6 +202,8 @@ namespace MWRender
     void CutRim::add(osg::Geometry& skin, const osg::Matrixd& toPose, std::span<const osg::Vec3f> contour,
         const osg::Vec3f& center, const osg::Vec3f& u, const osg::Vec3f& v, float radius, float phase)
     {
+        if (&skin == this)
+            return;
         const auto* vertices = dynamic_cast<const osg::Vec3Array*>(skin.getVertexArray());
         if (!vertices || contour.empty() || radius < .01f)
             return;
@@ -302,6 +304,8 @@ namespace MWRender
         {
             if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
             {
+                if (surface == this)
+                    return false;
                 std::unique_lock<std::mutex> lock(surface->mMutex);
                 if (!surface->drawBuffer(frame))
                     return false;
@@ -323,7 +327,9 @@ namespace MWRender
 
     bool CutRim::pose(osg::Geometry* buffer, unsigned frame) const
     {
-        auto* output = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
+        auto* output = dynamic_cast<osg::Vec3Array*>(buffer ? buffer->getVertexArray() : nullptr);
+        if (!output)
+            return false;
         auto it = output->begin();
         std::vector<std::uint64_t> nextRevisions;
         if (frame != sQuery)
@@ -335,17 +341,26 @@ namespace MWRender
             std::uint64_t nextRev = patch.lastPoseRevision;
             if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
             {
+                if (surface == this)
+                    return false;
                 lock = std::unique_lock(surface->mMutex);
                 mesh = frame == sQuery ? surface->pickBuffer() : surface->drawBuffer(frame);
                 nextRev = surface->mPoseRevision;
             }
             else if (mesh && mesh->getVertexArray())
                 nextRev = static_cast<std::uint64_t>(mesh->getVertexArray()->getModifiedCount()) + 1u;
-            if (!mesh)
+            const auto* points = dynamic_cast<const osg::Vec3Array*>(mesh ? mesh->getVertexArray() : nullptr);
+            if (!points)
                 return false;
-            const auto& points = *static_cast<const osg::Vec3Array*>(mesh->getVertexArray());
+            const std::size_t remaining = static_cast<std::size_t>(output->end() - it);
+            if (patch.corners.size() > remaining)
+                return false;
             for (unsigned corner : patch.corners)
-                *it++ = points[corner];
+            {
+                if (corner >= points->size())
+                    return false;
+                *it++ = (*points)[corner];
+            }
             if (frame != sQuery)
                 nextRevisions.push_back(nextRev);
         }

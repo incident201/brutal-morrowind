@@ -997,16 +997,35 @@ namespace MWPhysics
         for (const auto& old : rig->mLegacyPose)
         {
             names.push_back(old.mBone);
-            legacy.emplace(old.mBone, old.mBody < 0 ? osg::Matrixf::identity() : bones.at(old.mBone));
+            if (old.mBody < 0)
+                legacy.emplace(old.mBone, osg::Matrixf::identity());
+            else
+            {
+                const auto boneIt = bones.find(old.mBone);
+                if (boneIt == bones.end())
+                    return BonePose::Rejected;
+                legacy.emplace(old.mBone, boneIt->second);
+            }
         }
         const auto& root = rig->mParts.front().mBone;
+        const auto rootBoneIt = bones.find(root);
+        if (rootBoneIt == bones.end())
+            return BonePose::Rejected;
         if (!rig->mLegacyRootHolder.empty())
-            legacy.at(rig->mLegacyRootHolder) = rig->mLegacyRootLocal * bones.at(root);
+        {
+            const auto holderIt = legacy.find(rig->mLegacyRootHolder);
+            if (holderIt == legacy.end())
+                return BonePose::Rejected;
+            holderIt->second = rig->mLegacyRootLocal * rootBoneIt->second;
+        }
         if (!decode(creaturePoseTag(rig, true), names, legacy))
             return BonePose::Rejected;
         if (!rig->mLegacyRootHolder.empty())
         {
-            legacy.emplace(root, osg::Matrixf::inverse(rig->mLegacyRootLocal) * legacy.at(rig->mLegacyRootHolder));
+            const auto holderIt = legacy.find(rig->mLegacyRootHolder);
+            if (holderIt == legacy.end())
+                return BonePose::Rejected;
+            legacy.emplace(root, osg::Matrixf::inverse(rig->mLegacyRootLocal) * holderIt->second);
             if (fitWhole)
             {
                 // In some old saves the mesh carrying the torso had already
@@ -1016,16 +1035,25 @@ namespace MWPhysics
                 // A control node can animate the entire torso relative
                 // to its origin. This offset belongs to all its branches.
                 const bool marker = rig->mLegacyRootHolder == rig->mLegacyPose.front().mBone;
-                const auto savedRoot = osg::Matrixf::inverse(legacy.at(root));
-                const auto liveRoot = osg::Matrixf::inverse(bones.at(root));
+                const auto savedRootIt = legacy.find(root);
+                if (savedRootIt == legacy.end())
+                    return BonePose::Rejected;
+                const auto savedRoot = osg::Matrixf::inverse(savedRootIt->second);
+                const auto liveRoot = osg::Matrixf::inverse(rootBoneIt->second);
                 const auto bindRoot = osg::Matrixf::inverse(rig->mParts.front().mBindWorld);
                 for (const auto& part : rig->mParts)
                 {
-                    if (part.mParent != 0 || !legacy.contains(part.mBone))
+                    if (part.mParent != 0)
                         continue;
-                    const auto point = legacy.at(part.mBone).getTrans() * savedRoot;
+                    const auto legIt = legacy.find(part.mBone);
+                    if (legIt == legacy.end())
+                        continue;
+                    const auto liveIt = bones.find(part.mBone);
+                    if (liveIt == bones.end())
+                        return BonePose::Rejected;
+                    const auto point = legIt->second.getTrans() * savedRoot;
                     const auto rest = part.mBindWorld.getTrans() * bindRoot;
-                    const auto live = bones.at(part.mBone).getTrans() * liveRoot;
+                    const auto live = liveIt->second.getTrans() * liveRoot;
                     const float reach = marker ? rig->mBodyExtent : part.mRadius;
                     if (std::min((point - rest).length(), (point - live).length()) > reach)
                         return BonePose::Rejected;
@@ -1034,7 +1062,8 @@ namespace MWPhysics
         }
         const bool mounted = std::any_of(rig->mParts.begin(), rig->mParts.end(),
             [](const auto& part) { return part.mIsRider; });
-        if (!legacy.contains(root))
+        const auto legacyRootIt = legacy.find(root);
+        if (legacyRootIt == legacy.end())
             return BonePose::Rejected;
         // A shoulder that used to hang from the control root can be
         // several body lengths away from its new torso anchor. Keep the
@@ -1054,10 +1083,15 @@ namespace MWPhysics
                 const auto restored = legacy.find(parent.mBone);
                 if (restored == legacy.end())
                     continue;
+                const auto livePartIt = bones.find(part.mBone);
+                const auto liveParentIt = bones.find(parent.mBone);
+                const auto savedPartIt = legacy.find(part.mBone);
+                if (livePartIt == bones.end() || liveParentIt == bones.end() || savedPartIt == legacy.end())
+                    return BonePose::Rejected;
                 const auto& torso = restored->second;
                 const auto bind = part.mBindWorld.getTrans() * osg::Matrixf::inverse(parent.mBindWorld) * torso;
-                const auto live = bones.at(part.mBone).getTrans() * osg::Matrixf::inverse(bones.at(parent.mBone)) * torso;
-                const auto saved = legacy.at(part.mBone).getTrans();
+                const auto live = livePartIt->second.getTrans() * osg::Matrixf::inverse(liveParentIt->second) * torso;
+                const auto saved = savedPartIt->second.getTrans();
                 const float length = std::max((bind - torso.getTrans()).length(), (live - torso.getTrans()).length());
                 const float reach = (parent.mRadius + parent.mHalfLength) * torso.getScale().x();
                 if ((saved - torso.getTrans()).length() > length + reach)
@@ -1077,27 +1111,36 @@ namespace MWPhysics
             // With no surviving parent-child pair the old control root
             // could rotate independently of the visible torso. Retain the
             // saved location and use the actor's current orientation.
-            auto& torso = legacy.at(root);
+            auto& torso = legacyRootIt->second;
             const auto savedPosition = torso.getTrans();
-            torso = bones.at(root);
+            torso = rootBoneIt->second;
             torso.setTrans(savedPosition);
         }
         const BoneMatrices reference = mounted || refitRigid ? bones : BoneMatrices{};
-        const auto assemble = [&](bool animateMount) {
+        const auto assemble = [&](bool animateMount) -> bool {
             for (const auto& part : rig->mParts)
             {
-                auto& target = bones.at(part.mBone);
+                const auto targetIt = bones.find(part.mBone);
+                if (targetIt == bones.end())
+                    return false;
+                auto& target = targetIt->second;
                 const auto saved = legacy.find(part.mBone);
                 if (saved != legacy.end())
                     target = saved->second;
                 if (part.mParent < 0)
                     continue;
                 const auto& parent = rig->mParts[part.mParent];
-                const auto& parentWorld = bones.at(parent.mBone);
+                const auto parentIt = bones.find(parent.mBone);
+                if (parentIt == bones.end())
+                    return false;
+                const auto& parentWorld = parentIt->second;
                 if (refitRigid || part.mIsRider || (animateMount && saved == legacy.end() && !part.mIsTail))
                 {
-                    const auto live = reference.at(part.mBone) * osg::Matrixf::inverse(reference.at(parent.mBone))
-                        * parentWorld;
+                    const auto refPartIt = reference.find(part.mBone);
+                    const auto refParentIt = reference.find(parent.mBone);
+                    if (refPartIt == reference.end() || refParentIt == reference.end())
+                        return false;
+                    const auto live = refPartIt->second * osg::Matrixf::inverse(refParentIt->second) * parentWorld;
                     if (refitRigid || saved == legacy.end())
                         target = live;
                     else
@@ -1116,8 +1159,10 @@ namespace MWPhysics
                         target.setTrans(bind.getTrans());
                 }
             }
+            return true;
         };
-        assemble(mounted);
+        if (!assemble(mounted))
+            return BonePose::Rejected;
         if ((mounted || refitRigid) && fitWhole)
         {
             // The old reference records the bottom of the retained hull.
@@ -1128,7 +1173,10 @@ namespace MWPhysics
                 float z = std::numeric_limits<float>::max();
                 for (const auto& part : rig->mParts)
                 {
-                    const auto& pose = bones.at(part.mBone);
+                    const auto poseIt = bones.find(part.mBone);
+                    if (poseIt == bones.end())
+                        continue;
+                    const auto& pose = poseIt->second;
                     for (const auto& hull : part.mHulls)
                         for (const auto& vertex : hull.mVertices)
                             z = std::min(z, (vertex * pose).z());
@@ -1949,24 +1997,66 @@ namespace MWPhysics
             }
             if (!cachedAnatomy)
             {
-                std::vector<JPH::Mat44> bind;
-                bind.reserve(mParts.size());
-                for (std::size_t i = 0; i < mParts.size(); ++i)
+                if (canCacheAnatomy)
                 {
-                    const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * rig.mParts[i].mBindWorld;
-                    const auto axis = [&](unsigned j) {
-                        return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
-                    };
-                    bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+                    // Build bind-pose collision exclusions from unscaled template shapes
+                    // and transforms so a scaled creature dying first cannot poison the
+                    // shared anatomy cache for normal-scale instances.
+                    JPH::RagdollSettings anatomySettings;
+                    anatomySettings.mSkeleton = settings.mSkeleton;
+                    anatomySettings.mParts.resize(rig.mParts.size());
+                    std::vector<JPH::Mat44> bind;
+                    bind.reserve(rig.mParts.size());
+                    for (std::size_t i = 0; i < rig.mParts.size(); ++i)
+                    {
+                        const auto& def = rig.mParts[i];
+                        const osg::Vec3f center = def.mCenter * def.mBindWorld;
+                        osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, def.mBindWorld);
+                        if (axisWorld.normalize() < 1e-6f)
+                            axisWorld = osg::Vec3f(0, 0, 1);
+                        const JPH::Quat bindRot = JPH::Quat::sFromTo(
+                            JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld));
+                        const JPH::Vec3 bindPos = Misc::Convert::toJolt<JPH::Vec3>(center);
+                        const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bindRot))
+                            * osg::Matrixf::translate(center);
+                        const osg::Matrixf renderFromBody = def.mBindWorld * osg::Matrixf::inverse(bodyMatrix);
+                        JPH::ShapeRefC shape = makeCreatureShape(def.mHulls, renderFromBody);
+                        if (!shape)
+                            shape = new JPH::CapsuleShape(std::max(def.mHalfLength, .05f), std::max(def.mRadius, 1.5f));
+                        anatomySettings.mParts[i].SetShape(shape.GetPtr());
+                        anatomySettings.mParts[i].mPosition = JPH::RVec3(bindPos);
+                        anatomySettings.mParts[i].mRotation = bindRot;
+                        bind.push_back(JPH::Mat44::sRotationTranslation(bindRot, bindPos));
+                    }
+                    anatomySettings.DisableParentChildCollisions(bind.data());
+                    cachedAnatomy = const_cast<JPH::GroupFilterTable*>(static_cast<const JPH::GroupFilterTable*>(
+                        anatomySettings.mParts.front().mCollisionGroup.GetGroupFilter()));
+                    if (cachedAnatomy)
+                    {
+                        std::lock_guard lock(rig.mAnatomyCache->mMutex);
+                        if (!rig.mAnatomyCache->mFilter)
+                            rig.mAnatomyCache->mFilter = cachedAnatomy;
+                        else
+                            cachedAnatomy = rig.mAnatomyCache->mFilter;
+                    }
                 }
-                settings.DisableParentChildCollisions(bind.data());
-                cachedAnatomy = const_cast<JPH::GroupFilterTable*>(
-                    static_cast<const JPH::GroupFilterTable*>(settings.mParts.front().mCollisionGroup.GetGroupFilter()));
-                if (canCacheAnatomy && cachedAnatomy)
+                else
                 {
-                    std::lock_guard lock(rig.mAnatomyCache->mMutex);
-                    if (!rig.mAnatomyCache->mFilter)
-                        rig.mAnatomyCache->mFilter = cachedAnatomy;
+                    std::vector<JPH::Mat44> bind;
+                    bind.reserve(mParts.size());
+                    for (std::size_t i = 0; i < mParts.size(); ++i)
+                    {
+                        const float s = i < builds.size() ? builds[i].mSize : 1.f;
+                        const auto scaledBind = rig.mParts[i].mBindWorld * osg::Matrixf::scale(s, s, s);
+                        const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * scaledBind;
+                        const auto axis = [&](unsigned j) {
+                            return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
+                        };
+                        bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+                    }
+                    settings.DisableParentChildCollisions(bind.data());
+                    cachedAnatomy = const_cast<JPH::GroupFilterTable*>(static_cast<const JPH::GroupFilterTable*>(
+                        settings.mParts.front().mCollisionGroup.GetGroupFilter()));
                 }
             }
             creatureControl->mAnatomy = cachedAnatomy.GetPtr();
@@ -2499,8 +2589,6 @@ namespace MWPhysics
             mJoints.push_back(std::move(joint));
         }
         setupController(settings);
-        if (!rig.mLooseMeshes.empty())
-            dropLooseMeshes(placement);
         addToWorld(placement, savedBottom, startAsleep);
         // A live impact needs drives immediately. On load PhysicsSystem
         // configures the controller after rebuilding the last tail joint,
@@ -2515,6 +2603,8 @@ namespace MWPhysics
                 throw;
             }
         }
+        if (!rig.mLooseMeshes.empty())
+            dropLooseMeshes(placement);
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
         {
             const std::size_t chestIdx = (humanoidAnatomical && idxSpine) ? *idxSpine : hitPart;
@@ -3988,9 +4078,12 @@ namespace MWPhysics
             if (showOwner != prop->mBody->IsInBroadPhase())
             {
                 if (showOwner)
-                    interface.AddBody(prop->mBody->GetID(), JPH::EActivation::Activate);
+                    interface.AddBody(prop->mBody->GetID(), JPH::EActivation::DontActivate);
                 else
+                {
+                    mTaskScheduler->forgetBodyExclusions(*prop->mBody);
                     interface.RemoveBody(prop->mBody->GetID());
+                }
             }
         }
         for (auto* body : mBodies)
@@ -4329,6 +4422,8 @@ namespace MWPhysics
                 if (delta.LengthSq() < distance) { distance = delta.LengthSq(); part = i; }
             }
         }
+        if (part >= mParts.size())
+            return false;
         if (!id)
             id = (std::uint64_t(1) << 62) | ++static_cast<RagdollController*>(mController.get())->mSerial;
         if (mCreature)
@@ -4776,7 +4871,7 @@ namespace MWPhysics
         mWallPinNormal = wallNormal;
         mWallPinned = true;
         if (mController)
-            mController->setWallPinned(true);
+            mController->setWallPinned(true, mWallPinPart);
         if (freshImpact)
             mPublishedSleep = false;
         return true;

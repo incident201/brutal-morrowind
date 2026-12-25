@@ -66,6 +66,8 @@
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/npcstats.hpp"
 
+#include "../mwlua/luamanagerimp.hpp"
+
 #include "../mwscript/globalscripts.hpp"
 
 #include "quicksavemanager.hpp"
@@ -73,6 +75,7 @@
 void MWState::StateManager::cleanup(bool force)
 {
     mSaveAsNew = false;
+    mPendingPostLoadRecovery.reset();
     if (mState != State_NoGame || force)
     {
         MWBase::Environment::get().getSoundManager()->clear();
@@ -674,6 +677,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         checkSave(data, "save buffer", true);
         const bool degraded = report.mScriptErrors || report.mDiscarded;
         const bool redirect = mSaveAsNew || degraded || (slot && (slot->mProtected || !backUpSlot(*slot)));
+        const bool redirectedExisting = (slot != nullptr) && redirect;
         if (redirect)
         {
             if (slot && !slot->mProtected && !mSaveAsNew)
@@ -691,12 +695,14 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         Settings::saves().mCharacter.set(Files::pathToUnicodeString(slot->mPath.parent_path().filename()));
         mLastSavegame = slot->mPath;
         mSaveAsNew = false;
+        mPendingPostLoadRecovery.reset();
         if (redirect)
         {
             if (degraded)
                 protectSlot(character, targetPath);
-            MWBase::Environment::get().getWindowManager()->messageBox(
-                report.mScriptErrors ? "#{OMWEngine:SaveLuaRecovery}" : "#{OMWEngine:SaveSeparateSlot}");
+            if (degraded || redirectedExisting)
+                MWBase::Environment::get().getWindowManager()->messageBox(
+                    report.mScriptErrors ? "#{OMWEngine:SaveLuaRecovery}" : "#{OMWEngine:SaveSeparateSlot}");
         }
 
         const auto finish = std::chrono::steady_clock::now();
@@ -985,13 +991,18 @@ void MWState::StateManager::loadSlot(const Character* character, const std::file
             if (mapped != actorIdConverter.mMappings.end())
                 MWBase::Environment::get().getMechanicsManager()->cleanupSummonedCreature(mapped->second);
         }
-        // Flush onLoad delayed actions (such as SetBrutalBloodData) while the load Recovery::Report is still active.
-        MWBase::Environment::get().getLuaManager()->applyDelayedActions();
         if (backup || report.mDiscarded || report.mScriptErrors)
         {
             mSaveAsNew = true;
+            mPendingPostLoadRecovery.reset();
             protectSlot(character, filepath);
             window->messageBox(backup ? "#{OMWEngine:SaveBackupLoaded}" : "#{OMWEngine:SaveRecovered}");
+        }
+        else
+        {
+            mPendingPostLoadRecovery = PendingPostLoadRecovery{ character, filepath };
+            if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+                lua->beginPostLoadRecovery();
         }
     }
     catch (const SaveVersionTooNewError& e)
@@ -1086,6 +1097,8 @@ void MWState::StateManager::quickLoad()
 void MWState::StateManager::deleteGame(const MWState::Character* character, const MWState::Slot* slot)
 {
     const std::filesystem::path savePath = slot->mPath;
+    if (mPendingPostLoadRecovery && mPendingPostLoadRecovery->mPath == savePath)
+        mPendingPostLoadRecovery.reset();
     mCharacterManager.deleteSlot(slot, character);
     if (mLastSavegame == savePath)
     {
@@ -1155,6 +1168,28 @@ void MWState::StateManager::update(float duration)
         loadGame(character, mLoadRequest->second);
         mLoadRequest = std::nullopt;
     }
+}
+
+void MWState::StateManager::notifyPostLoadRecovery(unsigned discarded, unsigned scriptErrors)
+{
+    if (!mPendingPostLoadRecovery || (discarded == 0 && scriptErrors == 0))
+        return;
+    const auto pending = std::move(*mPendingPostLoadRecovery);
+    mPendingPostLoadRecovery.reset();
+    const Character* character = pending.mCharacter;
+    const bool validCharacter = std::ranges::find_if(mCharacterManager, [=](const Character& c) {
+        return &c == character;
+    }) != mCharacterManager.end();
+    if (!validCharacter)
+        character = getCurrentCharacter();
+    mSaveAsNew = true;
+    protectSlot(character, pending.mPath);
+    MWBase::Environment::get().getWindowManager()->messageBox("#{OMWEngine:SaveRecovered}");
+}
+
+void MWState::StateManager::finishPostLoadRecovery()
+{
+    mPendingPostLoadRecovery.reset();
 }
 
 bool MWState::StateManager::confirmLoading(const std::vector<std::string_view>& missingFiles) const

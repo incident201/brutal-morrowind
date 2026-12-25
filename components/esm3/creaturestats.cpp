@@ -11,6 +11,29 @@
 
 namespace ESM
 {
+    namespace
+    {
+        // Keep shared read/write bounds in sync with MWWorld::InventoryStore::Slots (19).
+        constexpr int32_t sMaxInventorySlots = 19;
+        constexpr double sMaxSavedSimTime = 1e12;
+        constexpr float sMaxFortifyFatigueBonus = 1e7f;
+
+        bool validFleeUntil(double value)
+        {
+            return std::isfinite(value) && value >= 0.0 && value <= sMaxSavedSimTime;
+        }
+
+        bool validFortifyFatigueBonus(float value)
+        {
+            return std::isfinite(value) && value >= 0.f && value <= sMaxFortifyFatigueBonus;
+        }
+
+        bool validDroppedGear(const CreatureStats::DroppedGear& entry)
+        {
+            return entry.mItem.isSet() && entry.mSlot >= 0 && entry.mSlot < sMaxInventorySlots
+                && std::isfinite(entry.mDroppedAt) && entry.mDroppedAt >= 0.0 && entry.mDroppedAt <= sMaxSavedSimTime;
+        }
+    }
 
     void CreatureStats::load(ESMReader& esm)
     {
@@ -207,7 +230,7 @@ namespace ESM
             double fleeUntil = 0.0;
             if (SaveRecovery::readOptional(esm, "BFLE", [&] { esm.getHNT(fleeUntil, "BFLE"); }))
             {
-                if (std::isfinite(fleeUntil) && fleeUntil >= 0.0)
+                if (validFleeUntil(fleeUntil))
                     mBrutalFleeUntil = fleeUntil;
                 else
                     SaveRecovery::discard("Invalid brutal flee timer");
@@ -250,7 +273,7 @@ namespace ESM
             float bonus = 0.f;
             if (SaveRecovery::readOptional(esm, "BFFB", [&] { esm.getHNT(bonus, "BFFB"); }))
             {
-                if (std::isfinite(bonus) && bonus >= 0.f)
+                if (validFortifyFatigueBonus(bonus))
                     mBrutalFortifyFatigueBonus = bonus;
                 else
                     SaveRecovery::discard("Invalid brutal fortify fatigue bonus");
@@ -290,8 +313,7 @@ namespace ESM
                 esm.getHNT(entry.mDroppedAt, "BDTM");
                 if (!esm.applyContentFileMapping(entry.mItem))
                     return;
-                if (entry.mItem.isSet() && entry.mSlot >= 0 && std::isfinite(entry.mDroppedAt)
-                    && mBrutalDroppedGear.size() < 8)
+                if (validDroppedGear(entry) && mBrutalDroppedGear.size() < 8)
                 {
                     mBrutalDroppedGear.push_back(entry);
                 }
@@ -410,7 +432,7 @@ namespace ESM
         }
         if (mMissingACDT)
             esm.writeHNT("NOAC", mMissingACDT);
-        if (std::isfinite(mBrutalFleeUntil) && mBrutalFleeUntil > 0.0)
+        if (validFleeUntil(mBrutalFleeUntil) && mBrutalFleeUntil > 0.0)
             esm.writeHNT("BFLE", mBrutalFleeUntil);
         // Pre-fix saves may contain an erroneous masked-root ragdoll displacement.
         if (mDead)
@@ -423,7 +445,7 @@ namespace ESM
             esm.writeHNT("BWHN", mWristWound.mHands);
             esm.writeHNT("BWMK", static_cast<std::uint8_t>(mWristWound.resolvedMask()));
         }
-        if (std::isfinite(mBrutalFortifyFatigueBonus) && mBrutalFortifyFatigueBonus > 0.f)
+        if (validFortifyFatigueBonus(mBrutalFortifyFatigueBonus) && mBrutalFortifyFatigueBonus > 0.f)
             esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
         if (mBrutalStaminaExhausted)
             esm.writeHNT("BSXE", mBrutalStaminaExhausted);
@@ -437,7 +459,7 @@ namespace ESM
         }
         for (const auto& entry : mBrutalDroppedGear)
         {
-            if (!entry.mItem.isSet() || entry.mSlot < 0 || !std::isfinite(entry.mDroppedAt))
+            if (!validDroppedGear(entry))
                 continue;
             esm.writeFormId(entry.mItem, true, "BDRP");
             esm.writeHNT("BDSL", entry.mSlot);

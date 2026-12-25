@@ -280,6 +280,7 @@ namespace MWWorld
 
     void World::changingFragmentCell(CellStore& cell, bool loading)
     {
+        mAttachedShieldProjectilesDirty = true;
         if (mSeparatedCorpses.empty())
             return;
         mFragmentCellsChanged = true;
@@ -351,7 +352,7 @@ namespace MWWorld
             if (mFragmentCellsChanged)
             {
                 const bool present = activeCell(record.ownerCell);
-                unsigned absent = present ? 0u : (limbBits | head);
+                unsigned absent = present ? 0u : CutLayout::All;
                 for (const auto& [fragment, cell] : record.destinations)
                 {
                     if (activeCell(cell))
@@ -359,7 +360,7 @@ namespace MWWorld
                     else
                         absent |= fragment;
                 }
-                if (!present && absent == (limbBits | head))
+                if (!present && absent == CutLayout::All)
                 {
                     removeFragmentDisplay(owner, record);
                     ++it;

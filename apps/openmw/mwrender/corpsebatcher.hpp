@@ -207,10 +207,19 @@ namespace MWRender
         osg::ref_ptr<osg::Group> mPropBatchRoot;
         SceneUtil::UnrefQueue& mUnrefQueue;
         DynamicRigidBatcher* mDynamicRigidBatcher = nullptr;
+        struct PropRetryEntry
+        {
+            std::uint64_t retryAfterFrame = 0;
+            const MWWorld::CellStore* cell = nullptr;
+            osg::observer_ptr<osg::Node> baseNode;
+        };
+
         std::uint64_t mNextBucketId = 1;
+        std::uint64_t mUpdateFrame = 0;
         MergedStateCache mMergedStateCache;
         std::size_t mNextCachePrune = 256;
         std::unordered_map<const MWWorld::LiveCellRefBase*, Entry> mEntries;
+        std::unordered_map<const MWWorld::LiveCellRefBase*, PropRetryEntry> mPropSnapshotRetry;
         std::unordered_map<std::uint64_t, Bucket> mBuckets;
         std::map<BucketKey, std::uint64_t> mBucketIndex;
         std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;

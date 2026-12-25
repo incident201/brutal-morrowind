@@ -754,6 +754,11 @@ namespace MWRender
             mSpearGrip = {};
         const std::array<osg::Node*, 2> nodes{ rightNode, leftNode };
         const auto& struck = mSweepWeapons[mWallStruckMount];
+        if (mSwordWallStruck && struck.node.get() != nodes[mWallStruckMount])
+        {
+            mSwordWallStruck = false;
+            mWallStruckMount = 0;
+        }
         if (!wallAllowed || sliding || struck.node.get() != nodes[mWallStruckMount])
         {
             // A replacement weapon/rig cannot inherit the outgoing model's recovery.
@@ -980,8 +985,11 @@ namespace MWRender
             const float age = weapon.recoilAge;
             const float retreat = age < .1f ? 8.f * smooth(age / .1f)
                 : age < .25f ? 8.f : 8.f * (1.f - smooth((age - .25f) / .2f));
+            const double safeFovRatio = (std::isfinite(fovRatio) && fovRatio > 1e-4f)
+                ? static_cast<double>(fovRatio)
+                : 1.0;
             const osg::Matrixf inverseProjection(viewD
-                * osg::Matrixd::scale(1.0 / static_cast<double>(fovRatio), 1.0 / static_cast<double>(fovRatio), 1.0)
+                * osg::Matrixd::scale(1.0 / safeFovRatio, 1.0 / safeFovRatio, 1.0)
                 * cameraWorldD);
             struct Reach
             {

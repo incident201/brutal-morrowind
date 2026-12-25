@@ -32,6 +32,7 @@
 #include <osg/Geometry>
 #include <osg/Matrixd>
 #include <osg/Node>
+#include <osg/PrimitiveSet>
 #include <osg/TriangleFunctor>
 #include <osg/TriangleIndexFunctor>
 #include <osg/Vec3d>
@@ -313,6 +314,13 @@ namespace MWRender
                     return;
                 }
             }
+            IndexedPrimitiveFunctor primFunctor(this);
+            if (drawable->supports(static_cast<const osg::PrimitiveFunctor&>(primFunctor)))
+            {
+                drawable->accept(primFunctor);
+                if (!primFunctor.unsupportedVertexArray)
+                    return;
+            }
             if (!mCurrentDrawable.refnumSpans.empty())
             {
                 mCurrentDrawable.needsConfirm = true;
@@ -382,6 +390,156 @@ namespace MWRender
                 const unsigned int prim = primitiveIndex++;
                 if (i0 < vertCount && i1 < vertCount && i2 < vertCount)
                     self->triangle(verts[i0], verts[i1], verts[i2], i0, prim);
+            }
+        };
+
+        // Preserves vertex indices across osg::Drawable::accept(osg::PrimitiveFunctor&)
+        // (such as SceneUtil::StaticBatchDrawable), allowing RefnumSpan resolution without
+        // falling back to needsConfirm single-ray re-confirmation.
+        struct IndexedPrimitiveFunctor final : osg::PrimitiveFunctor
+        {
+            SwordSegmentIntersector* self = nullptr;
+            const osg::Vec3f* vertsF = nullptr;
+            const osg::Vec3d* vertsD = nullptr;
+            std::size_t vertCount = 0;
+            unsigned int primitiveIndex = 0;
+            bool unsupportedVertexArray = false;
+
+            explicit IndexedPrimitiveFunctor(SwordSegmentIntersector* s)
+                : self(s)
+            {
+            }
+
+            void setVertexArray(unsigned int, const osg::Vec2*) override
+            {
+                vertsF = nullptr;
+                vertsD = nullptr;
+                vertCount = 0;
+                unsupportedVertexArray = true;
+            }
+            void setVertexArray(unsigned int count, const osg::Vec3* vertices) override
+            {
+                vertsF = vertices;
+                vertsD = nullptr;
+                vertCount = vertices ? count : 0;
+            }
+            void setVertexArray(unsigned int, const osg::Vec4*) override
+            {
+                vertsF = nullptr;
+                vertsD = nullptr;
+                vertCount = 0;
+                unsupportedVertexArray = true;
+            }
+            void setVertexArray(unsigned int, const osg::Vec2d*) override
+            {
+                vertsF = nullptr;
+                vertsD = nullptr;
+                vertCount = 0;
+                unsupportedVertexArray = true;
+            }
+            void setVertexArray(unsigned int count, const osg::Vec3d* vertices) override
+            {
+                vertsF = nullptr;
+                vertsD = vertices;
+                vertCount = vertices ? count : 0;
+            }
+            void setVertexArray(unsigned int, const osg::Vec4d*) override
+            {
+                vertsF = nullptr;
+                vertsD = nullptr;
+                vertCount = 0;
+                unsupportedVertexArray = true;
+            }
+
+            void emitTriangle(unsigned int i0, unsigned int i1, unsigned int i2)
+            {
+                const unsigned int prim = primitiveIndex++;
+                if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
+                    return;
+                if (vertsF)
+                    self->triangle(vertsF[i0], vertsF[i1], vertsF[i2], i0, prim);
+                else if (vertsD)
+                    self->triangle(osg::Vec3f(vertsD[i0]), osg::Vec3f(vertsD[i1]), osg::Vec3f(vertsD[i2]), i0, prim);
+            }
+
+            template <class IndexAt>
+            void dispatchMode(GLenum mode, GLsizei count, IndexAt&& indexAt)
+            {
+                if ((!vertsF && !vertsD) || count < 3)
+                    return;
+                switch (mode)
+                {
+                    case GL_TRIANGLES:
+                        for (GLsizei i = 2; i < count; i += 3)
+                            emitTriangle(indexAt(i - 2), indexAt(i - 1), indexAt(i));
+                        break;
+                    case GL_TRIANGLE_STRIP:
+                        for (GLsizei i = 2; i < count; ++i)
+                        {
+                            if (i & 1)
+                                emitTriangle(indexAt(i - 2), indexAt(i), indexAt(i - 1));
+                            else
+                                emitTriangle(indexAt(i - 2), indexAt(i - 1), indexAt(i));
+                        }
+                        break;
+                    case GL_TRIANGLE_FAN:
+                    case GL_POLYGON:
+                    {
+                        const unsigned int i0 = indexAt(0);
+                        for (GLsizei i = 2; i < count; ++i)
+                            emitTriangle(i0, indexAt(i - 1), indexAt(i));
+                        break;
+                    }
+                    case GL_QUADS:
+                        for (GLsizei i = 3; i < count; i += 4)
+                        {
+                            const unsigned int a = indexAt(i - 3);
+                            const unsigned int b = indexAt(i - 2);
+                            const unsigned int c = indexAt(i - 1);
+                            const unsigned int d = indexAt(i);
+                            emitTriangle(a, b, c);
+                            emitTriangle(a, c, d);
+                        }
+                        break;
+                    case GL_QUAD_STRIP:
+                        for (GLsizei i = 3; i < count; i += 2)
+                        {
+                            const unsigned int a = indexAt(i - 3);
+                            const unsigned int b = indexAt(i - 2);
+                            const unsigned int c = indexAt(i - 1);
+                            const unsigned int d = indexAt(i);
+                            emitTriangle(a, b, c);
+                            emitTriangle(b, d, c);
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            void drawArrays(GLenum mode, GLint first, GLsizei count) override
+            {
+                if (first < 0 || count < 3)
+                    return;
+                dispatchMode(mode, count, [first](GLsizei k) { return static_cast<unsigned int>(first + k); });
+            }
+            void drawElements(GLenum mode, GLsizei count, const GLubyte* indices) override
+            {
+                if (!indices || count < 3)
+                    return;
+                dispatchMode(mode, count, [indices](GLsizei k) { return static_cast<unsigned int>(indices[k]); });
+            }
+            void drawElements(GLenum mode, GLsizei count, const GLushort* indices) override
+            {
+                if (!indices || count < 3)
+                    return;
+                dispatchMode(mode, count, [indices](GLsizei k) { return static_cast<unsigned int>(indices[k]); });
+            }
+            void drawElements(GLenum mode, GLsizei count, const GLuint* indices) override
+            {
+                if (!indices || count < 3)
+                    return;
+                dispatchMode(mode, count, [indices](GLsizei k) { return static_cast<unsigned int>(indices[k]); });
             }
         };
 

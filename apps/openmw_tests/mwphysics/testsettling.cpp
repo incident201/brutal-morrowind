@@ -30,6 +30,9 @@
 #include <apps/openmw/mwphysics/walkingfeet.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
+#include <components/detournavigator/agentbounds.hpp>
+#include <components/detournavigator/navmeshcacheitem.hpp>
+#include <components/detournavigator/navigatorstub.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/releasedequipmentstate.hpp>
@@ -64,6 +67,65 @@ namespace
         EXPECT_GT(propWaterDensity("iron_shield.nif", "wooden shield"), 1.f);
         EXPECT_GT(propWaterDensity("glass_bottle.nif", "wood"), 1.f);
         EXPECT_GT(propWaterDensity("iron_arrow.nif", ""), propWaterDensity("", ""));
+    }
+
+    TEST(SurfaceMaterial, TokenBoundaryClassificationAvoidsFalseSubstrings)
+    {
+        using MWWorld::SurfaceMaterial;
+        using MWWorld::classifySurface;
+        using MWWorld::propWaterDensity;
+
+        // Furniture words classify as wood (never cloth via "fur" in "furn").
+        EXPECT_EQ(classifySurface("", "furn_com_table_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_chair_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_de_bench_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_bookshelf_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_de_p_stool_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_de_p_desk_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_de_cabinet_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_de_r_chest_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_rm_bed_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "in_com_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_LT(propWaterDensity("furn_com_table_01.nif", ""), 1.f);
+
+        // Soft furniture still classifies as cloth rather than wood.
+        EXPECT_EQ(classifySurface("", "furn_de_rug_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("", "furn_de_pillow_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("", "furn_de_bedroll_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+
+        // False substring traps must never misclassify.
+        EXPECT_EQ(classifySurface("", "ingred_saltrice_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Earth);
+        EXPECT_EQ(classifySurface("", "misc_com_chalice_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "apprentice_mortar.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("tx_textile_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("", "potion_drug_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "clothing_sandal_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "dialog_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "ironwood_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+
+        // Flora/organic and paper take precedence over metal tokens.
+        EXPECT_EQ(classifySurface("", "flora_gold_kanet_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Earth);
+        EXPECT_LT(propWaterDensity("flora_gold_kanet_01.nif", "ingred_gold_kanet_01"), 2.f);
+        EXPECT_LT(propWaterDensity("flora_marigold_01.nif", "ingred_marigold_01"), 2.f);
+        EXPECT_LT(propWaterDensity("text_scroll_gold_01.nif", "sc_gold_01"), 1.f);
+        EXPECT_LT(propWaterDensity("book_gold_01.nif", "bk_gold_ribbon_01"), 1.f);
+
+        // Genuine metal, ice, rug, sand, and log tokens still classify accurately.
+        EXPECT_EQ(classifySurface("", "a_iron_cuirass.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Metal);
+        EXPECT_GT(propWaterDensity("a_iron_cuirass.nif", ""), 5.f);
+        EXPECT_EQ(classifySurface("tx_ice_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+        EXPECT_EQ(classifySurface("tx_rug_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("tx_sand_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Earth);
+        EXPECT_EQ(classifySurface("tx_wood_log_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+    }
+
+    TEST(NavigatorStub, AddDoorObjectIsANoOp)
+    {
+        DetourNavigator::NavigatorStub stub;
+        auto shape = Resource::makeInstance(std::make_shared<Resource::PhysicsShape>());
+        DetourNavigator::DoorShapes door(shape, DetourNavigator::ObjectTransform{}, osg::Vec3f(), osg::Vec3f(0, 10, 0));
+        stub.addObject(DetourNavigator::ObjectId(std::size_t{ 1 }), door, osg::Matrixd::identity(), nullptr);
+        SUCCEED();
     }
 
     using namespace MWPhysics;
@@ -3881,5 +3943,98 @@ namespace
         eligible.clear();
         rig.collectGlobalCrowdSleepBodies(eligible, false, 0.f);
         EXPECT_EQ(eligible.size(), 3u);
+    }
+
+    TEST_F(JoltWorld, RagdollConfigureClampsOutOfLimitsNeutralInsteadOfThrowing)
+    {
+        auto* parent = add(new JPH::SphereShape(2), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* child = add(new JPH::SphereShape(2), RVec3(0, 0, 30), ObjectLayers::RAGDOLL);
+        const auto frameA = JPH::Mat44::sIdentity();
+        const auto frameB = JPH::Mat44::sTranslation(Vec3(0, 0, 10));
+        const Vec3 spans(JPH::DegreesToRadians(15.f), JPH::DegreesToRadians(15.f), JPH::DegreesToRadians(10.f));
+        RagdollEnhancement::ConeTwist joint(*parent, *child, frameA, frameB);
+        joint.configure(frameA, frameB, spans);
+
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mBodies = { parent, child };
+        rig.mAnatomy = new JPH::GroupFilterTable(2);
+        RagdollJointControl link;
+        link.joint = &joint;
+        link.parent = 0;
+        link.child = 1;
+        link.baselineA = link.enhancedA = frameA;
+        link.baselineB = link.enhancedB = frameB;
+        link.baselineSpans = link.enhancedSpans = spans;
+        link.neutral = Quat::sRotation(Vec3::sAxisZ(), JPH::DegreesToRadians(80.f));
+        ASSERT_GT(joint.limitViolation(link.neutral), 1e-3f);
+        rig.mLinks.push_back(link);
+
+        RagdollControlConfig config;
+        config.enabled = true;
+        EXPECT_NO_THROW(rig.configure(config, &mWorld));
+        EXPECT_LE(joint.limitViolation(rig.mLinks[0].neutral), 1e-3f);
+    }
+
+    TEST_F(JoltWorld, WallPinSleepSuppressionScopesToPinnedFragmentAndInheritCancelsCarry)
+    {
+        auto* torso = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* head = add(new JPH::SphereShape(4), RVec3(30, 0, 20), ObjectLayers::RAGDOLL);
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mBodies = { torso, head };
+        rig.mPartFragment = { 0u, 1u };
+        rig.mSimulatedAge = 5.f;
+        rig.mCalmTime.fill(2.f);
+        rig.setWallPinned(true, 0);
+
+        std::vector<JPH::Body*> calm;
+        rig.collectCalmBodies(calm);
+        ASSERT_EQ(calm.size(), 1u);
+        EXPECT_EQ(calm[0], head);
+
+        std::vector<JPH::Body*> crowd;
+        rig.collectGlobalCrowdSleepBodies(crowd, false, 0.f);
+        ASSERT_EQ(crowd.size(), 1u);
+        EXPECT_EQ(crowd[0], head);
+
+        // Inheriting across dismemberment must cancel any in-flight wall-pin carry
+        // while preserving which part is pinned.
+        WallPinCarryParams params;
+        params.part = 0;
+        rig.mWallPinCarry.status = WallPinCarryStatus::Carrying;
+        rig.mWallPinCarry.params = params;
+        RagdollController detached;
+        detached.mPartFragment = { 0u, 1u };
+        detached.inherit(rig, nullptr, &mWorld);
+        EXPECT_EQ(detached.mWallPinCarry.status, WallPinCarryStatus::None);
+        EXPECT_TRUE(detached.mWallPinned);
+        EXPECT_EQ(detached.mWallPinPart, 0u);
+    }
+
+    TEST_F(JoltWorld, ContactEventsExpiresSeparatedSleepingExclusion)
+    {
+        auto* a = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::PROP);
+        auto* b = add(new JPH::SphereShape(4), RVec3(40, 0, 20), ObjectLayers::PROP);
+        auto* c = add(new JPH::SphereShape(4), RVec3(2, 0, 20), ObjectLayers::PROP);
+        auto& iface = mWorld.GetBodyInterfaceNoLock();
+        iface.DeactivateBody(a->GetID());
+        iface.DeactivateBody(b->GetID());
+        iface.DeactivateBody(c->GetID());
+
+        ContactEvents events;
+        events.exclude(mWorld, *a, *b, 0.05f);
+        events.exclude(mWorld, *a, *c, 0.05f);
+        ASSERT_EQ(events.countExclusions(*a), 2);
+
+        // Once minimumTime expires, separated sleeping pair (a, b) must expire while
+        // overlapping sleeping pair (a, c) remains excluded.
+        events.expireExclusions(mWorld, 0.10f);
+        EXPECT_EQ(events.countExclusions(*b), 0);
+        EXPECT_EQ(events.countExclusions(*c), 1);
+        EXPECT_EQ(events.countExclusions(*a), 1);
+
+        events.forget(mWorld, *c);
+        EXPECT_EQ(events.countExclusions(*a), 0);
     }
 }

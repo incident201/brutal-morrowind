@@ -7,6 +7,7 @@
 #include <components/sceneutil/surfacedecals.hpp>
 
 #include <osg/Group>
+#include <osg/MatrixTransform>
 #include <osg/StateSet>
 #include <osg/Vec3f>
 
@@ -17,8 +18,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -209,6 +212,7 @@ namespace MWRender
         float poolScale(const Splat& splat, double hour) const;
         void buildSplat(const Splat& splat);
         void removeBuilt(std::uint32_t id);
+        void markBucketDirty(const osg::Node* node);
         void rebuildSplatBatches();
         void updatePoolGrowth(const Splat& splat, double hour);
         osg::StateSet* state(unsigned style, float fade, float dry, bool weapon = false);
@@ -251,6 +255,14 @@ namespace MWRender
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mProceduralLooks;
         osg::ref_ptr<osg::Group> mSplatBatches;
         bool mSplatBatchesDirty = false;
+        using BucketKey = std::tuple<int, int, int>;
+        struct SplatBucketCache
+        {
+            std::map<BucketKey, std::vector<osg::ref_ptr<osg::MatrixTransform>>> buckets;
+            std::set<BucketKey> dirty;
+            bool rebuildAll = true;
+        };
+        SplatBucketCache mBucketCache;
         std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;
         std::size_t mDeferredDropSlot = 0;
         std::map<std::uint32_t, Built> mBuilt;
@@ -258,7 +270,7 @@ namespace MWRender
         std::uint32_t mNextId = 1;
         unsigned mRevision = 0;
         std::uint32_t mRandom = 0x51ab0d17;
-        float mRealTime = 0, mNextScan = 0, mNextContactScan = 0;
+        float mRealTime = 0, mNextScan = 0, mNextContactScan = 0, mNextItemPrune = 0;
         double mLastHour = -1, mElapsedHours = 0, mSlowestBuildMs = 0;
         std::uint64_t mThrown = 0, mLanded = 0, mBuiltCount = 0, mWeaponAdds = 0;
         std::uint64_t mSplatBatchBuilds = 0;

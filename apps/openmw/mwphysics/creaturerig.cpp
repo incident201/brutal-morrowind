@@ -1489,13 +1489,20 @@ namespace MWPhysics
         }
 
         enum class CutModel { Excluded, Humanoid, Automatic };
+        enum class RigBuildStatus { Built, Unsupported, TransientFailure };
 
-        std::optional<CreatureRig> buildRuntimeCreatureRig(const MWWorld::Ptr& ptr,
+        struct RigBuildResult
+        {
+            RigBuildStatus mStatus = RigBuildStatus::Unsupported;
+            std::optional<CreatureRig> mRig;
+        };
+
+        RigBuildResult buildRuntimeCreatureRig(const MWWorld::Ptr& ptr,
             const MWRender::Animation& animation, const std::string& modelKey, CutModel cutModel)
         {
             const auto* record = ptr.get<ESM::Creature>()->mBase;
             if (!record || record->mModel.empty())
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
 
             const auto resourceSystem = MWBase::Environment::get().getResourceSystem();
             const auto* vfs = resourceSystem->getVFS();
@@ -1510,10 +1517,10 @@ namespace MWPhysics
             catch (const std::exception&)
             {
                 try { tmpl = resourceSystem->getSceneManager()->getTemplate(mesh, false); }
-                catch (const std::exception&) { return std::nullopt; }
+                catch (const std::exception&) { return { RigBuildStatus::TransientFailure, std::nullopt }; }
             }
             if (!tmpl)
-                return std::nullopt;
+                return { RigBuildStatus::TransientFailure, std::nullopt };
 
             TemplateExtractor extractor(animation);
             extractor.extract(tmpl.get());
@@ -1572,11 +1579,11 @@ namespace MWPhysics
                         ++totalVerts;
                     }
             if (totalVerts < 8)
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
             const osg::Vec3f bodySpan = bodyHi - bodyLo;
             const float bodyDiag = bodySpan.length();
             if (!std::isfinite(bodyDiag) || bodyDiag < 4.f)
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
 
             // Identify which template bones exist in the live animation so every retained part is poseable.
             std::set<std::string, std::less<>> liveBones;
@@ -1587,7 +1594,7 @@ namespace MWPhysics
                     liveBones.insert(lower);
             }
             if (liveBones.empty())
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
 
             // Check canonical 11 humanoid bones in bind pose.
             constexpr std::array<std::string_view, 11> canonicalBiped = {
@@ -1726,7 +1733,7 @@ namespace MWPhysics
                     wp.mModelGroups.push_back(g);
             }
             if (parts.empty())
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
 
             const auto partDiag = [](const WorkingPart& part) {
                 PartBounds bounds;
@@ -1887,7 +1894,7 @@ namespace MWPhysics
                 }
             }
             if (rootBone.empty() || !liveBones.contains(rootBone))
-                return std::nullopt;
+                return { RigBuildStatus::Unsupported, std::nullopt };
             parts[rootBone].mPinned = true;
 
             // Pin the 11 canonical humanoid bones on upright bipeds (guarantees dismemberment!),
@@ -3184,12 +3191,12 @@ namespace MWPhysics
                 if (!humanoid && !rig.mAnimalCuts.mMask)
                 {
                     rig.mBind.clear();
-                    return rig;
+                    return { RigBuildStatus::Built, std::move(rig) };
                 }
                 rig.mSections = CreatureSections::measure(rig);
                 rig.mSections.mSharedHem = !rig.mAnimalCuts.mMask && td.mSharedHem;
             }
-            return rig;
+            return { RigBuildStatus::Built, std::move(rig) };
         }
 
         struct KnownModelPolicy
@@ -3435,7 +3442,8 @@ namespace MWPhysics
             return caps;
 
         const auto* node = ptr.getRefData().getBaseNode();
-        const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+        const float rawScale = node ? node->getScale().x() : ptr.getCellRef().getScale();
+        const float scale = (std::isfinite(rawScale) && rawScale > 0.f) ? rawScale : 1.f;
         const auto sized = [&]() {
             // Size gates govern a new cut, never reconstruction of an
             // existing wound (including a pose imported from 0.5.2).
@@ -3603,6 +3611,7 @@ namespace MWPhysics
 
         static std::mutex rigMutex;
         static std::map<std::string, std::optional<CreatureRig>, std::less<>> rigCache;
+        static std::map<std::string, unsigned, std::less<>> transientFailures;
         static bool rigHooked = false;
         {
             std::lock_guard lock(rigMutex);
@@ -3612,6 +3621,7 @@ namespace MWPhysics
                 PhysicsSystemHelpers::Runtime::addShutdownHook([] {
                     std::lock_guard guard(rigMutex);
                     rigCache.clear();
+                    transientFailures.clear();
                 });
             }
             if (const auto it = rigCache.find(key); it != rigCache.end())
@@ -3633,10 +3643,20 @@ namespace MWPhysics
         }
         const CutModel cutModel = dismemberBlacklist().contains(key) ? CutModel::Excluded
             : knownFleshyHumanoids().contains(key) ? CutModel::Humanoid : CutModel::Automatic;
-        std::optional<CreatureRig> built = buildRuntimeCreatureRig(ptr, *animation, key, cutModel);
+        RigBuildResult built = buildRuntimeCreatureRig(ptr, *animation, key, cutModel);
 
         std::lock_guard lock(rigMutex);
-        auto [it, inserted] = rigCache.emplace(key, std::move(built));
+        if (built.mStatus == RigBuildStatus::TransientFailure)
+        {
+            constexpr unsigned maxTransientRetries = 3;
+            if (++transientFailures[key] < maxTransientRetries)
+                return nullptr;
+            transientFailures.erase(key);
+            rigCache.emplace(key, std::nullopt);
+            return nullptr;
+        }
+        transientFailures.erase(key);
+        auto [it, inserted] = rigCache.emplace(key, std::move(built.mRig));
         if (inserted && it->second)
         {
             std::size_t totalHulls = 0;

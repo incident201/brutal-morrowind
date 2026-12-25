@@ -1,3 +1,5 @@
+#include <cmath>
+
 #include <components/debug/debuglog.hpp>
 
 #include <components/sceneutil/positionattitudetransform.hpp>
@@ -624,38 +626,48 @@ namespace MWScript
             }
         };
 
+        struct CameraPlaceArgs
+        {
+            ESM::RefId mItemId;
+            Interpreter::Type_Integer mCount = 1;
+            Interpreter::Type_Float mDistance = 256.f;
+        };
+
+        CameraPlaceArgs popCameraPlaceArgs(Interpreter::Runtime& runtime, unsigned int arg0)
+        {
+            CameraPlaceArgs args;
+            args.mItemId = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
+            runtime.pop();
+
+            if (arg0 >= 1)
+            {
+                args.mCount = runtime[0].mInteger;
+                runtime.pop();
+            }
+            if (arg0 >= 2)
+            {
+                args.mDistance = runtime[0].mFloat;
+                runtime.pop();
+            }
+            if (arg0 >= 3)
+                runtime.pop();
+
+            if (args.mCount < 0)
+                throw std::runtime_error("count must be non-negative");
+            if (!std::isfinite(args.mDistance) || args.mDistance < 0.f)
+                throw std::runtime_error("distance must be finite and non-negative");
+            return args;
+        }
+
         class OpPlaceRagdoll : public Interpreter::Opcode1
         {
         public:
             void execute(Interpreter::Runtime& runtime, unsigned int arg0) override
             {
-                const ESM::RefId itemID = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
-                runtime.pop();
-
-                Interpreter::Type_Integer count = 1;
-                Interpreter::Type_Float distance = 256.f;
-
-                if (arg0 >= 1)
-                {
-                    count = runtime[0].mInteger;
-                    runtime.pop();
-                }
-                if (arg0 >= 2)
-                {
-                    distance = runtime[0].mFloat;
-                    runtime.pop();
-                }
-                if (arg0 >= 3)
-                {
-                    runtime.pop();
-                }
-
-                if (count < 0)
-                    throw std::runtime_error("count must be non-negative");
-
+                const CameraPlaceArgs args = popCameraPlaceArgs(runtime, arg0);
                 const int ragdolled = MWBase::Environment::get().getWorld()->placeRagdollAtCamera(
-                    itemID, count, distance);
-                runtime.getContext().report("Spawned " + std::to_string(ragdolled) + "/" + std::to_string(count)
+                    args.mItemId, args.mCount, args.mDistance);
+                runtime.getContext().report("Spawned " + std::to_string(ragdolled) + "/" + std::to_string(args.mCount)
                     + " active ragdoll(s)");
             }
         };
@@ -665,33 +677,10 @@ namespace MWScript
         public:
             void execute(Interpreter::Runtime& runtime, unsigned int arg0) override
             {
-                const ESM::RefId itemID = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
-                runtime.pop();
-
-                Interpreter::Type_Integer count = 1;
-                Interpreter::Type_Float distance = 256.f;
-
-                if (arg0 >= 1)
-                {
-                    count = runtime[0].mInteger;
-                    runtime.pop();
-                }
-                if (arg0 >= 2)
-                {
-                    distance = runtime[0].mFloat;
-                    runtime.pop();
-                }
-                if (arg0 >= 3)
-                {
-                    runtime.pop();
-                }
-
-                if (count < 0)
-                    throw std::runtime_error("count must be non-negative");
-
+                const CameraPlaceArgs args = popCameraPlaceArgs(runtime, arg0);
                 const int activated = MWBase::Environment::get().getWorld()->placePropAtCamera(
-                    itemID, count, distance);
-                runtime.getContext().report("Spawned " + std::to_string(activated) + "/" + std::to_string(count)
+                    args.mItemId, args.mCount, args.mDistance);
+                runtime.getContext().report("Spawned " + std::to_string(activated) + "/" + std::to_string(args.mCount)
                     + " active prop(s)");
             }
         };

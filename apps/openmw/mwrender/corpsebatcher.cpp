@@ -53,6 +53,7 @@ namespace MWRender
         constexpr std::size_t sMaxPropsPerBucket = 96;
         constexpr int sMaxNewBucketsPerFrame = 1;
         constexpr std::size_t sMaxCorpseRegistrationsPerFrame = 16;
+        constexpr std::uint64_t sPropSnapshotRetryFrames = 60;
 
         template <class Cache>
         osg::ref_ptr<const osg::StateSet> resolveEffectiveStateSet(const std::vector<const osg::StateSet*>& rawStack,
@@ -305,7 +306,7 @@ namespace MWRender
                         mValid = false;
                         return false;
                     }
-                const unsigned int visible = mProp ? Mask_Object : Mask_Actor;
+                const unsigned int visible = mProp ? (Mask_Object | Mask_ObjectPickOnly) : Mask_Actor;
                 if (!(mask & visible) || node.getEventCallback()
                     || (mProp && node.getNumChildrenRequiringUpdateTraversal()))
                 {
@@ -545,6 +546,7 @@ namespace MWRender
                 anim->mCorpseBatchState = Animation::CorpseBatchState::Unregistered;
         }
         mEntries.clear();
+        mPropSnapshotRetry.clear();
         mBuckets.clear();
         mBucketIndex.clear();
         for (auto& slot : mDeferredDrops)
@@ -678,22 +680,36 @@ namespace MWRender
         if (!ptr.getRefData().getAnimationState().mShieldProjectiles.empty())
             return false;
 
+        if (auto rit = mPropSnapshotRetry.find(ptr.mRef); rit != mPropSnapshotRetry.end())
+        {
+            if (rit->second.baseNode.get() == baseNode && mUpdateFrame < rit->second.retryAfterFrame)
+                return false;
+            mPropSnapshotRetry.erase(rit);
+        }
+
+        if ((baseNode->getNodeMask() & Mask_Object) == 0
+            && !(mDynamicRigidBatcher && mDynamicRigidBatcher->hasProp(ptr.mRef)))
+            return false;
+
+        std::vector<BakedPiece> pieces;
+        if (!snapshot(Kind::Prop, *baseNode, pieces))
+        {
+            mPropSnapshotRetry[ptr.mRef] = PropRetryEntry{ mUpdateFrame + sPropSnapshotRetryFrames, ptr.getCell(),
+                baseNode };
+            return false;
+        }
+
         if (mDynamicRigidBatcher)
             mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, true);
         if ((baseNode->getNodeMask() & Mask_Object) == 0)
         {
             if (mDynamicRigidBatcher)
                 mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, false);
+            mPropSnapshotRetry[ptr.mRef] = PropRetryEntry{ mUpdateFrame + sPropSnapshotRetryFrames, ptr.getCell(),
+                baseNode };
             return false;
         }
-
-        std::vector<BakedPiece> pieces;
-        if (!snapshot(Kind::Prop, *baseNode, pieces))
-        {
-            if (mDynamicRigidBatcher)
-                mDynamicRigidBatcher->setCorpseBatched(ptr.mRef, false);
-            return false;
-        }
+        mPropSnapshotRetry.erase(ptr.mRef);
 
         const auto pos = ptr.getRefData().getPosition().asVec3();
         const MWWorld::CellStore* cell = ptr.getCell();
@@ -718,6 +734,7 @@ namespace MWRender
 
     void CorpseBatcher::unbake(const MWWorld::LiveCellRefBase* ref)
     {
+        mPropSnapshotRetry.erase(ref);
         const auto it = mEntries.find(ref);
         if (it == mEntries.end())
             return;
@@ -811,6 +828,9 @@ namespace MWRender
 
     void CorpseBatcher::removeCell(const MWWorld::CellStore* cell)
     {
+        std::erase_if(mPropSnapshotRetry, [cell](const auto& kv) {
+            return kv.second.cell == cell || !kv.second.baseNode.valid();
+        });
         std::vector<const MWWorld::LiveCellRefBase*> toRemove;
         for (const auto& [ref, entry] : mEntries)
             if (entry.cell == cell)
@@ -1142,7 +1162,15 @@ namespace MWRender
 
     void CorpseBatcher::update()
     {
+        ++mUpdateFrame;
         mCorpseRegistrationsThisFrame = 0;
+        if (!mPropSnapshotRetry.empty() && (mUpdateFrame % sPropSnapshotRetryFrames == 0))
+        {
+            const std::uint64_t now = mUpdateFrame;
+            std::erase_if(mPropSnapshotRetry, [now](const auto& kv) {
+                return now >= kv.second.retryAfterFrame || !kv.second.baseNode.valid();
+            });
+        }
         if (mMergedStateCache.size() >= mNextCachePrune)
         {
             pruneMergedStateCache();

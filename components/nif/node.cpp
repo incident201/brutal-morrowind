@@ -332,16 +332,21 @@ namespace Nif
         else if (data->mNumTriangles != 0)
             triangleLists.push_back(&data->mTriangles);
 
-        // This makes a perhaps dangerous assumption that NiSkinPartition will never have more than 65536 triangles.
-        JPH::MeshShapeSettings* mesh = new JPH::MeshShapeSettings;
-        mesh->mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
-        triBasedGeomToJPHMeshShape(*mesh, *data);
-        for (const auto triangles : triangleLists)
-            trianglesToJPHMeshShape(*mesh, *triangles);
-        for (const auto strips : stripsLists)
-            stripsToJPHMeshShape(*mesh, *strips);
+        if (triangleLists.empty() && stripsLists.empty())
+            return nullptr;
 
-        std::unique_ptr<JPH::MeshShapeSettings> ptr(mesh);
+        // This makes a perhaps dangerous assumption that NiSkinPartition will never have more than 65536 triangles.
+        auto ptr = std::make_unique<JPH::MeshShapeSettings>();
+        ptr->mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
+        triBasedGeomToJPHMeshShape(*ptr, *data);
+        for (const auto triangles : triangleLists)
+            trianglesToJPHMeshShape(*ptr, *triangles);
+        for (const auto strips : stripsLists)
+            stripsToJPHMeshShape(*ptr, *strips);
+
+        if (ptr->mIndexedTriangles.empty())
+            return nullptr;
+
         return ptr;
     }
 
@@ -370,16 +375,20 @@ namespace Nif
         else if (data->mNumTriangles != 0)
             stripsLists.push_back(&data->mStrips);
 
-        JPH::MeshShapeSettings* mesh = new JPH::MeshShapeSettings;
-        mesh->mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
-        triBasedGeomToJPHMeshShape(*mesh, *data);
-        for (const auto triangles : triangleLists)
-            trianglesToJPHMeshShape(*mesh, *triangles);
-        for (const auto strips : stripsLists)
-            stripsToJPHMeshShape(*mesh, *strips);
+        if (triangleLists.empty() && stripsLists.empty())
+            return nullptr;
 
-        // JPH::MeshShape* meshShape = static_cast<JPH::MeshShape*>(createdRef.Get().GetPtr());
-        std::unique_ptr<JPH::MeshShapeSettings> ptr(mesh);
+        auto ptr = std::make_unique<JPH::MeshShapeSettings>();
+        ptr->mBuildQuality = JPH::MeshShapeSettings::EBuildQuality::FavorRuntimePerformance;
+        triBasedGeomToJPHMeshShape(*ptr, *data);
+        for (const auto triangles : triangleLists)
+            trianglesToJPHMeshShape(*ptr, *triangles);
+        for (const auto strips : stripsLists)
+            stripsToJPHMeshShape(*ptr, *strips);
+
+        if (ptr->mIndexedTriangles.empty())
+            return nullptr;
+
         return ptr;
     }
 

@@ -534,6 +534,20 @@ namespace MWRender
         clearNpcTwoHandGuardPose();
     }
 
+    void CreatureWeaponAnimation::removeFromScene()
+    {
+        clearNpcGuardPose();
+        clearNpcTwoHandGuardPose();
+        ActorAnimation::removeFromScene();
+    }
+
+    void CreatureWeaponAnimation::restoreTransientPose()
+    {
+        restoreNpcGuardPose();
+        restoreNpcTwoHandGuardPose();
+        ActorAnimation::restoreTransientPose();
+    }
+
     bool CreatureWeaponAnimation::hasHumanoidRig() const
     {
         // The biped flag grants access to xbase_anim. Its names alone do not
@@ -775,23 +789,27 @@ namespace MWRender
             }
 
             if (!item.getClass().getEnchantment(item).empty())
-                mGlowUpdater
-                    = SceneUtil::addEnchantedGlow(attached, mResourceSystem, item.getClass().getEnchantmentColor(item));
+                registerEquipmentGlow(
+                    SceneUtil::addEnchantedGlow(attached, mResourceSystem, item.getClass().getEnchantmentColor(item)));
 
             // Crossbows start out with a bolt attached
             // FIXME: code duplicated from NpcAnimation
-            if (slot == MWWorld::InventoryStore::Slot_CarriedRight && item.getType() == ESM::Weapon::sRecordId
-                && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanCrossbow)
+            if (slot == MWWorld::InventoryStore::Slot_CarriedRight)
             {
-                const ESM::WeaponType* weaponInfo = MWMechanics::getWeaponType(ESM::WeaponType::MarksmanCrossbow);
-                MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
-                if (ammo != inv.end() && ammo->get<ESM::Weapon>()->mBase->mData.mType == weaponInfo->mAmmoType)
-                    attachArrow();
+                if (item.getType() == ESM::Weapon::sRecordId
+                    && item.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanCrossbow)
+                {
+                    const ESM::WeaponType* weaponInfo = MWMechanics::getWeaponType(ESM::WeaponType::MarksmanCrossbow);
+                    MWWorld::ConstContainerStoreIterator ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
+                    if (ammo != inv.end() && ammo->getType() == ESM::Weapon::sRecordId
+                        && ammo->get<ESM::Weapon>()->mBase->mData.mType == weaponInfo->mAmmoType)
+                        attachArrow();
+                    else
+                        mAmmunition.reset();
+                }
                 else
                     mAmmunition.reset();
             }
-            else
-                mAmmunition.reset();
 
             std::shared_ptr<SceneUtil::ControllerSource> source;
 
@@ -804,7 +822,8 @@ namespace MWRender
             attached->accept(assignVisitor);
 
             if (item.getType() == ESM::Light::sRecordId)
-                addExtraLight(scene->getNode()->asGroup(), SceneUtil::LightCommon(*item.get<ESM::Light>()->mBase));
+                if (osg::Group* group = scene->getNode()->asGroup())
+                    addExtraLight(group, SceneUtil::LightCommon(*item.get<ESM::Light>()->mBase));
         }
         catch (std::exception& e)
         {

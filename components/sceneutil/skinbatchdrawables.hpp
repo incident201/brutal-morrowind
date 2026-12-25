@@ -76,13 +76,17 @@ namespace SceneUtil
 
         META_Object(SceneUtil, DynamicSkinDrawable)
 
-        FrameBinding* reserveBinding(unsigned int frame)
+        FrameBinding* reserveBinding(std::uint64_t frame)
         {
+            if (frame == 0)
+                return nullptr;
             return reserveBatchSlot(mFrames, frame, mLatestFrameTag.load(std::memory_order_relaxed));
         }
 
-        void publishBinding(FrameBinding& binding, unsigned int frame)
+        void publishBinding(FrameBinding& binding, std::uint64_t frame)
         {
+            if (frame == 0)
+                return;
             binding.frameTag.store(frame, std::memory_order_release);
             mLatestFrameTag.store(frame, std::memory_order_release);
         }
@@ -175,9 +179,8 @@ namespace SceneUtil
                 dirtyBound();
         }
 
-        void publishEmpty(std::uint64_t frameTag)
+        void publishEmptySlot(FrameSlot* slot, std::uint64_t frameTag)
         {
-            FrameSlot* slot = acquireWriteSlot(frameTag);
             if (!slot)
             {
                 mLatestFrameTag.store(0, std::memory_order_release);
@@ -186,6 +189,8 @@ namespace SceneUtil
             slot->poolTag = 0;
             slot->totalIndices = 0;
             slot->subBatches.clear();
+            slot->materials.clear();
+            slot->baseUniforms.clear();
             slot->frameTag.store(frameTag, std::memory_order_release);
             mLatestFrameTag.store(frameTag, std::memory_order_release);
             if (mPaddedBounds.valid())
@@ -193,6 +198,11 @@ namespace SceneUtil
                 mPaddedBounds.init();
                 dirtyBound();
             }
+        }
+
+        void publishEmpty(std::uint64_t frameTag)
+        {
+            publishEmptySlot(acquireWriteSlot(frameTag), frameTag);
         }
 
         osg::BoundingBox computeBoundingBox() const override { return mPaddedBounds; }

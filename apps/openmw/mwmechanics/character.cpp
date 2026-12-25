@@ -1183,6 +1183,8 @@ namespace MWMechanics
         // Cancel upper body animations
         if (isKnockedOut() || isKnockedDown())
         {
+            cancelBrutalNpcAction();
+            finalizeMeleeStroke(true);
             if (!mCurrentWeapon.empty())
                 mAnimation->disable(mCurrentWeapon);
             if (mUpperBodyState != UpperBodyState::None)
@@ -6132,6 +6134,8 @@ namespace MWMechanics
                 && mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None
                 && !stats.inPairedAnimation())
             {
+                if (mDeathState != CharState_None && !stats.isDeathAnimationFinished())
+                    mBrutalSummonDeathElapsed += duration;
                 if (mActiveStroke.mActive)
                     finalizeMeleeStroke(true);
                 clearThreatOnAbort();
@@ -6574,7 +6578,7 @@ namespace MWMechanics
                 mAnimation->setUpperBodyYawRadians(stats.getSideMovementAngle() / 4);
             if (smoothMovement && !isPlayer && !inwater)
                 mAnimation->setUpperBodyYawRadians(mAnimation->getUpperBodyYawRadians() + mAnimation->getHeadYaw() / 2);
-            if (!isPlayer && !inwater && std::abs(stats.mBrutalSqueezeYaw) > 0.001f
+            if (Settings::game().mBrutalEnabled && !isPlayer && !inwater && std::abs(stats.mBrutalSqueezeYaw) > 0.001f
                 && stats.getDrawState() == MWMechanics::DrawState::Nothing && !stats.getAiSequence().isInCombat()
                 && !stats.isDead() && !stats.getKnockedDown())
             {
@@ -6582,6 +6586,8 @@ namespace MWMechanics
                     std::clamp(mAnimation->getUpperBodyYawRadians() + stats.mBrutalSqueezeYaw,
                         -osg::DegreesToRadians(35.f), osg::DegreesToRadians(35.f)));
             }
+            else if (!Settings::game().mBrutalEnabled)
+                stats.mBrutalSqueezeYaw = 0.f;
 
             // Turning changes the speed factor and strafing, but not the gait maximum.
             speed = movementSettings.getSpeed(maxSpeed, kineticPlayer);
@@ -7173,7 +7179,7 @@ namespace MWMechanics
             else
             {
                 constexpr float plant = 20.f / 24.f;
-                const float rate = (7.f / 24.f) / leap.flight;
+                const float rate = leap.flight > 1e-4f ? (7.f / 24.f) / leap.flight : 1.f;
                 mAnimation->adjustSpeedMult(mBrutalNpcActionGroup,
                     std::clamp((plant - npcActionFrom) / std::max(duration, .0001f), 0.f, rate));
             }
@@ -8667,25 +8673,28 @@ namespace MWMechanics
 
         // Fatigue checks & costs (DM Stamina_Dodge / melee effort).
         auto fatigue = stats.getFatigue();
-        float fatigueCost = 0.f;
-        if (action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
-            || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium)
-            fatigueCost = std::max(1.f, fatigue.getBase() * (defensiveDodge ? .04f : .08f));
-        else if (action == BrutalNpcAction::DodgeStrikeLeft || action == BrutalNpcAction::DodgeStrikeRight
-            || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
-            || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
-            fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
         const bool combatCosts = Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat;
-        if (shove)
-            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::Shove ? .08f : .12f));
-        else if (paired && !dodge && action != BrutalNpcAction::MeleeKick)
+        float fatigueCost = 0.f;
+        if (combatCosts)
         {
-            const float fraction = action == BrutalNpcAction::KickSwing || action == BrutalNpcAction::AttackJump
-                ? .15f : action == BrutalNpcAction::WeaponCheck ? .06f : .10f;
-            fatigueCost = combatCosts ? std::max(1.f, fatigue.getBase() * fraction) : 0.f;
+            if (action == BrutalNpcAction::DodgeLeft || action == BrutalNpcAction::DodgeRight
+                || action == BrutalNpcAction::DodgeBackSmall || action == BrutalNpcAction::DodgeBackMedium)
+                fatigueCost = std::max(1.f, fatigue.getBase() * (defensiveDodge ? .04f : .08f));
+            else if (action == BrutalNpcAction::DodgeStrikeLeft || action == BrutalNpcAction::DodgeStrikeRight
+                || action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
+                || action == BrutalNpcAction::BlockAttack || action == BrutalNpcAction::AttackFast)
+                fatigueCost = std::max(1.f, fatigue.getBase() * 0.10f);
+            if (shove)
+                fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::Shove ? .08f : .12f));
+            else if (paired && !dodge && action != BrutalNpcAction::MeleeKick)
+            {
+                const float fraction = action == BrutalNpcAction::KickSwing || action == BrutalNpcAction::AttackJump
+                    ? .15f : action == BrutalNpcAction::WeaponCheck ? .06f : .10f;
+                fatigueCost = std::max(1.f, fatigue.getBase() * fraction);
+            }
+            else if (approach)
+                fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
         }
-        else if (approach && combatCosts)
-            fatigueCost = std::max(1.f, fatigue.getBase() * (action == BrutalNpcAction::AttackJump ? .15f : .10f));
         if (!forced && !adrenalineCounter && (approach || (paired && !dodge)) && combatCosts
             && fatigue.getCurrent() < fatigueCost)
             return false;
@@ -8720,6 +8729,7 @@ namespace MWMechanics
 
         if (interruptDodge || (forced && mBrutalNpcAction != BrutalNpcAction::None))
             cancelBrutalNpcAction();
+        finalizeMeleeStroke(true);
         mBrutalCounterStride = stride;
         mBrutalNpcActionAdrenalineCounter = adrenalineCounter;
         if (minorRecovery || forced || mHitState == CharState_Block)

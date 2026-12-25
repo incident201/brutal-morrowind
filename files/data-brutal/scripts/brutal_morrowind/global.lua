@@ -166,6 +166,10 @@ return {
         if type(world.releaseHeldObject) ~= 'function' then return end
         local player = data.player
         if not player or not player:isValid() or not data.eyePos or not data.throwDir then return end
+        if data.expectedObject and type(world.getHeldObject) == 'function'
+            and world.getHeldObject() ~= data.expectedObject then
+            return
+        end
         world.releaseHeldObject(player, data.eyePos, data.throwDir, data.throwSpeed or 0, data.adrenaline == true,
             data.throwId, data.leaveInPlace == true)
     end, BrutalWakeDroppedProp = function(data)

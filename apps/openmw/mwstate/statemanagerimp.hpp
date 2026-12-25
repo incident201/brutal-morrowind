@@ -21,10 +21,17 @@ namespace MWState
             bool mBypass;
         };
 
+        struct PendingPostLoadRecovery
+        {
+            const Character* mCharacter = nullptr;
+            std::filesystem::path mPath;
+        };
+
         bool mQuitRequest;
         bool mAskLoadRecent;
         std::optional<NewGameRequest> mNewGameRequest;
         std::optional<std::pair<const Character*, std::filesystem::path>> mLoadRequest;
+        std::optional<PendingPostLoadRecovery> mPendingPostLoadRecovery;
         State mState;
         CharacterManager mCharacterManager;
         double mTimePlayed;
@@ -105,6 +112,9 @@ namespace MWState
         CharacterIterator characterEnd() override;
 
         void update(float duration);
+
+        void notifyPostLoadRecovery(unsigned discarded, unsigned scriptErrors);
+        void finishPostLoadRecovery();
     };
 }
 

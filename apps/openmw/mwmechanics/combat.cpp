@@ -205,6 +205,17 @@ namespace MWMechanics
         }
     }
 
+    bool isAppliedLethalMagicEffect(std::int32_t flags)
+    {
+        return (flags & ESM::ActiveEffect::Flag_Applied) != 0
+            && (flags & ESM::ActiveEffect::Flag_Invalid) == 0;
+    }
+
+    bool shouldScaleLethalMagicDamage(ESM::RefId effectId, bool affectsBaseValues)
+    {
+        return !affectsBaseValues || effectId == ESM::MagicEffect::AbsorbHealth;
+    }
+
     BrutalLethalMagicResult compressLethalMagicDamage(
         const MWWorld::Ptr& target, float windowSeconds, const MWWorld::Ptr& fallbackAttacker)
     {
@@ -261,18 +272,17 @@ namespace MWMechanics
                 = !spellCaster.isEmpty() && spellCaster != target && spellCaster.getClass().isActor();
             for (const ESM::ActiveEffect& effect : spell.getEffects())
             {
-                if (effect.mFlags & ESM::ActiveEffect::Flag_Invalid)
+                if (!isAppliedLethalMagicEffect(effect.mFlags))
                     continue;
                 // Expiring Fortify Health changes both current and maximum health.
                 // Let the native stat lifecycle resolve this boundary before predicting.
                 if (effect.mEffectId == ESM::MagicEffect::FortifyHealth && isTemporary
-                    && (effect.mFlags & ESM::ActiveEffect::Flag_Applied) && effect.mMagnitude > 0.f
-                    && effect.mTimeLeft > 0.f && effect.mTimeLeft < windowSeconds)
+                    && effect.mMagnitude > 0.f && effect.mTimeLeft > 0.f && effect.mTimeLeft < windowSeconds)
                     return result;
                 if (effect.mEffectId == ESM::MagicEffect::DrainHealth)
                 {
-                    if (isTemporary && (effect.mFlags & ESM::ActiveEffect::Flag_Applied)
-                        && effect.mTimeLeft > 0.f && effect.mTimeLeft < windowSeconds && effect.mMagnitude > 0.f)
+                    if (isTemporary && effect.mTimeLeft > 0.f && effect.mTimeLeft < windowSeconds
+                        && effect.mMagnitude > 0.f)
                     {
                         steps.push_back({ effect.mTimeLeft, effect.mMagnitude });
                         times.push_back(effect.mTimeLeft);
@@ -310,7 +320,7 @@ namespace MWMechanics
                     || effect.mEffectId == ESM::MagicEffect::AbsorbHealth)
                 {
                     const bool scale = canScaleCaster
-                        && (!affectsBase || effect.mEffectId == ESM::MagicEffect::AbsorbHealth);
+                        && shouldScaleLethalMagicDamage(effect.mEffectId, affectsBase);
                     dmgRate = scale ? scaleDamage(magnitude, spellCaster, target) : magnitude;
                 }
                 else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
@@ -681,22 +691,22 @@ namespace MWMechanics
                 continue;
 
             const bool isTemporary = spell.hasFlag(ESM::ActiveSpells::Flag_Temporary);
+            const bool affectsBase = spell.hasFlag(ESM::ActiveSpells::Flag_AffectsBaseValues);
             const MWWorld::Ptr spellCaster = spell.getCaster().isSet()
                 ? MWBase::Environment::get().getWorldModel()->getPtr(spell.getCaster())
                 : MWWorld::Ptr();
 
             for (const ESM::ActiveEffect& effect : spell.getEffects())
             {
-                if (effect.mFlags & ESM::ActiveEffect::Flag_Invalid)
+                if (!isAppliedLethalMagicEffect(effect.mFlags))
                     continue;
                 if (effect.mEffectId == ESM::MagicEffect::FortifyHealth && isTemporary
-                    && (effect.mFlags & ESM::ActiveEffect::Flag_Applied) && effect.mMagnitude > 0.f
-                    && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds)
+                    && effect.mMagnitude > 0.f && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds)
                     return false;
                 if (effect.mEffectId == ESM::MagicEffect::DrainHealth)
                 {
-                    if (isTemporary && (effect.mFlags & ESM::ActiveEffect::Flag_Applied)
-                        && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds && effect.mMagnitude > 0.f)
+                    if (isTemporary && effect.mTimeLeft > 0.f && effect.mTimeLeft < magicWindowSeconds
+                        && effect.mMagnitude > 0.f)
                     {
                         steps.push_back({ effect.mTimeLeft, effect.mMagnitude });
                         times.push_back(effect.mTimeLeft);
@@ -733,7 +743,8 @@ namespace MWMechanics
                 {
                     dmgRate = magnitude;
                     if (settings.mBrutalEnabled && !spellCaster.isEmpty() && spellCaster != victim
-                        && spellCaster.getClass().isActor())
+                        && spellCaster.getClass().isActor()
+                        && shouldScaleLethalMagicDamage(effect.mEffectId, affectsBase))
                         dmgRate = scaleDamage(dmgRate, spellCaster, victim);
                 }
                 else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
@@ -980,6 +991,12 @@ namespace MWMechanics
                 stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, now + cooldownDuration);
         }
 
+        bool isShieldArmor(const MWWorld::ConstPtr& item)
+        {
+            return !item.isEmpty() && item.getType() == ESM::Armor::sRecordId
+                && item.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+        }
+
         void applyAdrenalineShieldStopImpact(
             const MWWorld::Ptr& blocker, const osg::Vec3f& away, float damage, bool damageShield)
         {
@@ -988,7 +1005,7 @@ namespace MWMechanics
             {
                 auto& inv = blocker.getClass().getInventoryStore(blocker);
                 const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId)
+                if (shield != inv.end() && isShieldArmor(*shield))
                 {
                     int shieldHealth = shield->getClass().getItemHealth(*shield);
                     shieldHealth -= std::min(shieldHealth, std::max(1, int(damage)));
@@ -1178,11 +1195,7 @@ namespace MWMechanics
             {
                 if (!sweepInfo->mHitGuardSurface)
                     return false;
-                static const bool auditEnv = [] {
-                    const char* env = std::getenv("BRUTAL_GUARD_CONTACT_AUDIT");
-                    return env && env[0] != '\0' && env[0] != '0';
-                }();
-                if (auditEnv)
+                if (guardContactAuditEnabled())
                 {
                     const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                         MWBase::Environment::get().getWorld()->getAnimation(blocker));
@@ -1316,7 +1329,7 @@ namespace MWMechanics
 
         MWWorld::InventoryStore& inv = blocker.getClass().getInventoryStore(blocker);
         MWWorld::ContainerStoreIterator shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        if (shield == inv.end() || shield->getType() != ESM::Armor::sRecordId)
+        if (shield == inv.end() || !isShieldArmor(*shield))
             return false;
 
         if (!blocker.getRefData().getBaseNode())
@@ -1490,7 +1503,7 @@ namespace MWMechanics
                 && right->getType() == ESM::Weapon::sRecordId
                 && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
             twoHandGuard = handsOccupied;
-            carriesShield = left != inventory.end() && left->getType() == ESM::Armor::sRecordId && !handsOccupied;
+            carriesShield = left != inventory.end() && isShieldArmor(*left) && !handsOccupied;
         }
         const bool blockAttackBrace = adaptiveNpc && blockerStats.mBrutalBlockAttackBracing && carriesShield;
         const bool npcGuard = adaptiveNpc
@@ -1628,7 +1641,7 @@ namespace MWMechanics
 
         MWWorld::InventoryStore& inv = blocker.getClass().getInventoryStore(blocker);
         MWWorld::ContainerStoreIterator shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        if (shield == inv.end() || shield->getType() != ESM::Armor::sRecordId)
+        if (shield == inv.end() || !isShieldArmor(*shield))
             return false;
 
         if (!blocker.getRefData().getBaseNode())
@@ -1838,7 +1851,7 @@ namespace MWMechanics
                 const auto* wt = getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType);
                 twoHanded = (wt->mFlags & ESM::WeaponType::TwoHanded) != 0;
             }
-            carriesShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId && !twoHanded;
+            carriesShield = left != inv.end() && isShieldArmor(*left) && !twoHanded;
         }
     }
 
@@ -2059,7 +2072,7 @@ namespace MWMechanics
                 {
                     const auto& inv = victim.getClass().getInventoryStore(victim);
                     const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                    if (shield != inv.end() && isMetalShield(*shield))
+                    if (shield != inv.end() && isShieldArmor(*shield) && isMetalShield(*shield))
                         soundId = "Brutal Shield Metal";
                 }
                 sndMgr->playSound3D(contactPosition, ESM::RefId::stringRefId(soundId), 1.f, 1.f);
@@ -2256,7 +2269,7 @@ namespace MWMechanics
             const bool twoHanded = targetStats.getDrawState() == DrawState::Weapon && right != inv.end()
                 && right->getType() == ESM::Weapon::sRecordId
                 && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
-            carriesShield = left != inv.end() && left->getType() == ESM::Armor::sRecordId && !twoHanded;
+            carriesShield = left != inv.end() && isShieldArmor(*left) && !twoHanded;
         }
         const bool timedShieldBlock = isPlayer && targetGuarding && carriesShield && !targetStats.mBrutalParry
             && (now - targetStats.mBrutalBlockRaisedAt <= Settings::game().mDarkMessiahParryWindow.get());
@@ -2418,7 +2431,7 @@ namespace MWMechanics
         const bool twoHanded = stats.getDrawState() == DrawState::Weapon && right != inv.end()
             && right->getType() == ESM::Weapon::sRecordId
             && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
-        if (twoHanded || left == inv.end() || left->getType() != ESM::Armor::sRecordId)
+        if (twoHanded || left == inv.end() || !isShieldArmor(*left))
             return false;
 
         auto fatigue = stats.getFatigue();
@@ -2619,7 +2632,7 @@ namespace MWMechanics
             else
             {
                 const auto shield = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                if (shield == inventory.end() || shield->getType() != ESM::Armor::sRecordId)
+                if (shield == inventory.end() || !isShieldArmor(*shield))
                     return unblocked;
                 // A physical missile is stopped only by actually striking the shield.
                 if (flight != nullptr && !shieldHit)
@@ -2673,7 +2686,7 @@ namespace MWMechanics
             return false;
         const auto& inventory = blocker.getClass().getInventoryStore(blocker);
         const auto shield = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-        return shield != inventory.end() && shield->getType() == ESM::Armor::sRecordId;
+        return shield != inventory.end() && isShieldArmor(*shield);
     }
 
     bool physicalProjectiles()
@@ -2720,6 +2733,11 @@ namespace MWMechanics
     void restoreCombatAttackId(std::uint64_t id)
     {
         sLastCombatAttackId = std::max(sLastCombatAttackId, id);
+    }
+
+    void resetCombatAttackId()
+    {
+        sLastCombatAttackId = 0;
     }
 
     bool supportsRangedFinisher(ESM::RefId weaponType)

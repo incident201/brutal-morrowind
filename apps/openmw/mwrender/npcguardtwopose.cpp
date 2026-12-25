@@ -48,12 +48,21 @@ namespace MWRender
         };
 
         bool makePairedRig(const Animation::NodeMap& nodes, const GripArm& original, bool left,
-            const osg::Matrixf& actorInverse, const std::vector<GuardJointSource::Capsule>& body,
-            const osg::Vec3f& torso, PairedArmReference& reference, bool calibrate, GuardJointSource& rig)
+            const osg::Matrixd& actorInverseD, const std::vector<GuardJointSource::Capsule>& body,
+            const osg::Vec3f& torso, PairedArmReference& reference, bool calibrate, GuardJointSource& rig,
+            osg::Matrixd& metricToWorldD)
         {
             rig.arm = original;
-            rig.metricToWorld = original.parent;
-            rig.metricToActor = original.parent * actorInverse;
+            metricToWorldD = [&] {
+                const auto paths = original.bones[0]->getParentalNodePaths();
+                if (paths.empty())
+                    return osg::Matrixd(original.parent);
+                auto path = paths.front();
+                path.pop_back();
+                return osg::computeLocalToWorld(path);
+            }();
+            rig.metricToWorld = osg::Matrixf(metricToWorldD);
+            rig.metricToActor = osg::Matrixf(metricToWorldD * actorInverseD);
             // captureGuardArm verified a direct chain. Build it in shoulder-parent space:
             // rounding through distant world positions can exceed the grip tolerance
             // and force a new search even for the authored pose.
@@ -87,16 +96,34 @@ namespace MWRender
                         mcp.push_back(found->second->getMatrix().getTrans());
                 reference.palmForward = {};
                 reference.palmLateral = {};
-                if (mcp.size() < 2)
-                    return false;
-                for (const auto& point : mcp)
-                    reference.palmForward += point;
-                reference.palmMcp = reference.palmForward / float(mcp.size());
-                reference.palmForward.normalize();
-                reference.palmLateral = mcp.back() - mcp.front();
+                if (mcp.size() >= 2)
+                {
+                    for (const auto& point : mcp)
+                        reference.palmForward += point;
+                    reference.palmMcp = reference.palmForward / float(mcp.size());
+                    if (reference.palmForward.normalize() < .001f)
+                        return false;
+                    reference.palmLateral = mcp.back() - mcp.front();
+                }
+                else
+                {
+                    reference.palmForward = osg::Matrixf::transform3x3(
+                        rig.arm.world[2].getTrans() - rig.arm.world[1].getTrans(),
+                        osg::Matrixf::inverse(rig.arm.world[2]));
+                    if (reference.palmForward.normalize() < .001f)
+                        reference.palmForward = osg::Vec3f(1, 0, 0);
+                    reference.palmMcp = reference.palmForward * 4.f;
+                    reference.palmLateral = osg::Vec3f(0, 1, 0);
+                }
                 reference.palmLateral -= reference.palmForward * (reference.palmLateral * reference.palmForward);
                 if (reference.palmLateral.normalize() < .001f)
-                    return false;
+                {
+                    reference.palmLateral = reference.palmForward ^ osg::Vec3f(0, 0, 1);
+                    if (reference.palmLateral.normalize() < .001f)
+                        reference.palmLateral = reference.palmForward ^ osg::Vec3f(1, 0, 0);
+                    if (reference.palmLateral.normalize() < .001f)
+                        return false;
+                }
             }
             rig.handRotation = reference.rotation[2];
             rig.upperRotation = reference.rotation[0];
@@ -106,13 +133,15 @@ namespace MWRender
             rig.palmForward = reference.palmForward;
             rig.palmLateral = reference.palmLateral;
             rig.wristAxis = original.source[2].getTrans();
-            rig.wristAxis.normalize();
+            if (rig.wristAxis.normalize() < .001f)
+                return false;
             rig.upperAxis = osg::Matrixf::transform3x3(osg::Vec3f(original.source[1].getTrans()), rig.upperRotation);
-            rig.upperAxis.normalize();
+            if (rig.upperAxis.normalize() < .001f)
+                return false;
             rig.upperLength = osg::Vec3f(rig.arm.world[1].getTrans() - rig.arm.world[0].getTrans()).length();
             rig.foreLength = osg::Vec3f(rig.arm.world[2].getTrans() - rig.arm.world[1].getTrans()).length();
             rig.body = body;
-            auto outward = osg::Vec3f(original.world[0].getTrans()) * actorInverse - torso;
+            auto outward = osg::Vec3f(osg::Vec3d(original.world[0].getTrans()) * actorInverseD) - torso;
             outward.z() = 0.f;
             if (outward.normalize() < .001f)
                 outward = osg::Vec3f(left ? -1.f : 1.f, 0, 0);
@@ -144,15 +173,15 @@ namespace MWRender
         // out. Unbounded callers count the trials for the refinement budget.
         unsigned solvePairedArm(PairedSolution& result, unsigned side, const GuardJointSource& rig,
             const osg::Matrixf& handFromItem, float swivel, std::optional<float> pronation, float swivelStep,
-            float pairLimit = std::numeric_limits<float>::infinity())
+            double pairLimit = std::numeric_limits<double>::infinity())
         {
             unsigned calls = 0;
             const auto goal = handFromItem * result.itemActor * osg::Matrixf::inverse(rig.metricToActor);
             // The pair is scored without the swivel penalty. Leave room for
             // the largest such penalty when comparing options within one arm.
-            constexpr float swivelCost = .005f;
-            const float limit = pairLimit + 3.f * std::abs(swivelStep) * swivelCost;
-            float best = std::numeric_limits<float>::infinity();
+            constexpr double swivelCost = .005;
+            const double limit = pairLimit + 3. * std::abs(swivelStep) * swivelCost;
+            double best = std::numeric_limits<double>::infinity();
             for (float step : { 0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f })
             {
                 if (swivelStep == 0.f && step != 0.f)
@@ -164,9 +193,9 @@ namespace MWRender
                 GuardJointPose solution;
                 if (pronation)
                     solution = fit.solve(*pronation);
-                else if (!fit.trySolve(solution, std::min(limit, best)))
+                else if (!fit.trySolve(solution, static_cast<float>(std::min(limit, best))))
                     continue;
-                const float score = solution.metrics.score() + std::abs(offset) * swivelCost;
+                const double score = double(solution.metrics.score()) + std::abs(double(offset)) * swivelCost;
                 const bool feasible = solution.metrics.natural() && solution.metrics.reach < .01f;
                 if (feasible || score < best)
                 {
@@ -320,9 +349,9 @@ namespace MWRender
         // Rank the actual palm and elbow, rather than accepting the first
         // anatomically legal swivel with the elbow folded over the forehead.
         // The zero/explicit calls are counted together as one pair evaluation.
-        PairedSolution solveWideHeadEndpoint(const std::array<GuardJointSource, 2>& rigs, const osg::Matrixf& itemActor,
-            const std::array<osg::Matrixf, 2>& handFromItem, const WideHeadStyle& style, unsigned& evaluations,
-            unsigned limit, bool coarseOnly = false)
+        std::optional<PairedSolution> solveWideHeadEndpoint(const std::array<GuardJointSource, 2>& rigs,
+            const osg::Matrixf& itemActor, const std::array<osg::Matrixf, 2>& handFromItem, const WideHeadStyle& style,
+            unsigned& evaluations, unsigned limit, bool coarseOnly = false)
         {
             PairedSolution result;
             result.itemActor = itemActor;
@@ -369,7 +398,7 @@ namespace MWRender
                         break;
                 }
                 if (!selected || (coarseOnly && !bestPreferred))
-                    return result;
+                    return std::nullopt;
             }
             const auto actual = rigs[0].itemToHand * result.arms[0].world[2] * rigs[0].metricToActor;
             result.gripError = matrixError(
@@ -637,7 +666,10 @@ namespace MWRender
                     animation->restoreNpcTwoHandGuardPose();
                 traverse(node, visitor);
                 if (update)
+                {
+                    animation->applyHitPose();
                     animation->fitNpcTwoHandGuardPose(*visitor);
+                }
             }
         };
         bool enabled = false, urgent = false, releasing = false, published = false, referenceReady = false;
@@ -746,9 +778,12 @@ namespace MWRender
 
     void WeaponActorAnimation::updateNpcTwoHandGuardPose(float duration)
     {
-        if (!mNpcTwoHandGuardPose && isWorldActor()
-            && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
-            mNpcTwoHandGuardPose = std::make_shared<NpcTwoHandGuardPose>(this);
+        if (isWorldActor() && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
+        {
+            clearNpcGuardPose();
+            if (!mNpcTwoHandGuardPose)
+                mNpcTwoHandGuardPose = std::make_shared<NpcTwoHandGuardPose>(this);
+        }
         if (!mNpcTwoHandGuardPose)
             return;
         auto& pose = *mNpcTwoHandGuardPose;
@@ -821,7 +856,10 @@ namespace MWRender
             // The same post-blend callback that owns a two-handed guard now
             // owns the recoil. No guard release or weapon IK may follow it.
             pose.enabled = pose.releasing = pose.published = false;
-            if (stats.isDead() || stats.getKnockedDown() || isRagdollPose() || stats.isParalyzed())
+            if (mPtr == MWMechanics::getPlayer() || !isWorldActor()
+                || !Settings::game().mDarkMessiahNpcCombat || Settings::game().mBrutalClassicNpcAnimations
+                || stats.isDead() || stats.getKnockedDown() || isRagdollPose() || stats.isParalyzed()
+                || stats.inPairedAnimation())
                 return;
             const float age = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime()
                 - stats.mWristWound.mStart;
@@ -832,6 +870,14 @@ namespace MWRender
             const float yaw = mPtr.getRefData().getPosition().rot[2];
             const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0);
             const osg::Vec3f right(forward.y(), -forward.x(), 0), up(0, 0, 1);
+            const auto finishWristPose = [&] {
+                if (!pose.source.empty())
+                {
+                    if (mSkeleton)
+                        mSkeleton->bumpPoseVersion();
+                    refreshBoundsAfterPose(mObjectRoot.get(), visitor);
+                }
+            };
             const auto pitch = [&](const char* name, float angle) {
                 const auto bone = getNodeMap().find(name);
                 const auto matrix = getBoneWorldMatrix(name);
@@ -846,7 +892,10 @@ namespace MWRender
             pitch("Bip01 Head", .33f + .12f * std::sin(age * 2.4f));
             const auto l = getBoneWorldMatrix("Bip01 L UpperArm"), r = getBoneWorldMatrix("Bip01 R UpperArm");
             if (!l || !r)
+            {
+                finishWristPose();
                 return;
+            }
             const osg::Vec3f center = (l->getTrans() + r->getTrans()) * .5f;
             const float scale = std::clamp(float((l->getTrans() - r->getTrans()).length()) / 23.f, .75f, 1.35f);
             const float recoil = std::clamp(1.7f - age, 0.f, 1.f);
@@ -859,7 +908,10 @@ namespace MWRender
             {
                 const auto wrist = getBoneWorldMatrix(i ? "Bip01 L Hand" : "Bip01 R Hand");
                 if (!wrist)
+                {
+                    finishWristPose();
                     return;
+                }
                 const float sign = i ? -1.f : 1.f;
                 const auto target = hold + (right * (sign * -.7f) + up * (sign * (1.7f + .24f * std::sin(age * 21.f)))) * scale;
                 goals[i].makeTranslate((target - wrist->getTrans()) * close);
@@ -875,8 +927,7 @@ namespace MWRender
                         pose.source.emplace_back(arm.bones[j], arm.source[j]);
                         arm.bones[j]->setMatrix(arm.result[j]);
                     }
-            if (mSkeleton)
-                mSkeleton->bumpPoseVersion();
+            finishWristPose();
             return;
         }
         if (!pose.enabled && !pose.releasing)
@@ -894,13 +945,20 @@ namespace MWRender
             return;
         }
         osg::Node* item = getWeaponsShown() ? getWeaponNode() : nullptr;
-        const auto itemWorld = nodeWorld(item), actorWorld = nodeWorld(mPtr.getRefData().getBaseNode());
-        if (!itemWorld || !actorWorld)
+        const auto itemWorldD = nodeWorldD(item), actorWorldD = nodeWorldD(mPtr.getRefData().getBaseNode());
+        if (!itemWorldD || !actorWorldD)
         {
             pose.published = false;
             return;
         }
-        const auto actorInverse = osg::Matrixf::inverse(*actorWorld);
+        osg::Matrixd actorInverseD;
+        if (!actorInverseD.invert(*actorWorldD))
+        {
+            pose.published = false;
+            return;
+        }
+        const std::optional<osg::Matrixf> itemWorld(*itemWorldD), actorWorld(*actorWorldD);
+        const osg::Matrixf actorInverse(actorInverseD);
         if (pose.item.get() != item)
         {
             mNpcGuardRigAudit.reset();
@@ -956,7 +1014,7 @@ namespace MWRender
             return;
         pose.snapshot = true;
         pose.snapshotItemWorld = *itemWorld;
-        pose.snapshotItemActor = *itemWorld * actorInverse;
+        pose.snapshotItemActor = osg::Matrixf(*itemWorldD * actorInverseD);
         pose.snapshotFrame = audit.frame;
         audit.meshAvailable = true;
         std::array<GripArm, 2> original;
@@ -1019,14 +1077,22 @@ namespace MWRender
             { pelvis - osg::Vec3f(0, 0, 4), pelvis + osg::Vec3f(0, 0, 8), 10.f },
             { head, head + osg::Vec3f(0, 0, 7), 7.5f } };
         std::array<GuardJointSource, 2> rigs;
+        std::array<osg::Matrixd, 2> metricToWorldD;
         const bool calibrate = !pose.referenceReady;
         for (unsigned side = 0; side < 2; ++side)
-            if (!makePairedRig(getNodeMap(), original[side], side != 0, actorInverse, body, spine, pose.reference[side],
-                    calibrate, rigs[side]))
+            if (!makePairedRig(getNodeMap(), original[side], side != 0, actorInverseD, body, spine, pose.reference[side],
+                    calibrate, rigs[side], metricToWorldD[side]))
                 return;
-        rigs[0].itemToHand = *itemWorld * osg::Matrixf::inverse(original[0].world[2]);
+        const auto rightHandWorldD = nodeWorldD(original[0].bones[2]);
+        const auto leftHandWorldD = nodeWorldD(original[1].bones[2]);
+        if (!rightHandWorldD || !leftHandWorldD)
+            return;
+        osg::Matrixd invRightHandD, invItemWorldD;
+        if (!invRightHandD.invert(*rightHandWorldD) || !invItemWorldD.invert(*itemWorldD))
+            return;
+        rigs[0].itemToHand = osg::Matrixf(*itemWorldD * invRightHandD);
         rigs[0].itemPoints = pose.material;
-        const auto sourceItemActor = *itemWorld * actorInverse;
+        const auto sourceItemActor = osg::Matrixf(*itemWorldD * actorInverseD);
         std::array<osg::Matrixf, 2> handFromItem{ osg::Matrixf::inverse(rigs[0].itemToHand), pose.leftFromItem };
         if (calibrate)
         {
@@ -1034,7 +1100,7 @@ namespace MWRender
                 if (!rigs[side].measure(rigs[side].arm.source, rigs[side].arm.world, 0.f).natural())
                     return;
             pose.referenceItemActor = sourceItemActor;
-            pose.leftFromItem = original[1].world[2] * osg::Matrixf::inverse(*itemWorld);
+            pose.leftFromItem = osg::Matrixf(*leftHandWorldD * invItemWorldD);
             handFromItem[1] = pose.leftFromItem;
             pose.currentItemActor = sourceItemActor;
             pose.referenceReady = true;
@@ -1188,18 +1254,18 @@ namespace MWRender
             const float remain = std::clamp(1.f - pose.releaseElapsed / .20f, 0.f, 1.f),
                         envelope = remain * remain * (3.f - 2.f * remain);
             audit.weight = pose.weight * envelope;
-            handFromItem[1] = original[1].world[2] * osg::Matrixf::inverse(*itemWorld);
+            handFromItem[1] = osg::Matrixf(*leftHandWorldD * invItemWorldD);
             for (unsigned side = 0; side < 2; ++side)
             {
                 auto temporary = pose.reference[side];
-                if (!makePairedRig(getNodeMap(), original[side], side != 0, actorInverse, body, spine, temporary, true,
-                        rigs[side]))
+                if (!makePairedRig(getNodeMap(), original[side], side != 0, actorInverseD, body, spine, temporary, true,
+                        rigs[side], metricToWorldD[side]))
                 {
                     pose.releasing = pose.published = false;
                     return;
                 }
             }
-            rigs[0].itemToHand = *itemWorld * osg::Matrixf::inverse(original[0].world[2]);
+            rigs[0].itemToHand = osg::Matrixf(*itemWorldD * invRightHandD);
             rigs[0].itemPoints = pose.material;
             for (float attenuation : { 1.f, .75f, .5f, .25f, 0.f })
             {
@@ -1310,7 +1376,7 @@ namespace MWRender
                 // the previous successful cached goal just became infeasible.
                 pose.refinementFinished = false;
                 audit.fullSearch = true;
-                float best = std::numeric_limits<float>::infinity();
+                double best = std::numeric_limits<double>::infinity();
                 const auto search = [&] {
                     // The four possible distances and the arm frames are shared by every orientation.
                     constexpr std::array offsets{ 8.f, 16.f, 24.f, 40.f };
@@ -1342,12 +1408,15 @@ namespace MWRender
                     if (wideStyle.active)
                     {
                         auto sourceAxis = osg::Matrixf::transform3x3(pose.axis, pose.referenceItemActor);
-                        sourceAxis.normalize();
+                        if (sourceAxis.normalize() < .001f)
+                            sourceAxis = osg::Vec3f(0, 1, 0);
                         auto forward = directionActor;
                         forward.z() = 0.f;
-                        forward.normalize();
+                        if (forward.normalize() < .001f)
+                            forward = osg::Vec3f(0, 1, 0);
                         auto lateral = forward ^ osg::Vec3f(0, 0, 1);
-                        lateral.normalize();
+                        if (lateral.normalize() < .001f)
+                            lateral = osg::Vec3f(1, 0, 0);
                         if (lateral * sourceAxis < 0.f)
                             lateral = -lateral;
                         desired = solvePaired(rigs, candidateItem(0, osg::Quat(), 8.f), handFromItem, { 0.f, 0.f },
@@ -1425,10 +1494,13 @@ namespace MWRender
                         const auto evaluate = [&](const Choice& c, bool coarseOnly) {
                             if (audit.searchCandidates >= 192)
                                 return;
-                            auto solution = solveWideHeadEndpoint(rigs, candidateItem(c.witness, c.turn, c.offset),
+                            auto maybeSolution = solveWideHeadEndpoint(rigs, candidateItem(c.witness, c.turn, c.offset),
                                 handFromItem, wideStyle, audit.searchCandidates, 192, coarseOnly);
+                            if (!maybeSolution)
+                                return;
+                            const auto& solution = *maybeSolution;
                             const bool preferred = pairedPreferredStyle(rigs, solution, headStyle, &wideStyle);
-                            const float score = pairedViolation(solution) * 10000.
+                            const double score = pairedViolation(solution) * 10000.
                                 + pairedStyleCost(rigs, solution, headStyle, &wideStyle);
                             if (preferred || (solution.natural && !desired.natural)
                                 || (solution.natural == desired.natural && score < best))
@@ -1549,8 +1621,8 @@ namespace MWRender
                         if (solvePairedArm(solution, 0, rigs[0], handFromItem[0], 0.f, {}, 30.f, best) == 0)
                             return;
                         measurePairedGrip(solution, rigs, handFromItem);
-                        const float score = solution.arms[0].metrics.score() + solution.arms[1].metrics.score()
-                            + solution.gripError * 1000.f;
+                        const double score = double(solution.arms[0].metrics.score())
+                            + double(solution.arms[1].metrics.score()) + double(solution.gripError) * 1000.;
                         if (solution.natural || (!desired.natural && score < best))
                         {
                             best = score;
@@ -1907,13 +1979,18 @@ namespace MWRender
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
         refreshBoundsAfterPose(mObjectRoot.get(), visitor);
-        const auto actualItem = nodeWorld(item);
-        if (!actualItem)
+        const auto actualItemD = nodeWorldD(item);
+        if (!actualItemD)
             return;
-        const auto renderActor = nodeWorld(mPtr.getRefData().getBaseNode()).value_or(*actorWorld);
+        const osg::Matrixf actualItemVal(*actualItemD);
+        const osg::Matrixd renderActorD = nodeWorldD(mPtr.getRefData().getBaseNode()).value_or(*actorWorldD);
+        const osg::Matrixf renderActor(renderActorD);
+        osg::Matrixd invRenderActorD;
+        if (!invRenderActorD.invert(renderActorD))
+            return;
         pose.snapshot = true;
-        pose.snapshotItemWorld = *actualItem;
-        pose.snapshotItemActor = *actualItem * osg::Matrixf::inverse(renderActor);
+        pose.snapshotItemWorld = actualItemVal;
+        pose.snapshotItemActor = osg::Matrixf(*actualItemD * invRenderActorD);
         pose.snapshotFrame = audit.frame;
         pose.currentItemActor = pose.snapshotItemActor;
         pose.lastSourceItemActor = sourceItemActor;
@@ -1923,9 +2000,9 @@ namespace MWRender
         audit.requestedTarget = pose.target;
         const auto witness = pose.witnesses[std::min(witnessIndex, unsigned(pose.witnesses.size() - 1))];
         audit.materialPoint = witness;
-        audit.itemContact = witness * *actualItem;
+        audit.itemContact = witness * actualItemVal;
         audit.contactError = (audit.itemContact - interceptWorld).length();
-        audit.itemAxis = osg::Matrixf::transform3x3(pose.axis, *actualItem);
+        audit.itemAxis = osg::Matrixf::transform3x3(pose.axis, actualItemVal);
         audit.itemAxis.normalize();
         audit.requestedAxis = audit.itemAxis;
         audit.renderActorOrigin = renderActor.getTrans();
@@ -1936,17 +2013,22 @@ namespace MWRender
         audit.guardTorso = spine * *actorWorld;
         std::array<GuardJointMetrics, 2> metrics;
         std::array<std::array<osg::Matrixf, 3>, 2> actualWorld;
+        std::array<std::array<osg::Matrixd, 3>, 2> actualWorldD;
         for (unsigned side = 0; side < 2; ++side)
         {
+            osg::Matrixd invMetricD;
+            if (!invMetricD.invert(metricToWorldD[side]))
+                return;
             std::array<osg::Matrixf, 3> local, metric;
             for (unsigned joint = 0; joint < 3; ++joint)
             {
                 local[joint] = original[side].bones[joint]->getMatrix();
-                const auto world = nodeWorld(original[side].bones[joint]);
-                if (!world)
+                const auto worldD = nodeWorldD(original[side].bones[joint]);
+                if (!worldD)
                     return;
-                actualWorld[side][joint] = *world;
-                metric[joint] = *world * osg::Matrixf::inverse(rigs[side].metricToWorld);
+                actualWorldD[side][joint] = *worldD;
+                actualWorld[side][joint] = osg::Matrixf(*worldD);
+                metric[joint] = osg::Matrixf(*worldD * invMetricD);
                 pose.publishedRotations[side][joint] = local[joint].getRotate();
                 const float ortho = orthogonalityError(local[joint]),
                             translation
@@ -1987,8 +2069,13 @@ namespace MWRender
         audit.leftElbow = actualWorld[1][1].getTrans();
         audit.leftWrist = actualWorld[1][2].getTrans();
         audit.leftShoulderError = (audit.leftShoulder - osg::Vec3f(original[1].world[0].getTrans())).length();
-        audit.gripError = matrixError(*actualItem * osg::Matrixf::inverse(actualWorld[0][2]), rigs[0].itemToHand);
-        audit.leftGripError = matrixError(actualWorld[1][2] * osg::Matrixf::inverse(*actualItem), handFromItem[1]);
+        osg::Matrixd invActualRightHandD, invActualItemD;
+        audit.gripError = invActualRightHandD.invert(actualWorldD[0][2])
+            ? matrixError(osg::Matrixf(*actualItemD * invActualRightHandD), rigs[0].itemToHand)
+            : matrixError(actualItemVal * osg::Matrixf::inverse(actualWorld[0][2]), rigs[0].itemToHand);
+        audit.leftGripError = invActualItemD.invert(*actualItemD)
+            ? matrixError(osg::Matrixf(actualWorldD[1][2] * invActualItemD), handFromItem[1])
+            : matrixError(actualWorld[1][2] * osg::Matrixf::inverse(actualItemVal), handFromItem[1]);
         audit.sourceUpperLengthUnscaled = rigs[0].upperLength;
         audit.sourceForeLengthUnscaled = rigs[0].foreLength;
         audit.leftSourceUpperLengthUnscaled = rigs[1].upperLength;

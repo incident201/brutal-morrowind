@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -47,13 +48,19 @@ namespace MWRender
                 attachment.mSkins.clear();
                 continue;
             }
+            std::optional<osg::Matrixd> cachedSlotWorld;
+            bool slotWorldResolved = false;
             const auto frame = [&](const std::string& bone) -> std::optional<osg::Matrixd> {
                 if (!bone.empty())
                     return bones(bone);
-                const auto paths = node->getParentalNodePaths();
-                if (paths.empty())
-                    return std::nullopt;
-                return SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                if (!slotWorldResolved)
+                {
+                    slotWorldResolved = true;
+                    const auto paths = node->getParentalNodePaths();
+                    if (!paths.empty())
+                        cachedSlotWorld = SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                }
+                return cachedSlotWorld;
             };
             if (node != attachment.mSource.get())
             {
@@ -300,13 +307,14 @@ namespace MWRender
         const auto penetration = [&](const osg::Vec3d& point) {
             JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
             const JPH::RVec3 origin(point.x(), point.y(), point.z());
-            JPH::CollideSphereVsTriangles triangles(&camera, JPH::Vec3::sReplicate(1.f), JPH::Vec3::sReplicate(1.f),
-                JPH::Mat44::sTranslation(JPH::Vec3(origin)), JPH::Mat44::sIdentity(), {}, settings, hits);
+            const JPH::Vec3 originF(origin);
+            const float radiusSq = radius * radius;
+            std::optional<JPH::CollideSphereVsTriangles> triangles;
             for (const auto& attachment : mParts)
             {
                 for (const auto& piece : attachment.mPieces)
                 {
-                    if (piece.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) < radius * radius)
+                    if (piece.mBounds.GetSqDistanceTo(originF) < radiusSq)
                         piece.mShape.CollideShape(&camera, JPH::Vec3::sReplicate(1.f),
                             JPH::RMat44::sTranslation(origin), settings, origin, hits);
                 }
@@ -314,12 +322,16 @@ namespace MWRender
                 // Reuse the topology, and reject entire distant skins at once.
                 for (const auto& skin : attachment.mSkins)
                 {
-                    if (skin.mVertices.empty() || skin.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) >= radius * radius)
+                    if (skin.mVertices.empty() || skin.mBounds.GetSqDistanceTo(originF) >= radiusSq)
                         continue;
+                    if (!triangles)
+                        triangles.emplace(&camera, JPH::Vec3::sReplicate(1.f), JPH::Vec3::sReplicate(1.f),
+                            JPH::Mat44::sTranslation(originF), JPH::Mat44::sIdentity(), JPH::SubShapeID{}, settings,
+                            hits);
                     const auto& v = skin.mVertices;
                     for (const auto& face : skin.mFaces)
                         if (std::max({ face[0], face[1], face[2] }) < v.size())
-                            triangles.Collide(v[face[0]], v[face[1]], v[face[2]], 7, {});
+                            triangles->Collide(v[face[0]], v[face[1]], v[face[2]], 7, {});
                 }
             }
             if (!hits.HadHit() || hits.mHit.mPenetrationDepth <= 0.f)
@@ -343,7 +355,7 @@ namespace MWRender
             return osg::Vec3d(Misc::Convert::toOsg(displacement));
         };
         const osg::Vec3d first = penetration(eye);
-        if (first.length2() == 0. && gaze.correction(eye).length2() == 0.)
+        if (!std::isfinite(first.length2()) || (first.length2() == 0. && gaze.correction(eye).length2() == 0.))
         {
             mPreviousShift = {};
             return eye;
@@ -359,11 +371,15 @@ namespace MWRender
             osg::Vec3d center = eye;
             for (int pass = 0; pass < 10; ++pass)
             {
+                if (!std::isfinite(delta.x()) || !std::isfinite(delta.y()) || !std::isfinite(delta.z()))
+                    return;
                 const osg::Vec3d target = center + delta;
                 const auto hit = world.castSphere(center, target, radius, mask);
                 center = hit.mHit ? osg::Vec3d(hit.mHitPos) + osg::Vec3d(hit.mHitNormal) * (radius + .02) : target;
                 delta = penetration(center);
                 const double depth = delta.length2();
+                if (!std::isfinite(depth))
+                    return;
                 const osg::Vec3d shift = center - eye;
                 const double cost = shift.length2() + (shift - mPreviousShift).length2();
                 const auto correction = gaze.correction(center);
@@ -388,7 +404,15 @@ namespace MWRender
                     const osg::Vec3d normal(hit.mHitNormal);
                     const osg::Vec3d tangent = delta - normal * std::min(delta * normal, 0.);
                     const double distance2 = delta.length2();
-                    delta = tangent * (distance2 / std::max(tangent * delta, .2 * distance2));
+                    if (distance2 > 0.)
+                    {
+                        const double denom = std::max(tangent * delta, .2 * distance2);
+                        delta = denom > 0. ? tangent * (distance2 / denom) : osg::Vec3d();
+                    }
+                    else
+                    {
+                        delta = osg::Vec3d();
+                    }
                 }
             }
         };

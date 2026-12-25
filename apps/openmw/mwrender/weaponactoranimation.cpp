@@ -1,4 +1,5 @@
 #include "weaponactoranimation.hpp"
+#include "vismask.hpp"
 
 #include "../mwmechanics/npcpairedcombat.hpp"
 #include "../mwworld/class.hpp"
@@ -133,6 +134,7 @@ namespace MWRender
                         WeaponTriangleCollector()
                             : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                         {
+                            setTraversalMask(~(Mask_UpdateVisitor | Mask_Effect | Mask_ParticleSystem));
                         }
                         void apply(osg::Transform& node) override
                         {

@@ -648,14 +648,24 @@ namespace MWInput
                 if (stats.getDrawState() == MWMechanics::DrawState::Weapon && !stats.isDead() && !stats.isParalyzed()
                     && ((shield && Settings::game().mPlayerActiveShieldBlock)
                         || (!shield && parryWeapon && Settings::game().mDarkMessiahSwordParry)))
+                {
+                    mSwallowedRightMouse = true;
                     return;
+                }
             }
         }
+        if (arg.button == SDL_BUTTON_RIGHT)
+            mSwallowedRightMouse = false;
         mInputBinder->mousePressed(arg, deviceID);
     }
 
     void BindingsManager::mouseReleased(const SDL_MouseButtonEvent& arg, Uint8 deviceID)
     {
+        if (arg.button == SDL_BUTTON_RIGHT && mSwallowedRightMouse)
+        {
+            mSwallowedRightMouse = false;
+            return;
+        }
         mInputBinder->mouseReleased(arg, deviceID);
     }
 

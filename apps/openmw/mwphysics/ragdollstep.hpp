@@ -92,7 +92,7 @@ namespace MWPhysics
         virtual WallPinCarryStatus pollWallPinCarry(
             JPH::RVec3& outWallPos, JPH::Vec3& outWallNormal, JPH::BodyID& outSurfaceId) const = 0;
         virtual void clearWallPinCarry() = 0;
-        virtual void setWallPinned(bool pinned) = 0;
+        virtual void setWallPinned(bool pinned, std::size_t part = 0) = 0;
         virtual void collectCalmBodies(std::vector<JPH::Body*>& /*outSleep*/) const {}
         virtual void collectGlobalCrowdSleepBodies(
             std::vector<JPH::Body*>& /*outSleep*/, bool /*waterEnabled*/, float /*waterHeight*/) const

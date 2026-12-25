@@ -2349,25 +2349,32 @@ namespace MWRender
                     std::erase_if(entries, [](const auto& entry) { return entry.first.expired(); });
                     entries.emplace(state.mTime, state.getTime());
                 }
-                mStates[std::string{ groupname }] = state;
+                AnimState& stored = mStates.insert_or_assign(std::string{ groupname }, std::move(state)).first->second;
+                const auto clock = stored.mTime;
+                const auto source = stored.mSource;
 
-                if (state.mPlaying)
+                if (stored.mPlaying)
                 {
-                    auto textkey = textkeys.lowerBound(state.getTime());
-                    if (!handleTextKeys(state, textkey))
+                    auto textkey = source->getTextKeys().lowerBound(stored.getTime());
+                    if (!handleTextKeys(stored, textkey))
                         return;
                 }
 
-                if (state.getTime() >= state.mLoopStopTime && state.mLoopCount > 0)
+                const auto current = mStates.find(groupname);
+                if (current == mStates.end() || current->second.mTime != clock)
+                    return;
+                AnimState& activeState = current->second;
+
+                if (activeState.getTime() >= activeState.mLoopStopTime && activeState.mLoopCount > 0)
                 {
-                    state.mLoopCount--;
-                    state.setTime(state.mLoopStartTime);
-                    state.mPlaying = true;
-                    if (state.getTime() >= state.mLoopStopTime)
+                    activeState.mLoopCount--;
+                    activeState.setTime(activeState.mLoopStartTime);
+                    activeState.mPlaying = true;
+                    if (activeState.getTime() >= activeState.mLoopStopTime)
                         break;
 
-                    auto textkey = textkeys.lowerBound(state.getTime());
-                    if (!handleTextKeys(state, textkey))
+                    auto textkey = source->getTextKeys().lowerBound(activeState.getTime());
+                    if (!handleTextKeys(activeState, textkey))
                         return;
                 }
 
@@ -2544,8 +2551,68 @@ namespace MWRender
         }
     }
 
+    namespace
+    {
+        inline bool isFiniteMatrix(const osg::Matrixf& m)
+        {
+            const float* p = m.ptr();
+            for (int i = 0; i < 16; ++i)
+                if (!std::isfinite(p[i]))
+                    return false;
+            return true;
+        }
+
+        inline bool isFiniteMatrix(const osg::Matrixd& m)
+        {
+            const double* p = m.ptr();
+            for (int i = 0; i < 16; ++i)
+                if (!std::isfinite(p[i]))
+                    return false;
+            return true;
+        }
+
+        inline bool invertRigidOrAffine(const osg::Matrixd& m, osg::Matrixd& out)
+        {
+            if (!isFiniteMatrix(m))
+                return false;
+            const double* p = m.ptr();
+            if (std::abs(p[3]) <= 1e-6 && std::abs(p[7]) <= 1e-6 && std::abs(p[11]) <= 1e-6
+                && std::abs(p[15] - 1.0) <= 1e-5)
+            {
+                const double s0 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+                const double s1 = p[4] * p[4] + p[5] * p[5] + p[6] * p[6];
+                const double s2 = p[8] * p[8] + p[9] * p[9] + p[10] * p[10];
+                if (s0 > 1e-10)
+                {
+                    const double tol = s0 * 1e-4;
+                    const double d01 = p[0] * p[4] + p[1] * p[5] + p[2] * p[6];
+                    const double d02 = p[0] * p[8] + p[1] * p[9] + p[2] * p[10];
+                    const double d12 = p[4] * p[8] + p[5] * p[9] + p[6] * p[10];
+                    if (std::abs(s0 - s1) <= tol && std::abs(s0 - s2) <= tol && std::abs(d01) <= tol
+                        && std::abs(d02) <= tol && std::abs(d12) <= tol)
+                    {
+                        const double invS = 1.0 / s0;
+                        const double tx = p[12], ty = p[13], tz = p[14];
+                        const double ix = -(tx * p[0] + ty * p[1] + tz * p[2]) * invS;
+                        const double iy = -(tx * p[4] + ty * p[5] + tz * p[6]) * invS;
+                        const double iz = -(tx * p[8] + ty * p[9] + tz * p[10]) * invS;
+                        out.set(
+                            p[0] * invS, p[4] * invS, p[8] * invS, 0.0,
+                            p[1] * invS, p[5] * invS, p[9] * invS, 0.0,
+                            p[2] * invS, p[6] * invS, p[10] * invS, 0.0,
+                            ix, iy, iz, 1.0);
+                        return isFiniteMatrix(out);
+                    }
+                }
+            }
+            return out.invert(m) && isFiniteMatrix(out);
+        }
+    }
+
     void Animation::setBoneWorldMatrix(std::string_view bone, const osg::Matrixf& world)
     {
+        if (!isFiniteMatrix(world))
+            return;
         setRagdollSleeping(false);
         const auto& nodes = getNodeMap();
         const auto found = nodes.find(bone);
@@ -2568,53 +2635,26 @@ namespace MWRender
                     return;
                 osg::NodePath& toParent = paths.front();
                 toParent.pop_back();
-                found->second->setMatrix(world * osg::Matrixf::inverse(SceneUtil::computeLocalToWorldUnmasked(toParent)));
+                osg::Matrixd invParent;
+                if (!invertRigidOrAffine(osg::Matrixd(SceneUtil::computeLocalToWorldUnmasked(toParent)), invParent))
+                    return;
+                const osg::Matrixf local(osg::Matrixd(world) * invParent);
+                if (isFiniteMatrix(local))
+                    found->second->setMatrix(local);
                 return;
             }
             chain[count++] = p;
         }
-        osg::Matrix parentWorld;
+        osg::Matrixd parentWorld;
         for (std::size_t i = count; i-- > 0;)
             if (const osg::Transform* transform = chain[i]->asTransform())
                 transform->computeLocalToWorldMatrix(parentWorld, nullptr);
-        found->second->setMatrix(world * osg::Matrixf::inverse(parentWorld));
-    }
-
-    namespace
-    {
-        inline osg::Matrixf invertRigidOrAffine(const osg::Matrixf& m)
-        {
-            const float* p = m.ptr();
-            if (std::abs(p[3]) <= 1e-6f && std::abs(p[7]) <= 1e-6f && std::abs(p[11]) <= 1e-6f
-                && std::abs(p[15] - 1.f) <= 1e-5f)
-            {
-                const float s0 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-                const float s1 = p[4] * p[4] + p[5] * p[5] + p[6] * p[6];
-                const float s2 = p[8] * p[8] + p[9] * p[9] + p[10] * p[10];
-                if (s0 > 1e-10f)
-                {
-                    const float tol = s0 * 1e-4f;
-                    const float d01 = p[0] * p[4] + p[1] * p[5] + p[2] * p[6];
-                    const float d02 = p[0] * p[8] + p[1] * p[9] + p[2] * p[10];
-                    const float d12 = p[4] * p[8] + p[5] * p[9] + p[6] * p[10];
-                    if (std::abs(s0 - s1) <= tol && std::abs(s0 - s2) <= tol && std::abs(d01) <= tol
-                        && std::abs(d02) <= tol && std::abs(d12) <= tol)
-                    {
-                        const float invS = 1.f / s0;
-                        const float tx = p[12], ty = p[13], tz = p[14];
-                        const float ix = -(tx * p[0] + ty * p[1] + tz * p[2]) * invS;
-                        const float iy = -(tx * p[4] + ty * p[5] + tz * p[6]) * invS;
-                        const float iz = -(tx * p[8] + ty * p[9] + tz * p[10]) * invS;
-                        return osg::Matrixf(
-                            p[0] * invS, p[4] * invS, p[8] * invS, 0.f,
-                            p[1] * invS, p[5] * invS, p[9] * invS, 0.f,
-                            p[2] * invS, p[6] * invS, p[10] * invS, 0.f,
-                            ix, iy, iz, 1.f);
-                    }
-                }
-            }
-            return osg::Matrixf::inverse(m);
-        }
+        osg::Matrixd invParent;
+        if (!invertRigidOrAffine(parentWorld, invParent))
+            return;
+        const osg::Matrixf local(osg::Matrixd(world) * invParent);
+        if (isFiniteMatrix(local))
+            found->second->setMatrix(local);
     }
 
     void Animation::setRagdollBoneWorldMatrices(const std::vector<std::pair<std::string, osg::Matrixf>>& poses)
@@ -2673,17 +2713,17 @@ namespace MWRender
         struct CachedWorld
         {
             const osg::Node* node;
-            osg::Matrixf world;
+            osg::Matrixd world;
         };
         CachedWorld worldCache[96];
         std::size_t cacheCount = 0;
-        const auto findCached = [&](const osg::Node* n) -> const osg::Matrixf* {
+        const auto findCached = [&](const osg::Node* n) -> const osg::Matrixd* {
             for (std::size_t i = cacheCount; i-- > 0;)
                 if (worldCache[i].node == n)
                     return &worldCache[i].world;
             return nullptr;
         };
-        const auto storeCached = [&](const osg::Node* n, const osg::Matrixf& m) {
+        const auto storeCached = [&](const osg::Node* n, const osg::Matrixd& m) {
             if (cacheCount < std::size(worldCache))
                 worldCache[cacheCount++] = { n, m };
         };
@@ -2695,14 +2735,20 @@ namespace MWRender
             if (!node)
                 continue;
             const osg::Matrixf& world = poses[idx].second;
-            osg::Matrixf parentWorld;
+            if (!isFiniteMatrix(world))
+                continue;
+            const osg::Matrixd worldD(world);
+            osg::Matrixd parentWorld;
             if (entry.parentCacheIdx >= 0)
             {
-                parentWorld = poses[static_cast<std::size_t>(entry.parentCacheIdx)].second;
+                const osg::Matrixf& parentPose = poses[static_cast<std::size_t>(entry.parentCacheIdx)].second;
+                if (!isFiniteMatrix(parentPose))
+                    continue;
+                parentWorld = osg::Matrixd(parentPose);
             }
             else if (osg::Node* parent = entry.parent)
             {
-                if (const osg::Matrixf* cached = findCached(parent))
+                if (const osg::Matrixd* cached = findCached(parent))
                 {
                     parentWorld = *cached;
                 }
@@ -2710,11 +2756,11 @@ namespace MWRender
                 {
                     osg::Node* chain[32];
                     std::size_t count = 0;
-                    const osg::Matrixf* base = nullptr;
+                    const osg::Matrixd* base = nullptr;
                     bool overflow = false;
                     for (osg::Node* p = parent; p != nullptr; p = p->getNumParents() ? p->getParent(0) : nullptr)
                     {
-                        if (const osg::Matrixf* hit = findCached(p))
+                        if (const osg::Matrixd* hit = findCached(p))
                         {
                             base = hit;
                             break;
@@ -2736,25 +2782,30 @@ namespace MWRender
                             continue;
                         osg::NodePath& toParent = paths.front();
                         toParent.pop_back();
-                        parentWorld = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(toParent));
+                        parentWorld = osg::Matrixd(SceneUtil::computeLocalToWorldUnmasked(toParent));
                     }
                     else
                     {
-                        osg::Matrix acc = base ? osg::Matrix(*base) : osg::Matrix::identity();
+                        osg::Matrixd acc = base ? *base : osg::Matrixd::identity();
                         for (std::size_t i = count; i-- > 0;)
                         {
                             if (const osg::Transform* transform = chain[i]->asTransform())
                                 transform->computeLocalToWorldMatrix(acc, nullptr);
-                            storeCached(chain[i], osg::Matrixf(acc));
+                            storeCached(chain[i], acc);
                         }
-                        parentWorld = osg::Matrixf(acc);
+                        parentWorld = acc;
                     }
                 }
             }
-            const osg::Matrixf local = world * invertRigidOrAffine(parentWorld);
+            osg::Matrixd invParent;
+            if (!invertRigidOrAffine(parentWorld, invParent))
+                continue;
+            const osg::Matrixf local(worldD * invParent);
+            if (!isFiniteMatrix(local))
+                continue;
             if (local != osg::Matrixf(node->getMatrix()))
                 node->setMatrix(local);
-            storeCached(node, world);
+            storeCached(node, worldD);
         }
     }
 
@@ -2765,7 +2816,10 @@ namespace MWRender
         // may briefly have no states between disabling movement and replaying idle.
         if (!Settings::game().mSmoothAnimTransitions
             && mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr())
+        {
             mAnimBlendControllers.clear();
+            mBoneAnimBlendControllers.clear();
+        }
         resetActiveGroups();
     }
 
@@ -2812,17 +2866,31 @@ namespace MWRender
                 if (*mProgress<1.f)
                 {
                     const osg::Matrixf target=mDriven?osg::Matrixf(transform->getMatrix()):mFallback;
+                    if (!isFiniteMatrix(mFrom) || !isFiniteMatrix(target))
+                    {
+                        traverse(node,visitor);
+                        return;
+                    }
                     osg::Vec3f p0,s0,p1,s1;osg::Quat q0,q1,so0,so1;
                     mFrom.decompose(p0,q0,s0,so0);target.decompose(p1,q1,s1,so1);
-                    const auto fromStretch=mFrom*osg::Matrixf::inverse(osg::Matrixf::rotate(q0)*osg::Matrixf::translate(p0));
-                    const auto toStretch=target*osg::Matrixf::inverse(osg::Matrixf::rotate(q1)*osg::Matrixf::translate(p1));
+                    osg::Matrixf invFromPose, invToPose;
+                    if (!invFromPose.invert(osg::Matrixf::rotate(q0)*osg::Matrixf::translate(p0))
+                        || !invToPose.invert(osg::Matrixf::rotate(q1)*osg::Matrixf::translate(p1)))
+                    {
+                        traverse(node,visitor);
+                        return;
+                    }
+                    const auto fromStretch=mFrom*invFromPose;
+                    const auto toStretch=target*invToPose;
                     const float w = std::clamp((*mProgress - mStartProgress)
                             / std::max(1.f - mStartProgress, 1e-6f), 0.f, 1.f);
                     osg::Quat q;q.slerp(w,q0,q1);
                     osg::Matrixf stretch;
                     for (int row=0;row<3;++row) for (int col=0;col<3;++col)
                         stretch(row,col)=fromStretch(row,col)*(1-w)+toStretch(row,col)*w;
-                    transform->setMatrix(stretch*osg::Matrixf::rotate(q)*osg::Matrixf::translate(p0*(1-w)+p1*w));
+                    const osg::Matrixf blended = stretch*osg::Matrixf::rotate(q)*osg::Matrixf::translate(p0*(1-w)+p1*w);
+                    if (isFiniteMatrix(blended))
+                        transform->setMatrix(blended);
                 }
                 traverse(node,visitor);
             }
@@ -2902,6 +2970,7 @@ namespace MWRender
         // RagdollRecovery owns the transition out of the physical pose; discard stale pre-ragdoll
         // blend state so smooth animation transitions do not blend through a standing idle frame.
         mAnimBlendControllers.clear();
+        mBoneAnimBlendControllers.clear();
         resetActiveGroups();
         for (const auto& [node,callback]:recovery) node->addUpdateCallback(callback);
         mRagdollRecoveryControllers=std::move(recovery);
@@ -3148,6 +3217,9 @@ namespace MWRender
         mActiveControllers.clear();
 
         mAccumCtrl = nullptr;
+        mHeadController = nullptr;
+        mSpineController = nullptr;
+        mRootController = nullptr;
 
         if (mRagdollPose && !Settings::game().mSmoothAnimTransitions
             && mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr())
@@ -3361,7 +3433,8 @@ namespace MWRender
                             // when scoped blending becomes active again.
                             mAnimBlendControllers.erase(node);
                     }
-                    else if (useSmoothAnims && dynamic_cast<osgAnimation::Bone*>(node.get()))
+                    else if (useSmoothAnims && mRagdollRecoveryControllers.empty()
+                        && dynamic_cast<osgAnimation::Bone*>(node.get()))
                     {
                         callback = handleBlendTransform<BoneAnimBlendController>(node, it->second,
                             mBoneAnimBlendControllers, stateData, poseRules, active->second);
@@ -3389,12 +3462,18 @@ namespace MWRender
 
         if (!mRagdollPose)
             addControllers();
-        for (const auto& [node,callback]:mRagdollRecoveryControllers)
+        if (!mRagdollRecoveryControllers.empty())
         {
-            const bool driven=std::any_of(mActiveControllers.begin(),mActiveControllers.end(),
-                [&](const auto& item){return item.first==node;});
-            dynamic_cast<RagdollRecovery*>(callback.get())->setDriven(driven);
-            node->addUpdateCallback(callback);
+            std::unordered_set<const osg::Node*> activeNodes;
+            activeNodes.reserve(mActiveControllers.size());
+            for (const auto& item : mActiveControllers)
+                activeNodes.insert(item.first.get());
+            for (const auto& [node, callback] : mRagdollRecoveryControllers)
+            {
+                const bool driven = activeNodes.contains(node.get());
+                dynamic_cast<RagdollRecovery*>(callback.get())->setDriven(driven);
+                node->addUpdateCallback(callback);
+            }
         }
     }
 
@@ -3738,12 +3817,18 @@ namespace MWRender
         osg::ref_ptr<osg::Node> projectile = mResourceSystem->getSceneManager()->getInstance(model);
         const bool backward = projectileModelFacesBackward(model);
         const float tip = projectileModelTip(*projectile, backward);
-        const osg::Vec3f modelForward = backward ? -flight : flight;
+        osg::Vec3f modelForward = backward ? -flight : flight;
+        if (modelForward.normalize() < 1e-4f)
+            modelForward = osg::Y_AXIS;
 
         osg::Vec3f right = modelForward ^ osg::Z_AXIS;
         if (right.normalize() < 1e-4f)
             right = osg::X_AXIS;
-        const osg::Vec3f up = right ^ modelForward;
+        osg::Vec3f up = right ^ modelForward;
+        if (up.normalize() < 1e-4f)
+            up = osg::Z_AXIS;
+        right = modelForward ^ up;
+        right.normalize();
         const osg::Matrixf rotation(right.x(), right.y(), right.z(), 0.f, modelForward.x(), modelForward.y(),
             modelForward.z(), 0.f, up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
         const osg::Matrixf projectileToWorld = rotation * osg::Matrixf::translate(tipPosition - modelForward * tip);
@@ -3969,6 +4054,7 @@ namespace MWRender
     osg::Vec3f Animation::advanceAnimationStates(float duration)
     {
         osg::Vec3f movement(0.f, 0.f, 0.f);
+        bool anyEnded = false;
         AnimStateMap::iterator stateiter = mStates.begin();
         while (stateiter != mStates.end())
         {
@@ -4029,12 +4115,13 @@ namespace MWRender
             {
                 animationEnded(stateiter->second);
                 stateiter = mStates.erase(stateiter);
-
-                resetActiveGroups();
+                anyEnded = true;
             }
             else
                 ++stateiter;
         }
+        if (anyEnded)
+            resetActiveGroups();
         return movement;
     }
 
@@ -4206,6 +4293,9 @@ namespace MWRender
         mUnkeyedNpcRoot = nullptr;
         mAccumRoot = nullptr;
         mAccumCtrl = nullptr;
+        mHeadController = nullptr;
+        mSpineController = nullptr;
+        mRootController = nullptr;
 
         std::string defaultSkeleton;
         bool inject = false;
@@ -4337,6 +4427,21 @@ namespace MWRender
         }
     }
 
+    void Animation::registerEquipmentGlow(SceneUtil::GlowUpdater* updater)
+    {
+        std::erase_if(mEquipmentGlowUpdaters, [](const auto& entry) { return !entry.valid(); });
+        if (updater)
+            mEquipmentGlowUpdaters.emplace_back(updater);
+    }
+
+    bool Animation::hasGlowUpdater() const
+    {
+        if (mGlowUpdater != nullptr)
+            return true;
+        return std::any_of(mEquipmentGlowUpdaters.begin(), mEquipmentGlowUpdaters.end(),
+            [](const auto& entry) { return entry.valid(); });
+    }
+
     void Animation::addExtraLight(osg::ref_ptr<osg::Group> parent, const SceneUtil::LightCommon& esmLight)
     {
         bool exterior = mPtr.isInCell() && mPtr.getCell()->getCell()->isExterior();
@@ -4408,7 +4513,7 @@ namespace MWRender
         trans->setMatrix(finalTransform);
 
         parentNode->addChild(trans);
-        if (mSkeleton)
+        if (mSkeleton && !bonename.empty())
             mSkeleton->bumpStructureVersion();
 
         osg::ref_ptr<osg::Node> node

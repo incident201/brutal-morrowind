@@ -532,6 +532,8 @@ namespace SceneUtil
 
     void RigGeometry::setBonePoseOverrides(BonePoseOverrides overrides)
     {
+        if (osg::ref_ptr<Skeleton> skel; mSkeleton.lock(skel))
+            skel->bumpStructureVersion();
         mBonePoseOverrides=std::move(overrides);
         mHasBonePoseOverrides=!mBonePoseOverrides.empty();
         mBoneOverrideLookup.clear();
@@ -543,6 +545,8 @@ namespace SceneUtil
     void RigGeometry::clearBonePoseOverrides()
     {
         if(mBonePoseOverrides.empty())return;
+        if (osg::ref_ptr<Skeleton> skel; mSkeleton.lock(skel))
+            skel->bumpStructureVersion();
         mBonePoseOverrides.clear();
         mHasBonePoseOverrides=false;
         mBoneOverrideLookup.clear();
@@ -724,6 +728,8 @@ namespace SceneUtil
         for (const auto& [influences, indices] : mData->mInfluences)
             for (const auto& [bone, weight] : influences)
             {
+                if (bone >= mData->mBones.size())
+                    continue;
                 const auto& info = mData->mBones[bone];
                 if (weight <= .5f || !Misc::StringUtils::ciEqual(info.mName, name))
                     continue;
@@ -847,6 +853,8 @@ namespace SceneUtil
                 // Weighted per bone, so a vertex shared with the torso moves only by the arm's share.
                 for (const auto& [bone, weight] : influences)
                 {
+                    if (bone >= mData->mBones.size())
+                        continue;
                     const auto& info = mData->mBones[bone];
                     const auto factor = std::find_if(factors.begin(), factors.end(),
                         [&](const auto& item) { return Misc::StringUtils::ciEqual(item.first, info.mName); });
@@ -884,9 +892,13 @@ namespace SceneUtil
         {
             float share = 0.f;
             for (const auto& [bone, weight] : influences)
+            {
+                if (bone >= mData->mBones.size())
+                    continue;
                 for (const std::string& name : bones)
                     if (Misc::StringUtils::ciEqual(mData->mBones[bone].mName, name))
                         share += weight;
+            }
             if (share > .5f)
                 for (const unsigned short index : list)
                     if (index < owned.size())
@@ -943,7 +955,7 @@ namespace SceneUtil
             for (const auto& [bone, weight] : weights)
             {
                 totalWeight += weight;
-                if (retainedBones[bone])
+                if (bone < retainedBones.size() && retainedBones[bone])
                     retainedWeight += weight;
             }
             if (!(retainedWeight > totalWeight * .5f) || !(retainedWeight > 0.f))
@@ -953,7 +965,7 @@ namespace SceneUtil
             }
             BoneWeights fitted;
             for (const auto& [bone, weight] : weights)
-                if (retainedBones[bone] && weight > 0.f)
+                if (bone < retainedBones.size() && retainedBones[bone] && weight > 0.f)
                     fitted.emplace_back(bone, weight / retainedWeight);
             changed = changed || fitted != weights;
             data->mInfluences.emplace_back(std::move(fitted), vertices);
@@ -966,6 +978,8 @@ namespace SceneUtil
         for (unsigned int set = 0; !changed && set < mSourceGeometry->getNumPrimitiveSets(); ++set)
         {
             const auto* primitives = mSourceGeometry->getPrimitiveSet(set);
+            if (!primitives)
+                continue;
             for (unsigned int i = 0; i < primitives->getNumIndices(); ++i)
             {
                 const auto vertex = primitives->index(i);
@@ -1107,8 +1121,10 @@ namespace SceneUtil
             mLastSkinnedPoseVersion = skel->getPoseVersion();
         };
 
-        const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
-        const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const osg::Vec3Array* positionSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!positionSrc)
+            return;
+        const osg::Vec3Array* normalSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
         const osg::Vec4Array* tangentSrc = mSourceTangents;
 
         const std::size_t boneCount = mNodes.size();
@@ -1157,8 +1173,10 @@ namespace SceneUtil
         osg::Geometry& geom = *mGeometry[nextBuffer];
         SkinPose& prev = (*mSkinPoses)[nextBuffer];
 
-        osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
-        osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
+        osg::Vec3Array* positionDst = dynamic_cast<osg::Vec3Array*>(geom.getVertexArray());
+        if (!positionDst)
+            return;
+        osg::Vec3Array* normalDst = normalSrc ? dynamic_cast<osg::Vec3Array*>(geom.getNormalArray()) : nullptr;
         osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
 
         const bool prof = outSkinMs != nullptr;
@@ -1167,8 +1185,10 @@ namespace SceneUtil
 
         const osg::Vec3f* posSrcPtr = positionSrc->empty() ? nullptr : &(*positionSrc)[0];
         osg::Vec3f* posDstPtr = positionDst->empty() ? nullptr : &(*positionDst)[0];
-        const osg::Vec3f* normSrcPtr = (normalSrc && !normalSrc->empty()) ? &(*normalSrc)[0] : nullptr;
-        osg::Vec3f* normDstPtr = (normalDst && !normalDst->empty()) ? &(*normalDst)[0] : nullptr;
+        const bool validNormals = normalSrc && normalDst && !normalSrc->empty()
+            && normalSrc->size() == positionSrc->size() && normalDst->size() == positionDst->size();
+        const osg::Vec3f* normSrcPtr = validNormals ? &(*normalSrc)[0] : nullptr;
+        osg::Vec3f* normDstPtr = validNormals ? &(*normalDst)[0] : nullptr;
         const osg::Vec4f* tangSrcPtr = (tangentSrc && !tangentSrc->empty()) ? &(*tangentSrc)[0] : nullptr;
         osg::Vec4f* tangDstPtr = (tangentDst && !tangentDst->empty()) ? &(*tangentDst)[0] : nullptr;
 
@@ -1258,7 +1278,7 @@ namespace SceneUtil
                 for (unsigned short vertex : vertices)
                 {
                     (*positionDst)[vertex] = resultMat.preMult((*positionSrc)[vertex]);
-                    if (normalDst)
+                    if (validNormals)
                         (*normalDst)[vertex] = osg::Matrixf::transform3x3((*normalSrc)[vertex], resultMat);
                     if (tangentDst)
                     {
@@ -1272,7 +1292,7 @@ namespace SceneUtil
         }
 
         positionDst->dirty();
-        if (normalDst)
+        if (validNormals)
             normalDst->dirty();
         if (tangentDst)
             tangentDst->dirty();
@@ -1300,10 +1320,10 @@ namespace SceneUtil
     {
         if (!mSourceGeometry || !mData || !posDstPtr)
             return;
-        const auto* positionSrc = static_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        const auto* positionSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
         if (!positionSrc || positionSrc->size() != expectedVerts)
             return;
-        const auto* normalSrc = static_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const auto* normalSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
         const osg::Vec4Array* tangentSrc = mSourceTangents;
 
         const std::size_t boneCount = mNodes.size();

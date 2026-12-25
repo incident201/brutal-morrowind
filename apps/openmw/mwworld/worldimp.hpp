@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <unordered_set>
 
 #include <osg/Node>
 #include <osg/Timer>
@@ -224,6 +225,10 @@ namespace MWWorld
         };
         std::vector<WallPinRecord> mWallPins;
         bool isPinAttachment(const Ptr& item) const;
+        std::unordered_set<ESM::RefNum> mAttachedShieldProjectileRefs;
+        bool mAttachedShieldProjectilesDirty = false;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> mPropPromotionMergedBoxes;
+        std::vector<CellStore*> mPropPromotionCandidateCells;
 
         uint32_t mRandomSeed{};
         bool mIdsRebuilt{};
@@ -591,14 +596,6 @@ namespace MWWorld
             bool ignorePlayer, bool ignoreActors, bool ignoreTerrain, std::span<const MWWorld::Ptr> ignoreList,
             bool melee = false, bool skipRagdolls = false, bool includeAdaptiveGuards = true) override;
 
-        std::vector<float> findRenderingSegmentCandidates(
-            std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,
-            std::span<const unsigned> buckets,
-            bool ignorePlayer = true,
-            bool ignoreActors = true,
-            std::span<const MWWorld::Ptr> ignoreList = {},
-            bool skipRagdolls = true) override;
-
         int getObjectCollisionGroup(const Ptr& ptr) const override;
 
         void setActorCollisionMode(const Ptr& ptr, bool internal, bool external) override;
@@ -615,7 +612,7 @@ namespace MWWorld
 
         void update(float duration, bool paused);
         void sampleNpcRagdollAnimation(float duration);
-        void samplePlayerObjectGrip(float duration, const osg::FrameStamp& frameStamp);
+        void samplePlayerObjectGrip(float duration, float realFrameDuration, const osg::FrameStamp& frameStamp);
         void samplePlayerSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
         void updateDynamicRigidBatch(unsigned int frameNumber);
         void updatePhysics(float duration, bool paused, Misc::FrameClock::time_point statsEpoch,

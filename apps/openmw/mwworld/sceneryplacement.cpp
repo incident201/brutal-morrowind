@@ -12,16 +12,54 @@
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadstat.hpp>
+#include <components/misc/strings/algorithm.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
+#include <string_view>
 
 namespace MWWorld
 {
     namespace
     {
         using Point = osg::Vec3f;
+
+        bool isTetherModelPath(std::string_view path)
+        {
+            constexpr std::string_view excluded[] = { "chainmail", "armor", "armour", "cuirass", "greaves", "pauldron",
+                "gauntlet", "helm", "helmet", "boots", "shield" };
+            constexpr std::string_view tetherWords[]
+                = { "hook", "hooks", "rope", "ropes", "chain", "chains", "pulley", "pulleys" };
+
+            const auto hasToken = [](std::string_view text, auto&& list) {
+                std::size_t i = 0;
+                const std::size_t n = text.size();
+                while (i < n)
+                {
+                    while (i < n && !std::isalpha(static_cast<unsigned char>(text[i])))
+                        ++i;
+                    const std::size_t start = i;
+                    while (i < n && std::isalpha(static_cast<unsigned char>(text[i])))
+                        ++i;
+                    if (i > start)
+                    {
+                        const std::string_view token = text.substr(start, i - start);
+                        for (const std::string_view word : list)
+                            if (Misc::StringUtils::ciEqual(token, word))
+                                return true;
+                    }
+                }
+                return false;
+            };
+
+            if (hasToken(path, excluded))
+                return false;
+            const std::size_t slash = path.find_last_of("/\\");
+            const std::string_view file = slash == std::string_view::npos ? path : path.substr(slash + 1);
+            return hasToken(file, tetherWords);
+        }
 
         // Some authored decorations are visible but have no collision object.
         // Never pull a shelf out from under a permanent light or activator.
@@ -107,8 +145,7 @@ namespace MWWorld
             // on a separate decorative hook. The hook need not collide, and
             // the basket can almost touch a table or the floor underneath.
             const auto path = ptr.getClass().getModel(ptr).value();
-            if (path.find("hook") == path.npos && path.find("rope") == path.npos
-                && path.find("chain") == path.npos && path.find("pulley") == path.npos)
+            if (!isTetherModelPath(path))
                 return true;
             const auto link = rendering.getCullSafeBoundingBox(ptr);
             if (!link.valid() || link.zMax() < bounds.zMax() + 2.f || link.zMin() > bounds.zMax() + 9.f

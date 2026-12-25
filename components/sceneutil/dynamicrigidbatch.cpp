@@ -135,6 +135,12 @@ namespace SceneUtil
         osg::Drawable::releaseGLObjects(state);
         for (const FrameSlot& slot : mFrames)
         {
+            const std::uint64_t tag = slot.frameTag.load(std::memory_order_acquire);
+            if (!tag)
+                continue;
+            BatchReadGuard guard;
+            if (!guard.acquire(slot, tag))
+                continue;
             if (const auto& snap = slot.snapshot)
             {
                 if (snap->vbo)
@@ -261,7 +267,7 @@ namespace SceneUtil
                 }
             }
 
-            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>())
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
             {
                 ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
                 ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
@@ -393,7 +399,7 @@ namespace SceneUtil
             vas->unbindElementBufferObject();
         if (vbo)
             vas->unbindVertexBufferObject();
-        if (osg::GLExtensions* ext = state.get<osg::GLExtensions>())
+        if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
         {
             if (ebo)
                 ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
 #include <cmath>
 #include <optional>
 #include <memory>
@@ -37,6 +38,7 @@
 #include <components/misc/mathutil.hpp>
 #include <components/misc/rng.hpp>
 #include <components/misc/resourcehelpers.hpp>
+#include <components/misc/strings/algorithm.hpp>
 #include <components/misc/strings/conversion.hpp>
 #include <components/resource/physicsshapemanager.hpp>
 #include <components/resource/physicsshape.hpp>
@@ -348,7 +350,8 @@ namespace MWPhysics
     }
 
     RayCastingResult PhysicsSystem::castRagdollRay(
-        const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer) const
+        const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer,
+        std::span<const MWWorld::Ptr> ignoreList) const
     {
         RayCastingResult result;
         if (mRagdolls.empty())
@@ -365,26 +368,37 @@ namespace MWPhysics
             }
         };
         const MWWorld::ConstPtr player = ignorePlayer ? MWMechanics::getPlayer() : MWWorld::ConstPtr();
-        struct IgnorePlayerRagdollFilter final : JPH::BodyFilter
+        struct IgnoreRagdollFilter final : JPH::BodyFilter
         {
-            IgnorePlayerRagdollFilter(const PhysicsTaskScheduler* s, MWWorld::ConstPtr p)
+            IgnoreRagdollFilter(
+                const PhysicsTaskScheduler* s, MWWorld::ConstPtr p, std::span<const MWWorld::Ptr> ignored)
                 : scheduler(s)
                 , playerPtr(std::move(p))
+                , ignoreList(ignored)
             {
             }
             const PhysicsTaskScheduler* scheduler;
             MWWorld::ConstPtr playerPtr;
+            std::span<const MWWorld::Ptr> ignoreList;
             bool ShouldCollideLocked(const JPH::Body& body) const override
             {
-                if (playerPtr.isEmpty())
+                if (playerPtr.isEmpty() && ignoreList.empty())
                     return true;
                 const auto* holder = scheduler->getUserPointer(&body);
-                return !holder || holder->getPtr() != playerPtr;
+                if (!holder)
+                    return true;
+                const MWWorld::Ptr ptr = holder->getPtr();
+                if (!playerPtr.isEmpty() && ptr == playerPtr)
+                    return false;
+                for (const auto& ignored : ignoreList)
+                    if (!ignored.isEmpty() && ptr == ignored)
+                        return false;
+                return true;
             }
         };
         const JPH::RRayCast ray(start, dir);
         JPH::RayCastResult hit;
-        const IgnorePlayerRagdollFilter bodyFilter(mTaskScheduler.get(), player);
+        const IgnoreRagdollFilter bodyFilter(mTaskScheduler.get(), player, ignoreList);
         if (!mTaskScheduler->world().GetNarrowPhaseQuery().CastRay(ray, hit,
                 JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), RagdollLayerFilter{}, bodyFilter))
             return result;
@@ -648,9 +662,35 @@ namespace MWPhysics
                     // classify them with CameraOnly rugs so dynamic items rest on them
                     // without introducing actor movement snagging.
                     const std::string_view path = animationMesh.value();
-                    if (path.find("rug") != std::string_view::npos
-                        || path.find("carpet") != std::string_view::npos
-                        || path.find("practice_mat") != std::string_view::npos)
+                    const std::size_t slash = path.find_last_of("/\\");
+                    const std::string_view file = slash == std::string_view::npos ? path : path.substr(slash + 1);
+                    bool isFloorMat = false;
+                    std::string_view prevToken;
+                    std::size_t i = 0;
+                    const std::size_t n = file.size();
+                    while (i < n)
+                    {
+                        while (i < n && !std::isalpha(static_cast<unsigned char>(file[i])))
+                            ++i;
+                        const std::size_t start = i;
+                        while (i < n && std::isalpha(static_cast<unsigned char>(file[i])))
+                            ++i;
+                        if (i > start)
+                        {
+                            const std::string_view tok = file.substr(start, i - start);
+                            if (Misc::StringUtils::ciEqual(tok, "rug") || Misc::StringUtils::ciEqual(tok, "rugs")
+                                || Misc::StringUtils::ciEqual(tok, "carpet")
+                                || Misc::StringUtils::ciEqual(tok, "carpets")
+                                || (Misc::StringUtils::ciEqual(prevToken, "practice")
+                                    && Misc::StringUtils::ciEqual(tok, "mat")))
+                            {
+                                isFloorMat = true;
+                                break;
+                            }
+                            prevToken = tok;
+                        }
+                    }
+                    if (isFloorMat)
                         collisionType = Layers::CAMERA_ONLY;
                 }
                 break;
@@ -675,8 +715,9 @@ namespace MWPhysics
         mWalkingFeet.erase(ptr.mRef);
         if (ptr == mHeldObject)
         {
-            mHeldObject = {};
-            mHeldFragment = 0;
+            if (mTaskScheduler)
+                mTaskScheduler->clearHeldState();
+            resetHeldTracking();
         }
         for (auto& [ref, source] : mSuperKickSources)
             if (source.attacker == ptr) source.attacker = {};
@@ -755,7 +796,10 @@ namespace MWPhysics
                 node.key() = updated.mRef;
                 auto res = mObjects.insert(std::move(node));
                 if (!res.inserted)
+                {
+                    mAnimatedObjects.erase(res.position->second.get());
                     res.position->second = std::move(res.node.mapped());
+                }
             }
         }
         else if (auto foundActor = mActors.find(old.mRef); foundActor != mActors.end())
@@ -1480,8 +1524,9 @@ namespace MWPhysics
     {
         if (ptr == mHeldObject && (mHeldFragment != 0 || mRagdolls.contains(ptr.mRef)))
         {
-            mHeldObject = {};
-            mHeldFragment = 0;
+            if (mTaskScheduler)
+                mTaskScheduler->clearHeldState();
+            resetHeldTracking();
         }
         mSuperKickSources.erase(ptr.mRef);
         mSuperKickVictims.erase(ptr.mRef);
@@ -2960,9 +3005,16 @@ namespace MWPhysics
             std::optional<osg::Vec3f> position;
             bool diedWhileDown;
         };
+        struct PendingLandingHit
+        {
+            MWWorld::SafePtr target;
+            MWWorld::SafePtr attacker;
+            float damage = 0.f;
+        };
         std::vector<Update> updates;
         std::vector<MWWorld::Ptr> cancel;
         std::vector<MWWorld::Ptr> recover;
+        std::vector<PendingLandingHit> pendingHits;
         auto& tel = mTaskScheduler->frameTelemetry();
         tel.ragdollPoseSyncs = 0;
         tel.ragdollBoneWrites = 0;
@@ -3070,12 +3122,8 @@ namespace MWPhysics
                     const float damage=MWMechanics::calculateRagdollFallDamage(ptr,height);
                     ragdoll->recordLanding(height,damage);
                     if (damage > 0.f && !stats.isDead())
-                    {
-                        ptr.getClass().onHit(ptr, { { "health", damage } }, ESM::RefId(), push.attacker, true,
-                            MWMechanics::DamageSourceType::Unspecified);
-                        if (push.attacker == MWMechanics::getPlayer() && ptr != push.attacker)
-                            MWBase::Environment::get().getWindowManager()->setEnemy(ptr);
-                    }
+                        pendingHits.push_back({ MWWorld::SafePtr(ptr),
+                            push.attacker.isEmpty() ? MWWorld::SafePtr() : MWWorld::SafePtr(push.attacker), damage });
                 }
                 else if (push.exhaustOnLanding && supported && push.age >= 0.35f)
                 {
@@ -3154,6 +3202,31 @@ namespace MWPhysics
             }
             if (update.diedWhileDown)
                 world->releaseNpcRagdollEquipment(ptr, true);
+        }
+        for (const auto& hit : pendingHits)
+        {
+            const MWWorld::Ptr ptr = hit.target.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
+                continue;
+            auto& stats = ptr.getClass().getCreatureStats(ptr);
+            if (stats.isDead())
+                continue;
+            const MWWorld::Ptr attacker = hit.attacker.ptrOrEmpty();
+            ptr.getClass().onHit(ptr, { { "health", hit.damage } }, ESM::RefId(), attacker, true,
+                MWMechanics::DamageSourceType::Unspecified);
+            const MWWorld::Ptr refreshed = hit.target.ptrOrEmpty();
+            if (refreshed.isEmpty() || !refreshed.isInCell() || refreshed.mRef->isDeleted())
+                continue;
+            if (!attacker.isEmpty() && attacker == MWMechanics::getPlayer() && refreshed != attacker)
+                MWBase::Environment::get().getWindowManager()->setEnemy(refreshed);
+            if (refreshed.getClass().getCreatureStats(refreshed).isDead())
+            {
+                if (const auto found = mRagdolls.find(refreshed.mRef); found != mRagdolls.end())
+                    found->second->setLivingRagdoll(false);
+                mPushRagdolls.erase(refreshed.mRef);
+                std::erase(recover, refreshed);
+                world->releaseNpcRagdollEquipment(refreshed, true);
+            }
         }
         for (const auto& recoverPtr : recover)
         {
@@ -3445,7 +3518,8 @@ namespace MWPhysics
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
                 return layer == ObjectLayers::WORLD || layer == ObjectLayers::MOVEMENT_HULL
-                    || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::DOOR;
+                    || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::DOOR
+                    || layer == ObjectLayers::FURNITURE;
             }
         };
 
@@ -4958,8 +5032,6 @@ namespace MWPhysics
             return false;
         if (mHeldPickupLinearVel.length2() < 1e-4f && mHeldPickupAngularVel.length2() < 1e-4f)
             return false;
-        mHeldPickupLinearVel.z() -= Constants::GravityUnits * simDuration;
-        osg::Vec3f step = mHeldPickupLinearVel * simDuration;
         const float remaining = std::max(0.f, 28.f - mHeldPickupCoastDist);
         if (remaining <= 1e-4f)
         {
@@ -4967,10 +5039,28 @@ namespace MWPhysics
             mHeldPickupAngularVel = {};
             return false;
         }
+        const osg::Vec3f pos = mHeldPickupTransform.getTrans();
+        osg::Quat rot = mHeldPickupTransform.getRotate();
+        osg::Vec3f floorNormal;
+        const bool grounded = sweepHeldObject(pos, pos - osg::Vec3f(0.f, 0.f, 1.5f), rot, &floorNormal) < 1.f
+            && floorNormal.z() > 0.5f;
+        if (grounded)
+        {
+            const float intoFloor = mHeldPickupLinearVel * floorNormal;
+            if (intoFloor < 0.f)
+                mHeldPickupLinearVel -= floorNormal * intoFloor;
+            const float damp = std::exp(-simDuration * 4.f);
+            mHeldPickupLinearVel *= damp;
+            mHeldPickupAngularVel *= damp;
+        }
+        else
+        {
+            mHeldPickupLinearVel.z() -= Constants::GravityUnits * simDuration;
+        }
+        osg::Vec3f step = mHeldPickupLinearVel * simDuration;
         const float stepLen = step.length();
         if (stepLen > remaining)
             step *= remaining / stepLen;
-        osg::Quat rot = mHeldPickupTransform.getRotate();
         const float omega = mHeldPickupAngularVel.length();
         if (omega > 1e-4f)
         {
@@ -4979,13 +5069,29 @@ namespace MWPhysics
             if (norm > 1e-5f)
                 rot /= norm;
         }
-        const osg::Vec3f pos = mHeldPickupTransform.getTrans();
-        const float fraction = step.length2() > 1e-6f ? sweepHeldObject(pos, pos + step, rot) : 1.f;
+        osg::Vec3f hitNormal;
+        const float fraction = step.length2() > 1e-6f ? sweepHeldObject(pos, pos + step, rot, &hitNormal) : 1.f;
         const osg::Vec3f moved = step * std::max(0.f, fraction - (fraction < 1.f ? 0.02f : 0.f));
         if (fraction < 1.f)
         {
-            mHeldPickupLinearVel = {};
-            mHeldPickupAngularVel = {};
+            if (hitNormal.length2() > 0.5f)
+            {
+                const float intoHit = mHeldPickupLinearVel * hitNormal;
+                if (intoHit < 0.f)
+                    mHeldPickupLinearVel -= hitNormal * intoHit;
+                mHeldPickupLinearVel *= 0.6f;
+                mHeldPickupAngularVel *= 0.6f;
+                if (mHeldPickupLinearVel.length2() < 100.f && (hitNormal.z() <= 0.5f || fraction < 0.02f))
+                {
+                    mHeldPickupLinearVel = {};
+                    mHeldPickupAngularVel = {};
+                }
+            }
+            else
+            {
+                mHeldPickupLinearVel = {};
+                mHeldPickupAngularVel = {};
+            }
         }
         mHeldPickupTransform.makeRotate(rot);
         mHeldPickupTransform.setTrans(pos + moved);
@@ -5033,13 +5139,14 @@ namespace MWPhysics
                 animation.setBoneWorldMatrix(bone, pose);
     }
 
-    float PhysicsSystem::sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation) const
+    float PhysicsSystem::sweepHeldObject(
+        const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation, osg::Vec3f* outNormal) const
     {
         osg::Vec3f offset;
         if (!mHeldFragment)
             if (const auto* object = getObject(mHeldObject))
                 offset = Misc::Convert::toOsg(object->getDynamicCenterWorldOffset(rotation));
-        return mTaskScheduler->sweepHeldPose(from + offset, to + offset, rotation);
+        return mTaskScheduler->sweepHeldPose(from + offset, to + offset, rotation, outNormal);
     }
 
     bool PhysicsSystem::heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation,
@@ -5057,23 +5164,24 @@ namespace MWPhysics
     {
         if (!hasHeldObject())
         {
-            mHeldObject = MWWorld::Ptr();
-            mHeldFragment = 0;
+            resetHeldTracking();
             return false;
         }
         if (leaveInPlace && mHeldFragment == 0)
         {
-            teleportHeldObject(mHeldPickupTransform.getTrans(), mHeldPickupTransform.getRotate());
-            const bool released = mTaskScheduler->releaseHeldObject(nullptr, {}, {}, false, false, 0.f, true);
-            mHeldObject = MWWorld::Ptr();
-            mHeldFragment = 0;
-            mHeldPoseReady = false;
-            mHeldVelocity = {};
-            mHeldPickupLinearVel = {};
-            mHeldPickupAngularVel = {};
-            mHeldPickupCoastDist = 0.f;
-            mHeldPickupContacted = false;
-            mHeldGrip = {};
+            const osg::Vec3f coastLinear = mHeldPickupLinearVel;
+            const osg::Vec3f coastAngular = mHeldPickupAngularVel;
+            const osg::Vec3f pos = mHeldPickupTransform.getTrans();
+            const osg::Quat rot = mHeldPickupTransform.getRotate();
+            osg::Vec3f floorNormal;
+            const bool grounded = sweepHeldObject(pos, pos - osg::Vec3f(0.f, 0.f, 2.f), rot, &floorNormal) < 1.f
+                && floorNormal.z() > 0.5f;
+            const bool keepActive = !grounded || coastLinear.length2() > 1.f || coastAngular.length2() > 0.04f;
+            teleportHeldObject(pos, rot);
+            const bool released = mTaskScheduler->releaseHeldObject(nullptr,
+                keepActive ? coastLinear : osg::Vec3f(), keepActive ? coastAngular : osg::Vec3f(),
+                false, false, 0.f, true, keepActive);
+            resetHeldTracking();
             return released;
         }
         const HeldObjectGrip grip = mHeldGrip;
@@ -5182,12 +5290,7 @@ namespace MWPhysics
         if (mHeldFragment != 0)
             if (const auto found = mRagdolls.find(mHeldObject.mRef); found != mRagdolls.end())
                 found->second->syncDetachedFragmentTransforms(mHeldFragment);
-        mHeldObject = MWWorld::Ptr();
-        mHeldFragment = 0;
-        mHeldPickupLinearVel = {};
-        mHeldPickupAngularVel = {};
-        mHeldPickupCoastDist = 0.f;
-        mHeldPickupContacted = false;
+        resetHeldTracking();
         return released;
     }
 
@@ -5478,15 +5581,27 @@ namespace MWPhysics
         return { mTaskScheduler->getHeldCenter(), mTaskScheduler->getHeldRotation() };
     }
 
+    void PhysicsSystem::resetHeldTracking()
+    {
+        mHeldObject = MWWorld::Ptr();
+        mHeldFragment = 0;
+        mHeldMass = 0.f;
+        mHeldGrip = {};
+        mHeldPickupTransform.makeIdentity();
+        mHeldPickupLinearVel = {};
+        mHeldPickupAngularVel = {};
+        mHeldPickupCoastDist = 0.f;
+        mHeldPickupContacted = false;
+        mHeldLastCenter = {};
+        mHeldVelocity = {};
+        mHeldPoseReady = false;
+    }
+
     void PhysicsSystem::clearHeldObject()
     {
         if (mTaskScheduler)
             mTaskScheduler->clearHeldState();
-        mHeldObject = MWWorld::Ptr();
-        mHeldFragment = 0;
-        mHeldPoseReady = false;
-        mHeldVelocity = {};
-        mHeldGrip = {};
+        resetHeldTracking();
     }
 
     float PhysicsSystem::getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const
@@ -5838,7 +5953,7 @@ namespace MWPhysics
                     && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlidePhase == 3
               ? std::clamp(actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlideBlend, 0.f, 1.f)
               : 0.f)
-        , mStandingOn(nullptr)
+        , mStandingOn()
         , mIsOnGround(actor.getOnGround())
         , mIsOnSlope(actor.getOnSlope())
         , mWalkingOnWater(false)
@@ -5874,7 +5989,7 @@ namespace MWPhysics
         Projectile& projectile, std::shared_ptr<const std::vector<ProjectileShield>> shields)
         : mPosition(projectile.getPosition())
         , mMovement(projectile.velocity())
-        , mCaster(projectile.getCasterCollisionObject())
+        , mCaster(projectile.getCasterBodyId())
         , mCollisionObject(projectile.getCollisionObject())
         , mProjectile(&projectile)
         , mShields(std::move(shields))
@@ -5884,7 +5999,15 @@ namespace MWPhysics
     WorldFrameData::WorldFrameData()
         : mIsInStorm(MWBase::Environment::get().getWorld()->isInStorm())
         , mStormDirection(MWBase::Environment::get().getWorld()->getStormDirection())
+        , mStormWalkMult(1.f)
     {
+        if (mIsInStorm)
+        {
+            if (const MWWorld::ESMStore* store = MWBase::Environment::get().getESMStore())
+                if (const ESM::GameSetting* gmst = store->get<ESM::GameSetting>().search("fStromWalkMult"))
+                    if (const float value = gmst->mValue.getFloat(); std::isfinite(value))
+                        mStormWalkMult = value;
+        }
     }
 
     LOSRequest::LOSRequest(const std::weak_ptr<Actor>& a1, const std::weak_ptr<Actor>& a2)

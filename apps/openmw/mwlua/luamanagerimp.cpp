@@ -22,6 +22,7 @@
 #include <components/esm3/effectlist.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/saverecovery.hpp>
 #include <components/esm3/loadskil.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm3/loadarmo.hpp>
@@ -38,6 +39,7 @@
 
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
+#include "../mwstate/statemanagerimp.hpp"
 
 #include "../mwrender/bonegroup.hpp"
 #include "../mwrender/actoranimation.hpp"
@@ -561,10 +563,55 @@ namespace MWLua
         mLuaEvents.addLocalEvent({ getId(target), name, std::move(binary) });
     }
 
+    namespace
+    {
+        struct PostLoadRecoveryScope
+        {
+            std::optional<ESM::SaveRecovery::Report> mReport;
+            unsigned& mDiscarded;
+            unsigned& mScriptErrors;
+            bool* mMarkRan = nullptr;
+
+            PostLoadRecoveryScope(bool active, unsigned& discarded, unsigned& scriptErrors, bool* markRan = nullptr)
+                : mDiscarded(discarded)
+                , mScriptErrors(scriptErrors)
+                , mMarkRan(markRan)
+            {
+                if (active)
+                    mReport.emplace();
+            }
+
+            ~PostLoadRecoveryScope()
+            {
+                if (mReport)
+                {
+                    mDiscarded += mReport->mDiscarded;
+                    mScriptErrors += mReport->mScriptErrors;
+                    if (mMarkRan)
+                        *mMarkRan = true;
+                }
+            }
+        };
+    }
+
+    void LuaManager::beginPostLoadRecovery()
+    {
+        // Cover the first post-load Lua update/apply cycle (global/local onLoad,
+        // SetBrutalBloodData, _mergeBloodDecalData) and the follow-up cycle for
+        // local-to-global restore events (BrutalRestoreBloodDecals -> RestoreNpcBloodDecals).
+        mPostLoadRecoveryTicks = 2;
+        mPostLoadUpdateRan = false;
+        mPostLoadDiscarded = 0;
+        mPostLoadScriptErrors = 0;
+    }
+
     void LuaManager::update()
     {
         if (mPlayer.isEmpty())
             return; // The game is not started yet.
+
+        PostLoadRecoveryScope recoveryScope(
+            mPostLoadRecoveryTicks > 0, mPostLoadDiscarded, mPostLoadScriptErrors, &mPostLoadUpdateRan);
 
         MWWorld::Ptr newPlayerPtr = MWBase::Environment::get().getWorld()->getPlayerPtr();
         if (!(getId(mPlayer) == getId(newPlayerPtr)))
@@ -684,6 +731,8 @@ namespace MWLua
             = mPlayer.isEmpty() ? nullptr : dynamic_cast<PlayerScripts*>(mPlayer.getRefData().getLuaScripts());
         // We apply input events in `synchronizedUpdate` rather than in `update` in order to reduce input latency.
         {
+            PostLoadRecoveryScope recoveryScope(
+                mPostLoadRecoveryTicks > 0, mPostLoadDiscarded, mPostLoadScriptErrors);
             BoolScopeGuard processingGuard(mProcessingInputEvents);
 
             for (const auto& event : mMenuInputEvents)
@@ -731,18 +780,52 @@ namespace MWLua
 
     void LuaManager::applyDelayedActions()
     {
-        BoolScopeGuard applyingGuard(mApplyingDelayedActions);
-        for (DelayedAction& action : mActionQueue)
-            action.apply();
-        mActionQueue.clear();
+        const bool trackingPostLoad = mPostLoadRecoveryTicks > 0;
+        {
+            PostLoadRecoveryScope recoveryScope(trackingPostLoad, mPostLoadDiscarded, mPostLoadScriptErrors);
+            BoolScopeGuard applyingGuard(mApplyingDelayedActions);
+            for (DelayedAction& action : mActionQueue)
+                action.apply();
+            mActionQueue.clear();
 
-        if (mTeleportPlayerAction)
-            mTeleportPlayerAction->apply();
-        mTeleportPlayerAction.reset();
+            if (mTeleportPlayerAction)
+                mTeleportPlayerAction->apply();
+            mTeleportPlayerAction.reset();
+        }
+        if (trackingPostLoad)
+        {
+            if (mPostLoadDiscarded > 0 || mPostLoadScriptErrors > 0)
+            {
+                const unsigned discarded = mPostLoadDiscarded;
+                const unsigned scriptErrors = mPostLoadScriptErrors;
+                mPostLoadDiscarded = 0;
+                mPostLoadScriptErrors = 0;
+                mPostLoadRecoveryTicks = 0;
+                mPostLoadUpdateRan = false;
+                if (auto* stateManager
+                    = dynamic_cast<MWState::StateManager*>(&*MWBase::Environment::get().getStateManager()))
+                    stateManager->notifyPostLoadRecovery(discarded, scriptErrors);
+            }
+            else if (mPostLoadUpdateRan)
+            {
+                mPostLoadUpdateRan = false;
+                if (--mPostLoadRecoveryTicks <= 0)
+                {
+                    mPostLoadRecoveryTicks = 0;
+                    if (auto* stateManager
+                        = dynamic_cast<MWState::StateManager*>(&*MWBase::Environment::get().getStateManager()))
+                        stateManager->finishPostLoadRecovery();
+                }
+            }
+        }
     }
 
     void LuaManager::clear()
     {
+        mPostLoadRecoveryTicks = 0;
+        mPostLoadUpdateRan = false;
+        mPostLoadDiscarded = 0;
+        mPostLoadScriptErrors = 0;
         mActionQueue.clear();
         mTeleportPlayerAction.reset();
         LuaUi::clearGameInterface();
@@ -800,6 +883,10 @@ namespace MWLua
 
     void LuaManager::newGameStarted()
     {
+        mPostLoadRecoveryTicks = 0;
+        mPostLoadUpdateRan = false;
+        mPostLoadDiscarded = 0;
+        mPostLoadScriptErrors = 0;
         mGlobalStorage.setActive(true);
         mInputEvents.clear();
         mGlobalScripts.addAutoStartedScripts();
@@ -1070,224 +1157,226 @@ namespace MWLua
             data["damage"] = damageTable;
             data["hitPos"] = hitPos;
             data["successful"] = successful;
-            data["brutalAttackId"] = brutalAttackId;
-            data["brutalPowered"] = brutalPowered;
-            data["brutalPoweredResisted"] = brutalPoweredResisted;
-            data["brutalGroundFinisher"] = brutalGroundFinisher;
-            data["brutalCharged"] = brutalCharged;
-            data["brutalOnStrikeMagic"] = brutalOnStrikeMagic;
-            data["brutalWeak"] = sourceType == MWMechanics::DamageSourceType::Melee
-                && !attacker.isEmpty() && MWMechanics::isBrutalWeakMeleeStrike(attacker);
             const auto& game = Settings::game();
-            if (successful && isHealth && damage > 0.f && !brutalBlocked && !brutalPowered && !brutalGroundFinisher
-                && game.mBrutalEnabled && !attacker.isEmpty() && attacker == MWMechanics::getPlayer())
+            if (game.mBrutalEnabled)
             {
-                ESM::RefId skill;
-                if (sourceType == MWMechanics::DamageSourceType::Melee && game.mMeleeContactAlwaysHits
-                    && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
-                    skill = weapon.getClass().getEquipmentSkill(weapon);
-                else if (sourceType == MWMechanics::DamageSourceType::Ranged && MWMechanics::physicalProjectiles()
-                    && MWMechanics::isMissileItem(ammo))
-                    skill = ESM::Skill::Marksman;
-                if (!skill.empty())
-                    data["brutalWeaponDamageSkill"] = attacker.getClass().getSkill(attacker, skill);
-            }
-            data["brutalFast"] = !attacker.isEmpty() && attacker.getClass().isActor()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalFastStrike;
-            data["brutalShieldRush"] = !attacker.isEmpty() && attacker.getClass().isActor()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalShieldRush;
-            data["brutalRushStrike"] = !attacker.isEmpty() && attacker.getClass().isActor()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalRushStrike;
-            data["brutalFallStrike"] = !attacker.isEmpty() && attacker.getClass().isActor()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalFallStrike;
-            data["brutalSlashRight"] = !attacker.isEmpty() && attacker.getClass().isActor()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalSlashRight;
-            data["brutalSlideAttack"] = sourceType == MWMechanics::DamageSourceType::Melee
-                && attackType == ESM::Weapon::AT_Slash && !attacker.isEmpty()
-                && attacker == MWMechanics::getPlayer()
-                && attacker.getClass().getCreatureStats(attacker).mBrutalSlideAttack;
-            if (sourceType == MWMechanics::DamageSourceType::Melee && !attacker.isEmpty()
-                && attacker.getClass().isActor())
-                data["brutalStrokeId"] = attacker.getClass().getCreatureStats(attacker).mBrutalMeleeStrokeId;
-            data["brutalNativeImpactSound"] = brutalNativeImpactSound;
-            data["brutalBlocked"] = brutalBlocked;
-            if (brutalBlocked && guard && !guard->mWeapon.empty())
-            {
-                data["brutalGuardWeapon"] = guard->mWeapon.serializeText();
-                data["brutalGuardPoint"] = guard->mPoint;
-                data["brutalGuardTexture"] = guard->mTexture;
-            }
-            data["brutalPerfectBlock"] = brutalBlocked && !victim.isEmpty() && victim.getClass().isActor()
-                && victim.getClass().getCreatureStats(victim).mBrutalPerfectShieldBlock;
-            data["brutalAttackType"] = sourceType != MWMechanics::DamageSourceType::Melee ? ""
-                : attackType == ESM::Weapon::AT_Slash ? "slash"
-                : attackType == ESM::Weapon::AT_Chop ? "chop"
-                : attackType == ESM::Weapon::AT_Thrust ? "thrust" : "";
-            // Anatomical classifiers inspect current geometry. Their metadata
-            // is consumed by dismemberment; disabled gore does none of this work.
-            const bool classifyAnatomy = sourceType == MWMechanics::DamageSourceType::Melee
-                && Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
-                && Settings::game().mBrutalRagdoll;
-            MeleeHeadContact headContact;
-            MeleeWaistContact waistContact;
-            MeleeLimbContact limbContact;
-            if (classifyAnatomy && attacker == MWMechanics::getPlayer() && !victim.isEmpty()
-                && victim.getClass().isActor() && victim != attacker)
-            {
-                const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(victim);
-                const auto caps = MWPhysics::classifyDismemberment(victim, animation);
-                data["brutalWaistAllowed"] = caps.canBisect;
-                if (caps.animal)
+                data["brutalAttackId"] = brutalAttackId;
+                data["brutalPowered"] = brutalPowered;
+                data["brutalPoweredResisted"] = brutalPoweredResisted;
+                data["brutalGroundFinisher"] = brutalGroundFinisher;
+                data["brutalCharged"] = brutalCharged;
+                data["brutalOnStrikeMagic"] = brutalOnStrikeMagic;
+                data["brutalWeak"] = sourceType == MWMechanics::DamageSourceType::Melee
+                    && !attacker.isEmpty() && MWMechanics::isBrutalWeakMeleeStrike(attacker);
+                if (successful && isHealth && damage > 0.f && !brutalBlocked && !brutalPowered && !brutalGroundFinisher
+                    && !attacker.isEmpty() && attacker == MWMechanics::getPlayer())
                 {
-                    const unsigned zone = caps.animal->mAnimalCuts.contact(
-                        *caps.animal, *animation, hitPos, contactPart) & caps.mask();
-                    if (zone == 16)
-                        headContact.point = hitPos;
-                    waistContact.hit = zone == 32;
-                    limbContact.legsAllowed = caps.canSeverLegs;
-                    limbContact.legHit = zone & 3u;
-                    limbContact.armHit = zone & 12u;
-                    limbContact.closestArm = zone & 12u;
-                    data["brutalAnimalContact"] = zone;
+                    ESM::RefId skill;
+                    if (sourceType == MWMechanics::DamageSourceType::Melee && game.mMeleeContactAlwaysHits
+                        && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
+                        skill = weapon.getClass().getEquipmentSkill(weapon);
+                    else if (sourceType == MWMechanics::DamageSourceType::Ranged && MWMechanics::physicalProjectiles()
+                        && MWMechanics::isMissileItem(ammo))
+                        skill = ESM::Skill::Marksman;
+                    if (!skill.empty())
+                        data["brutalWeaponDamageSkill"] = attacker.getClass().getSkill(attacker, skill);
                 }
-                else if (caps.allowed)
+                data["brutalFast"] = !attacker.isEmpty() && attacker.getClass().isActor()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalFastStrike;
+                data["brutalShieldRush"] = !attacker.isEmpty() && attacker.getClass().isActor()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalShieldRush;
+                data["brutalRushStrike"] = !attacker.isEmpty() && attacker.getClass().isActor()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalRushStrike;
+                data["brutalFallStrike"] = !attacker.isEmpty() && attacker.getClass().isActor()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalFallStrike;
+                data["brutalSlashRight"] = !attacker.isEmpty() && attacker.getClass().isActor()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalSlashRight;
+                data["brutalSlideAttack"] = sourceType == MWMechanics::DamageSourceType::Melee
+                    && attackType == ESM::Weapon::AT_Slash && !attacker.isEmpty()
+                    && attacker == MWMechanics::getPlayer()
+                    && attacker.getClass().getCreatureStats(attacker).mBrutalSlideAttack;
+                if (sourceType == MWMechanics::DamageSourceType::Melee && !attacker.isEmpty()
+                    && attacker.getClass().isActor())
+                    data["brutalStrokeId"] = attacker.getClass().getCreatureStats(attacker).mBrutalMeleeStrokeId;
+                data["brutalNativeImpactSound"] = brutalNativeImpactSound;
+                data["brutalBlocked"] = brutalBlocked;
+                if (brutalBlocked && guard && !guard->mWeapon.empty())
                 {
-                    if (caps.canDecapitate)
-                        headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart, sweepInfo);
-                    if (caps.canBisect)
-                        waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
-                    limbContact = classifyMeleeLimbContact(attacker, *animation, caps, hitPos, contactPart, sweepInfo);
-                    // Resolve head vs waist before competing wrist checks: decapitation wins on a
-                    // direct/swept head-neck hit or whenever aiming at the head/neck and landing in
-                    // the upper torso/shoulders. Waist bisection only outranks the aim-line fallback
-                    // when the actual contact landed low in the true waist/abdomen band.
-                    if (waistContact.hit && headContact.point)
+                    data["brutalGuardWeapon"] = guard->mWeapon.serializeText();
+                    data["brutalGuardPoint"] = guard->mPoint;
+                    data["brutalGuardTexture"] = guard->mTexture;
+                }
+                data["brutalPerfectBlock"] = brutalBlocked && !victim.isEmpty() && victim.getClass().isActor()
+                    && victim.getClass().getCreatureStats(victim).mBrutalPerfectShieldBlock;
+                data["brutalAttackType"] = sourceType != MWMechanics::DamageSourceType::Melee ? ""
+                    : attackType == ESM::Weapon::AT_Slash ? "slash"
+                    : attackType == ESM::Weapon::AT_Chop ? "chop"
+                    : attackType == ESM::Weapon::AT_Thrust ? "thrust" : "";
+                // Anatomical classifiers inspect current geometry. Their metadata
+                // is consumed by dismemberment; disabled gore does none of this work.
+                const bool classifyAnatomy = sourceType == MWMechanics::DamageSourceType::Melee
+                    && game.mBrutalDismemberment && game.mBrutalRagdoll;
+                MeleeHeadContact headContact;
+                MeleeWaistContact waistContact;
+                MeleeLimbContact limbContact;
+                if (classifyAnatomy && attacker == MWMechanics::getPlayer() && !victim.isEmpty()
+                    && victim.getClass().isActor() && victim != attacker)
+                {
+                    const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(victim);
+                    const auto caps = MWPhysics::classifyDismemberment(victim, animation);
+                    data["brutalWaistAllowed"] = caps.canBisect;
+                    if (caps.animal)
                     {
-                        const bool lowWaistHit = waistContact.anatomical
-                            && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
-                        if (!headContact.direct && lowWaistHit)
-                            headContact.point.reset();
-                        else
-                            waistContact.hit = false;
+                        const unsigned zone = caps.animal->mAnimalCuts.contact(
+                            *caps.animal, *animation, hitPos, contactPart) & caps.mask();
+                        if (zone == 16)
+                            headContact.point = hitPos;
+                        waistContact.hit = zone == 32;
+                        limbContact.legsAllowed = caps.canSeverLegs;
+                        limbContact.legHit = zone & 3u;
+                        limbContact.armHit = zone & 12u;
+                        limbContact.closestArm = zone & 12u;
+                        data["brutalAnimalContact"] = zone;
                     }
-                    // A raised grip can project over the shoulder. Keep an
-                    // overhead strike on the upper arm in the whole-arm zone.
-                    const bool upperArmChop = attackType == ESM::Weapon::AT_Chop && limbContact.armHit
-                        && (contactPart == ESM::PRT_LUpperarm || contactPart == ESM::PRT_RUpperarm
-                            || contactPart == ESM::PRT_LPauldron || contactPart == ESM::PRT_RPauldron);
-                    const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
-                    const bool headPart = contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair
-                        || contactPart == ESM::PRT_Neck;
-                    bool aimedAtHead = false;
-                    if (fromSweep && headPart && headContact.anatomical)
+                    else if (caps.allowed)
                     {
-                        const osg::Vec3f toHead = headContact.head - headContact.origin;
-                        const float along = std::max(0.f, toHead * headContact.direction);
-                        const float headErr = (headContact.origin + headContact.direction * along - headContact.head).length();
-                        const osg::Vec3f toNeck = headContact.neck - headContact.origin;
-                        const float neckAlong = std::max(0.f, toNeck * headContact.direction);
-                        const float neckErr = (headContact.origin + headContact.direction * neckAlong - headContact.neck).length();
-                        aimedAtHead = std::min(headErr, neckErr) <= 18.f * caps.torsoScale;
-                    }
-                    const bool incidentalHeadGraze = fromSweep && headPart && !aimedAtHead;
-                    const bool protectedPart = upperArmChop || contactPart == ESM::PRT_Shield
-                        || (headPart && !incidentalHeadGraze)
-                        || (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg);
-                    if (!protectedPart && successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
-                        && brutalAttackId && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
-                    {
-                        const auto skill = weapon.getClass().getEquipmentSkill(weapon);
-                        if (skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Axe)
+                        if (caps.canDecapitate)
+                            headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart, sweepInfo);
+                        if (caps.canBisect)
+                            waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
+                        limbContact = classifyMeleeLimbContact(attacker, *animation, caps, hitPos, contactPart, sweepInfo);
+                        // Resolve head vs waist before competing wrist checks: decapitation wins on a
+                        // direct/swept head-neck hit or whenever aiming at the head/neck and landing in
+                        // the upper torso/shoulders. Waist bisection only outranks the aim-line fallback
+                        // when the actual contact landed low in the true waist/abdomen band.
+                        if (waistContact.hit && headContact.point)
                         {
-                            const auto [eye, aim] = MWMechanics::getMeleeAim(attacker);
-                            const float reach = MWMechanics::getMeleeWeaponReach(attacker, weapon)
-                                + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y();
-                            const bool canBisect = attackType == ESM::Weapon::AT_Slash
-                                && waistContact.hit && !limbContact.legHit;
-                            const bool competingCut = contactPart != ESM::PRT_Weapon && !canBisect
-                                && (limbContact.legHit || (headContact.point && !incidentalHeadGraze)
-                                    || (attackType == ESM::Weapon::AT_Chop && limbContact.armHit));
-                            const unsigned wristMask = MWMechanics::wristContact(victim, eye, aim, attackType,
-                                &hitPos, reach, competingCut, canBisect ? &waistContact.center : nullptr, sweepInfo);
-                            data["brutalWristContact"] = wristMask != 0u;
-                            data["brutalWristMask"] = wristMask;
-                            if (incidentalHeadGraze && wristMask)
+                            const bool lowWaistHit = waistContact.anatomical
+                                && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
+                            if (!headContact.direct && lowWaistHit)
                                 headContact.point.reset();
-                            // Keep the anatomical hit for observers, but never roll
-                            // a second cut on the torso after a failed wrist roll.
-                            if (canBisect && wristMask)
-                                data["brutalWaistAllowed"] = false;
+                            else
+                                waistContact.hit = false;
+                        }
+                        // A raised grip can project over the shoulder. Keep an
+                        // overhead strike on the upper arm in the whole-arm zone.
+                        const bool upperArmChop = attackType == ESM::Weapon::AT_Chop && limbContact.armHit
+                            && (contactPart == ESM::PRT_LUpperarm || contactPart == ESM::PRT_RUpperarm
+                                || contactPart == ESM::PRT_LPauldron || contactPart == ESM::PRT_RPauldron);
+                        const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
+                        const bool headPart = contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair
+                            || contactPart == ESM::PRT_Neck;
+                        bool aimedAtHead = false;
+                        if (fromSweep && headPart && headContact.anatomical)
+                        {
+                            const osg::Vec3f toHead = headContact.head - headContact.origin;
+                            const float along = std::max(0.f, toHead * headContact.direction);
+                            const float headErr = (headContact.origin + headContact.direction * along - headContact.head).length();
+                            const osg::Vec3f toNeck = headContact.neck - headContact.origin;
+                            const float neckAlong = std::max(0.f, toNeck * headContact.direction);
+                            const float neckErr = (headContact.origin + headContact.direction * neckAlong - headContact.neck).length();
+                            aimedAtHead = std::min(headErr, neckErr) <= 18.f * caps.torsoScale;
+                        }
+                        const bool incidentalHeadGraze = fromSweep && headPart && !aimedAtHead;
+                        const bool protectedPart = upperArmChop || contactPart == ESM::PRT_Shield
+                            || (headPart && !incidentalHeadGraze)
+                            || (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg);
+                        if (!protectedPart && successful && !brutalBlocked && !brutalGroundFinisher && isHealth && damage > 0
+                            && brutalAttackId && !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
+                        {
+                            const auto skill = weapon.getClass().getEquipmentSkill(weapon);
+                            if (skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Axe)
+                            {
+                                const auto [eye, aim] = MWMechanics::getMeleeAim(attacker);
+                                const float reach = MWMechanics::getMeleeWeaponReach(attacker, weapon)
+                                    + MWBase::Environment::get().getWorld()->getHalfExtents(attacker).y();
+                                const bool canBisect = attackType == ESM::Weapon::AT_Slash
+                                    && waistContact.hit && !limbContact.legHit;
+                                const bool competingCut = contactPart != ESM::PRT_Weapon && !canBisect
+                                    && (limbContact.legHit || (headContact.point && !incidentalHeadGraze)
+                                        || (attackType == ESM::Weapon::AT_Chop && limbContact.armHit));
+                                const unsigned wristMask = MWMechanics::wristContact(victim, eye, aim, attackType,
+                                    &hitPos, reach, competingCut, canBisect ? &waistContact.center : nullptr, sweepInfo);
+                                data["brutalWristContact"] = wristMask != 0u;
+                                data["brutalWristMask"] = wristMask;
+                                if (incidentalHeadGraze && wristMask)
+                                    headContact.point.reset();
+                                // Keep the anatomical hit for observers, but never roll
+                                // a second cut on the torso after a failed wrist roll.
+                                if (canBisect && wristMask)
+                                    data["brutalWaistAllowed"] = false;
+                            }
                         }
                     }
                 }
-            }
-            data["brutalContactPart"] = contactPart;
-            if (flightDirection)
-                data["brutalFlightDirection"] = *flightDirection;
-            if (rangedContact)
-            {
-                data["brutalContactNormal"] = *contactNormal;
-                data["brutalRangedZone"] = rangedHitZone(contactPart);
-            }
-            // Attack receipts also exist for original bounds-based targeting;
-            // those random blood points are not rendered surface contacts.
-            data["brutalContactExact"] = rangedContact
-                || (sourceType == MWMechanics::DamageSourceType::Melee && brutalAttackId != 0
-                    && Settings::game().mBrutalMeleeGeometry);
-            // All legs count, not just the knee plane. Keep lower hits from the
-            // generous waist/head-aim fallbacks, including covered skirt legs.
-            if (limbContact.legHit)
-            {
-                waistContact.hit = false;
-                headContact.point.reset();
-            }
-            data["brutalLegHit"] = limbContact.legHit;
-            data["brutalLegsAllowed"] = limbContact.legsAllowed;
-            data["brutalArmHit"] = limbContact.armHit;
-            data["brutalClosestArm"] = limbContact.closestArm;
-            data["brutalHeadHit"] = headContact.point.has_value();
-            data["brutalWaistHit"] = waistContact.hit;
-            data["brutalWaistAimAssisted"] = waistContact.aimAssisted;
-            if (waistContact.anatomical)
-            {
-                data["brutalWaistPosition"] = waistContact.center;
-                data["brutalWaistAxis"] = waistContact.axis;
-                data["brutalWaistHalfWidth"] = waistContact.halfWidth;
-                data["brutalWaistLowerOffset"] = waistContact.lower;
-                data["brutalWaistUpperOffset"] = waistContact.upper;
-                data["brutalWaistRadius"] = waistContact.radius;
-            }
-            if (headContact.anatomical)
-            {
-                data["brutalAimOrigin"] = headContact.origin;
-                data["brutalAimDirection"] = headContact.direction;
-                data["brutalHeadPosition"] = headContact.head;
-                data["brutalNeckPosition"] = headContact.neck;
-                data["brutalHeadBoundary"] = headContact.boundary;
-                data["brutalHeadAxis"] = headContact.axis;
-            }
-            if (headContact.point)
-                data["brutalHeadHitPos"] = *headContact.point;
-            if (sourceType == MWMechanics::DamageSourceType::Melee
-                && attacker == MWMechanics::getPlayer() && !weapon.isEmpty()
-                && weapon.getType() == ESM::REC_WEAP && attackType == ESM::Weapon::AT_Slash)
-            {
-                const auto type = weapon.get<ESM::Weapon>()->mBase->mData.mType;
-                if (MWMechanics::getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee)
+                data["brutalContactPart"] = contactPart;
+                if (flightDirection)
+                    data["brutalFlightDirection"] = *flightDirection;
+                if (rangedContact)
                 {
-                    // The imported slash is DM bigslash_*_L. Its authored impactdir
-                    // is (0,-1,0): actor-yaw RIGHT, independent of aim pitch.
-                    // Keep the aimed contact ray separate from the force direction.
-                    const float yaw = attacker.getRefData().getPosition().rot[2];
-                    // Only the staff's ordinary heavy _L section has its own
-                    // fixed right-to-left arc. Fast/rush strikes and the adapted
-                    // spear sections already snapshot their authored hit side.
-                    const auto& stats = attacker.getClass().getCreatureStats(attacker);
-                    const bool staffHeavy = type == ESM::WeaponType::BluntTwoWide && MWMechanics::brutalDmFirstPerson()
-                        && !stats.mBrutalFastStrike && !stats.mBrutalRushStrike;
-                    const bool leftward = stats.mBrutalSlashRight || staffHeavy;
-                    const float sign = leftward ? -1.f : 1.f;
-                    data["brutalImpactDirection"] = osg::Vec3f(std::cos(yaw), -std::sin(yaw), 0.f) * sign;
+                    data["brutalContactNormal"] = *contactNormal;
+                    data["brutalRangedZone"] = rangedHitZone(contactPart);
+                }
+                // Attack receipts also exist for original bounds-based targeting;
+                // those random blood points are not rendered surface contacts.
+                data["brutalContactExact"] = rangedContact
+                    || (sourceType == MWMechanics::DamageSourceType::Melee && brutalAttackId != 0
+                        && game.mBrutalMeleeGeometry);
+                // All legs count, not just the knee plane. Keep lower hits from the
+                // generous waist/head-aim fallbacks, including covered skirt legs.
+                if (limbContact.legHit)
+                {
+                    waistContact.hit = false;
+                    headContact.point.reset();
+                }
+                data["brutalLegHit"] = limbContact.legHit;
+                data["brutalLegsAllowed"] = limbContact.legsAllowed;
+                data["brutalArmHit"] = limbContact.armHit;
+                data["brutalClosestArm"] = limbContact.closestArm;
+                data["brutalHeadHit"] = headContact.point.has_value();
+                data["brutalWaistHit"] = waistContact.hit;
+                data["brutalWaistAimAssisted"] = waistContact.aimAssisted;
+                if (waistContact.anatomical)
+                {
+                    data["brutalWaistPosition"] = waistContact.center;
+                    data["brutalWaistAxis"] = waistContact.axis;
+                    data["brutalWaistHalfWidth"] = waistContact.halfWidth;
+                    data["brutalWaistLowerOffset"] = waistContact.lower;
+                    data["brutalWaistUpperOffset"] = waistContact.upper;
+                    data["brutalWaistRadius"] = waistContact.radius;
+                }
+                if (headContact.anatomical)
+                {
+                    data["brutalAimOrigin"] = headContact.origin;
+                    data["brutalAimDirection"] = headContact.direction;
+                    data["brutalHeadPosition"] = headContact.head;
+                    data["brutalNeckPosition"] = headContact.neck;
+                    data["brutalHeadBoundary"] = headContact.boundary;
+                    data["brutalHeadAxis"] = headContact.axis;
+                }
+                if (headContact.point)
+                    data["brutalHeadHitPos"] = *headContact.point;
+                if (sourceType == MWMechanics::DamageSourceType::Melee
+                    && attacker == MWMechanics::getPlayer() && !weapon.isEmpty()
+                    && weapon.getType() == ESM::REC_WEAP && attackType == ESM::Weapon::AT_Slash)
+                {
+                    const auto type = weapon.get<ESM::Weapon>()->mBase->mData.mType;
+                    if (MWMechanics::getWeaponType(type)->mWeaponClass == ESM::WeaponType::Melee)
+                    {
+                        // The imported slash is DM bigslash_*_L. Its authored impactdir
+                        // is (0,-1,0): actor-yaw RIGHT, independent of aim pitch.
+                        // Keep the aimed contact ray separate from the force direction.
+                        const float yaw = attacker.getRefData().getPosition().rot[2];
+                        // Only the staff's ordinary heavy _L section has its own
+                        // fixed right-to-left arc. Fast/rush strikes and the adapted
+                        // spear sections already snapshot their authored hit side.
+                        const auto& stats = attacker.getClass().getCreatureStats(attacker);
+                        const bool staffHeavy = type == ESM::WeaponType::BluntTwoWide && MWMechanics::brutalDmFirstPerson()
+                            && !stats.mBrutalFastStrike && !stats.mBrutalRushStrike;
+                        const bool leftward = stats.mBrutalSlashRight || staffHeavy;
+                        const float sign = leftward ? -1.f : 1.f;
+                        data["brutalImpactDirection"] = osg::Vec3f(std::cos(yaw), -std::sin(yaw), 0.f) * sign;
+                    }
                 }
             }
             switch (sourceType)

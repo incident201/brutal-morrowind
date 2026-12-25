@@ -128,7 +128,8 @@ local function renderSetting(group, setting, value, global)
 
     -- A self-labelled renderer owns the whole row, without an empty growing
     -- title/spacer shifting it toward the edge of a wide window.
-    if l10n(setting.name) == '' then
+    if (setting.renderer == 'brutalCompact' or (type(argument) == 'table' and argument.selfLabelled == true))
+        and l10n(setting.name) == '' then
         return {
             name = setting.key,
             type = ui.TYPE.Flex,

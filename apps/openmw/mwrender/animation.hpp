@@ -347,6 +347,8 @@ namespace MWRender
 
         osg::ref_ptr<SceneUtil::LightSource> mGlowLight;
         osg::ref_ptr<SceneUtil::GlowUpdater> mGlowUpdater;
+        std::vector<osg::observer_ptr<SceneUtil::GlowUpdater>> mEquipmentGlowUpdaters;
+        void registerEquipmentGlow(SceneUtil::GlowUpdater* updater);
         osg::ref_ptr<TransparencyUpdater> mTransparencyUpdater;
         osg::ref_ptr<SceneUtil::LightSource> mExtraLightSource;
 
@@ -752,7 +754,7 @@ namespace MWRender
         float getAlpha() const { return std::min(mActorFade, mAlpha); }
 
         SceneUtil::Skeleton* getSkeleton() const { return mSkeleton; }
-        bool hasGlowUpdater() const { return mGlowUpdater != nullptr; }
+        bool hasGlowUpdater() const;
         bool hasAnimSources() const { return !mAnimSources.empty(); }
         virtual void setPitchFactor(float factor) {}
         virtual void attachArrow() {}

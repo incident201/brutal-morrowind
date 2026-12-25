@@ -29,6 +29,9 @@ namespace MWRender
             const MWWorld::Ptr& ptr, const std::string& model, Resource::ResourceSystem* resourceSystem, bool animated);
         ~CreatureWeaponAnimation() override;
 
+        void removeFromScene() override;
+        void restoreTransientPose() override;
+
         void equipmentChanged() override;
         void reloadBrutalAnimations() override;
         osg::Node* getPartNode(ESM::PartReferenceType part) const override;

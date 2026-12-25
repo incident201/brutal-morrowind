@@ -170,7 +170,8 @@ namespace MWPhysics
     void Actor::updateSeveredHands()
     {
         auto& wound = mPtr.getClass().getCreatureStats(mPtr).mWristWound;
-        if (!wound.active() || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
+        if (!mActive || !mPtr.getRefData().isEnabled() || !wound.active()
+            || !Settings::game().mBrutalDismemberment || !Settings::game().mBrutalRagdoll)
         {
             for (auto& body : mHands)
                 if (body)
@@ -456,7 +457,7 @@ namespace MWPhysics
     {
         std::scoped_lock lock(mPositionMutex);
         const bool worldPositionChanged = mPositionOffset.length2() != 0;
-        applyOffsetChange();
+        applyOffsetChangeUnsafe();
         if (worldPositionChanged || mSkipSimulation)
             return true;
         mPreviousPosition = mPosition;
@@ -471,6 +472,12 @@ namespace MWPhysics
     }
 
     osg::Vec3f Actor::applyOffsetChange()
+    {
+        std::scoped_lock lock(mPositionMutex);
+        return applyOffsetChangeUnsafe();
+    }
+
+    osg::Vec3f Actor::applyOffsetChangeUnsafe()
     {
         if (mPositionOffset.length2() != 0)
         {

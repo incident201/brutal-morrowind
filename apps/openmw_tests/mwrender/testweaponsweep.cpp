@@ -870,4 +870,80 @@ namespace
         EXPECT_EQ(hits[3].layerCount, 0u);
         EXPECT_TRUE(std::isinf(hits[3].lowerRatio));
     }
+
+    TEST(WeaponSweepTest, SwordSegmentIntersectorResolvesPrimitiveFunctorRefnumSpansWithoutConfirm)
+    {
+        struct BatchLikeDrawable final : osg::Drawable
+        {
+            std::vector<osg::Vec3f> verts;
+            std::vector<GLuint> indices;
+
+            BatchLikeDrawable() = default;
+            BatchLikeDrawable(const BatchLikeDrawable& other, const osg::CopyOp& copyop = osg::CopyOp::SHALLOW_COPY)
+                : osg::Drawable(other, copyop)
+                , verts(other.verts)
+                , indices(other.indices)
+            {
+            }
+
+            osg::Object* cloneType() const override { return new BatchLikeDrawable; }
+            osg::Object* clone(const osg::CopyOp& copyop) const override { return new BatchLikeDrawable(*this, copyop); }
+            void drawImplementation(osg::RenderInfo&) const override {}
+            osg::BoundingBox computeBoundingBox() const override
+            {
+                osg::BoundingBox box;
+                for (const auto& v : verts)
+                    box.expandBy(v);
+                return box;
+            }
+            bool supports(const osg::PrimitiveFunctor&) const override { return true; }
+            void accept(osg::PrimitiveFunctor& pf) const override
+            {
+                pf.setVertexArray(static_cast<unsigned int>(verts.size()), verts.data());
+                pf.drawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), indices.data());
+            }
+        };
+
+        osg::ref_ptr<BatchLikeDrawable> batch = new BatchLikeDrawable;
+        // Span 0 (vertices 0..2): triangle at y = 30
+        batch->verts.push_back(osg::Vec3f(-10.f, 30.f, -10.f));
+        batch->verts.push_back(osg::Vec3f(10.f, 30.f, -10.f));
+        batch->verts.push_back(osg::Vec3f(0.f, 30.f, 10.f));
+        // Span 1 (vertices 3..5): triangle at y = 70
+        batch->verts.push_back(osg::Vec3f(-10.f, 70.f, -10.f));
+        batch->verts.push_back(osg::Vec3f(10.f, 70.f, -10.f));
+        batch->verts.push_back(osg::Vec3f(0.f, 70.f, 10.f));
+        batch->indices = { 0, 1, 2, 3, 4, 5 };
+
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        root->addChild(batch);
+
+        const ESM::RefNum refA{ 101u, 0 };
+        const ESM::RefNum refB{ 202u, 0 };
+        auto classifier = [&](osgUtil::IntersectionVisitor&,
+                              osg::Drawable*) -> MWRender::SwordSegmentIntersector::DrawableClassification {
+            MWRender::SwordSegmentIntersector::DrawableClassification info;
+            info.refnumSpans.push_back({ 3u, refA, false });
+            info.refnumSpans.push_back({ 6u, refB, false });
+            return info;
+        };
+
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> segs = {
+            { osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(0.f, 100.f, 0.f) },
+        };
+        std::vector<unsigned> buckets = { 0u };
+        osg::ref_ptr<MWRender::SwordSegmentIntersector> inter
+            = new MWRender::SwordSegmentIntersector(segs, buckets, classifier);
+        osgUtil::IntersectionVisitor iv(inter);
+        root->accept(iv);
+
+        ASSERT_EQ(inter->hits().size(), 1u);
+        const auto& hit = inter->hits()[0];
+        EXPECT_FALSE(hit.needsConfirm);
+        ASSERT_EQ(hit.layerCount, 2u);
+        EXPECT_EQ(hit.layers[0].refnum, refA);
+        EXPECT_NEAR(hit.layers[0].ratio, 0.3f, 1e-3f);
+        EXPECT_EQ(hit.layers[1].refnum, refB);
+        EXPECT_NEAR(hit.layers[1].ratio, 0.7f, 1e-3f);
+    }
 }

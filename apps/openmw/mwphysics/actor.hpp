@@ -215,6 +215,7 @@ namespace MWPhysics
 
         /// Returns the mesh translation, scaled and rotated as necessary
         osg::Vec3f getScaledMeshTranslation() const;
+        osg::Vec3f applyOffsetChangeUnsafe();
 
         bool mCanWaterWalk;
         bool mWalkingOnWater;

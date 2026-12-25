@@ -215,4 +215,59 @@ namespace
         ASSERT_TRUE(cull->mDraw);
         EXPECT_FLOAT_EQ((*static_cast<const osg::Vec3Array*>(cull->mDraw->getVertexArray()))[0].x(), 14.f);
     }
+
+    TEST(CutSurface, CutRimHandlesSelfReferenceAndInvalidSkinArraysSafely)
+    {
+        osg::ref_ptr<osg::Geometry> skin = new osg::Geometry;
+        const std::array<osg::Vec3f, 3> contour{ { { -1, -.02f, 0 }, { -1, .02f, 0 }, { 1, 0, 0 } } };
+        osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+        points->push_back(contour[0]);
+        points->push_back(contour[1]);
+        points->push_back(osg::Vec3f(-1, 0, -2));
+        skin->setVertexArray(points);
+        skin->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+
+        osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+        rim->add(*skin, {}, contour, {}, osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), 1.f, 0.f);
+        rim->prepare();
+
+        // Replacing the skin vertex array with a shorter array or non-Vec3Array must fail safely:
+        // drawBuffer falls back to the un-updated buffer without crashing or out-of-bounds reads,
+        // and pickBuffer (IntersectionVisitor) returns no hit.
+        skin->setVertexArray(new osg::Vec2Array(3));
+        osg::ref_ptr<CaptureDraw> cull = new CaptureDraw;
+        cull->setTraversalNumber(1);
+        rim->CutSurface::accept(*cull);
+        EXPECT_TRUE(cull->mDraw);
+        {
+            osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
+                = new osgUtil::LineSegmentIntersector(osg::Vec3d(-1, 0, 1), osg::Vec3d(-1, 0, -1));
+            osgUtil::IntersectionVisitor pick(ray);
+            rim->CutSurface::accept(pick);
+            EXPECT_FALSE(ray->containsIntersections());
+        }
+
+        skin->setVertexArray(new osg::Vec3Array(1));
+        cull->mDraw = nullptr;
+        cull->setTraversalNumber(2);
+        rim->CutSurface::accept(*cull);
+        EXPECT_TRUE(cull->mDraw);
+        {
+            osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
+                = new osgUtil::LineSegmentIntersector(osg::Vec3d(-1, 0, 1), osg::Vec3d(-1, 0, -1));
+            osgUtil::IntersectionVisitor pick(ray);
+            rim->CutSurface::accept(pick);
+            EXPECT_FALSE(ray->containsIntersections());
+        }
+
+        // Self-referencing CutRim::add must be ignored safely without infinite loop or deadlock.
+        osg::ref_ptr<MWRender::CutRim> selfRim = new MWRender::CutRim;
+        selfRim->setVertexArray(points);
+        selfRim->add(*selfRim, {}, contour, {}, osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), 1.f, 0.f);
+        selfRim->prepare();
+        cull->mDraw = nullptr;
+        cull->setTraversalNumber(3);
+        selfRim->CutSurface::accept(*cull);
+        EXPECT_TRUE(cull->mDraw);
+    }
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <type_traits>
 
 #include <osg/ContextData>
 #include <osg/GLExtensions>
@@ -15,6 +16,10 @@ namespace SceneUtil
 {
     namespace
     {
+        constexpr std::uint64_t kShrinkWindowFrames = 300;
+        constexpr std::size_t kMinShrinkBytes = 256 * 1024;
+        constexpr std::size_t kMinShrinkIndices = kMinShrinkBytes / sizeof(std::uint32_t);
+
         // Lifetime follows OSG's context, independent of the number of drawables in a cell.
         class BatchBuffers final : public osg::GraphicsObjectManager
         {
@@ -24,6 +29,8 @@ namespace SceneUtil
                 GLuint id = 0;
                 std::size_t capacity = 0;
                 std::uint64_t tag = 0;
+                std::uint64_t lowSinceTag = 0;
+                std::size_t lowWindowPeak = 0;
 
                 bool upload(osg::GLExtensions& gl, GLenum target, std::uint64_t current, const void* data,
                     std::size_t size, std::size_t initialCapacity)
@@ -34,10 +41,48 @@ namespace SceneUtil
                     constexpr std::size_t maxCap = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
                     if (size > maxCap)
                         return false;
+                    const std::size_t minShrinkCap = std::max(initialCapacity, kMinShrinkBytes);
+                    bool reallocate = false;
+                    std::size_t newCapacity = capacity;
                     if (size > capacity)
                     {
                         const std::size_t doubled = capacity <= maxCap / 2 ? capacity * 2 : maxCap;
-                        const std::size_t newCapacity = std::max({ initialCapacity, size, doubled });
+                        newCapacity = std::max({ initialCapacity, size, doubled });
+                        reallocate = true;
+                        lowSinceTag = 0;
+                        lowWindowPeak = 0;
+                    }
+                    else if (capacity > minShrinkCap && size < capacity / 4)
+                    {
+                        if (lowSinceTag == 0 || current < lowSinceTag)
+                        {
+                            lowSinceTag = current;
+                            lowWindowPeak = size;
+                        }
+                        else
+                        {
+                            lowWindowPeak = std::max(lowWindowPeak, size);
+                            if (current - lowSinceTag >= kShrinkWindowFrames)
+                            {
+                                const std::size_t targetCap = std::max(minShrinkCap,
+                                    lowWindowPeak <= maxCap / 2 ? lowWindowPeak * 2 : maxCap);
+                                if (targetCap < capacity)
+                                {
+                                    newCapacity = targetCap;
+                                    reallocate = true;
+                                }
+                                lowSinceTag = 0;
+                                lowWindowPeak = 0;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        lowSinceTag = 0;
+                        lowWindowPeak = 0;
+                    }
+                    if (reallocate)
+                    {
                         // Clear any pre-existing GL error so we observe only our own allocation result.
                         while (glGetError() != GL_NO_ERROR) {}
                         gl.glBufferData(target, static_cast<std::ptrdiff_t>(newCapacity), nullptr, GL_STREAM_DRAW_ARB);
@@ -45,6 +90,8 @@ namespace SceneUtil
                         {
                             capacity = 0;
                             tag = 0;
+                            lowSinceTag = 0;
+                            lowWindowPeak = 0;
                             return false;
                         }
                         capacity = newCapacity;
@@ -136,23 +183,54 @@ namespace SceneUtil
             reportBatchFallback(mIndex == 0 ? BatchFallback::SkinSlot : BatchFallback::RigidStream);
             return {};
         }
-        if (slot->vertices.size() < bytes)
-        {
-            const std::size_t doubled = slot->vertices.size() <= std::numeric_limits<std::size_t>::max() / 2
-                ? slot->vertices.size() * 2
-                : bytes;
-            slot->vertices.resize(std::max(bytes, doubled));
-        }
-        if (slot->indices.size() < indices)
-        {
-            const std::size_t doubled = slot->indices.size() <= std::numeric_limits<std::size_t>::max() / 2
-                ? slot->indices.size() * 2
-                : indices;
-            slot->indices.resize(std::max(indices, doubled));
-        }
+        const std::uint64_t tag = mNext++;
+        auto adjustCapacity = [tag](auto& vec, std::size_t needed, std::size_t minShrinkCap,
+                                  std::uint64_t& lowSinceTag, std::size_t& windowPeak) {
+            constexpr std::size_t maxElems = std::numeric_limits<std::size_t>::max();
+            if (vec.size() < needed)
+            {
+                const std::size_t doubled = vec.size() <= maxElems / 2 ? vec.size() * 2 : needed;
+                vec.resize(std::max(needed, doubled));
+                lowSinceTag = 0;
+                windowPeak = 0;
+                return;
+            }
+            const std::size_t cap = vec.capacity();
+            if (cap > minShrinkCap && needed < cap / 4)
+            {
+                if (lowSinceTag == 0 || tag < lowSinceTag)
+                {
+                    lowSinceTag = tag;
+                    windowPeak = needed;
+                }
+                else
+                {
+                    windowPeak = std::max(windowPeak, needed);
+                    if (tag - lowSinceTag >= kShrinkWindowFrames)
+                    {
+                        const std::size_t targetCap
+                            = std::max(minShrinkCap, windowPeak <= maxElems / 2 ? windowPeak * 2 : maxElems);
+                        if (targetCap < cap)
+                        {
+                            std::remove_reference_t<decltype(vec)> shrunk(targetCap);
+                            vec.swap(shrunk);
+                        }
+                        lowSinceTag = 0;
+                        windowPeak = 0;
+                    }
+                }
+            }
+            else
+            {
+                lowSinceTag = 0;
+                windowPeak = 0;
+            }
+        };
+        adjustCapacity(slot->vertices, bytes, kMinShrinkBytes, slot->vertexLowSinceTag, slot->vertexWindowPeak);
+        adjustCapacity(slot->indices, indices, kMinShrinkIndices, slot->indexLowSinceTag, slot->indexWindowPeak);
         slot->usedBytes = bytes;
         slot->usedIndices = indices;
-        return { static_cast<unsigned int>(slot - mSlots.data()), mNext++, slot->vertices.data(),
+        return { static_cast<unsigned int>(slot - mSlots.data()), tag, slot->vertices.data(),
             indices ? slot->indices.data() : nullptr, true };
     }
 

@@ -482,7 +482,7 @@ namespace MWRender
                     keepAlive.push_back(std::move(node));
                 }
                 const BoneWorld posed = [&](std::string_view name) -> std::optional<osg::Matrixf> {
-                    if (const auto found = neckOverrides.find(std::string(name)); found != neckOverrides.end())
+                    if (const auto found = neckOverrides.find(name); found != neckOverrides.end())
                         return std::optional<osg::Matrixf>(found->second * *anchor);
                     return bones(name);
                 };
@@ -508,8 +508,15 @@ namespace MWRender
             std::vector<BoundVertex> vertices;
             bool decal = false;
 
+            static bool validIndices(std::size_t size, const BoundVertex& vertex)
+            {
+                return vertex.indices[0] < size && vertex.indices[1] < size && vertex.indices[2] < size;
+            }
+
             static osg::Vec3f interpolate(const osg::Vec3Array& points, const BoundVertex& vertex)
             {
+                if (!validIndices(points.size(), vertex))
+                    return {};
                 const auto& a = points[vertex.indices[0]];
                 return a + (points[vertex.indices[1]] - a) * vertex.weights.y()
                     + (points[vertex.indices[2]] - a) * vertex.weights.z();
@@ -517,7 +524,7 @@ namespace MWRender
 
             bool pose(osg::Geometry* buffer, unsigned frame) const override
             {
-                if (!source || !source->rig || !source->bones)
+                if (!source || !source->rig || !source->bones || !buffer)
                     return false;
                 std::lock_guard sourceLock(source->mutex);
                 if (const auto* sampled = source->sample(frame))
@@ -525,32 +532,35 @@ namespace MWRender
                     const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
                     const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
                     const auto* t = dynamic_cast<const osg::Vec4Array*>(sampled->getTexCoordArray(7));
-                    auto* outP = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
-                    auto* outN = static_cast<osg::Vec3Array*>(buffer->getNormalArray());
+                    auto* outP = dynamic_cast<osg::Vec3Array*>(buffer->getVertexArray());
+                    auto* outN = dynamic_cast<osg::Vec3Array*>(buffer->getNormalArray());
                     auto* outT = dynamic_cast<osg::Vec4Array*>(buffer->getTexCoordArray(7));
-                    if (p)
-                        for (std::size_t i = 0; i < vertices.size(); ++i)
+                    if (!p || !outP || outP->size() < vertices.size())
+                        return false;
+                    const bool hasOutN = outN && outN->size() >= vertices.size() && n && n->size() == p->size();
+                    const bool hasOutT = outT && outT->size() >= vertices.size() && t && t->size() == p->size();
+                    for (std::size_t i = 0; i < vertices.size(); ++i)
+                    {
+                        const auto& vertex = vertices[i];
+                        if (vertex.fixed || !validIndices(p->size(), vertex))
+                            continue;
+                        (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
+                        if (hasOutN)
                         {
-                            const auto& vertex = vertices[i];
-                            if (vertex.fixed)
-                                continue;
-                            (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
-                            if (outN && n && n->size() == p->size())
-                            {
-                                (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
-                                (*outN)[i].normalize();
-                            }
-                            if (outT && t && t->size() == p->size())
-                            {
-                                osg::Vec4f tangent;
-                                for (unsigned j = 0; j < 3; ++j)
-                                    tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
-                                auto xyz = osg::Matrixd::transform3x3(
-                                    osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
-                                xyz.normalize();
-                                (*outT)[i] = osg::Vec4f(xyz, tangent.w());
-                            }
+                            (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
+                            (*outN)[i].normalize();
                         }
+                        if (hasOutT)
+                        {
+                            osg::Vec4f tangent;
+                            for (unsigned j = 0; j < 3; ++j)
+                                tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
+                            auto xyz = osg::Matrixd::transform3x3(
+                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
+                            xyz.normalize();
+                            (*outT)[i] = osg::Vec4f(xyz, tangent.w());
+                        }
+                    }
                     outP->dirty();
                     if (outN)
                         outN->dirty();
@@ -763,6 +773,48 @@ namespace MWRender
             // Some helmets contain an opaque painted cavity floor below the neck.
             // Partition that original surface by the real cut footprint: recolor only
             // its body-facing interior, retaining every position and the exterior rim.
+            struct FootprintBox
+            {
+                float minU = std::numeric_limits<float>::max();
+                float maxU = std::numeric_limits<float>::lowest();
+                float minV = std::numeric_limits<float>::max();
+                float maxV = std::numeric_limits<float>::lowest();
+                void expand(const osg::Vec3f& delta, const osg::Vec3f& uAxis, const osg::Vec3f& vAxis)
+                {
+                    const float pu = delta * uAxis, pv = delta * vAxis;
+                    minU = std::min(minU, pu);
+                    maxU = std::max(maxU, pu);
+                    minV = std::min(minV, pv);
+                    maxV = std::max(maxV, pv);
+                }
+                bool overlaps(const FootprintBox& other) const
+                {
+                    constexpr float eps = 1e-4f;
+                    return maxU >= other.minU - eps && other.maxU >= minU - eps
+                        && maxV >= other.minV - eps && other.maxV >= minV - eps;
+                }
+            };
+            std::vector<FootprintBox> footprintBoxes;
+            footprintBoxes.reserve(capFootprint.size());
+            FootprintBox totalFootprintBox;
+            for(const auto& footprint:capFootprint)
+            {
+                FootprintBox box;
+                for(const auto& p:footprint)
+                    box.expand(p-center,u,v);
+                totalFootprintBox.minU=std::min(totalFootprintBox.minU,box.minU);
+                totalFootprintBox.maxU=std::max(totalFootprintBox.maxU,box.maxU);
+                totalFootprintBox.minV=std::min(totalFootprintBox.minV,box.minV);
+                totalFootprintBox.maxV=std::max(totalFootprintBox.maxV,box.maxV);
+                footprintBoxes.push_back(box);
+            }
+            const auto polygonBox=[&](const std::vector<Vertex>& poly)
+            {
+                FootprintBox box;
+                for(const auto& vertex:poly)
+                    box.expand(vertex.p-center,u,v);
+                return box;
+            };
             for(const auto& helmet:helmetSurfaces)
             {
                 std::vector<Vertex> original,blood;
@@ -775,20 +827,30 @@ namespace MWRender
                     const auto cutDistanceFn=[&](const osg::Vec3f& point){return (point-center)*normal;};
                     appendPolygon(original,clipPolygon(triangle,cutDistanceFn,true));
                     auto below=clipPolygon(triangle,cutDistanceFn,false);
+                    if(below.size()<3)continue;
+                    const FootprintBox belowBox=polygonBox(below);
+                    if(capFootprint.empty() || !belowBox.overlaps(totalFootprintBox))
+                    {appendPolygon(original,below);continue;}
                     std::vector<std::vector<Vertex>> remaining;
-                    if(below.size()>=3)remaining.push_back(std::move(below));
-                    for(const auto& footprint:capFootprint)
+                    remaining.push_back(std::move(below));
+                    for(std::size_t fi=0;fi<capFootprint.size();++fi)
                     {
+                        if(!belowBox.overlaps(footprintBoxes[fi]))continue;
+                        const auto& footprint=capFootprint[fi];
+                        const auto& fpBox=footprintBoxes[fi];
                         std::vector<std::vector<Vertex>> outside;
-                        for(const auto& polygon:remaining)
+                        for(auto& polygon:remaining)
                         {
+                            if(!polygonBox(polygon).overlaps(fpBox))
+                            {outside.push_back(std::move(polygon));continue;}
                             auto inside=polygon;
+                            std::vector<std::vector<Vertex>> splitOutside;
                             for(int edge=0;edge<3 && inside.size()>=3;++edge)
                             {
                                 const auto a=footprint[edge],direction=footprint[(edge+1)%3]-a;
                                 const auto edgeDistance=[&](const osg::Vec3f& point){return (direction^(point-a))*normal;};
                                 auto piece=clipPolygon(inside,edgeDistance,false);
-                                if(piece.size()>=3)outside.push_back(std::move(piece));
+                                if(piece.size()>=3)splitOutside.push_back(std::move(piece));
                                 inside=clipPolygon(inside,edgeDistance,true);
                             }
                             if(inside.size()>=3)
@@ -801,7 +863,10 @@ namespace MWRender
                                     vertex.color=osg::Vec4f(1,1,1,1);
                                 }
                                 appendPolygon(blood,inside);
+                                for(auto& piece:splitOutside)outside.push_back(std::move(piece));
                             }
+                            else
+                                outside.push_back(std::move(polygon));
                         }
                         if(outside.size()>4096 || original.size()+blood.size()>262144)
                         {failure=15;return false;}

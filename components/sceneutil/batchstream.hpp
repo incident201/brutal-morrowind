@@ -139,6 +139,10 @@ namespace SceneUtil
             std::vector<std::uint32_t> indices;
             std::size_t usedBytes = 0;
             std::size_t usedIndices = 0;
+            std::uint64_t vertexLowSinceTag = 0;
+            std::size_t vertexWindowPeak = 0;
+            std::uint64_t indexLowSinceTag = 0;
+            std::size_t indexWindowPeak = 0;
         };
         std::array<Slot, BatchRingSize> mSlots;
         const unsigned int mIndex;

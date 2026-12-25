@@ -36,10 +36,12 @@
 #include <apps/openmw/mwphysics/projectile.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
 #include <apps/openmw/mwworld/refdata.hpp>
+#include <components/esm3/activespells.hpp>
 #include <components/esm3/creaturestats.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/formatversion.hpp>
+#include <components/esm3/loadmgef.hpp>
 #include <components/esm3/objectstate.hpp>
 #include <components/esm3/projectilestate.hpp>
 #include <components/misc/convert.hpp>
@@ -657,5 +659,46 @@ namespace
         static_assert(std::is_same_v<decltype(MWMechanics::CreatureStats::mBrutalLastBlockSerial), std::uint64_t>);
         static_assert(std::is_same_v<decltype(MWMechanics::CreatureStats::mBrutalMeleeStrokeId), std::uint64_t>);
         SUCCEED();
+    }
+
+    TEST(BrutalLethalMagicGuard, RequiresFlagAppliedAndRespectsAffectsBaseValues)
+    {
+        using ESM::ActiveEffect;
+        using ESM::MagicEffect;
+
+        EXPECT_FALSE(MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_None));
+        EXPECT_FALSE(MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_Ignore_Resistances));
+        EXPECT_FALSE(MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_Invalid));
+        EXPECT_FALSE(MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_Applied | ActiveEffect::Flag_Invalid));
+        EXPECT_TRUE(MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_Applied));
+        EXPECT_TRUE(
+            MWMechanics::isAppliedLethalMagicEffect(ActiveEffect::Flag_Applied | ActiveEffect::Flag_Ignore_Resistances));
+
+        EXPECT_TRUE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::FireDamage, false));
+        EXPECT_TRUE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::DamageHealth, false));
+        EXPECT_TRUE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::AbsorbHealth, false));
+
+        EXPECT_FALSE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::FireDamage, true));
+        EXPECT_FALSE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::DamageHealth, true));
+        EXPECT_FALSE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::Poison, true));
+        EXPECT_TRUE(MWMechanics::shouldScaleLethalMagicDamage(MagicEffect::AbsorbHealth, true));
+    }
+
+    TEST(BrutalCombatAttackId, ResetClearsSessionHighWaterMarkAndRestoreRaisesIt)
+    {
+        MWMechanics::resetCombatAttackId();
+        EXPECT_EQ(MWMechanics::getLastCombatAttackId(), 0u);
+        EXPECT_EQ(MWMechanics::nextCombatAttackId(), 1u);
+        EXPECT_EQ(MWMechanics::nextCombatAttackId(), 2u);
+
+        MWMechanics::restoreCombatAttackId(42u);
+        EXPECT_EQ(MWMechanics::getLastCombatAttackId(), 42u);
+        MWMechanics::restoreCombatAttackId(10u);
+        EXPECT_EQ(MWMechanics::getLastCombatAttackId(), 42u);
+
+        MWMechanics::resetCombatAttackId();
+        EXPECT_EQ(MWMechanics::getLastCombatAttackId(), 0u);
+        EXPECT_EQ(MWMechanics::nextCombatAttackId(), 1u);
+        MWMechanics::resetCombatAttackId();
     }
 }

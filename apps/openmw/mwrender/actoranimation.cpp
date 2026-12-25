@@ -124,7 +124,7 @@ namespace MWRender
             return {};
 
         if (glowColor != nullptr)
-            mGlowUpdater = SceneUtil::addEnchantedGlow(instance, mResourceSystem, *glowColor);
+            registerEquipmentGlow(SceneUtil::addEnchantedGlow(instance, mResourceSystem, *glowColor));
 
         return std::make_unique<PartHolder>(instance, model);
     }
@@ -445,7 +445,7 @@ namespace MWRender
             if (isEnchanted)
             {
                 osg::Vec4f glowColor = weapon->getClass().getEnchantmentColor(*weapon);
-                mGlowUpdater = SceneUtil::addEnchantedGlow(weaponNode, mResourceSystem, glowColor);
+                registerEquipmentGlow(SceneUtil::addEnchantedGlow(weaponNode, mResourceSystem, glowColor));
             }
         }
     }
@@ -498,6 +498,8 @@ namespace MWRender
             if (arrowAttached)
                 ammoCount--;
 
+            if (ammo->getType() != ESM::Weapon::sRecordId)
+                return;
             suitableAmmo = ammo->get<ESM::Weapon>()->mBase->mData.mType == weaponType->mAmmoType;
         }
 
@@ -511,7 +513,7 @@ namespace MWRender
         for (unsigned int i = 0; i < ammoNode->getNumChildren(); ++i)
         {
             osg::ref_ptr<osg::Group> arrowNode = ammoNode->getChild(i)->asGroup();
-            if (!arrowNode->getNumChildren())
+            if (!arrowNode || !arrowNode->getNumChildren())
                 continue;
 
             osg::ref_ptr<osg::Node> arrowChildNode = arrowNode->getChild(0);
@@ -524,9 +526,11 @@ namespace MWRender
         for (unsigned int i = 0; i < ammoCount; ++i)
         {
             osg::ref_ptr<osg::Group> arrowNode = ammoNode->getChild(i)->asGroup();
+            if (!arrowNode)
+                continue;
             osg::ref_ptr<osg::Node> arrow = mResourceSystem->getSceneManager()->getInstance(model, arrowNode);
             if (!ammo->getClass().getEnchantment(*ammo).empty())
-                mGlowUpdater = SceneUtil::addEnchantedGlow(std::move(arrow), mResourceSystem, glowColor);
+                registerEquipmentGlow(SceneUtil::addEnchantedGlow(std::move(arrow), mResourceSystem, glowColor));
         }
     }
 
@@ -798,13 +802,14 @@ namespace MWRender
             }
         };
 
-        osg::StateSet* getOrUpdateFadeStateSet(std::mutex& mutex,
-            std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>>& cache,
-            osgUtil::CullVisitor* cv, float alpha)
+        osg::StateSet* getQuantizedFadeStateSet(float alpha)
         {
-            std::lock_guard lock(mutex);
-            const unsigned int slot = cv->getTraversalNumber() % 3;
-            auto& ss = cache[cv][slot];
+            const float clamped = std::clamp(std::isfinite(alpha) ? alpha : 1.f, 0.f, 1.f);
+            const std::size_t bucket = static_cast<std::size_t>(std::lround(clamped * 255.f));
+            static std::mutex sMutex;
+            static std::array<osg::ref_ptr<osg::StateSet>, 256> sBuckets;
+            std::lock_guard lock(sMutex);
+            auto& ss = sBuckets[bucket];
             if (!ss)
             {
                 ss = new osg::StateSet;
@@ -813,10 +818,10 @@ namespace MWRender
                 ss->setAttributeAndModes(blendfunc, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
                 ss->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
                 ss->setRenderBinMode(osg::StateSet::OVERRIDE_RENDERBIN_DETAILS);
-                ss->addUniform(new osg::Uniform("alpha", alpha), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+                ss->addUniform(
+                    new osg::Uniform("alpha", static_cast<float>(bucket) / 255.f),
+                    osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
             }
-            else
-                ss->getUniform("alpha")->set(alpha);
             return ss.get();
         }
     }
@@ -830,14 +835,11 @@ namespace MWRender
             float alpha = 1.f;
             osg::observer_ptr<osg::Node> node;
             osg::ref_ptr<DetachedFragmentCullGuard> guard;
-            std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>> fadeStates;
         };
 
         float mTorsoAlpha = 1.f;
         std::map<unsigned, float> mFragmentAlphas;
         std::vector<Entry> mEntries;
-        std::map<osgUtil::CullVisitor*, std::array<osg::ref_ptr<osg::StateSet>, 3>> mTorsoFadeStates;
-        std::mutex mFadeMutex;
 
         void clearGuards()
         {
@@ -916,7 +918,7 @@ namespace MWRender
             {
                 const bool fadeTorso = mTorsoAlpha < 1.f;
                 if (fadeTorso)
-                    cv->pushStateSet(getOrUpdateFadeStateSet(mFadeMutex, mTorsoFadeStates, cv, mTorsoAlpha));
+                    cv->pushStateSet(getQuantizedFadeStateSet(mTorsoAlpha));
                 traverse(root, cv);
                 if (fadeTorso)
                     cv->popStateSet();
@@ -949,7 +951,7 @@ namespace MWRender
                 cv->pushModelViewMatrix(childMV, osg::Transform::RELATIVE_RF);
                 const bool fadeFrag = entry.alpha < 1.f;
                 if (fadeFrag)
-                    cv->pushStateSet(getOrUpdateFadeStateSet(mFadeMutex, entry.fadeStates, cv, entry.alpha));
+                    cv->pushStateSet(getQuantizedFadeStateSet(entry.alpha));
                 {
                     ScopedDetachedCullVisitor scope(cv);
                     node->accept(*cv);
@@ -1036,7 +1038,6 @@ namespace MWRender
     void ActorAnimation::setDetachedVisibility(
         float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas)
     {
-        setRagdollSleeping(false);
         if (!mObjectRoot)
             return;
         const bool needsSplit = torsoAlpha <= 0.f
@@ -1044,10 +1045,23 @@ namespace MWRender
                 [torsoAlpha](const auto& entry) { return std::abs(entry.value - torsoAlpha) > 1e-4f; });
         if (!needsSplit)
         {
+            if (!mDismemberedVisibility && std::abs(getAlpha() - torsoAlpha) <= 1e-4f)
+                return;
+            setRagdollSleeping(false);
             clearDetachedVisibility();
             setAlpha(1.f, torsoAlpha);
             return;
         }
+        if (mDismemberedVisibility && std::abs(getAlpha() - 1.f) <= 1e-4f
+            && std::abs(mDismemberedVisibility->mTorsoAlpha - torsoAlpha) <= 1e-4f
+            && mDismemberedVisibility->mFragmentAlphas.size() == fragmentAlphas.size()
+            && std::all_of(fragmentAlphas.begin(), fragmentAlphas.end(), [&](const auto& entry) {
+                   const auto it = mDismemberedVisibility->mFragmentAlphas.find(entry.fragment);
+                   return it != mDismemberedVisibility->mFragmentAlphas.end()
+                       && std::abs(it->second - entry.value) <= 1e-4f;
+               }))
+            return;
+        setRagdollSleeping(false);
         setAlpha(1.f, 1.f);
         if (!mDismemberedVisibility)
         {
@@ -1278,9 +1292,9 @@ namespace MWRender
 
     bool ActorAnimation::setHeadSevered(bool severed)
     {
-        setRagdollSleeping(false);
         if (severed == isHeadSevered())
             return true;
+        setRagdollSleeping(false);
         if (cutMask() & ~LimbSeveringGeometry::Head)
             return rebuildCuts(cutMask() ^ LimbSeveringGeometry::Head);
         if (!severed)
@@ -1313,9 +1327,9 @@ namespace MWRender
 
     bool ActorAnimation::setTorsoSevered(bool severed)
     {
-        setRagdollSleeping(false);
         if (severed == isTorsoSevered())
             return true;
+        setRagdollSleeping(false);
         const unsigned mask = cutMask() ^ LimbSeveringGeometry::Waist;
         if (mask)
             return rebuildCuts(mask);
@@ -1325,11 +1339,11 @@ namespace MWRender
 
     bool ActorAnimation::setLimbsSevered(unsigned mask)
     {
-        setRagdollSleeping(false);
         if (mask & ~LimbSeveringGeometry::Limbs)
             return false;
         if (mask == getSeveredLimbsMask())
             return true;
+        setRagdollSleeping(false);
         mask |= cutMask() & ~LimbSeveringGeometry::Limbs;
         if (mask)
             return rebuildCuts(mask);
@@ -1962,7 +1976,15 @@ namespace MWRender
         }
         else if (creature)
         {
-            const float size = pelvisWorld->getScale().x() / creature->mParts.front().mBindWorld.getScale().x();
+            if (creature->mParts.empty())
+                return false;
+            const float bindScale = creature->mParts.front().mBindWorld.getScale().x();
+            const float liveScale = pelvisWorld->getScale().x();
+            if (!std::isfinite(bindScale) || !std::isfinite(liveScale) || std::abs(bindScale) <= 1e-6f)
+                return false;
+            const float size = liveScale / bindScale;
+            if (!std::isfinite(size) || size <= 1e-6f)
+                return false;
             modelScale.makeScale(size, size, size);
         }
         const Geometry::BoneWorld posedBones = [&](std::string_view name) -> std::optional<osg::Matrixf> {
@@ -2050,16 +2072,24 @@ namespace MWRender
         {
             partRegions.resize(animal->mParts.size());
             for (unsigned i = 0; i < cuts.size(); ++i)
-                partRegions[animal->mAnimalCuts.joint(cuts[i].bit).mPart] = i + 1;
+            {
+                const int part = animal->mAnimalCuts.joint(cuts[i].bit).mPart;
+                if (part >= 0 && static_cast<std::size_t>(part) < partRegions.size())
+                    partRegions[part] = i + 1;
+            }
             for (std::size_t i = 1; i < partRegions.size(); ++i)
-                if (!partRegions[i])
-                    partRegions[i] = partRegions[animal->mParts[i].mParent];
+            {
+                const int parent = animal->mParts[i].mParent;
+                if (!partRegions[i] && parent >= 0 && static_cast<std::size_t>(parent) < partRegions.size())
+                    partRegions[i] = partRegions[parent];
+            }
         }
         const LimbSeveringGeometry::BoneRegion boneRegion = [&](std::string_view name) {
             if (animal)
             {
                 const auto& bind = animal->mBind;
-                if (auto node = bind.find(Misc::StringUtils::lowerCase(name)); node != bind.end() && node->second.mOwner >= 0)
+                if (auto node = bind.find(Misc::StringUtils::lowerCase(name)); node != bind.end()
+                    && node->second.mOwner >= 0 && static_cast<std::size_t>(node->second.mOwner) < partRegions.size())
                     return partRegions[node->second.mOwner];
             }
             for (unsigned i = 0; i < cuts.size(); ++i)
@@ -2389,18 +2419,43 @@ namespace MWRender
                     return false;
             for (const auto& drawable : sources.originals)
                 prepared->originals.emplace_back(drawable, 0);
+            struct CutAttachRollback
+            {
+                std::vector<std::pair<osg::Group*, osg::Node*>> added;
+                bool committed = false;
+                void track(osg::Group* parent, osg::Node* child)
+                {
+                    if (parent && child)
+                        added.emplace_back(parent, child);
+                }
+                ~CutAttachRollback()
+                {
+                    if (committed)
+                        return;
+                    for (auto it = added.rbegin(); it != added.rend(); ++it)
+                        it->first->removeChild(it->second);
+                }
+            } rollback;
             for (std::size_t i = 0; i < prepared->regions.size(); ++i)
             {
                 prepared->regions[i]->setNodeMask(0);
-                if (!nodes.at(prepared->anchors[i])->addChild(prepared->regions[i]))
+                osg::Group* parent = nodes.at(prepared->anchors[i]);
+                if (!parent->addChild(prepared->regions[i]))
                     return false;
+                rollback.track(parent, prepared->regions[i]);
             }
             for (const auto& cut : prepared->cuts)
             {
                 cut.caps[0]->setNodeMask(0);
                 cut.caps[1]->setNodeMask(0);
-                if (!nodes.at(cut.parent)->addChild(cut.caps[0]) || !nodes.at(cut.child)->addChild(cut.caps[1]))
+                osg::Group* parentBone = nodes.at(cut.parent);
+                osg::Group* childBone = nodes.at(cut.child);
+                if (!parentBone->addChild(cut.caps[0]))
                     return false;
+                rollback.track(parentBone, cut.caps[0]);
+                if (!childBone->addChild(cut.caps[1]))
+                    return false;
+                rollback.track(childBone, cut.caps[1]);
             }
             for (std::size_t i = 0; i < prepared->cuts.size(); ++i)
             {
@@ -2415,14 +2470,21 @@ namespace MWRender
                 const auto paths = mObjectRoot->getParentalNodePaths();
                 if (paths.empty())
                     return false;
-                hand->setMatrix(osg::Matrixd(*liveBones(cut.child))
-                    * osg::Matrixd::inverse(SceneUtil::computeLocalToWorldUnmasked(paths.front())));
+                const auto liveChild = liveBones(cut.child);
+                if (!liveChild)
+                    return false;
+                osg::Matrixd invRoot;
+                if (!invRoot.invert(SceneUtil::computeLocalToWorldUnmasked(paths.front())))
+                    return false;
+                hand->setMatrix(osg::Matrixd(*liveChild) * invRoot);
                 for (auto& node : { prepared->regions[i + 1], cut.caps[1] })
                 {
                     bone->removeChild(node);
                     hand->addChild(node);
                 }
-                mObjectRoot->addChild(hand);
+                if (!mObjectRoot->addChild(hand))
+                    return false;
+                rollback.track(mObjectRoot, hand);
             }
             // All surfaces and caps now exist, hidden. Publish the entire
             // partition together, after restoring the true original masks.
@@ -2441,6 +2503,7 @@ namespace MWRender
                 for (const auto& cap : cut.caps)
                     cap->setNodeMask(~0u);
             prepared->committed = true;
+            rollback.committed = true;
             prepared->preparationMilliseconds
                 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             mLimbSevering = std::move(prepared);

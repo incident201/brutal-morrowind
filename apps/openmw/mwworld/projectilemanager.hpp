@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include <osg/PositionAttitudeTransform>
@@ -171,6 +172,9 @@ namespace MWWorld
 
         std::vector<MagicBoltState> mMagicBolts;
         std::vector<ProjectileState> mProjectiles;
+        std::vector<Ptr> mShieldActorScratch;
+        std::vector<Ptr> mShieldActorsScratch;
+        std::unordered_set<const LiveCellRefBase*> mShieldActorsDedup;
         std::optional<MWPhysics::ProjectileShield> collectActorProjectileShield(const Ptr& actor) const;
         std::vector<MWPhysics::ProjectileShield> collectProjectileShields(const osg::Vec3f& nearby, float radius) const;
 

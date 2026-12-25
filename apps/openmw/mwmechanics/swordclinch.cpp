@@ -252,9 +252,11 @@ namespace MWMechanics
         mSwordClinchUseHeld = pressed;
         // Binding callbacks also occur in menus before a player is registered.
         if (!pressed)
-            for (Actor& actor : mActors)
-                if (!actor.isInvalid())
-                    actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalClinchReleaseUse = false;
+        {
+            const MWWorld::Ptr player = getPlayer();
+            if (!player.isEmpty() && player.getRefData().getCustomData())
+                player.getClass().getCreatureStats(player).mBrutalClinchReleaseUse = false;
+        }
         if (!mSwordClinch)
             return;
         if (!pressed)
@@ -316,11 +318,12 @@ namespace MWMechanics
             session.player, safeOpponent, session.id, result, reason, session.clicks, session.requiredClicks);
     }
 
-    void Actors::finishSwordClinch(std::string_view reason, bool preserveRecovery)
+    void Actors::finishSwordClinch(std::string_view reason, bool preserveRecovery, bool emitEvents)
     {
         if (!mSwordClinch)
             return;
-        resolveSwordClinch("cancel", reason);
+        if (emitEvents)
+            resolveSwordClinch("cancel", reason);
         const auto session = *mSwordClinch;
         mSwordClinch.reset();
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
@@ -339,15 +342,17 @@ namespace MWMechanics
             stats.mBrutalClinchRemaining = stats.mBrutalClinchElapsed = 0.f;
             stats.mBrutalClinchVelocity = {};
             if (actor == session.player)
-                stats.mBrutalClinchReleaseUse = mSwordClinchUseHeld;
+                stats.mBrutalClinchReleaseUse = emitEvents && mSwordClinchUseHeld;
             it->second->getCharacterController().finishPairedAnimation(
                 preserveRecovery && actor == session.opponent && session.phase == 3);
             auto& movement = actor.getClass().getMovementSettings(actor);
             std::fill(std::begin(movement.mPosition), std::end(movement.mPosition), 0.f);
             std::fill(std::begin(movement.mRotation), std::end(movement.mRotation), 0.f);
-            MWBase::Environment::get().getWorld()->queueMovement(actor, {});
+            if (emitEvents)
+                MWBase::Environment::get().getWorld()->queueMovement(actor, {});
         }
-        if (session.phase == 0 && !session.opponent.isEmpty() && session.opponent.getRefData().getCustomData())
+        if (emitEvents && session.phase == 0 && !session.opponent.isEmpty()
+            && session.opponent.getRefData().getCustomData())
         {
             const auto oppIt = mIndex.find(session.opponent.mRef);
             if (oppIt != mIndex.end() && !oppIt->second->isInvalid()

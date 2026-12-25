@@ -1783,6 +1783,7 @@ namespace MWMechanics
                     {
                         action->prepare(actor);
                         storage.mCurrentAction = std::move(action);
+                        storage.mDmStrikeRange = 0.f;
                         hold = true;
                     }
                 }
@@ -1945,6 +1946,8 @@ namespace MWMechanics
             // Only step where there is room and floor.
             const int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
                 | MWPhysics::Layers::DOOR | MWPhysics::Layers::ACTOR;
+            const int floorMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                | MWPhysics::Layers::DOOR;
             const osg::Vec3f half = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
             const osg::Vec2f facing = -mine / myDistance;
             const osg::Vec3f right(facing.y(), -facing.x(), 0.f);
@@ -1952,7 +1955,7 @@ namespace MWMechanics
             const osg::Vec3f beside = source + right * (side * (half.x() + 56.f));
             const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
             if (rays->castRay(source, beside, std::vector<MWWorld::ConstPtr>{ actor }, {}, mask).mHit
-                || !rays->castRay(beside, beside - osg::Vec3f(0, 0, 0.75f * half.z() + 96.f), mask).mHit)
+                || !rays->castRay(beside, beside - osg::Vec3f(0, 0, 0.75f * half.z() + 96.f), floorMask).mHit)
                 return 0.f;
             return side;
         }
@@ -2282,6 +2285,7 @@ namespace MWMechanics
             finish(false);
             storage.mActionCooldown = 0.f; // Choose the next action with the new item at once.
             storage.mBrutalPickupScan = 0.f; // Then look for a shield right beside.
+            storage.mBrutalPickupGearScan = 0.f;
             return false;
         }
 
@@ -2305,6 +2309,61 @@ namespace MWMechanics
         if (storage.mCurrentAction && !storage.mCurrentAction->isFleeing()
             && !dynamic_cast<const ActionWeapon*>(storage.mCurrentAction.get()))
             return finish(false);
+
+        bool armed = false;
+        bool shieldOwned = false;
+        ESM::RefNum curRight;
+        ESM::RefNum curLeft;
+        bool rightHealthy = false;
+        bool leftHealthy = false;
+        if (actor.getClass().hasInventoryStore(actor))
+        {
+            auto& inv = actor.getClass().getInventoryStore(actor);
+            const auto r = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (r != inv.end())
+            {
+                curRight = r->getCellRef().getRefNum();
+                rightHealthy = !r->getClass().hasItemHealth(*r) || r->getClass().getItemHealth(*r) > 0;
+            }
+            const auto l = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (l != inv.end())
+            {
+                curLeft = l->getCellRef().getRefNum();
+                leftHealthy = !l->getClass().hasItemHealth(*l) || l->getClass().getItemHealth(*l) > 0;
+            }
+        }
+        const ESM::RefNum targetRef = target.getCellRef().getRefNum();
+        storage.mBrutalPickupGearScan -= duration;
+        const bool gearCacheValid = !storage.mBrutalPickupItem.isSet()
+            && storage.mBrutalPickupGearScan > 0.f
+            && curRight == storage.mBrutalPickupCachedRight
+            && curLeft == storage.mBrutalPickupCachedLeft
+            && rightHealthy == storage.mBrutalPickupCachedRightHealthy
+            && leftHealthy == storage.mBrutalPickupCachedLeftHealthy
+            && targetRef == storage.mBrutalPickupCachedTarget;
+        if (gearCacheValid)
+        {
+            armed = storage.mBrutalPickupCachedArmed;
+            shieldOwned = storage.mBrutalPickupCachedHasShield;
+        }
+        else
+        {
+            armed = hasUsableWeapon(actor, target);
+            shieldOwned = armed && hasShield(actor);
+            storage.mBrutalPickupCachedArmed = armed;
+            storage.mBrutalPickupCachedHasShield = shieldOwned;
+            storage.mBrutalPickupCachedRight = curRight;
+            storage.mBrutalPickupCachedLeft = curLeft;
+            storage.mBrutalPickupCachedRightHealthy = rightHealthy;
+            storage.mBrutalPickupCachedLeftHealthy = leftHealthy;
+            storage.mBrutalPickupCachedTarget = targetRef;
+            storage.mBrutalPickupGearScan = AI_REACTION_TIME;
+        }
+
+        const bool wantShield = armed && !shieldOwned && !holdsTwoHanded(actor);
+        if (armed && !wantShield)
+            return finish(false);
+
         storage.mBrutalPickupPriorityScan -= duration;
         if (storage.mBrutalPickupPriorityScan <= 0.f)
         {
@@ -2318,11 +2377,6 @@ namespace MWMechanics
             storage.mActionCooldown = std::min(storage.mActionCooldown, 0.f);
             return finish(false);
         }
-
-        const bool armed = hasUsableWeapon(actor, target);
-        const bool wantShield = armed && !hasShield(actor) && !holdsTwoHanded(actor);
-        if (armed && !wantShield)
-            return finish(false);
         if (wantShield)
         {
             // An already armed fighter should not drop its guard and turn its back
@@ -2560,12 +2614,14 @@ namespace MWMechanics
                         preference = WeaponPreference::CreatureSpecial;
                 }
                 currentAction = prepareNextAction(actor, target, preference);
+                storage.mDmStrikeRange = 0.f;
                 actionCooldown = currentAction->getActionCooldown();
             }
         }
         else
         {
             currentAction = std::make_unique<ActionFlee>();
+            storage.mDmStrikeRange = 0.f;
             actionCooldown = currentAction->getActionCooldown();
         }
 
@@ -2634,8 +2690,11 @@ namespace MWMechanics
             storage.mDmTimeToHit = characterController.getAIMeleeTimeToHit();
         }
 
+        const float effectiveMeleeRange = (dmMelee && storage.mDmStrikeRange > 0.f)
+            ? std::min(rangeAttack, storage.mDmStrikeRange)
+            : rangeAttack;
         storage.mReadyToAttack = currentAction->isAttackingOrSpell() && storage.mLOS
-            && distToTarget <= (dmMelee ? std::min(rangeAttack, storage.mDmStrikeRange) : rangeAttack);
+            && distToTarget <= effectiveMeleeRange;
 
         const bool archer = weapon && ArcherTactics::supports(weapon->mData.mType)
             && ArcherTactics::enabled(actor) && !actorClass.getCreatureStats(actor).getKnockedDown()
@@ -2760,6 +2819,7 @@ namespace MWMechanics
                     storage.stopAttack();
                     stats.setAttackingOrSpell(false);
                     currentAction = std::make_unique<ActionFlee>();
+                    storage.mDmStrikeRange = 0.f;
                     actionCooldown = currentAction->getActionCooldown();
                     storage.startFleeing();
                     MWBase::Environment::get().getDialogueManager()->say(actor, ESM::RefId::stringRefId("flee"));
@@ -3059,7 +3119,11 @@ namespace MWMechanics
                     | MWPhysics::Layers::DOOR;
                 const osg::Vec3f half = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
                 const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
-                const osg::Vec3f back = actor.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, -1, 0);
+                const auto* baseNode = actor.getRefData().getBaseNode();
+                const float yaw = actor.getRefData().getPosition().rot[2];
+                const osg::Vec3f back = baseNode
+                    ? baseNode->getAttitude() * osg::Vec3f(0, -1, 0)
+                    : osg::Vec3f(-std::sin(yaw), -std::cos(yaw), 0.f);
                 const osg::Vec3f source = pos + osg::Vec3f(0, 0, 0.75f * half.z());
                 const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
                 const osg::Vec3f behind = source + back * (half.y() + 64);
@@ -3129,7 +3193,11 @@ namespace MWMechanics
             osg::Vec3f halfExtents = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
             osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
             osg::Vec3f source = pos + osg::Vec3f(0, 0, 0.75f * halfExtents.z());
-            osg::Vec3f fallbackDirection = actor.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, -1, 0);
+            const auto* baseNode = actor.getRefData().getBaseNode();
+            const float yaw = actor.getRefData().getPosition().rot[2];
+            osg::Vec3f fallbackDirection = baseNode
+                ? baseNode->getAttitude() * osg::Vec3f(0, -1, 0)
+                : osg::Vec3f(-std::sin(yaw), -std::cos(yaw), 0.f);
             osg::Vec3f destination = source + fallbackDirection * (halfExtents.y() + 16);
 
             const auto* rayCasting = MWBase::Environment::get().getWorld()->getRayCasting();
@@ -3225,14 +3293,15 @@ namespace MWMechanics
             mDmHaveTargetPosition = false;
             mDmBackstepCooldown = 0.f;
         }
-        if (fullMelee && mDmPressureTarget.ptrOrEmpty() != target)
+        const ESM::RefNum pressureTargetRef = target.getCellRef().getRefNum();
+        if (fullMelee && mDmPressureTarget != pressureTargetRef)
         {
-            if (!mDmPressureTarget.ptrOrEmpty().isEmpty())
+            if (mDmPressureTarget.isSet())
             {
                 stats.mBrutalNpcCombat = {};
                 stats.mBrutalBlockedByTarget = 0;
             }
-            mDmPressureTarget = MWWorld::SafePtr(target);
+            mDmPressureTarget = pressureTargetRef;
             mDmRecoveryAttack = false;
         }
         const float distToBounds = getDistanceToBounds(actor, target);
@@ -4387,8 +4456,14 @@ namespace MWMechanics
                         }
                         const float cadenceScale
                             = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
-                        mAttackCooldown = (mDmBerserk ? 0.85f * Misc::Rng::rollClosedProbability(prng)
-                                                      : 1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))
+                        const auto* wt = weapon ? getWeaponType(weapon->mData.mType) : nullptr;
+                        const float skill = (wt && !wt->mSkill.empty())
+                            ? actor.getClass().getSkill(actor, wt->mSkill) : 0.f;
+                        const bool elite = skill >= 75.f;
+                        mAttackCooldown = (mDmBerserk
+                            ? (elite ? 0.65f : 0.85f) * Misc::Rng::rollClosedProbability(prng)
+                            : (elite ? (0.95f + 0.80f * Misc::Rng::rollClosedProbability(prng))
+                                     : (1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))))
                             * cadenceScale;
                         return;
                     }

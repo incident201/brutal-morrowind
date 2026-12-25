@@ -431,9 +431,16 @@ namespace MWRender
 
         osg::Quat alignObject(const MWPhysics::HeldObjectGrip& grip, osg::Vec3f length, osg::Vec3f depth)
         {
-            length.normalize();
+            if (length.normalize() < 1e-4f)
+                length = osg::Vec3f(0, 1, 0);
             depth -= length * (length * depth);
-            depth.normalize();
+            if (depth.normalize() < 1e-4f)
+            {
+                depth = length ^ osg::Vec3f(0, 0, 1);
+                if (depth.normalize() < 1e-4f)
+                    depth = length ^ osg::Vec3f(1, 0, 0);
+                depth.normalize();
+            }
             std::array<osg::Vec3f, 3> axes;
             const int a = grip.lengthAxis, b = grip.depthAxis, c = 3 - a - b;
             axes[a] = length;
@@ -1489,7 +1496,7 @@ namespace MWRender
             // (same clearance solver as shieldStraps) so every weapon grip fits cleanly.
             const GripClearance handleClearance{
                 position + rotation * grip.weaponHandle,
-                rotation * osg::Vec3f(0, 1, 0),
+                rotation * grip.weaponAxis,
                 grip.weaponHandleRadius + .22f,
                 false
             };

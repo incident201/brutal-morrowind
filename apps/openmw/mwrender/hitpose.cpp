@@ -133,7 +133,10 @@ namespace MWRender
             {
                 osg::ref_ptr<ActorAnimation> actor;
                 if (visitor->getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR && owner.lock(actor))
+                {
+                    actor->restoreGuardPoses();
                     actor->ActorAnimation::restoreTransientPose();
+                }
                 traverse(node, visitor);
                 // Evaluate after the keyframes, blend and aim controllers, before skinning.
                 if (actor)
@@ -169,10 +172,7 @@ namespace MWRender
                 if (paths.empty())
                     return;
                 const auto parent = SceneUtil::computeLocalToWorldUnmasked(paths.front());
-                osg::Matrixf invParent;
-                if (!invParent.invert(parent))
-                    return;
-                Vec axis = osg::Matrixf::transform3x3(degrees, invParent);
+                Vec axis = parent.getRotate().inverse() * degrees;
                 if (!std::isfinite(axis.x()) || !std::isfinite(axis.y()) || !std::isfinite(axis.z())
                     || axis.normalize() < .001f)
                     return;
@@ -353,6 +353,11 @@ namespace MWRender
 
         void apply(ActorAnimation& actor)
         {
+            if (!actor.mPtr.isEmpty() && actor.mPtr.getClass().isActor())
+            {
+                const auto& stats = actor.mPtr.getClass().getCreatureStats(actor.mPtr);
+                braced |= stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
+            }
             const Vec initial = limit(torso.angle, 18.f);
             const Vec body = limit(initial + lean.angle, 48.f);
             const Vec nod = limit(head.angle + headLag.angle - initial * .33f - lean.angle * .18f, 21.f);

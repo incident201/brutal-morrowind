@@ -211,6 +211,7 @@ namespace MWPhysics
             const JPH::Body* a;
             const JPH::Body* b;
             float minimumTime;
+            bool checkedWhileAsleep = false;
         };
 
         // Read-only during Update. The simulation filter is installed only

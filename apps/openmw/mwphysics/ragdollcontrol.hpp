@@ -6,6 +6,7 @@
 #include "ragdollenhancement.hpp"
 #include "limbsevering.hpp"
 #include "joltfilters.hpp"
+#include <components/debug/debuglog.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -233,6 +234,7 @@ namespace MWPhysics
         };
         WallPinCarryState mWallPinCarry;
         bool mWallPinned = false;
+        std::size_t mWallPinPart = 0;
 
         // During construction keep Jolt's bind filter shared unless it
         // excludes a pair known to belong to separate articulated chains.
@@ -466,7 +468,14 @@ namespace MWPhysics
                         config.enabled ? link.enhancedB : link.baselineB, spans, world);
                 link.configureDrive(mCreature, world->GetGravity().Length());
                 if (config.enabled && link.joint->limitViolation(link.neutral) > float(1e-3))
-                    throw std::runtime_error("Ragdoll neutral target is outside its anatomical joint limits");
+                {
+                    const float violation = link.joint->limitViolation(link.neutral);
+                    if (!RagdollEnhancement::validRotation(link.neutral))
+                        link.neutral = JPH::Quat::sIdentity();
+                    link.joint->clampToLimits(link.neutral);
+                    Log(Debug::Warning) << "Clamped ragdoll neutral target outside anatomical joint limits (violation="
+                                        << violation << " rad)";
+                }
                 mInitialAngularViolation = std::max(mInitialAngularViolation, link.joint->limitViolation(link.joint->relativeRotation()));
             }
             for (auto* body : mBodies)
@@ -1057,9 +1066,10 @@ namespace MWPhysics
             mWallPinCarry = {};
         }
 
-        void setWallPinned(bool pinned) override
+        void setWallPinned(bool pinned, std::size_t part = 0) override
         {
             mWallPinned = pinned;
+            mWallPinPart = pinned ? part : 0;
             if (pinned)
                 mWallPinCarry = {};
         }
@@ -1068,14 +1078,25 @@ namespace MWPhysics
         {
             // Preserve initial settling. Once the ragdoll has slept, a neighbour can wake it
             // during Update before afterStep clears its calm timer. Give it a fresh active interval.
-            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime) || mWallPinned
-                || mWallPinCarry.status == WallPinCarryStatus::Carrying
-                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime))
                 return;
             std::array<bool, 7> fragHasActive{};
             std::array<bool, 7> fragCalm{};
             for (unsigned f = 0; f < mCalmTime.size(); ++f)
                 fragCalm[f] = (mCalmTime[f] >= .75f && !mFootWoken[f]);
+            if (mWallPinned)
+            {
+                const unsigned pinnedFrag = fragmentIndex(mWallPinPart);
+                if (pinnedFrag < fragCalm.size())
+                    fragCalm[pinnedFrag] = false;
+            }
+            if (mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            {
+                const unsigned carryFrag = fragmentIndex(mWallPinCarry.params.part);
+                if (carryFrag < fragCalm.size())
+                    fragCalm[carryFrag] = false;
+            }
             for (std::size_t i = 0; i < mBodies.size(); ++i)
             {
                 const auto* body = mBodies[i];
@@ -1109,13 +1130,24 @@ namespace MWPhysics
             // PhysicsTaskScheduler only calls this after the entire active crowd (>160 bodies)
             // has been globally calm for 0.75s. Requiring the full 2.5s per-ragdoll sSettlingTime
             // after a neighbour bump leaves calm bodies awake to re-wake the entire island.
-            if (mSimulatedAge < 1.0f || (mHasSettled && mActiveAge < 0.35f) || mWallPinned
-                || mWallPinCarry.status == WallPinCarryStatus::Carrying
-                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            if (mSimulatedAge < 1.0f || (mHasSettled && mActiveAge < 0.35f))
                 return;
             std::array<bool, 7> fragBlocked{};
             for (unsigned f = 0; f < mFootWoken.size(); ++f)
                 fragBlocked[f] = mFootWoken[f];
+            if (mWallPinned)
+            {
+                const unsigned pinnedFrag = fragmentIndex(mWallPinPart);
+                if (pinnedFrag < fragBlocked.size())
+                    fragBlocked[pinnedFrag] = true;
+            }
+            if (mWallPinCarry.status == WallPinCarryStatus::Carrying
+                || mWallPinCarry.status == WallPinCarryStatus::Arrived)
+            {
+                const unsigned carryFrag = fragmentIndex(mWallPinCarry.params.part);
+                if (carryFrag < fragBlocked.size())
+                    fragBlocked[carryFrag] = true;
+            }
             if (waterEnabled)
             {
                 for (std::size_t i = 0; i < mBodies.size(); ++i)
@@ -1143,7 +1175,10 @@ namespace MWPhysics
         void wakeAllForUnpin(const JPH::Vec3& nudge) override
         {
             mWallPinned = false;
+            mWallPinPart = 0;
             mWallPinCarry = {};
+            mHasSettled = false;
+            mActiveAge = 0.f;
             mCalmTime.fill(0.f);
             mFragActiveAge.fill(0.f);
             mFootWoken.fill(false);
@@ -1316,7 +1351,8 @@ namespace MWPhysics
             mSimulatedAge = old.mSimulatedAge;
             mHasSettled = old.mHasSettled;
             mWallPinned = old.mWallPinned;
-            mWallPinCarry = old.mWallPinCarry;
+            mWallPinPart = old.mWallPinPart;
+            mWallPinCarry = {};
             mFragmentKickCount = old.mFragmentKickCount;
             mMeleeCorpseHitCount = old.mMeleeCorpseHitCount;
             mThrownCorpseHitCount = old.mThrownCorpseHitCount;

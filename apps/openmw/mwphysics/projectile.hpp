@@ -115,7 +115,7 @@ namespace MWPhysics
 
         MWWorld::Ptr getCaster() const;
         void setCaster(const MWWorld::Ptr& caster);
-        const JPH::Body* getCasterCollisionObject() const { return mCasterColObj; }
+        JPH::BodyID getCasterBodyId() const { return mCasterColObj; }
 
         ProjectileHitType getHitType() const { return mHitType; }
 
@@ -123,6 +123,7 @@ namespace MWPhysics
         void hit(ESM::RefNum target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type);
 
         void setValidTargets(const std::vector<MWWorld::Ptr>& targets);
+        bool isValidTarget(JPH::BodyID targetId) const;
         bool isValidTarget(const JPH::Body* target) const;
         bool isValidTargetPtr(const MWWorld::Ptr& target) const;
 
@@ -134,13 +135,13 @@ namespace MWPhysics
         const bool mCollideWithWater;
         std::atomic<bool> mActive;
         MWWorld::Ptr mCaster;
-        const JPH::Body* mCasterColObj;
+        JPH::BodyID mCasterColObj;
         ESM::RefNum mHitTarget;
         ProjectileHitType mHitType = ProjectileHitType::World;
         osg::Vec3f mHitPosition;
         osg::Vec3f mHitNormal;
 
-        std::vector<const JPH::Body*> mValidTargets;
+        std::vector<JPH::BodyID> mValidTargets;
         std::vector<ESM::RefNum> mValidTargetRefs;
 
         mutable std::mutex mMutex;

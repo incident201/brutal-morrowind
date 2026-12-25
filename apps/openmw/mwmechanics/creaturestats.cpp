@@ -8,6 +8,7 @@
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/settings/values.hpp>
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -158,12 +159,14 @@ namespace MWMechanics
                 mBrutalFortifyFatigueBonus = newBrutalBonus;
                 fatigue.setBase(newBase);
                 fatigue.setModifier(newMod);
+                const bool brutalExhausted
+                    = Settings::game().mBrutalEnabled && Settings::game().mBrutalStamina && mBrutalStamina.mExhausted;
                 if (mBrutalFortifyFatigueBonus > 0.f && oldMax > 0.f)
                 {
                     if (fatigue.getCurrent() > 0.f)
                     {
                         const float newMax = fatigue.getModified();
-                        if (!mBrutalStamina.mExhausted || newMax < oldMax)
+                        if (!brutalExhausted || newMax < oldMax)
                             fatigue.setCurrent(newMax * (fatigue.getCurrent() / oldMax), false, true);
                     }
                 }
@@ -171,7 +174,7 @@ namespace MWMechanics
                 {
                     const float currentToBaseRatio = oldBase > 0.f ? (fatigue.getCurrent() / oldBase) : 0.f;
                     const float scaled = newBase * currentToBaseRatio;
-                    if (!mBrutalStamina.mExhausted || scaled < fatigue.getCurrent())
+                    if (!brutalExhausted || scaled < fatigue.getCurrent())
                         fatigue.setCurrent(scaled, false, true);
                 }
                 setFatigue(fatigue);
@@ -206,7 +209,12 @@ namespace MWMechanics
         // Synchronize on the main-thread stat write, including Lua's queued
         // changes and Restore Fatigue. Read-only queries must not change it.
         if (index == 2)
-            BrutalStamina::updateExhaustion(mBrutalStamina, value.getCurrent(), value.getBase());
+        {
+            if (Settings::game().mBrutalEnabled && Settings::game().mBrutalStamina)
+                BrutalStamina::updateExhaustion(mBrutalStamina, value.getCurrent(), value.getBase());
+            else
+                mBrutalStamina.mExhausted = false;
+        }
 
         if (index == 0 && mDynamic[index].getCurrent() < 1)
         {

@@ -357,6 +357,12 @@ namespace MWPhysics
         if (!isDynamic() || !std::isfinite(mass))
             return;
         mass = std::clamp(mass, .03f, 500.f);
+        mDynamicMass = mass;
+        if (!mPhysicsBody || !mPhysicsBody->IsDynamic())
+        {
+            mMassPropertiesDirty = true;
+            return;
+        }
         const auto configure = [this](JPH::Body& part, float weight) {
             auto properties = part.GetShape()->GetMassProperties();
             properties.ScaleToMass(weight);
@@ -373,7 +379,13 @@ namespace MWPhysics
         configure(*mPhysicsBody, mass * fraction);
         if (mSack)
             configure(*mSack->tip, mass * (1.f - fraction));
-        mDynamicMass = mass;
+        mMassPropertiesDirty = false;
+    }
+
+    void Object::syncDynamicMassProperties()
+    {
+        if (mMassPropertiesDirty && isSimulatingDynamic())
+            restoreDynamicProperties(mDynamicMass);
     }
 
     osg::Vec3f Object::getDynamicHalfExtents() const
@@ -489,7 +501,8 @@ namespace MWPhysics
         const bool reconnect = mSack != nullptr;
         if (reconnect)
             removeSackJoint(true);
-        const auto activation = isDynamic() ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+        const bool bodyDynamic = isSimulatingDynamic();
+        const auto activation = bodyDynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         if (mScaleUpdatePending)
         {
             if (mMovementHull)
@@ -499,14 +512,14 @@ namespace MWPhysics
                 restoreDynamicProperties(mDynamicMass);
             mScaleUpdatePending = false;
         }
-        if (isDynamic())
+        if (bodyDynamic)
             mPhysicsBody->ResetMotion();
         const auto position = Misc::Convert::toJolt<JPH::RVec3>(mPosition);
         const auto rotation = Misc::Convert::toJolt(mRotation).Normalized();
         if (mMovementHull)
             bodies.SetPositionAndRotation(mMovementHull->GetID(), position, rotation, activation);
         bodies.SetPositionAndRotation(getPhysicsBody(), position, rotation, activation);
-        if (reconnect)
+        if (reconnect && bodyDynamic)
             enableSackJoint();
         mTransformUpdatePending = false;
         return true;

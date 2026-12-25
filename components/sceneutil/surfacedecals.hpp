@@ -41,9 +41,16 @@ namespace SceneUtil
 
         using PatchId = std::uint64_t;
 
-        explicit SurfaceDecals(std::size_t maxPatches = 24, std::size_t maxVerticesPerPatch = 3072);
+        static constexpr std::size_t DefaultMaxVerticesPerPatch = 3072;
+
+        explicit SurfaceDecals(
+            std::size_t maxPatches = 24, std::size_t maxVerticesPerPatch = DefaultMaxVerticesPerPatch);
         SurfaceDecals(const SurfaceDecals&) = delete;
         SurfaceDecals& operator=(const SurfaceDecals&) = delete;
+
+        // Pure, zero-allocation anchor validation mirroring addPatch().
+        static bool validateAnchors(
+            const std::vector<Anchor>& vertices, std::size_t maxVerticesPerPatch = DefaultMaxVerticesPerPatch);
 
         // StateSet and the objects it references must be treated as immutable
         // while attached, like ordinary shared renderer materials. Mutations

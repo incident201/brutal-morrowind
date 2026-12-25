@@ -471,14 +471,6 @@ namespace MWBase
             bool melee = false, bool skipRagdolls = false, bool includeAdaptiveGuards = true)
             = 0;
 
-        virtual std::vector<float> findRenderingSegmentCandidates(
-            std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,
-            std::span<const unsigned> buckets,
-            bool ignorePlayer = true,
-            bool ignoreActors = true,
-            std::span<const MWWorld::Ptr> ignoreList = {},
-            bool skipRagdolls = true) = 0;
-
         virtual int getObjectCollisionGroup(const MWWorld::Ptr& /*ptr*/) const { return 0; }
 
         virtual void setActorCollisionMode(const MWWorld::Ptr& ptr, bool internal, bool external) = 0;

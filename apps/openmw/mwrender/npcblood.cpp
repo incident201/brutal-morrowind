@@ -458,7 +458,8 @@ namespace MWRender
                             anchor.uv = { u, v };
                             record.anchors.push_back(anchor);
                         }
-                        if (!validAnchors || in.p != payload.size())
+                        if (!validAnchors || in.p != payload.size()
+                            || !SceneUtil::SurfaceDecals::validateAnchors(record.anchors))
                         {
                             ESM::SaveRecovery::discard("Invalid actor blood decal");
                             continue;
@@ -525,7 +526,7 @@ namespace MWRender
                         anchor.uv = { u, v };
                         record.anchors.push_back(anchor);
                     }
-                    if (!validAnchors)
+                    if (!validAnchors || !SceneUtil::SurfaceDecals::validateAnchors(record.anchors))
                     {
                         ESM::SaveRecovery::discard("Invalid actor blood decal");
                         continue;
@@ -541,6 +542,30 @@ namespace MWRender
                 return std::nullopt;
             }
             return records;
+        }
+
+        void filterValidBloodDecalRecords(std::vector<BloodDecalRecord>& records)
+        {
+            std::erase_if(records, [](const BloodDecalRecord& record) {
+                if (SceneUtil::SurfaceDecals::validateAnchors(record.anchors))
+                    return false;
+                ESM::SaveRecovery::discard("Invalid actor blood decal");
+                return true;
+            });
+        }
+
+        bool normalizePatchAnchors(std::vector<SceneUtil::SurfaceDecals::Anchor>& vertices)
+        {
+            if (vertices.empty())
+                return false;
+            for (auto& anchor : vertices)
+            {
+                const float sum = anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
+                if (!std::isfinite(sum) || sum <= 1e-6f)
+                    return false;
+                anchor.weights /= sum;
+            }
+            return true;
         }
 
         void mergeBloodDecalRecords(std::vector<BloodDecalRecord>& saved, const std::vector<BloodDecalRecord>& recent)
@@ -798,8 +823,6 @@ namespace MWRender
             flow.active = false;
             return;
         }
-        const auto surfaces = flow.limbs ? getLimbSeveringSurfacesForAudit()
-            : flow.torso ? getBisectionSurfacesForAudit() : getDecapitationSurfacesForAudit();
         struct Outlet
         {
             osg::Vec3f center;
@@ -807,42 +830,64 @@ namespace MWRender
             float scale;
         };
         std::vector<Outlet> outlets;
+        auto addCutOutlet = [&](const LimbSeveringGeometry::Cut& cut, unsigned side, float scale) {
+            auto world = getBoneWorldMatrix(side ? cut.child : cut.parent);
+            if (side && (cut.bit & LimbSeveringGeometry::Hands))
+            {
+                const auto& hand = mLimbSevering->hands[cut.bit == LimbSeveringGeometry::LeftHand ? 0 : 1];
+                if (!hand || hand->getParentalNodePaths().empty())
+                    return;
+                world = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(hand->getParentalNodePaths().front()));
+            }
+            if (!world)
+                return;
+            const auto u = osg::Matrixf::transform3x3(cut.surfaceU[side], *world);
+            const auto v = osg::Matrixf::transform3x3(cut.surfaceV[side], *world);
+            auto normal = u ^ v;
+            normal.normalize();
+            outlets.push_back({ cut.surfaceCenters[side] * *world, normal, scale });
+        };
         if (flow.limbs)
         {
             for (const auto& cut : mLimbSevering->cuts)
             {
+                if (!(cut.bit & (LimbSeveringGeometry::Limbs | LimbSeveringGeometry::Hands)))
+                    continue;
                 // Dark Messiah scale_blood_limbs = 0.8 on the body stump; brief trailing
                 // spurt on the severed fragment while it is still tumbling.
-                const auto stumpCenter = surfaces.find(cut.name + "StumpCenter");
-                const auto stumpNormal = surfaces.find(cut.name + "StumpNormal");
-                if (stumpCenter != surfaces.end() && stumpNormal != surfaces.end())
-                    outlets.push_back({ stumpCenter->second, stumpNormal->second, 0.8f });
+                addCutOutlet(cut, 0, 0.8f);
                 if (flow.age < 2.5)
-                {
-                    const auto fragCenter = surfaces.find(cut.name + "FragmentCenter");
-                    const auto fragNormal = surfaces.find(cut.name + "FragmentNormal");
-                    if (fragCenter != surfaces.end() && fragNormal != surfaces.end())
-                        outlets.push_back({ fragCenter->second, fragNormal->second, 0.45f });
-                }
+                    addCutOutlet(cut, 1, 0.45f);
             }
         }
         else if (flow.torso)
         {
-            const auto lowerCenter = surfaces.find("lowerCenter"), lowerNormal = surfaces.find("lowerNormal");
-            if (lowerCenter != surfaces.end() && lowerNormal != surfaces.end())
-                outlets.push_back({ lowerCenter->second, lowerNormal->second, 1.1f });
-            if (flow.age < 4.5)
-            {
-                const auto upperCenter = surfaces.find("upperCenter"), upperNormal = surfaces.find("upperNormal");
-                if (upperCenter != surfaces.end() && upperNormal != surfaces.end())
-                    outlets.push_back({ upperCenter->second, upperNormal->second, 0.7f });
-            }
+            if (mLimbSevering)
+                if (const auto* cut = mLimbSevering->find(LimbSeveringGeometry::Waist))
+                {
+                    addCutOutlet(*cut, 0, 1.1f);
+                    if (flow.age < 4.5)
+                        addCutOutlet(*cut, 1, 0.7f);
+                }
         }
         else
         {
-            const auto center = surfaces.find("lowerCenter"), normal = surfaces.find("lowerNormal");
-            if (center != surfaces.end() && normal != surfaces.end())
-                outlets.push_back({ center->second, normal->second, 1.f });
+            if (mLimbSevering)
+            {
+                if (const auto* cut = mLimbSevering->find(LimbSeveringGeometry::Head))
+                    addCutOutlet(*cut, 0, 1.f);
+            }
+            else if (mDecapitation)
+            {
+                if (const auto world = getBoneWorldMatrix(mDecapitation->neckBone))
+                {
+                    const auto u = osg::Matrixf::transform3x3(mDecapitation->surfaceU[0], *world);
+                    const auto v = osg::Matrixf::transform3x3(mDecapitation->surfaceV[0], *world);
+                    auto normal = u ^ v;
+                    normal.normalize();
+                    outlets.push_back({ mDecapitation->surfaceCenters[0] * *world, normal, 1.f });
+                }
+            }
         }
         if (outlets.empty()) return;
         flow.lastPosition = outlets.front().center;
@@ -1088,12 +1133,7 @@ namespace MWRender
             auto records = readBloodDecalData(data);
             if (!records)
                 return false;
-            for (const auto& record : *records)
-            {
-                osg::ref_ptr<SceneUtil::SurfaceDecals> validate = new SceneUtil::SurfaceDecals;
-                if (!validate->addPatch(record.anchors, new osg::StateSet, Mask_Effect))
-                    return false;
-            }
+            filterValidBloodDecalRecords(*records);
             if (merge)
                 mergeBloodDecalRecords(*records, mCreatureBloodDecals->records);
             for (auto& record : mCreatureBloodDecals->records)
@@ -1155,8 +1195,8 @@ namespace MWRender
             {
                 SceneUtil::SurfaceDecals::PatchData patch{ record.anchors, mCreatureBloodDecals->states[record.style],
                     Mask_Effect };
-                for (auto& anchor : patch.vertices)
-                    anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
+                if (!normalizePatchAnchors(patch.vertices))
+                    continue;
                 target.addDecal(record.part, record.ordinal, record.model, record.fingerprint, patch);
             }
     }
@@ -1326,12 +1366,7 @@ namespace MWRender
             auto records = readBloodDecalData(data);
             if (!records)
                 return false;
-            for (const auto& record : *records)
-            {
-                osg::ref_ptr<SceneUtil::SurfaceDecals> validate = new SceneUtil::SurfaceDecals;
-                if (!validate->addPatch(record.anchors, new osg::StateSet, Mask_Effect))
-                    return false;
-            }
+            filterValidBloodDecalRecords(*records);
             if (merge)
                 mergeBloodDecalRecords(*records, mBloodDecals->records);
             for (auto& record : mBloodDecals->records)
@@ -1412,8 +1447,8 @@ namespace MWRender
             if (record.style < mBloodDecals->states.size() && mBloodDecals->states[record.style])
             {
                 SceneUtil::SurfaceDecals::PatchData patch{ record.anchors, mBloodDecals->states[record.style], Mask_Effect };
-                for (auto& anchor : patch.vertices)
-                    anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
+                if (!normalizePatchAnchors(patch.vertices))
+                    continue;
                 target.addDecal(record.part, record.ordinal, record.model, record.fingerprint, patch);
             }
     }
@@ -1469,8 +1504,8 @@ namespace MWRender
                         Mask_Effect };
                     // Match addPatch's canonical weights, including records read
                     // from a save rather than an existing live SurfaceDecals.
-                    for (auto& anchor : patch.vertices)
-                        anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
+                    if (!normalizePatchAnchors(patch.vertices))
+                        continue;
                     osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array(patch.vertices.size()),
                                                  normals = new osg::Vec3Array(patch.vertices.size());
                     if (!SceneUtil::SurfaceDecals::evaluate(*geometry, patch, *positions, *normals))
@@ -1538,8 +1573,8 @@ namespace MWRender
                         && mBloodDecals->states[record.style])
                     {
                         SceneUtil::SurfaceDecals::PatchData patch{ record.anchors, mBloodDecals->states[record.style], Mask_Effect };
-                        for (auto& anchor : patch.vertices)
-                            anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
+                        if (!normalizePatchAnchors(patch.vertices))
+                            continue;
                         target.addDecal(surface.drawable, patch);
                         break;
                     }

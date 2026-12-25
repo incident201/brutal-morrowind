@@ -141,8 +141,9 @@ local refresh
 local function migrateLegacySettings()
     if not playerContext then return end
     if metaSection and metaSection:get('schemaVersion')~=SETTINGS_SCHEMA_VERSION then
-        -- Major nextgen version: overwrite all mod settings once with the new defaults.
-        -- Subsequent user edits persist because schemaVersion is stored separately.
+        -- Major nextgen version: overwrite all mod settings once with the new defaults,
+        -- preserving an explicit prior master-switch preference if present.
+        local prevEnabled=section:get('enabled')
         local mainDefaults,staminaDefaults,adrenalineDefaults={},{},{}
         for key,value in pairs(DEFAULTS) do
             if STAMINA_KEYS[key] then
@@ -152,6 +153,9 @@ local function migrateLegacySettings()
             else
                 mainDefaults[key]=value
             end
+        end
+        if type(prevEnabled)=='boolean' then
+            mainDefaults.enabled=prevEnabled
         end
         section:reset(mainDefaults)
         section:setLifeTime(storage.LIFE_TIME.Persistent)

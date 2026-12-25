@@ -109,27 +109,33 @@ namespace SceneUtil
             keepAlive.reserve(ancestors.size());
             std::vector<const osg::StateSet*> stack;
             stack.reserve(ancestors.size() + 2);
-            auto pushIfNonEmpty = [&](const osg::StateSet* ss) {
+            auto pushIfNonEmpty = [&](const osg::StateSet* ss) -> bool {
                 if (!ss)
-                    return;
+                    return true;
+                // Check callbacks on every input StateSet before skipping empty ones or merging,
+                // because osg::StateSet::merge() does not copy UpdateCallback / EventCallback.
+                if (BatchStateUtil::hasDynamicCallbacks(ss))
+                    return false;
                 if (ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                     && ss->getUniformList().empty() && ss->getModeList().empty() && ss->getTextureModeList().empty()
                     && ss->getDefineList().empty() && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
                     && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS)
-                    return;
+                    return true;
                 stack.push_back(ss);
+                return true;
             };
             for (const auto& weakSS : ancestors)
             {
                 osg::ref_ptr<const osg::StateSet> ss;
                 if (weakSS.lock(ss))
                 {
-                    pushIfNonEmpty(ss.get());
+                    if (!pushIfNonEmpty(ss.get()))
+                        return nullptr;
                     keepAlive.push_back(std::move(ss));
                 }
             }
-            pushIfNonEmpty(rigSS);
-            pushIfNonEmpty(geomSS);
+            if (!pushIfNonEmpty(rigSS) || !pushIfNonEmpty(geomSS))
+                return nullptr;
             if (stack.empty())
                 return nullptr;
             if (stack.size() == 1)
@@ -286,6 +292,8 @@ namespace SceneUtil
         {
             if (!ss)
                 return true;
+            if (ss->getUpdateCallback() || ss->getEventCallback())
+                return false;
             return ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                 && ss->getUniformList().empty() && ss->getModeList().empty() && ss->getTextureModeList().empty()
                 && ss->getDefineList().empty() && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
@@ -463,6 +471,7 @@ namespace SceneUtil
         osg::Node::NodeMask cullExcludedMaskUnion = 0;
         std::vector<UnbatchedLeaf> unbatchedLeaves;
         std::vector<ExcludedBoundNode> excludedBoundNodes;
+        std::vector<osg::observer_ptr<osg::Node>> zeroMaskNodes;
 
         // Cached Update fast-path state (skips bone MatrixTransform traversal when Skeleton
         // has no Group/Transform UpdateCallbacks beneath it, running any leaf Drawable
@@ -574,8 +583,21 @@ namespace SceneUtil
 
         const unsigned int cullVer = skeleton.getCullCacheVersion();
         const osg::Node::NodeMask travMask = cv->getTraversalMask();
+        bool zeroMaskChanged = false;
+        if (batch->cullFastPathBuilt && batch->cullFastPathValid)
+        {
+            for (const auto& obs : batch->zeroMaskNodes)
+            {
+                osg::ref_ptr<osg::Node> n;
+                if (!obs.lock(n) || n->getNodeMask() != 0)
+                {
+                    zeroMaskChanged = true;
+                    break;
+                }
+            }
+        }
         const bool needBuild = !batch->cullFastPathBuilt || batch->cullFastPathVersion != cullVer
-            || (batch->cullExcludedMaskUnion & travMask) != 0;
+            || (batch->cullExcludedMaskUnion & travMask) != 0 || zeroMaskChanged;
 
         if (needBuild)
         {
@@ -586,6 +608,7 @@ namespace SceneUtil
             batch->cullExcludedMaskUnion = 0;
             batch->unbatchedLeaves.clear();
             batch->excludedBoundNodes.clear();
+            batch->zeroMaskNodes.clear();
 
             struct FastPathCollector : osg::NodeVisitor
             {
@@ -597,12 +620,15 @@ namespace SceneUtil
                 osg::Node::NodeMask excludedUnion = 0;
                 std::vector<DynamicSkinBatch::UnbatchedLeaf> leaves;
                 std::vector<DynamicSkinBatch::ExcludedBoundNode> excludedNodes;
+                std::vector<osg::observer_ptr<osg::Node>> zeroMaskNodes;
 
                 FastPathCollector(const DynamicSkinBatch& b, osg::Node::NodeMask m)
                     : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                     , batch(b)
                     , mask(m)
                 {
+                    // Visit NodeMask == 0 children so checkNodeCommon() can record them in zeroMaskNodes.
+                    setNodeMaskOverride(~0u);
                 }
 
                 bool checkNodeCommon(osg::Node& node)
@@ -610,7 +636,11 @@ namespace SceneUtil
                     const osg::Node::NodeMask nm = node.getNodeMask();
                     if ((nm & mask) == 0)
                     {
-                        if (nm != 0)
+                        if (nm == 0)
+                        {
+                            zeroMaskNodes.emplace_back(&node);
+                        }
+                        else
                         {
                             excludedUnion |= nm;
                             const auto* grp = node.asGroup();
@@ -704,6 +734,7 @@ namespace SceneUtil
             if (collector.ok)
             {
                 batch->unbatchedLeaves = std::move(collector.leaves);
+                batch->zeroMaskNodes = std::move(collector.zeroMaskNodes);
                 if (collector.excludedBoundsOk)
                     batch->excludedBoundNodes = std::move(collector.excludedNodes);
             }
@@ -1029,6 +1060,12 @@ namespace SceneUtil
             return false;
         if (batch->cullExcludedMaskUnion != 0u && !batch->excludedBoundsValid)
             return false;
+        for (const auto& obs : batch->zeroMaskNodes)
+        {
+            osg::ref_ptr<osg::Node> n;
+            if (!obs.lock(n) || n->getNodeMask() != 0)
+                return false;
+        }
 
         osg::BoundingBox totalBox;
         for (const auto& part : batch->partitions)
@@ -1370,6 +1407,8 @@ namespace SceneUtil
                         if (arr && dataSize > 0u)
                             part.worldPartitionKey.append(
                                 reinterpret_cast<const char*>(arr->getDataPointer()), dataSize);
+                        else if (!arr)
+                            part.worldPartitionKey.append(reinterpret_cast<const char*>(&u), sizeof(u));
                     }
                 }
             }
@@ -1776,7 +1815,7 @@ namespace SceneUtil
                 if (plan.totalVerts == 0 || plan.totalIndices == 0 || mergedSubs.empty())
                 {
                     if (plan.drawable)
-                        plan.drawable->publishEmpty(frameNumber);
+                        plan.drawable->publishEmptySlot(plan.slot, frameNumber);
                     for (const WorldCandidate& wc : plan.entries)
                         soloParts.push_back(wc.part);
                     continue;
@@ -2074,7 +2113,7 @@ namespace SceneUtil
         {
             for (auto& plan : worldPlans)
             {
-                plan.drawable->publishEmpty(frameNumber);
+                plan.drawable->publishEmptySlot(plan.slot, frameNumber);
                 for (auto& wc : plan.entries)
                     wc.part->worldBatchedFrame = 0;
             }

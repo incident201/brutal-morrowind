@@ -418,17 +418,23 @@ namespace MWRender
         };
         osg::TriangleIndexFunctor<Triangles> triangles;
         polygon->accept(triangles);
-        const auto* coordinates = static_cast<const osg::Vec3Array*>(polygon->getVertexArray());
-        for (const auto& indices : triangles.values)
+        const auto* coordinates = dynamic_cast<const osg::Vec3Array*>(polygon->getVertexArray());
+        if (coordinates)
         {
-            std::array<osg::Vec3f, 3> triangle{
-                (*coordinates)[indices[0]], (*coordinates)[indices[1]], (*coordinates)[indices[2]] };
-            const auto cross = (triangle[1] - triangle[0]) ^ (triangle[2] - triangle[0]);
-            if (cross.length2() < 1e-12f)
-                continue;
-            if (cross * normal < 0.f)
-                std::swap(triangle[1], triangle[2]);
-            result.triangles.push_back(triangle);
+            const std::size_t coordCount = coordinates->size();
+            for (const auto& indices : triangles.values)
+            {
+                if (indices[0] >= coordCount || indices[1] >= coordCount || indices[2] >= coordCount)
+                    continue;
+                std::array<osg::Vec3f, 3> triangle{
+                    (*coordinates)[indices[0]], (*coordinates)[indices[1]], (*coordinates)[indices[2]] };
+                const auto cross = (triangle[1] - triangle[0]) ^ (triangle[2] - triangle[0]);
+                if (cross.length2() < 1e-12f)
+                    continue;
+                if (cross * normal < 0.f)
+                    std::swap(triangle[1], triangle[2]);
+                result.triangles.push_back(triangle);
+            }
         }
         if (result.triangles.empty())
             result.failure = 9;

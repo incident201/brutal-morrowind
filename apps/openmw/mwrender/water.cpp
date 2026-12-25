@@ -324,8 +324,14 @@ namespace MWRender
                 return true;
             }
 
+            const osg::RefMatrix* mvPtr = cv->getModelViewMatrix();
+            if (!mvPtr)
+            {
+                mHasRenderedOnce = true;
+                return true;
+            }
             const osg::Vec3d eye = cv->getEyePoint();
-            const osg::Matrixd& mv = *cv->getModelViewMatrix();
+            const osg::Matrixd& mv = *mvPtr;
             osg::Vec3d look(-mv(0, 2), -mv(1, 2), -mv(2, 2));
             look.normalize();
 

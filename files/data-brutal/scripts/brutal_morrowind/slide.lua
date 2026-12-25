@@ -289,7 +289,7 @@ local function update(dt, state)
         return state
     end
     local adrenalineReady = settings.get('adrenalineEnabled') and I.BrutalAdrenaline
-        and I.BrutalAdrenaline.status().ready == true
+        and (I.BrutalAdrenaline.isReady and I.BrutalAdrenaline.isReady() or I.BrutalAdrenaline.status().ready == true)
     local adrenalineBowling = adrenalineReady
     if not adrenalineBowling and impacted then return state end
     -- Sword ownership suppresses foot damage, never the physical knockdown.
@@ -370,7 +370,13 @@ end
 
 return {
     interfaceName='BrutalSlide',
-    interface={version=2,start=start,status=status},
+    interface={
+        version=2,
+        start=start,
+        getPhase=function() return available and query(self).phase or 0 end,
+        isLow=function() return available and query(self).low == true or false end,
+        status=status,
+    },
     -- Builtin controls process crouch in synchronized onFrame. Submit the slide
     -- in that same input frame, before crouching replaces the native sprint.
     engineHandlers={onFrame=frame,onLoad=function()

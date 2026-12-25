@@ -27,7 +27,7 @@ local function draw(state,visible)
     if not shader then return end
     local newlyEnabled=not shader:isEnabled()
     if newlyEnabled then
-        shader:setFloat('brutalClinchHistory',0);shader:enable();warmFrames=0
+        shader:setFloat('brutalClinchHistory',0);shader:enable();warmFrames=0;active=nil
     end
     local screen=ui.screenSize()
     if size and (screen.x~=size.x or screen.y~=size.y) then warmFrames=0 end

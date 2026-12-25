@@ -24,12 +24,10 @@ namespace SceneUtil
         mPatches.reserve(maxPatches);
     }
 
-    SurfaceDecals::PatchId SurfaceDecals::addPatch(
-        const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask)
+    bool SurfaceDecals::validateAnchors(const std::vector<Anchor>& vertices, std::size_t maxVerticesPerPatch)
     {
-        if (!mMaxPatches || !state || !mask || vertices.empty() || vertices.size() % 3 != 0
-            || vertices.size() > mMaxVerticesPerPatch)
-            return 0;
+        if (vertices.empty() || vertices.size() % 3 != 0 || vertices.size() > maxVerticesPerPatch)
+            return false;
         for (std::size_t i = 0; i < vertices.size(); ++i)
         {
             const Anchor& anchor = vertices[i];
@@ -38,8 +36,16 @@ namespace SceneUtil
                 || std::abs(sum - 1.f) > 1e-3f || anchor.weights.x() < -1e-4f
                 || anchor.weights.y() < -1e-4f || anchor.weights.z() < -1e-4f
                 || anchor.indices != vertices[i - i % 3].indices)
-                return 0;
+                return false;
         }
+        return true;
+    }
+
+    SurfaceDecals::PatchId SurfaceDecals::addPatch(
+        const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask)
+    {
+        if (!mMaxPatches || !state || !mask || !validateAnchors(vertices, mMaxVerticesPerPatch))
+            return 0;
 
         Patch patch;
         patch.id = mNextPatch++;

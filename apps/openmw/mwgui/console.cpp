@@ -237,8 +237,9 @@ namespace MWGui
                 || (command.size() > word.size() && Misc::StringUtils::ciStartsWith(command, word)
                     && std::isspace(static_cast<unsigned char>(command[word.size()])));
         };
-        const bool brutalCommand = startsWord("adrenaline") || startsWord("npcgrab") || startsWord("npcjump")
-            || startsWord("npckick") || startsWord("npcbash") || startsWord("npcmove");
+        const bool brutalCommand = Settings::game().mBrutalEnabled
+            && (startsWord("adrenaline") || startsWord("npcgrab") || startsWord("npcjump")
+                || startsWord("npckick") || startsWord("npcbash") || startsWord("npcmove"));
         if (!mConsoleMode.empty() || brutalCommand
             || (command.size() >= 3 && std::string_view(command).substr(0, 3) == "lua"))
         {

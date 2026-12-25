@@ -12,12 +12,24 @@
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
-#include "../mwworld/manualref.hpp"
 
+#include <components/esm3/loadalch.hpp>
+#include <components/esm3/loadappa.hpp>
+#include <components/esm3/loadarmo.hpp>
+#include <components/esm3/loadbook.hpp>
+#include <components/esm3/loadclot.hpp>
 #include <components/esm3/loadcont.hpp>
+#include <components/esm3/loadingr.hpp>
+#include <components/esm3/loadligh.hpp>
+#include <components/esm3/loadlock.hpp>
+#include <components/esm3/loadmisc.hpp>
+#include <components/esm3/loadprob.hpp>
+#include <components/esm3/loadrepa.hpp>
+#include <components/esm3/loadweap.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
+#include <components/physicshelpers/runtime.hpp>
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -30,6 +42,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace MWPhysics
@@ -49,6 +63,64 @@ namespace MWPhysics
         // its centre. Only the terrain heightfield has no underside.
         constexpr float maxTerrainInset = 6.f;
 
+        float recordItemWeight(const MWWorld::ESMStore& store, int type, const ESM::RefId& id)
+        {
+            switch (type)
+            {
+                case ESM::REC_ALCH:
+                    if (const auto* rec = store.get<ESM::Potion>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_APPA:
+                    if (const auto* rec = store.get<ESM::Apparatus>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_ARMO:
+                    if (const auto* rec = store.get<ESM::Armor>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_BOOK:
+                    if (const auto* rec = store.get<ESM::Book>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_CLOT:
+                    if (const auto* rec = store.get<ESM::Clothing>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_INGR:
+                    if (const auto* rec = store.get<ESM::Ingredient>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_LIGH:
+                    if (const auto* rec = store.get<ESM::Light>().search(id);
+                        rec && (rec->mData.mFlags & ESM::Light::Carry))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_LOCK:
+                    if (const auto* rec = store.get<ESM::Lockpick>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_MISC:
+                    if (const auto* rec = store.get<ESM::Miscellaneous>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_PROB:
+                    if (const auto* rec = store.get<ESM::Probe>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_REPA:
+                    if (const auto* rec = store.get<ESM::Repair>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                case ESM::REC_WEAP:
+                    if (const auto* rec = store.get<ESM::Weapon>().search(id))
+                        return rec->mData.mWeight;
+                    return 0.f;
+                default:
+                    return 0.f;
+            }
+        }
+
         float cargoMass(const MWWorld::Ptr& ptr)
         {
             if (ptr.getType() != ESM::REC_CONT)
@@ -57,17 +129,49 @@ namespace MWPhysics
             // the world PRNG just to find out if the player can lift this object.
             if (ptr.getRefData().getCustomData())
                 return ptr.getClass().getEncumbrance(ptr) * .5f;
+            const auto* base = ptr.get<ESM::Container>()->mBase;
+            if (!base)
+                return 0.f;
             const auto& store = MWBase::Environment::get().getWorld()->getStore();
-            float load = 0.f;
-            for (const auto& entry : ptr.get<ESM::Container>()->mBase->mInventory.mList)
+
+            static std::mutex cacheMutex;
+            static const MWWorld::ESMStore* cachedStore = nullptr;
+            static std::unordered_map<const ESM::Container*, float> baseMassCache;
+            static bool cacheHooked = false;
             {
-                const auto type = store.find(entry.mItem);
+                std::lock_guard lock(cacheMutex);
+                if (!cacheHooked)
+                {
+                    cacheHooked = true;
+                    PhysicsSystemHelpers::Runtime::addShutdownHook([] {
+                        std::lock_guard guard(cacheMutex);
+                        baseMassCache.clear();
+                        cachedStore = nullptr;
+                    });
+                }
+                if (cachedStore != &store)
+                {
+                    baseMassCache.clear();
+                    cachedStore = &store;
+                }
+                else if (const auto it = baseMassCache.find(base); it != baseMassCache.end())
+                    return it->second;
+            }
+
+            float load = 0.f;
+            for (const auto& entry : base->mInventory.mList)
+            {
+                const int type = store.find(entry.mItem);
                 if (!type || type == ESM::REC_LEVI)
                     continue;
-                MWWorld::ManualRef item(store, entry.mItem);
-                const auto& ref = item.getPtr();
-                if (ref.getClass().isItem(ref))
-                    load += std::abs(static_cast<float>(entry.mCount)) * ref.getClass().getWeight(ref) * .5f;
+                const float weight = recordItemWeight(store, type, entry.mItem);
+                if (weight > 0.f)
+                    load += std::abs(static_cast<float>(entry.mCount)) * weight * .5f;
+            }
+            {
+                std::lock_guard lock(cacheMutex);
+                if (cachedStore == &store)
+                    baseMassCache.emplace(base, load);
             }
             return load;
         }
@@ -740,6 +844,7 @@ namespace MWPhysics
         thread_local std::vector<FastBodyEntry> fastBodies;
         fastBodies.clear();
         JPH::AABox activeUnion;
+        float sumFastVolume = 0.f;
         const auto& lockInterface = world.GetBodyLockInterfaceNoLock();
         for (const auto& id : active)
         {
@@ -760,13 +865,15 @@ namespace MWPhysics
             endBox.Translate(disp);
             swept.Encapsulate(endBox);
             activeUnion.Encapsulate(swept);
+            sumFastVolume += swept.GetVolume();
             fastBodies.push_back({ body, motion, disp, swept });
         }
         if (fastBodies.empty())
             return {};
 
-        // Collect live unpromoted static scenery overlapping fast bodies' union AABB once per frame.
-        // Avoids per-body broadphase queries when hundreds of ragdoll parts are active.
+        // Collect live unpromoted static scenery overlapping fast bodies' union AABB once per frame
+        // when bodies are clustered, or fall back to per-body broadphase when dispersed to avoid
+        // O(F * S) cross-scans across unrelated scenery.
         struct StaticSceneryEntry
         {
             JPH::uint32 rawId;
@@ -775,35 +882,50 @@ namespace MWPhysics
         thread_local JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
         thread_local std::vector<StaticSceneryEntry> staticScenery;
         thread_local std::vector<JPH::uint32> candidateIds;
-        nearby.Reset();
         staticScenery.clear();
 
         const JPH::SpecifiedBroadPhaseLayerFilter worldLayerFilter(BroadPhaseLayers::WORLD);
         const FixedScenery fixedSceneryFilter{};
         const auto& broadPhase = world.GetBroadPhaseQuery();
-        broadPhase.CollideAABox(activeUnion, nearby, worldLayerFilter, fixedSceneryFilter);
-        for (const auto& id : nearby.mHits)
-        {
-            const auto* staticBody = lockInterface.TryGetBody(id);
+
+        const auto isStaticSceneryBody = [&](const JPH::Body* staticBody) -> bool {
             if (!staticBody || staticBody->IsDynamic())
-                continue;
+                return false;
             const auto layer = staticBody->GetObjectLayer();
             if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
-                continue;
+                return false;
             const auto* holder = mTaskScheduler->getUserPointer(staticBody);
-            if (!holder || !mStaticSceneryRefs.contains(holder->getPtr().mRef))
-                continue;
-            const auto found = mObjects.find(holder->getPtr().mRef);
-            if (found == mObjects.end() || !found->second || found->second->getCollisionObject() != staticBody
-                || found->second->isDynamic() || !found->second->getScenery())
-                continue;
-            const JPH::AABox bounds = staticBody->GetWorldSpaceBounds();
-            if (!bounds.Overlaps(activeUnion))
-                continue;
-            staticScenery.push_back({ id.GetIndexAndSequenceNumber(), bounds });
+            if (!holder)
+                return false;
+            const auto* ref = holder->getPtr().mRef;
+            if (!mStaticSceneryRefs.contains(ref))
+                return false;
+            const auto found = mObjects.find(ref);
+            return found != mObjects.end() && found->second && found->second->getCollisionObject() == staticBody
+                && !found->second->isDynamic() && found->second->getScenery() != nullptr;
+        };
+
+        const float unionVolume = activeUnion.GetVolume();
+        const bool useUnionQuery = fastBodies.size() <= 1
+            || unionVolume <= std::max(sumFastVolume * 8.f, 256.f * 256.f * 256.f);
+
+        if (useUnionQuery)
+        {
+            nearby.Reset();
+            broadPhase.CollideAABox(activeUnion, nearby, worldLayerFilter, fixedSceneryFilter);
+            for (const auto& id : nearby.mHits)
+            {
+                const auto* staticBody = lockInterface.TryGetBody(id);
+                if (!isStaticSceneryBody(staticBody))
+                    continue;
+                const JPH::AABox bounds = staticBody->GetWorldSpaceBounds();
+                if (!bounds.Overlaps(activeUnion))
+                    continue;
+                staticScenery.push_back({ id.GetIndexAndSequenceNumber(), bounds });
+            }
+            if (staticScenery.empty())
+                return {};
         }
-        if (staticScenery.empty())
-            return {};
 
         std::vector<MWWorld::Ptr> result;
         struct Candidates final : JPH::BodyFilter
@@ -831,9 +953,23 @@ namespace MWPhysics
         for (const auto& fb : fastBodies)
         {
             candidateIds.clear();
-            for (const auto& sc : staticScenery)
-                if (fb.swept.Overlaps(sc.bounds))
-                    candidateIds.push_back(sc.rawId);
+            if (useUnionQuery)
+            {
+                for (const auto& sc : staticScenery)
+                    if (fb.swept.Overlaps(sc.bounds))
+                        candidateIds.push_back(sc.rawId);
+            }
+            else
+            {
+                nearby.Reset();
+                broadPhase.CollideAABox(fb.swept, nearby, worldLayerFilter, fixedSceneryFilter);
+                for (const auto& id : nearby.mHits)
+                {
+                    const auto* staticBody = lockInterface.TryGetBody(id);
+                    if (isStaticSceneryBody(staticBody) && fb.swept.Overlaps(staticBody->GetWorldSpaceBounds()))
+                        candidateIds.push_back(id.GetIndexAndSequenceNumber());
+                }
+            }
             if (candidateIds.empty())
                 continue;
             if (candidateIds.size() > 16)

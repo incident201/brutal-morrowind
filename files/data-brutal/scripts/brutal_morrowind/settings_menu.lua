@@ -43,10 +43,10 @@ local function setting(key,renderer,argument)
     return {key=key,renderer='brutalCompact',argument=settingArg(key,renderer,argument,false),name='Blank',default=D[key]}
 end
 local options={setting('enabled','checkbox'),setting('allowThirdPerson','checkbox'),
-    {key='kickBinding',renderer='inputBinding',argument={key=bindings.KICK,type='trigger'},name='Blank',default=D.kickBinding},
-    {key='grabBinding',renderer='inputBinding',argument={key=bindings.GRAB,type='trigger'},name='Blank',default=D.grabBinding},
-    {key='sprintBinding',renderer='inputBinding',argument={key=bindings.SPRINT,type='action'},name='Blank',default=D.sprintBinding},
-    {key='wipeBinding',renderer='inputBinding',argument={key=bindings.WIPE,type='trigger'},name='Blank',default=D.wipeBinding},
+    {key='kickBinding',renderer='inputBinding',argument={key=bindings.KICK,type='trigger',selfLabelled=true},name='Blank',default=D.kickBinding},
+    {key='grabBinding',renderer='inputBinding',argument={key=bindings.GRAB,type='trigger',selfLabelled=true},name='Blank',default=D.grabBinding},
+    {key='sprintBinding',renderer='inputBinding',argument={key=bindings.SPRINT,type='action',selfLabelled=true},name='Blank',default=D.sprintBinding},
+    {key='wipeBinding',renderer='inputBinding',argument={key=bindings.WIPE,type='trigger',selfLabelled=true},name='Blank',default=D.wipeBinding},
 }
 for _,key in ipairs({
     'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry','meleeSweepDebug',

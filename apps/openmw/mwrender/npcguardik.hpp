@@ -47,13 +47,24 @@ namespace MWRender::NpcGuardIk
             // Reverse the return at its current displacement if a second
             // attacker lands a hit. Never snap to rest between impacts.
             if (count > blocks && age > sPeak)
+            {
                 age = sPeak * ((sEnd - age) / (sEnd - sPeak));
+                limit = 1.f;
+                if (age <= 1e-4f)
+                {
+                    arc = 0.f;
+                    roll = 0.f;
+                    giveGround = true;
+                }
+            }
             else
                 age = std::min(sEnd, age + elapsed);
             if (age >= sEnd)
             {
                 arc = 0.f;
+                roll = 0.f;
                 limit = 1.f;
+                giveGround = true;
             }
             blocks = count;
             const float t = age < sPeak ? age / sPeak : (sEnd - age) / (sEnd - sPeak);
@@ -65,9 +76,9 @@ namespace MWRender::NpcGuardIk
         // while leaving its projected line (and the contact) almost fixed.
         template <class Fit>
         void deflect(float weight, const osg::Vec3f& contact, const osg::Vec3f& grip, osg::Vec3f shaft,
-            const osg::Vec3f& incoming, const osg::Vec3f& stroke, float degrees, Fit&& fit, float maxRoll = 0.f)
+            osg::Vec3f incoming, const osg::Vec3f& stroke, float degrees, Fit&& fit, float maxRoll = 0.f)
         {
-            if (weight <= 0.f || limit == 0.f || shaft.normalize() < .001f)
+            if (weight <= 0.f || limit == 0.f || shaft.normalize() < .001f || incoming.normalize() < .001f)
                 return;
             auto across = incoming ^ shaft;
             if (across.normalize() < .001f)
@@ -212,14 +223,22 @@ namespace MWRender::NpcGuardIk
         return !out.triangles.empty();
     }
 
-    inline std::optional<osg::Matrixf> nodeWorld(osg::Node* node)
+    inline std::optional<osg::Matrixd> nodeWorldD(osg::Node* node)
     {
         if (!node)
             return {};
         const auto paths = node->getParentalNodePaths();
         if (paths.empty())
             return {};
-        return osg::Matrixf(osg::computeLocalToWorld(paths.front()));
+        return osg::computeLocalToWorld(paths.front());
+    }
+
+    inline std::optional<osg::Matrixf> nodeWorld(osg::Node* node)
+    {
+        const auto world = nodeWorldD(node);
+        if (!world)
+            return {};
+        return osg::Matrixf(*world);
     }
 
     struct MeshTriangles

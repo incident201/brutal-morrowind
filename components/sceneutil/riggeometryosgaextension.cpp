@@ -218,6 +218,8 @@ namespace SceneUtil
         for (unsigned int set = 0; !changed && set < source.getNumPrimitiveSets(); ++set)
         {
             const auto* primitives = source.getPrimitiveSet(set);
+            if (!primitives)
+                continue;
             for (unsigned int i = 0; i < primitives->getNumIndices(); ++i)
             {
                 const auto vertex = primitives->index(i);

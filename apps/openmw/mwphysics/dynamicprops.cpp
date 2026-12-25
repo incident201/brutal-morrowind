@@ -16,6 +16,7 @@
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <future>
 #include <stdexcept>
 
@@ -385,10 +386,28 @@ namespace MWPhysics
         if (vertices.size() > maxCachedVertices)
             return Object::itemHull(vertices, scale, release, bounds);
 
+        std::uint64_t hash = 14695981039346656037ull;
+        const auto mix = [&](std::uint32_t word) {
+            hash ^= word;
+            hash *= 1099511628211ull;
+        };
+        mix(static_cast<std::uint32_t>(vertices.size()));
+        for (const auto& v : vertices)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                const float f = v[i] == 0.f ? 0.f : v[i];
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &f, sizeof(bits));
+                mix(bits);
+            }
+        }
+
         {
             std::lock_guard lock(mItemHullMutex);
             for (const auto& entry : mItemHulls)
-                if (entry.mShape && entry.mScale == scale && entry.mRelease == release && entry.mVertices == vertices)
+                if (entry.mShape && entry.mHash == hash && entry.mVertices.size() == vertices.size()
+                    && entry.mScale == scale && entry.mRelease == release && entry.mVertices == vertices)
                 {
                     bounds = entry.mBounds;
                     return entry.mShape;
@@ -399,7 +418,7 @@ namespace MWPhysics
         if (shape)
         {
             std::lock_guard lock(mItemHullMutex);
-            mItemHulls[mNextItemHull] = { vertices, scale, release, bounds, shape };
+            mItemHulls[mNextItemHull] = { vertices, hash, scale, release, bounds, shape };
             mNextItemHull = (mNextItemHull + 1) % mItemHulls.size();
         }
         return shape;
@@ -711,6 +730,8 @@ namespace MWPhysics
         std::vector<DynamicObjectTransform> result;
         for (auto& [body, prop] : mDynamicTransforms)
         {
+            if (!body->IsDynamic() || body == mHeldState.body)
+                continue;
             auto* object = static_cast<Object*>(getUserPointer(body));
             // Publish one final unbent pose before disabling the simulation.
             // Sleeping sacks would otherwise retain their old skinned mesh.

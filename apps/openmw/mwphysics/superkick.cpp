@@ -145,6 +145,8 @@ namespace MWPhysics
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         for (auto* body : bodies)
         {
+            if (!body || !body->GetShape())
+                continue;
             hits.Reset();
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
                 body->GetCenterOfMassTransform(), {}, body->GetCenterOfMassPosition(), hits,
@@ -190,12 +192,19 @@ namespace MWPhysics
             projectile.before.clear(); projectile.linear.clear(); projectile.angular.clear();
             for (const auto* body : projectile.bodies)
             {
+                if (!body)
+                {
+                    projectile.before.push_back(JPH::RMat44::sIdentity());
+                    projectile.linear.push_back(JPH::Vec3::sZero());
+                    projectile.angular.push_back(JPH::Vec3::sZero());
+                    continue;
+                }
                 projectile.before.push_back(body->GetCenterOfMassTransform());
                 projectile.linear.push_back(body->GetLinearVelocity());
                 projectile.angular.push_back(body->GetAngularVelocity());
             }
             projectile.velocity = superKickCenter(projectile.bodies).second;
-            if (!projectile.bodies.empty())
+            if (!projectile.bodies.empty() && projectile.bodies.front())
                 mContacts->mSuperKickGroups.push_back({
                     projectile.bodies.front()->GetCollisionGroup().GetGroupID(),
                     projectile.attacker ? projectile.attacker->GetID() : JPH::BodyID() });
@@ -214,12 +223,14 @@ namespace MWPhysics
             if (p.age > SuperKick::Lifetime) { p.stopped = 1; continue; }
             // A sleeping body resting on another ragdoll is no longer in flight,
             // even when it has no direct floor manifold of its own.
-            if (std::all_of(p.bodies.begin(), p.bodies.end(), [](const auto* body) { return !body->IsActive(); }))
+            if (std::all_of(p.bodies.begin(), p.bodies.end(), [](const auto* body) { return !body || !body->IsActive(); }))
             { p.stopped = 2; continue; }
             bool supported = false;
             std::vector<SuperKick::Witness> witnesses;
             for (unsigned part = 0; part < p.bodies.size(); ++part)
             {
+                if (!p.bodies[part] || !p.bodies[part]->GetShape())
+                    continue;
                 auto result = SuperKick::trace(mWorld, *p.bodies[part], p.before[part],
                     p.bodies[part]->GetCenterOfMassTransform(), mSuperKickActors);
                 supported |= result.supported;
@@ -256,7 +267,8 @@ namespace MWPhysics
                 const auto delta = SuperKick::transfer(relative);
                 preStepSourceVelocity -= delta;
                 for (auto* body : p.bodies)
-                    body->SetLinearVelocityClamped(body->GetLinearVelocity() - delta);
+                    if (body && body->IsDynamic())
+                        body->SetLinearVelocityClamped(body->GetLinearVelocity() - delta);
                 p.hitActors.insert(hit.actor);
                 // A survivor keeps its identity even if a cell unload replaces
                 // the capsule. Raw addresses are retired on deletion so an

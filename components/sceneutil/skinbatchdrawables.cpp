@@ -15,10 +15,13 @@ namespace SceneUtil
 
         osg::State& state = *renderInfo.getState();
         const unsigned int contextID = state.getContextID();
-        const auto frame = state.getFrameStamp() ? state.getFrameStamp()->getFrameNumber()
-                                                 : mLatestFrameTag.load(std::memory_order_acquire);
+        std::uint64_t targetTag = 0;
+        if (const osg::FrameStamp* fs = state.getFrameStamp())
+            targetTag = fs->getFrameNumber();
         BatchReadGuard bindingGuard;
-        const auto* binding = bindingGuard.find(mFrames, frame);
+        const auto* binding = bindingGuard.find(mFrames, targetTag);
+        if (!binding)
+            binding = bindingGuard.find(mFrames, mLatestFrameTag.load(std::memory_order_acquire));
         if (!binding)
             return;
         const FrameBinding& fb = *binding;

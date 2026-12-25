@@ -53,21 +53,30 @@ namespace Resource
         if (triangles.empty())
             return false;
 
+        const std::size_t vertexCount = vertices->size();
         const std::size_t baseVertex = triangleMesh.mTriangleVertices.size();
         if (baseVertex > std::numeric_limits<std::uint32_t>::max())
             return false;
-        if (vertices->size() > std::numeric_limits<std::uint32_t>::max() - baseVertex)
+        if (vertexCount > std::numeric_limits<std::uint32_t>::max() - baseVertex)
             return false;
 
-        triangleMesh.mTriangleVertices.reserve(baseVertex + vertices->size());
+        std::size_t validCount = 0;
+        for (const std::array<unsigned int, 3>& triangle : triangles)
+            if (triangle[0] < vertexCount && triangle[1] < vertexCount && triangle[2] < vertexCount)
+                ++validCount;
+        if (validCount == 0)
+            return false;
+
+        triangleMesh.mTriangleVertices.reserve(baseVertex + vertexCount);
         for (const osg::Vec3& vertex : *vertices)
             triangleMesh.mTriangleVertices.push_back(Misc::Convert::toJolt<JPH::Float3>(matrix.preMult(vertex)));
 
-        triangleMesh.mIndexedTriangles.reserve(triangleMesh.mIndexedTriangles.size() + triangles.size());
+        triangleMesh.mIndexedTriangles.reserve(triangleMesh.mIndexedTriangles.size() + validCount);
         const auto indexBase = static_cast<std::uint32_t>(baseVertex);
         for (const std::array<unsigned int, 3>& triangle : triangles)
-            triangleMesh.mIndexedTriangles.emplace_back(
-                indexBase + triangle[0], indexBase + triangle[1], indexBase + triangle[2]);
+            if (triangle[0] < vertexCount && triangle[1] < vertexCount && triangle[2] < vertexCount)
+                triangleMesh.mIndexedTriangles.emplace_back(
+                    indexBase + triangle[0], indexBase + triangle[1], indexBase + triangle[2]);
 
         return true;
     }
@@ -134,7 +143,7 @@ namespace Resource
 
         std::shared_ptr<PhysicsShape> getShape()
         {
-            if (!mTriangleMesh || mTriangleMesh->mTriangleVertices.size() == 0)
+            if (!mTriangleMesh || mTriangleMesh->mTriangleVertices.empty() || mTriangleMesh->mIndexedTriangles.empty())
                 return std::shared_ptr<PhysicsShape>();
 
             std::shared_ptr<PhysicsShape> shape(new PhysicsShape);
@@ -148,6 +157,8 @@ namespace Resource
                 // Remove degenerate and duplicate triangles, then try again
                 meshInterface->ClearCachedResult();
                 meshInterface->Sanitize();
+                if (meshInterface->mIndexedTriangles.empty())
+                    return std::shared_ptr<PhysicsShape>();
 
                 createdRef = meshInterface->Create();
                 if (createdRef.HasError())
@@ -188,57 +199,52 @@ namespace Resource
 
     std::shared_ptr<const PhysicsShape> PhysicsShapeManager::getShape(VFS::Path::NormalizedView name)
     {
-        if (std::shared_ptr<const PhysicsShape> cached = mCache->getRefFromObjectCache(name))
-            return cached;
+        return getOrLoad(name, [&]() -> std::shared_ptr<const PhysicsShape> {
+            std::shared_ptr<PhysicsShape> shape;
 
-        std::shared_ptr<PhysicsShape> shape;
-
-        if (Misc::getFileExtension(name.value()) == "nif")
-        {
-            NifJolt::JoltNifLoader loader(getVFS());
-            shape = loader.load(*mNifFileManager->get(name));
-        }
-        else
-        {
-            osg::ref_ptr<const osg::Node> constNode(mSceneManager->getTemplate(name));
-            // const-trickery required because there is no const version of NodeVisitor
-            osg::ref_ptr<osg::Node> node(const_cast<osg::Node*>(constNode.get()));
-
-            // Check first if there's a custom collision node
-            unsigned int visitAllNodesMask = 0xffffffff;
-            SceneUtil::FindByNameVisitor nameFinder("Collision");
-            nameFinder.setTraversalMask(visitAllNodesMask);
-            nameFinder.setNodeMaskOverride(visitAllNodesMask);
-            node->accept(nameFinder);
-            if (nameFinder.mFoundNode)
+            if (Misc::getFileExtension(name.value()) == "nif")
             {
-                NodeToShapeVisitor visitor;
-                visitor.setTraversalMask(visitAllNodesMask);
-                visitor.setNodeMaskOverride(visitAllNodesMask);
-                nameFinder.mFoundNode->accept(visitor);
-                shape = visitor.getShape();
+                NifJolt::JoltNifLoader loader(getVFS());
+                shape = loader.load(*mNifFileManager->get(name));
             }
-
-            // Generate a collision shape from the mesh
-            if (!shape)
+            else
             {
-                NodeToShapeVisitor visitor;
-                node->accept(visitor);
-                shape = visitor.getShape();
+                osg::ref_ptr<const osg::Node> constNode(mSceneManager->getTemplate(name));
+                // const-trickery required because there is no const version of NodeVisitor
+                osg::ref_ptr<osg::Node> node(const_cast<osg::Node*>(constNode.get()));
+
+                // Check first if there's a custom collision node
+                unsigned int visitAllNodesMask = 0xffffffff;
+                SceneUtil::FindByNameVisitor nameFinder("Collision");
+                nameFinder.setTraversalMask(visitAllNodesMask);
+                nameFinder.setNodeMaskOverride(visitAllNodesMask);
+                node->accept(nameFinder);
+                if (nameFinder.mFoundNode)
+                {
+                    NodeToShapeVisitor visitor;
+                    visitor.setTraversalMask(visitAllNodesMask);
+                    visitor.setNodeMaskOverride(visitAllNodesMask);
+                    nameFinder.mFoundNode->accept(visitor);
+                    shape = visitor.getShape();
+                }
+
+                // Generate a collision shape from the mesh
                 if (!shape)
-                    return std::shared_ptr<PhysicsShape>();
+                {
+                    NodeToShapeVisitor visitor;
+                    node->accept(visitor);
+                    shape = visitor.getShape();
+                }
+
+                if (shape != nullptr)
+                {
+                    shape->mFileName = name;
+                    constNode->getUserValue(Misc::OsgUserValues::sFileHash, shape->mFileHash);
+                }
             }
 
-            if (shape != nullptr)
-            {
-                shape->mFileName = name;
-                constNode->getUserValue(Misc::OsgUserValues::sFileHash, shape->mFileHash);
-            }
-        }
-
-        mCache->addEntryToObjectCache(name.value(), shape);
-
-        return shape;
+            return shape;
+        });
     }
 
     std::shared_ptr<PhysicsShapeInstance> PhysicsShapeManager::cacheInstance(VFS::Path::NormalizedView name)

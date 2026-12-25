@@ -37,7 +37,7 @@ namespace MWPhysics
     {
         if (&a == &b)
             return;
-        const bool inserted = mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime }).second;
+        const bool inserted = mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime, false }).second;
         if (inserted)
         {
             mExcludedMask |= bloomBit(a.GetID()) | bloomBit(b.GetID());
@@ -69,16 +69,24 @@ namespace MWPhysics
         if (mExcluded.empty())
             return;
         for (auto& [key, pair] : mExcluded)
+        {
             pair.minimumTime -= dt;
-        const auto erased = std::erase_if(mExcluded, [&world](const auto& entry) {
-            const auto& pair = entry.second;
+            if (pair.a->IsActive() || pair.b->IsActive())
+                pair.checkedWhileAsleep = false;
+        }
+        const auto erased = std::erase_if(mExcluded, [&world](auto& entry) {
+            auto& pair = entry.second;
             if (pair.minimumTime > 0.f)
                 return false;
-            // Skip expensive narrowphase overlap tests when both bodies are asleep.
-            if (!pair.a->IsActive() && !pair.b->IsActive())
+            const bool bothAsleep = !pair.a->IsActive() && !pair.b->IsActive();
+            if (bothAsleep && pair.checkedWhileAsleep)
                 return false;
             if (bodiesOverlap(*pair.a, *pair.b, .05f))
+            {
+                if (bothAsleep)
+                    pair.checkedWhileAsleep = true;
                 return false;
+            }
             // A filtered pair may have a cached empty manifold on either body.
             auto& iface = world.GetBodyInterfaceNoLock();
             iface.InvalidateContactCache(pair.a->GetID());
@@ -209,8 +217,10 @@ namespace MWPhysics
     }
 
     float PhysicsTaskScheduler::sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
-        const osg::Quat& rotation) const
+        const osg::Quat& rotation, osg::Vec3f* outNormal) const
     {
+        if (outNormal)
+            *outNormal = {};
         if (!mHeldState.body || from == to)
             return 1.f;
         const auto pose = gripTransform(from, rotation);
@@ -227,7 +237,13 @@ namespace MWPhysics
             sweep(mHeldState.body, pose);
         for (const auto& part : mHeldState.fragment)
             sweep(part.body, pose * part.relative);
-        return hits.HadHit() ? hits.mHit.mFraction : 1.f;
+        if (hits.HadHit())
+        {
+            if (outNormal)
+                *outNormal = Misc::Convert::toOsg(-hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()));
+            return hits.mHit.mFraction;
+        }
+        return 1.f;
     }
 
     bool PhysicsTaskScheduler::heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
@@ -259,7 +275,7 @@ namespace MWPhysics
 
     bool PhysicsTaskScheduler::releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
         const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
-        const SpearFlightParams& spear, bool leaveInPlace)
+        const SpearFlightParams& spear, bool leaveInPlace, bool keepActive)
     {
         auto held = std::exchange(mHeldState, {});
         if (!held.body || !held.body->IsInBroadPhase())
@@ -269,12 +285,25 @@ namespace MWPhysics
         if (leaveInPlace && held.fragment.empty())
         {
             const auto id = held.body->GetID();
-            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::DontActivate);
+            const auto activation = keepActive ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, activation);
             bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(held.body->GetObjectLayer()));
-            bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
-            bodies().DeactivateBody(id);
+            if (keepActive)
+            {
+                bodies().SetLinearAndAngularVelocity(id, Misc::Convert::toJolt<JPH::Vec3>(linearVelocity),
+                    Misc::Convert::toJolt<JPH::Vec3>(angularVelocity));
+                bodies().InvalidateContactCache(id);
+            }
+            else
+            {
+                bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                bodies().DeactivateBody(id);
+            }
             if (object)
+            {
+                object->syncDynamicMassProperties();
                 object->enableSackJoint();
+            }
             return true;
         }
 
@@ -310,6 +339,8 @@ namespace MWPhysics
             {
                 if (object->getScenery() && mass > 0.f && mass != object->getDynamicMass())
                     object->restoreDynamicProperties(mass);
+                else
+                    object->syncDynamicMassProperties();
                 object->enableSackJoint();
                 if (auto* tip = object->getSackTip())
                 {

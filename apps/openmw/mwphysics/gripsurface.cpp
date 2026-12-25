@@ -320,6 +320,7 @@ namespace MWPhysics
         }
         if (!surface->faces.empty())
         {
+            surface->nodes.reserve(surface->faces.size());
             surface->build(0, static_cast<unsigned>(surface->faces.size()));
             grip.surface = surface;
         }

@@ -128,7 +128,7 @@ namespace MWPhysics
         float mExternalImpactSpeed = 0.f;
         osg::Vec3f mExternalImpactPosition;
         osg::Vec3f mExternalImpactNormal;
-        const JPH::Body* mExternalImpactObject = nullptr;
+        JPH::BodyID mExternalImpactObject;
         struct BodyPush
         {
             const JPH::Body* body = nullptr;
@@ -139,11 +139,11 @@ namespace MWPhysics
         } mBodyPush;
         struct ActorPush
         {
-            const JPH::Body* body = nullptr;
+            JPH::BodyID body;
             osg::Vec3f direction;
             float speed = 0.f;
         } mActorPush;
-        const JPH::Body* mStandingOn;
+        JPH::BodyID mStandingOn;
         bool mIsOnGround;
         bool mIsOnSlope;
         bool mWalkingOnWater;
@@ -172,7 +172,7 @@ namespace MWPhysics
         ProjectileFrameData(Projectile& projectile, std::shared_ptr<const std::vector<ProjectileShield>> shields);
         osg::Vec3f mPosition;
         osg::Vec3f mMovement;
-        const JPH::Body* mCaster;
+        JPH::BodyID mCaster;
         const JPH::Body* mCollisionObject;
         Projectile* mProjectile;
         std::shared_ptr<const std::vector<ProjectileShield>> mShields;
@@ -183,6 +183,7 @@ namespace MWPhysics
         WorldFrameData();
         bool mIsInStorm;
         osg::Vec3f mStormDirection;
+        float mStormWalkMult = 1.f;
     };
 
     struct HeldObjectInfo
@@ -385,7 +386,8 @@ namespace MWPhysics
         void poseHeldFragment(MWRender::Animation& animation) const;
         void teleportHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation);
         void placeHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation, float duration);
-        float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation) const;
+        float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation,
+            osg::Vec3f* outNormal = nullptr) const;
         bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, bool leaveInPlace = false);
@@ -541,7 +543,8 @@ namespace MWPhysics
             int mask = CollisionMask_Default, int group = 0xff) const override;
         using RayCastingInterface::castRay;
         /// Fast BVH raycast against non-held ragdoll bodies (used by Focus picking).
-        RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer) const;
+        RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer,
+            std::span<const MWWorld::Ptr> ignoreList = {}) const;
 
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff,
@@ -727,6 +730,7 @@ namespace MWPhysics
         osg::Vec3f mHeldLastCenter, mHeldVelocity;
         bool mHeldPoseReady = false;
 
+        void resetHeldTracking();
         std::string chooseThrownReaction(const MWWorld::Ptr& ptr, const MWWorld::Ptr& attacker,
             const osg::Vec3f& hitPos, const osg::Vec3f& direction, float mass) const;
 

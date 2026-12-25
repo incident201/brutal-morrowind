@@ -122,6 +122,7 @@ namespace MWRender
         {
             osg::observer_ptr<osg::Node> node;
             osg::Node::NodeMask savedMask = ~0u;
+            osg::Node::NodeMask appliedMask = 0u;
         };
 
         struct PartitionBucket;
@@ -156,7 +157,7 @@ namespace MWRender
             std::shared_ptr<const ProtoGeometry> proto;
             osg::observer_ptr<osg::Geometry> sourceGeom;
             osg::observer_ptr<osg::Group> directParent;
-            const osg::StateSet* stateSet = nullptr;
+            osg::observer_ptr<const osg::StateSet> stateSet;
             TileKey cachedTile{};
             std::uint64_t cachedTileGen = 0;
             PartitionBucket* cachedPart = nullptr;
@@ -167,7 +168,7 @@ namespace MWRender
         {
             osg::observer_ptr<osg::Group> group;
             unsigned int numChildren = 0;
-            const osg::StateSet* stateSet = nullptr;
+            osg::observer_ptr<const osg::StateSet> stateSet;
         };
 
         struct PropEntry
@@ -176,7 +177,7 @@ namespace MWRender
             const MWWorld::CellStore* cell = nullptr;
             osg::observer_ptr<osg::Node> baseNode;
             osg::observer_ptr<ObjectAnimation> animation;
-            const osg::StateSet* baseStateSet = nullptr;
+            osg::observer_ptr<const osg::StateSet> baseStateSet;
             std::vector<PropPiece> pieces;
             std::vector<HiddenNodeRecord> hiddenNodes;
             std::vector<WatchedGroup> watchedGroups;

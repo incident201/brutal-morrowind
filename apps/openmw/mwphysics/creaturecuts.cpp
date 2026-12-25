@@ -624,16 +624,22 @@ namespace MWPhysics
     int CreatureCuts::hitPart(const CreatureRig& rig, std::string_view bone) const
     {
         const auto resolve = [&](std::size_t index) -> int {
-            if (mZones[index])
-                return sAnimalParts[std::countr_zero(mZones[index])];
+            if (index >= mZones.size() || index >= rig.mParts.size())
+                return -1;
+            if (const unsigned zone = mZones[index])
+            {
+                const unsigned bit = std::countr_zero(zone);
+                return bit < sAnimalParts.size() ? sAnimalParts[bit] : -1;
+            }
             return rig.mParts[index].mIsTail ? ESM::PRT_Tail : -1;
         };
         for (std::size_t i = 0; i < rig.mParts.size(); ++i)
             if (Misc::StringUtils::ciEqual(rig.mParts[i].mBone, bone))
                 return resolve(i);
         for (const auto& welded : rig.mWeldedBones)
-            if (welded.mParent >= 0 && Misc::StringUtils::ciEqual(welded.mBone, bone))
-                return resolve(welded.mParent);
+            if (welded.mParent >= 0 && static_cast<std::size_t>(welded.mParent) < rig.mParts.size()
+                && Misc::StringUtils::ciEqual(welded.mBone, bone))
+                return resolve(static_cast<std::size_t>(welded.mParent));
         return -1;
     }
 
