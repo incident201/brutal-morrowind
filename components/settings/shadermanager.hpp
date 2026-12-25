@@ -3,8 +3,12 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <optional>
-#include <unordered_map>
+#include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <yaml-cpp/yaml.h>
@@ -50,11 +54,9 @@ namespace Settings
             return instance;
         }
 
-        Mode getMode() { return mMode; }
+        Mode getMode() const { return mMode; }
 
         void setMode(Mode mode) { mMode = mode; }
-
-        const YAML::Node& getRoot() { return mData; }
 
         template <class T>
         bool setValue(const std::string& tname, const std::string& uname, const T& value)
@@ -66,12 +68,20 @@ namespace Settings
                 return false;
             }
 
-            mData["config"][tname][uname] = value;
+            auto techIt = mAssignedValues.find(tname);
+            if (techIt == mAssignedValues.end())
+                techIt = mAssignedValues.emplace(tname, UniformMap{}).first;
+
+            auto uniIt = techIt->second.find(uname);
+            if (uniIt == techIt->second.end())
+                techIt->second.emplace(uname, value);
+            else
+                uniIt->second = value;
             return true;
         }
 
         template <class T>
-        std::optional<T> getValue(const std::string& tname, const std::string& uname)
+        std::optional<T> getValue(const std::string& tname, const std::string& uname) const
         {
             if (mData.IsNull())
             {
@@ -82,9 +92,31 @@ namespace Settings
 
             try
             {
-                auto value = mData["config"][tname][uname];
+                if (const Value* assignedValue = findAssignedValue(tname, uname))
+                {
+                    if (const T* exact = std::get_if<T>(assignedValue))
+                        return *exact;
 
-                if (!value)
+                    YAML::Node converted;
+                    std::visit([&](const auto& typedValue) { converted = typedValue; }, *assignedValue);
+                    return converted.as<T>();
+                }
+
+                // Read strictly via const YAML::Node so missing keys never allocate/insert nodes in mData.
+                const YAML::Node& root = mData;
+                if (!root || !root.IsMap())
+                    return std::nullopt;
+
+                const YAML::Node config = root["config"];
+                if (!config || !config.IsMap())
+                    return std::nullopt;
+
+                const YAML::Node technique = config[tname];
+                if (!technique || !technique.IsMap())
+                    return std::nullopt;
+
+                const YAML::Node value = technique[uname];
+                if (!value || value.IsNull())
                     return std::nullopt;
 
                 return value.as<T>();
@@ -101,6 +133,7 @@ namespace Settings
         bool load(const std::filesystem::path& path)
         {
             mData = YAML::Null;
+            mAssignedValues.clear();
             mPath = path;
 
             Log(Debug::Info) << "Loading shader settings file: " << mPath;
@@ -118,12 +151,20 @@ namespace Settings
             try
             {
                 std::ifstream file{ mPath };
-                mData = YAML::Load(file);
-                mData.SetStyle(YAML::EmitterStyle::Block);
+                YAML::Node loaded = YAML::Load(file);
+                if (loaded.IsNull())
+                    loaded = YAML::Node(YAML::NodeType::Map);
+                if (!loaded.IsMap())
+                {
+                    Log(Debug::Error) << "Shader settings failed to load, root YAML node is not a map";
+                    return false;
+                }
+                loaded.SetStyle(YAML::EmitterStyle::Block);
 
-                if (!mData["config"])
-                    mData["config"] = YAML::Node();
+                if (!loaded["config"])
+                    loaded["config"] = YAML::Node();
 
+                mData = std::move(loaded);
                 return true;
             }
             catch (const YAML::Exception& e)
@@ -144,25 +185,72 @@ namespace Settings
 
             Log(Debug::Info) << "Saving shader settings file: " << mPath;
 
-            YAML::Emitter out;
-            out.SetMapFormat(YAML::Block);
-            out << mData;
-
-            std::ofstream fout(mPath);
-            fout << out.c_str();
-
-            if (!fout)
+            try
             {
-                Log(Debug::Error) << "Failed saving shader settings file: " << mPath;
+                YAML::Node data = YAML::Clone(mData);
+                if (!data.IsMap())
+                    data = YAML::Node(YAML::NodeType::Map);
+                data.SetStyle(YAML::EmitterStyle::Block);
+
+                if (!mAssignedValues.empty())
+                {
+                    if (!data["config"] || !data["config"].IsMap())
+                        data["config"] = YAML::Node(YAML::NodeType::Map);
+                    YAML::Node config = data["config"];
+
+                    for (const auto& [tname, uniforms] : mAssignedValues)
+                    {
+                        if (!config[tname] || !config[tname].IsMap())
+                            config[tname] = YAML::Node(YAML::NodeType::Map);
+                        YAML::Node tech = config[tname];
+                        for (const auto& [uname, value] : uniforms)
+                        {
+                            std::visit([&](const auto& typedValue) { tech[uname] = typedValue; }, value);
+                        }
+                    }
+                }
+
+                YAML::Emitter out;
+                out.SetMapFormat(YAML::Block);
+                out << data;
+
+                std::ofstream fout(mPath);
+                fout << out.c_str();
+                fout.flush();
+
+                if (!fout)
+                {
+                    Log(Debug::Error) << "Failed saving shader settings file: " << mPath;
+                    return false;
+                }
+
+                return true;
+            }
+            catch (const YAML::Exception& e)
+            {
+                Log(Debug::Error) << "Failed saving shader settings file: " << mPath << " (" << e.msg << ")";
                 return false;
             }
-
-            return true;
         }
 
     private:
+        using Value = std::variant<bool, int, float, osg::Vec2f, osg::Vec3f, osg::Vec4f, std::vector<int>,
+            std::vector<float>, std::vector<osg::Vec2f>, std::vector<osg::Vec3f>, std::vector<osg::Vec4f>>;
+        using UniformMap = std::map<std::string, Value, std::less<>>;
+
+        const Value* findAssignedValue(const std::string& tname, const std::string& uname) const
+        {
+            const auto uniforms = mAssignedValues.find(tname);
+            if (uniforms == mAssignedValues.end())
+                return nullptr;
+
+            const auto value = uniforms->second.find(uname);
+            return value == uniforms->second.end() ? nullptr : &value->second;
+        }
+
         std::filesystem::path mPath;
         YAML::Node mData;
+        std::map<std::string, UniformMap, std::less<>> mAssignedValues;
         Mode mMode = Mode::Normal;
     };
 }
