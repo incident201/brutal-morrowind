@@ -455,7 +455,8 @@ namespace MWRender
                              << " source=" << audit.sourceElapsed << " weight=" << shoulderWeight
                              << " exitFrom=" << mClinchShoulderExitWeight
                              << " remaining=" << stats.mBrutalClinchBlendOut;
-        if (correction.length2() < 1e-8f && !audit.active && polearmExit <= 0.f && shoulderWeight <= 0.f)
+        const bool pairedShoulders = hasPairedViewmodel() && (stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f);
+        if (correction.length2() < 1e-8f && !audit.active && polearmExit <= 0.f && shoulderWeight <= 0.f && !pairedShoulders)
             return;
 
         const auto cameraBefore = getBoneWorldMatrix("Camera");
@@ -534,15 +535,29 @@ namespace MWRender
             // the side. The close grip needs the same help on the support arm.
             GripArmLimits limits;
             limits.clavicleTurn = osg::DegreesToRadians(polearm ? 25.f : 33.f);
-            auto& elbow = limits.elbows[polearm ? 0 : 1];
-            elbow.guide.set(std::sin(yaw), std::cos(yaw), polearm ? -.4f : .6f);
-            elbow.turn = osg::DegreesToRadians(polearm ? 55.f : 42.f) * audit.weight;
-            if (polearmExit > 0.f)
+            if (polearm)
             {
-                // The release folds the dominant arm back toward the camera.
-                // Support its elbow longer than the fading blade correction.
-                elbow.guide -= osg::Vec3f(std::cos(yaw), -std::sin(yaw), 0.f) * (.35f * polearmExit);
-                elbow.turn = osg::DegreesToRadians(72.f) * polearmExit;
+                auto& elbow = limits.elbows[0];
+                elbow.guide.set(std::sin(yaw), std::cos(yaw), -.4f);
+                elbow.turn = osg::DegreesToRadians(55.f) * audit.weight;
+                if (polearmExit > 0.f)
+                {
+                    // The release folds the dominant arm back toward the camera.
+                    // Support its elbow longer than the fading blade correction.
+                    elbow.guide -= osg::Vec3f(std::cos(yaw), -std::sin(yaw), 0.f) * (.35f * polearmExit);
+                    elbow.turn = osg::DegreesToRadians(72.f) * polearmExit;
+                }
+            }
+            else
+            {
+                // Keep both elbows tucked downward during two-handed clinch so neither
+                // forearm flares horizontally across the face when blade contact pulls back.
+                const osg::Vec3f fwd(std::sin(yaw), std::cos(yaw), 0.f);
+                const osg::Vec3f right(std::cos(yaw), -std::sin(yaw), 0.f);
+                limits.elbows[0].guide = fwd * 0.35f + right * 0.25f + osg::Vec3f(0.f, 0.f, -0.90f);
+                limits.elbows[0].turn = osg::DegreesToRadians(52.f) * audit.weight;
+                limits.elbows[1].guide = fwd * 0.35f - right * 0.25f + osg::Vec3f(0.f, 0.f, -0.90f);
+                limits.elbows[1].turn = osg::DegreesToRadians(52.f) * audit.weight;
             }
             if (!solveSharedGripArms(
                     getNodeMap(), osg::Matrixf::translate(correction), {}, local, arms, fitted, limits))
@@ -644,6 +659,73 @@ namespace MWRender
                 clavicle->setMatrix(osg::Matrixf(attachedClavicleD * invParentD));
                 upper->setMatrix(osg::Matrixf(attachedUpperD * invAttachedClavicleD));
                 fore->setMatrix(osg::Matrixf(osg::Matrixd(*foreWorld) * invAttachedUpperD));
+            }
+        }
+        else if (hasPairedViewmodel() && (stats.mBrutalClinchActive || stats.mBrutalClinchBlendOut > 0.f))
+        {
+            // During a losing/late clinch, Dark Messiah's camera head leans backward
+            // behind the static first-person shoulders, exposing both pauldrons in
+            // front of the lens. Keep the shoulders behind the eye while preserving
+            // the evaluated elbow, forearm, palm and crossed-blade world transforms.
+            if (auto* camera = world->getCamera())
+            {
+                const osg::Vec3f eye(camera->getViewPosition());
+                const float yaw = mPtr.getRefData().getPosition().rot[2];
+                const osg::Vec3f fwd(std::sin(yaw), std::cos(yaw), 0.f);
+                const float retreatWeight = stats.mBrutalClinchActive
+                    ? (contest ? smooth(audit.sourceElapsed / blendTime) : 1.f)
+                    : smooth(stats.mBrutalClinchBlendOut / blendTime);
+                constexpr float minShoulderBehindEye = 8.5f;
+                for (const auto& [clavicleName, upperName, foreName] : sideBones)
+                {
+                    auto* clavicle = clavicleNode(clavicleName);
+                    auto* upper = clavicleNode(upperName);
+                    auto* fore = clavicleNode(foreName);
+                    const auto clavicleWorld = nodeWorld(clavicle);
+                    const auto upperWorld = nodeWorld(upper);
+                    const auto foreWorld = nodeWorld(fore);
+                    if (!clavicle || !upper || !fore || !clavicleWorld || !upperWorld || !foreWorld)
+                        continue;
+                    const osg::Vec3f shoulder = upperWorld->getTrans();
+                    const float forwardOfEye = (shoulder - eye) * fwd;
+                    const float pullBack = (forwardOfEye + minShoulderBehindEye) * retreatWeight;
+                    if (pullBack <= 0.05f)
+                        continue;
+                    const osg::Vec3f shift = -fwd * pullBack;
+                    const osg::Vec3f attached = shoulder + shift;
+                    osg::Vec3f along = foreWorld->getTrans() - shoulder;
+                    osg::Vec3f target = foreWorld->getTrans() - attached;
+                    const float length = along.normalize(), span = target.normalize();
+                    if (length < .001f || span < .001f)
+                        continue;
+                    osg::Matrixf stretch;
+                    for (int row = 0; row < 3; ++row)
+                        for (int col = 0; col < 3; ++col)
+                            stretch(row, col) += (span / length - 1.f) * along[row] * along[col];
+                    osg::Quat turn;
+                    turn.makeRotate(along, target);
+                    const osg::Matrixf attachedUpper = *upperWorld * osg::Matrixf::translate(-shoulder) * stretch
+                        * osg::Matrixf::rotate(turn) * osg::Matrixf::translate(attached);
+                    osg::Matrixf attachedClavicle = *clavicleWorld;
+                    attachedClavicle.setTrans(clavicleWorld->getTrans() + shift);
+                    osg::Matrixd invClavicleLocalD;
+                    if (!invClavicleLocalD.invert(osg::Matrixd(clavicle->getMatrix())))
+                        continue;
+                    const osg::Matrixd parentD = invClavicleLocalD * osg::Matrixd(*clavicleWorld);
+                    const osg::Matrixd attachedClavicleD(attachedClavicle);
+                    const osg::Matrixd attachedUpperD(attachedUpper);
+                    osg::Matrixd invParentD, invAttachedClavicleD, invAttachedUpperD;
+                    if (!invParentD.invert(parentD) || !invAttachedClavicleD.invert(attachedClavicleD)
+                        || !invAttachedUpperD.invert(attachedUpperD))
+                        continue;
+                    for (auto* bone : { clavicle, upper, fore })
+                        if (std::ranges::none_of(
+                                mClinchSourcePose, [bone](const auto& entry) { return entry.first.get() == bone; }))
+                            mClinchSourcePose.emplace_back(bone, bone->getMatrix());
+                    clavicle->setMatrix(osg::Matrixf(attachedClavicleD * invParentD));
+                    upper->setMatrix(osg::Matrixf(attachedUpperD * invAttachedClavicleD));
+                    fore->setMatrix(osg::Matrixf(osg::Matrixd(*foreWorld) * invAttachedUpperD));
+                }
             }
         }
         if (mSkeleton)

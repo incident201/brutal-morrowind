@@ -2512,6 +2512,8 @@ namespace MWMechanics
             && mAnimation->getCurrentTime("brutal_block")
                 >= mAnimation->getTextKeyTime("brutal_block: attack ready"))
         {
+            for (int i = 1; i <= 3; ++i)
+                mAnimation->disable("brutal_blockhit" + std::to_string(i));
             mAnimation->disable("brutal_block");
             mBrutalBlock = BrutalBlock::None;
         }
@@ -2522,6 +2524,8 @@ namespace MWMechanics
         else if (getAttackingOrSpell() && mBrutalBlock != BrutalBlock::None && stats.mBrutalParry
             && mUpperBodyState == UpperBodyState::WeaponEquipped)
         {
+            for (int i = 1; i <= 3; ++i)
+                mAnimation->disable("brutal_blockhit" + std::to_string(i));
             mAnimation->disable("brutal_block");
             mBrutalBlock = BrutalBlock::None;
             stats.mBrutalBlockRaised = stats.mBrutalParry = false;

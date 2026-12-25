@@ -2257,6 +2257,10 @@ namespace MWMechanics
             const float raiseFrac = std::clamp((cur - start) / (loopStart - start), 0.f, 1.f);
             return 1.f - raiseFrac;
         };
+        const auto disableBlockHits = [&]() {
+            for (int i = 1; i <= 3; ++i)
+                mAnimation->disable("brutal_blockhit" + std::to_string(i));
+        };
         if (wanted && (mBrutalBlock == BrutalBlock::None || mBrutalBlock == BrutalBlock::Lowering)
             && mUpperBodyState == UpperBodyState::WeaponEquipped)
         {
@@ -2270,11 +2274,20 @@ namespace MWMechanics
         }
         else if (!wanted && (mBrutalBlock == BrutalBlock::Raising || mBrutalBlock == BrutalBlock::Holding))
         {
-            if (able)
+            const bool canPlayLower = able
+                || ((hasShield || parry) && !mAnimation->isPlaying(parryBreak) && !isBrutalComboActive()
+                    && !isDead() && !stats.isDead() && !stats.isParalyzed() && !isKnockedDown() && !isKnockedOut()
+                    && stats.getDrawState() == DrawState::Weapon && mWeaponTypeId != ESM::WeaponType::Spell
+                    && isReadyToBlock() && (mHitState == CharState_None || mHitState == CharState_Block)
+                    && !isScriptedAnimPlaying() && !MWBase::Environment::get().getWorld()->isSwimming(mPtr));
+            if (canPlayLower)
             {
                 const float startPoint = !shieldOverlay && mBrutalBlock == BrutalBlock::Raising
                     ? computeGuardStartPoint(false) : 0.f;
                 MWRender::Animation::ScopedDeferActiveGroupReset deferReset(*mAnimation);
+                // Drop any lingering blockhit overlay (Priority_Knockdown) so it does not
+                // hide lower start..stop underneath and snap straight to idle when it ends.
+                disableBlockHits();
                 mAnimation->disable(group);
                 playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody, true, 1.f, "lower start",
                     "stop", startPoint, 0);
@@ -2282,6 +2295,7 @@ namespace MWMechanics
             }
             else
             {
+                disableBlockHits();
                 mAnimation->disable(group);
                 mBrutalBlock = BrutalBlock::None;
             }
@@ -2302,6 +2316,7 @@ namespace MWMechanics
             // Parry_Break_Sword: the guard is knocked open and cannot rise until it recovers.
             if ((raised || wasRaised) && mAnimation->hasAnimation(parryBreak))
             {
+                disableBlockHits();
                 mAnimation->disable(group);
                 playBlendedAnimation(parryBreak, Priority_Knockdown, MWRender::BlendMask_UpperBody, true, 1.f,
                     "start", "stop", 0.f, 0);
