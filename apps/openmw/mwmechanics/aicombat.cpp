@@ -752,7 +752,7 @@ namespace MWMechanics
                 return false;
             auto& inv = actor.getClass().getInventoryStore(actor);
             const auto equipped = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-            return equipped != inv.end() && storage.mCurrentAction->isBackupWeapon(*equipped)
+            return equipped != inv.end() && storage.mCurrentAction && storage.mCurrentAction->isBackupWeapon(*equipped)
                 && ArcherTactics::clearShot(actor, target, actor.getRefData().getPosition().asVec3(), .9f);
         }
 
@@ -2557,6 +2557,23 @@ namespace MWMechanics
         return true;
     }
 
+    bool evaluateHeldCombatSpell(float currentRating, float ratingIgnoringActive, float& actionCooldown,
+        std::unique_ptr<Action>& currentAction, bool& readyToAttack)
+    {
+        if (currentRating > 0.f)
+            return true;
+        if (ratingIgnoringActive <= 0.f)
+        {
+            // The held spell is no longer usable (e.g. magicka depleted or target switched DrawState),
+            // not merely still ticking on the target. Drop it so the next decision immediately picks
+            // an alternative spell or weapon instead of stalling.
+            actionCooldown = 0.f;
+            currentAction.reset();
+            readyToAttack = false;
+        }
+        return false;
+    }
+
     bool AiCombat::attack(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage,
         CharacterController& characterController)
     {
@@ -2811,7 +2828,13 @@ namespace MWMechanics
                 if (spell->mEffects.mList.empty() || spell->mEffects.mList[0].mData.mRange != ESM::RT_Target)
                     canShout = false;
                 if (Settings::game().mBrutalEnabled && actorClass.isNpc() && actor != getPlayer())
-                    canStart = rateSpell(spell, actor, target) > 0.f;
+                {
+                    const float currentRating = rateSpell(spell, actor, target);
+                    const float ratingIgnoringActive
+                        = currentRating > 0.f ? currentRating : rateSpell(spell, actor, target, true, false);
+                    canStart = evaluateHeldCombatSpell(currentRating, ratingIgnoringActive, storage.mActionCooldown,
+                        storage.mCurrentAction, storage.mReadyToAttack);
+                }
             }
             if (archer && !prepareInCover && (storage.mArcher.mHoldFire
                 || !ArcherTactics::clearShot(actor, target, vActorPos, .9f)))
@@ -2826,7 +2849,7 @@ namespace MWMechanics
         // If actor uses custom destination it has to try to rebuild path because environment can change
         // (door is opened between actor and target) or target position has changed and current custom destination
         // is not good enough to attack target.
-        if (storage.mCurrentAction->isAttackingOrSpell()
+        if (storage.mCurrentAction && storage.mCurrentAction->isAttackingOrSpell()
             && ((!storage.mReadyToAttack && !mPathFinder.isPathConstructed())
                 || (storage.mUseCustomDestination && (storage.mCustomDestination - vTargetPos).length() > rangeAttack)))
         {

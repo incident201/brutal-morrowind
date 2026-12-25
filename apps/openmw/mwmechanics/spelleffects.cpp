@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadench.hpp>
@@ -1296,6 +1297,34 @@ namespace MWMechanics
         }
     }
 
+    void syncAppliedMagicEffectMagnitude(MagicEffects& magnitudes, ESM::ActiveEffect& effect, int32_t appliedFlags,
+        bool wasApplied, float oldMagnitude, float newMagnitude)
+    {
+        if (appliedFlags & ESM::ActiveEffect::Flag_Applied)
+        {
+            effect.mMagnitude = newMagnitude;
+            const EffectKey key(effect.mEffectId, effect.getSkillOrAttribute());
+            if (wasApplied)
+            {
+                if (effect.mMagnitude != oldMagnitude)
+                {
+                    // Remove old and add new as separate quantized operations so Q(new) - Q(old)
+                    // matches onMagicEffectRemoved(-new) with zero 1/1024 quantization drift.
+                    magnitudes.add(key, EffectParam(-oldMagnitude));
+                    magnitudes.add(key, EffectParam(effect.mMagnitude));
+                }
+            }
+            else
+            {
+                magnitudes.add(key, EffectParam(effect.mMagnitude));
+            }
+        }
+        else
+        {
+            effect.mMagnitude = oldMagnitude;
+        }
+    }
+
     MagicApplicationResult applyMagicEffect(const MWWorld::Ptr& target, const MWWorld::Ptr& caster,
         ActiveSpells::ActiveSpellParams& spellParams, ESM::ActiveEffect& effect, float dt, bool playNonLooping)
     {
@@ -1412,8 +1441,9 @@ namespace MWMechanics
                 if (result != MagicApplicationResult::Type::APPLIED)
                     return { result, receivedMagicDamage, affectedHealth };
             }
+            const bool wasApplied = (effect.mFlags & ESM::ActiveEffect::Flag_Applied) != 0;
             float oldMagnitude = 0.f;
-            if (effect.mFlags & ESM::ActiveEffect::Flag_Applied)
+            if (wasApplied)
                 oldMagnitude = effect.mMagnitude;
             else if (!(effect.mFlags & ESM::ActiveEffect::Flag_Remove))
             {
@@ -1457,9 +1487,7 @@ namespace MWMechanics
             else
                 applied |= applyActorMagicEffect(
                     target, caster, spellParams, effect, receivedMagicDamage, affectedHealth, recalculateMagicka);
-            effect.mMagnitude = magnitude;
-            magnitudes.add(EffectKey(effect.mEffectId, effect.getSkillOrAttribute()),
-                EffectParam(effect.mMagnitude - oldMagnitude));
+            syncAppliedMagicEffectMagnitude(magnitudes, effect, applied, wasApplied, oldMagnitude, magnitude);
         }
         effect.mTimeLeft -= dt;
         if (applied & ESM::ActiveEffect::Flag_Invalid)

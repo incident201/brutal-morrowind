@@ -166,7 +166,8 @@ return {interfaceName='BrutalPlayerFeedback',interface={count=function(category)
         cue3d(mat, e.item, vol, pitch)
     end,
 },engineHandlers={
-    onUpdate=function()
+    onUpdate=function(dt)
+        if not dt or dt <= 0 then return end
         if next(impactSoundCooldowns) ~= nil then pruneImpactSounds(core.getRealTime()) end
     end,
     onLoad=function() impactSoundCooldowns={};nextImpactCleanup=0 end,

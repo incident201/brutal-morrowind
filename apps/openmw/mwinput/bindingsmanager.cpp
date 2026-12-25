@@ -200,9 +200,120 @@ namespace MWInput
         }
     }
 
+    void GamepadChordState::reset()
+    {
+        mToggleWeaponHeld = false;
+        mToggleWeaponChordUsed = false;
+        mToggleSpellHeld = false;
+        mToggleSpellChordUsed = false;
+    }
+
+    std::optional<int> GamepadChordState::handleActionValueChanged(int action, float currentValue, float previousValue,
+        bool gamepadChordsActive, bool toggleWeaponActive, bool toggleSpellActive, int& remappedAction)
+    {
+        remappedAction = action;
+
+        const bool pressed = previousValue <= 0.6f && currentValue > 0.6f;
+        const bool released = previousValue > 0.6f && currentValue <= 0.6f;
+
+        if (!gamepadChordsActive)
+        {
+            reset();
+            if (pressed)
+                return action;
+            return std::nullopt;
+        }
+
+        if (action == A_ToggleWeapon)
+        {
+            if (pressed)
+            {
+                mToggleWeaponHeld = true;
+                mToggleWeaponChordUsed = false;
+            }
+            else if (released)
+            {
+                const bool shouldExecute = mToggleWeaponHeld && !mToggleWeaponChordUsed;
+                mToggleWeaponHeld = false;
+                mToggleWeaponChordUsed = false;
+                if (shouldExecute)
+                    return A_ToggleWeapon;
+            }
+            return std::nullopt;
+        }
+
+        if (action == A_ToggleSpell)
+        {
+            if (pressed)
+            {
+                mToggleSpellHeld = true;
+                mToggleSpellChordUsed = false;
+            }
+            else if (released)
+            {
+                const bool shouldExecute = mToggleSpellHeld && !mToggleSpellChordUsed;
+                mToggleSpellHeld = false;
+                mToggleSpellChordUsed = false;
+                if (shouldExecute)
+                    return A_ToggleSpell;
+            }
+            return std::nullopt;
+        }
+
+        if (action == A_Use && toggleWeaponActive)
+        {
+            remappedAction = A_CycleWeaponRight;
+            if (pressed)
+            {
+                mToggleWeaponChordUsed = true;
+                return A_CycleWeaponRight;
+            }
+            return std::nullopt;
+        }
+
+        if (action == A_Use && toggleSpellActive)
+        {
+            remappedAction = A_CycleSpellRight;
+            if (pressed)
+            {
+                mToggleSpellChordUsed = true;
+                return A_CycleSpellRight;
+            }
+            return std::nullopt;
+        }
+
+        if (action == A_Jump && toggleWeaponActive)
+        {
+            remappedAction = A_CycleWeaponLeft;
+            if (pressed)
+            {
+                mToggleWeaponChordUsed = true;
+                return A_CycleWeaponLeft;
+            }
+            return std::nullopt;
+        }
+
+        if (action == A_Jump && toggleSpellActive)
+        {
+            remappedAction = A_CycleSpellLeft;
+            if (pressed)
+            {
+                mToggleSpellChordUsed = true;
+                return A_CycleSpellLeft;
+            }
+            return std::nullopt;
+        }
+
+        if (pressed)
+            return action;
+        return std::nullopt;
+    }
+
     void BindingsManager::setDragDrop(bool dragDrop)
     {
         mDragDrop = dragDrop;
+        if (mDragDrop)
+            mGamepadChordState.reset();
     }
 
     BindingsManager::~BindingsManager()
@@ -231,6 +342,9 @@ namespace MWInput
 
     void BindingsManager::setPlayerControlsEnabled(bool enabled)
     {
+        if (!enabled)
+            mGamepadChordState.reset();
+
         int playerChannels[] = { A_AutoMove, A_AlwaysRun, A_ToggleWeapon, A_ToggleSpell, A_Rest, A_QuickKey1,
             A_QuickKey2, A_QuickKey3, A_QuickKey4, A_QuickKey5, A_QuickKey6, A_QuickKey7, A_QuickKey8, A_QuickKey9,
             A_QuickKey10, A_Use, A_Journal };
@@ -620,6 +734,7 @@ namespace MWInput
 
     void BindingsManager::mousePressed(const SDL_MouseButtonEvent& arg, Uint8 deviceID)
     {
+        mGamepadChordState.reset();
         // A standalone held guard must coexist with the original RMB inventory
         // binding. Consume only that physical button in an eligible armed stance;
         // raw SDL button state still reaches Lua, and no user binding is rewritten.
@@ -685,6 +800,7 @@ namespace MWInput
 
     void BindingsManager::keyPressed(const SDL_KeyboardEvent& arg)
     {
+        mGamepadChordState.reset();
         mInputBinder->keyPressed(arg);
     }
 
@@ -700,6 +816,7 @@ namespace MWInput
 
     void BindingsManager::controllerRemoved(const SDL_ControllerDeviceEvent& arg)
     {
+        mGamepadChordState.reset();
         mInputBinder->controllerRemoved(arg);
     }
 
@@ -740,26 +857,22 @@ namespace MWInput
         if (mDragDrop && action != A_GameMenu && action != A_Inventory)
             return;
 
-        if (manager->joystickLastUsed() && manager->getControlSwitch("playercontrols"))
-        {
-            if (action == A_Use && actionIsActive(A_ToggleWeapon))
-                action = A_CycleWeaponRight;
-            else if (action == A_Use && actionIsActive(A_ToggleSpell))
-                action = A_CycleSpellRight;
-            else if (action == A_Jump && actionIsActive(A_ToggleWeapon))
-                action = A_CycleWeaponLeft;
-            else if (action == A_Jump && actionIsActive(A_ToggleSpell))
-                action = A_CycleSpellLeft;
-        }
+        const bool gamepadChordsActive = manager->joystickLastUsed() && manager->getControlSwitch("playercontrols");
+        const bool toggleWeaponActive = actionIsActive(A_ToggleWeapon) || mGamepadChordState.mToggleWeaponHeld;
+        const bool toggleSpellActive = actionIsActive(A_ToggleSpell) || mGamepadChordState.mToggleSpellHeld;
+
+        int remappedAction = action;
+        const std::optional<int> actionToExecute = mGamepadChordState.handleActionValueChanged(action, currentValue,
+            previousValue, gamepadChordsActive, toggleWeaponActive, toggleSpellActive, remappedAction);
 
         // Count transitions of the actual rebound attack control. Holding a button,
         // keyboard autorepeat, and per-frame Lua use values cannot add clicks.
-        if (action == A_Use && (currentValue > 0.6f) != (previousValue > 0.6f))
+        if (remappedAction == A_Use && (currentValue > 0.6f) != (previousValue > 0.6f))
             if (auto mechanics = MWBase::Environment::get().getMechanicsManager())
                 mechanics->swordClinchInput(currentValue > 0.6f);
 
-        if (previousValue <= 0.6 && currentValue > 0.6)
-            manager->executeAction(action);
+        if (actionToExecute)
+            manager->executeAction(*actionToExecute);
     }
 
     void BindingsManager::saveBindings()

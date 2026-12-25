@@ -1,5 +1,7 @@
 #include "animationbindings.hpp"
 
+#include <cmath>
+
 #include <components/lua/luastate.hpp>
 #include <components/lua/utilpackage.hpp>
 #include <components/misc/finitevalues.hpp>
@@ -193,6 +195,8 @@ namespace MWLua
             return sol::nullopt;
         };
         api["setSpeed"] = [](const SelfObject& object, std::string groupname, const FiniteFloat speed) {
+            if (speed < 0.f)
+                throw std::runtime_error("Animation speed must be a finite non-negative number");
             getMutableAnimationOrThrow(object)->adjustSpeedMult(groupname, speed);
         };
         api["getActiveGroup"] = [](const LObject& object, MWRender::BoneGroup boneGroup) -> std::string_view {
@@ -212,6 +216,8 @@ namespace MWLua
             [mechanics](const SelfObject& object, const std::string& groupname, const sol::table& options) {
                 uint32_t numberOfLoops = options.get_or("loops", std::numeric_limits<uint32_t>::max());
                 float speed = options.get_or("speed", 1.f);
+                if (!std::isfinite(speed) || speed < 0.f)
+                    throw std::runtime_error("Animation speed must be a finite non-negative number");
                 std::string startKey = options.get_or<std::string>("startKey", "start");
                 std::string stopKey = options.get_or<std::string>("stopKey", "stop");
                 bool forceLoop = options.get_or("forceLoop", false);
@@ -231,9 +237,13 @@ namespace MWLua
             BlendMask blendMask = options.get_or("blendMask", BlendMask::BlendMask_All);
             bool autoDisable = options.get_or("autoDisable", true);
             float speed = options.get_or("speed", 1.0f);
+            if (!std::isfinite(speed) || speed < 0.f)
+                throw std::runtime_error("Animation speed must be a finite non-negative number");
             std::string start = options.get_or<std::string>("startKey", "start");
             std::string stop = options.get_or<std::string>("stopKey", "stop");
             float startPoint = options.get_or("startPoint", 0.0f);
+            if (!std::isfinite(startPoint))
+                throw std::runtime_error("Animation startPoint must be a finite number");
             bool forceLoop = options.get_or("forceLoop", false);
 
             const std::string lowerGroup = Misc::StringUtils::lowerCase(groupName);

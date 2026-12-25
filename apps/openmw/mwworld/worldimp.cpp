@@ -1,7 +1,9 @@
 #include "worldimp.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <optional>
 #include <vector>
 
 #include <osg/Group>
@@ -2332,6 +2334,17 @@ namespace MWWorld
         }
     }
 
+    float selectGroundDropZ(float fallbackZ, std::optional<float> physicsHitZ, std::optional<float> renderHitZ)
+    {
+        if (physicsHitZ && renderHitZ)
+            return std::max(*physicsHitZ, *renderHitZ);
+        if (physicsHitZ)
+            return *physicsHitZ;
+        if (renderHitZ)
+            return *renderHitZ;
+        return fallbackZ;
+    }
+
     ESM::Position World::getGroundDropPosition(const Ptr& actor) const
     {
         ESM::Position pos = actor.getRefData().getPosition();
@@ -2339,15 +2352,30 @@ namespace MWWorld
         pos.rot[0] = 0;
         pos.rot[1] = 0;
 
-        osg::Vec3f orig = pos.asVec3();
-        orig.z() += 20;
-        osg::Vec3f dir(0, 0, -1);
+        const osg::Vec3f orig = pos.asVec3() + osg::Vec3f(0.f, 0.f, 20.f);
+        const osg::Vec3f dest = orig + osg::Vec3f(0.f, 0.f, -1000000.f);
 
-        float len = 1000000.0;
+        std::optional<float> physicsHitZ;
+        if (mPhysics)
+        {
+            // Query solid scenery (static world including invisible colliders, doors, terrain, and dynamic props),
+            // excluding actors, ragdolls, projectiles, and water.
+            const MWPhysics::RayCastingResult physicsResult
+                = mPhysics->castRay(orig, dest, { actor }, {}, MWPhysics::Layers::SCENERY);
+            if (physicsResult.mHit)
+                physicsHitZ = physicsResult.mHitPos.z();
+        }
 
-        MWRender::RenderingManager::RayResult result = mRendering->castRay(orig, orig + dir * len, true, true, false);
-        if (result.mHit)
-            pos.pos[2] = result.mHitPointWorld.z();
+        std::optional<float> renderHitZ;
+        if (mRendering)
+        {
+            const MWRender::RenderingManager::RayResult renderResult
+                = mRendering->castRay(orig, dest, true, true, false);
+            if (renderResult.mHit)
+                renderHitZ = renderResult.mHitPointWorld.z();
+        }
+
+        pos.pos[2] = selectGroundDropZ(pos.pos[2], physicsHitZ, renderHitZ);
         return pos;
     }
 

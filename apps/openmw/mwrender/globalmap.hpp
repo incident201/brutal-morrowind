@@ -81,6 +81,16 @@ namespace MWRender
 
         void asyncWritePng();
 
+        static osg::ref_ptr<osg::Image> createEmptyOverlayImage(int width, int height);
+        static osg::ref_ptr<osg::Image> cloneOverlayImage(const osg::Image& source);
+
+    protected:
+        // CPU copy of overlay; never shared with a live osg::Texture2D read by DrawThread.
+        osg::ref_ptr<osg::Image> mOverlayImage;
+
+        int mWidth;
+        int mHeight;
+
     private:
         struct WritePng;
 
@@ -119,15 +129,9 @@ namespace MWRender
         // Note, uploads are pushed through a Camera, instead of through mOverlayImage
         osg::ref_ptr<osg::Texture2D> mOverlayTexture;
 
-        // CPU copy of overlay
-        osg::ref_ptr<osg::Image> mOverlayImage;
-
         std::shared_ptr<SceneUtil::WorkQueue> mWorkQueue;
         std::shared_ptr<CreateMapWorkItem> mWorkItem;
         std::shared_ptr<WritePng> mWritePng;
-
-        int mWidth;
-        int mHeight;
 
         int mMinX, mMaxX, mMinY, mMaxY;
     };

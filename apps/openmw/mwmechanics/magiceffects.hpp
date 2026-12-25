@@ -62,11 +62,7 @@ namespace MWMechanics
 
         EffectParam();
 
-        EffectParam(float magnitude)
-            : mModifier(magnitude)
-            , mBase(0)
-        {
-        }
+        EffectParam(float magnitude);
 
         EffectParam& operator+=(const EffectParam& param);
 

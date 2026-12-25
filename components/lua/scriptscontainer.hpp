@@ -1,10 +1,12 @@
 #ifndef COMPONENTS_LUA_SCRIPTSCONTAINER_H
 #define COMPONENTS_LUA_SCRIPTSCONTAINER_H
 
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm/luascripts.hpp>
@@ -268,6 +270,7 @@ namespace LuaUtil
     private:
         struct Script
         {
+            uint64_t mGeneration = 0;
             std::optional<sol::main_function> mOnSave;
             std::optional<sol::main_function> mOnOverride;
             std::optional<sol::main_table> mInterface;
@@ -286,6 +289,7 @@ namespace LuaUtil
             double mTime;
             bool mSerializable;
             int mScriptId;
+            uint64_t mScriptGeneration = 0;
             std::variant<std::string, int64_t> mCallback; // string if serializable, integer otherwise
             sol::main_object mArg;
             std::string mSerializedArg;
@@ -316,6 +320,7 @@ namespace LuaUtil
         void callTimer(const Timer& t);
         void updateTimerQueue(std::vector<Timer>& timerQueue, double time);
         static void insertTimer(std::vector<Timer>& timerQueue, Timer&& t);
+        static void removeTimers(std::vector<Timer>& timerQueue, int scriptId);
         static void insertHandler(std::vector<Handler>& list, int scriptId, sol::function fn);
         static void removeHandler(std::vector<Handler>& list, int scriptId);
         void insertInterface(int scriptId, const Script& script);
@@ -351,6 +356,7 @@ namespace LuaUtil
         std::map<std::string_view, EngineHandlerList*> mEngineHandlers;
         std::variant<UnloadedData, LoadedData> mData;
         int64_t mTemporaryCallbackCounter = 0;
+        uint64_t mNextScriptGeneration = 1;
 
         std::map<int, int64_t> mRemovedScriptsMemoryUsage;
         int64_t mStatsFrame = 0;

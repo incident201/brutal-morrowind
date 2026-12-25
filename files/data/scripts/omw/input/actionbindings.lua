@@ -44,7 +44,7 @@ do -- Actions and Triggers currently unused by builtin scripts
         Screenshot = input.ACTION.Screenshot,
         ToggleDebug = input.ACTION.ToggleDebug,
         ToggleHUD = input.ACTION.ToggleHUD,
-        TogglePostProcessorHUD = input.ACTION.ToggleHUD,
+        TogglePostProcessorHUD = input.ACTION.TogglePostProcessorHUD,
     }
     for i = 1, 9 do
         local key = string.format('QuickKey%s', i)
@@ -83,10 +83,25 @@ input.bindAction('Run', async:callback(function(_, value)
     return value or controllerInput > 0.25
 end), {})
 
+local useSuppressedByChord = false
 input.bindAction('Use', async:callback(function()
     -- The value "0.6" shouldn't exceed the triggering threshold in BindingsManager::actionValueChanged.
     -- TODO: Move more logic from BindingsManager to Lua and consider to make this threshold configurable.
-    return input.isActionPressed(input.ACTION.Use) or input.getAxisValue(input.CONTROLLER_AXIS.TriggerRight) >= 0.6
+    local useRaw = input.isActionPressed(input.ACTION.Use)
+        or input.getAxisValue(input.CONTROLLER_AXIS.TriggerRight) >= 0.6
+    if input.isActionPressed(input.ACTION.ToggleWeapon) or input.isActionPressed(input.ACTION.ToggleSpell) then
+        if useRaw then
+            useSuppressedByChord = true
+        end
+        return false
+    end
+    if useSuppressedByChord then
+        if useRaw then
+            return false
+        end
+        useSuppressedByChord = false
+    end
+    return useRaw
 end), {})
 
 bindMovement('MoveBackward', input.ACTION.MoveBackward, input.CONTROLLER_AXIS.MoveForwardBackward, 1)

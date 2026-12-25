@@ -682,14 +682,13 @@ namespace MWLua
         };
 
         // pairs(types.Actor.activeSpells(o))
-        activeSpellsT["__pairs"] = [](sol::this_state ts, ActorActiveSpells& self) {
-            sol::state_view lua(ts);
+        activeSpellsT["__pairs"] = [](ActorActiveSpells& self) {
             self.reset();
-            return sol::as_function([lua, self]() mutable -> std::pair<sol::object, sol::object> {
+            return sol::as_function([self](sol::this_state ts) mutable -> std::pair<sol::object, sol::object> {
                 if (!self.isEnd())
                 {
-                    auto id = sol::make_object(lua, self.mIterator->getSourceSpellId().serializeText());
-                    auto params = sol::make_object(lua, ActiveSpell{ self.mActor, *self.mIterator });
+                    auto id = sol::make_object(ts, self.mIterator->getSourceSpellId().serializeText());
+                    auto params = sol::make_object(ts, ActiveSpell{ self.mActor, *self.mIterator });
                     self.advance();
                     return { id, params };
                 }
@@ -836,10 +835,9 @@ namespace MWLua
         // pairs(types.Actor.activeEffects(o))
         // Note that the indexes are fake, and only for consistency with other lua pairs interfaces. You can't use them
         // for anything.
-        activeEffectsT["__pairs"] = [](sol::this_state ts, ActorActiveEffects& self) {
-            sol::state_view lua(ts);
+        activeEffectsT["__pairs"] = [](ActorActiveEffects& self) {
             self.reset();
-            return sol::as_function([lua, self]() mutable -> std::pair<sol::object, sol::object> {
+            return sol::as_function([self](sol::this_state ts) mutable -> std::pair<sol::object, sol::object> {
                 while (!self.isEnd())
                 {
                     if (self.mIterator->second.getBase() == 0 && self.mIterator->second.getModifier() == 0.f)
@@ -848,9 +846,9 @@ namespace MWLua
                         continue;
                     }
                     ActiveEffect effect = ActiveEffect{ self.mIterator->first, self.mIterator->second };
-                    auto result = sol::make_object(lua, effect);
+                    auto result = sol::make_object(ts, effect);
 
-                    auto key = sol::make_object(lua, self.mIterator->first.toString());
+                    auto key = sol::make_object(ts, self.mIterator->first.toString());
                     self.advance();
                     return { key, result };
                 }

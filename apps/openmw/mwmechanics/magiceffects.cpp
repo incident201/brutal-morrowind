@@ -16,10 +16,15 @@
 
 namespace
 {
-    // Round value to prevent precision issues
-    void truncate(float& value)
+    // Quantize modifier operands symmetrically to exact 1/1024 dyadic rationals so
+    // Q(-x) == -Q(x) and adding/removing overlapping fractional effects in any order
+    // returns identically to 0.0f without floating-point or truncation drift.
+    float quantizeModifier(float value)
     {
-        value = static_cast<int>(value * 1024.f) / 1024.f;
+        if (!std::isfinite(value) || std::abs(value) > 16384.f)
+            return value;
+        const float quantized = static_cast<float>(std::round(static_cast<double>(value) * 1024.0) / 1024.0);
+        return quantized == 0.f ? 0.f : quantized;
     }
 }
 
@@ -98,19 +103,27 @@ namespace MWMechanics
     {
     }
 
+    EffectParam::EffectParam(float magnitude)
+        : mModifier(quantizeModifier(magnitude))
+        , mBase(0)
+    {
+    }
+
     EffectParam& EffectParam::operator+=(const EffectParam& param)
     {
-        mModifier += param.mModifier;
+        mModifier = quantizeModifier(mModifier) + quantizeModifier(param.mModifier);
+        if (mModifier == 0.f)
+            mModifier = 0.f;
         mBase += param.mBase;
-        truncate(mModifier);
         return *this;
     }
 
     EffectParam& EffectParam::operator-=(const EffectParam& param)
     {
-        mModifier -= param.mModifier;
+        mModifier = quantizeModifier(mModifier) - quantizeModifier(param.mModifier);
+        if (mModifier == 0.f)
+            mModifier = 0.f;
         mBase -= param.mBase;
-        truncate(mModifier);
         return *this;
     }
 
@@ -120,7 +133,9 @@ namespace MWMechanics
 
         if (iter == mCollection.end())
         {
-            mCollection.insert(std::make_pair(key, param));
+            EffectParam quantized = param;
+            quantized.setModifier(quantizeModifier(param.getModifier()));
+            mCollection.insert(std::make_pair(key, quantized));
         }
         else
         {

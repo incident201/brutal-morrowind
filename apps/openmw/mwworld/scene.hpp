@@ -128,7 +128,8 @@ namespace MWWorld
         void requestChangeCellGrid(const osg::Vec3f& position, const osg::Vec2i& cell, bool changeEvent = true);
 
         void preloadCells(float dt);
-        void preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
+        void preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos,
+            std::vector<PositionCellGrid>& exteriorPositions);
         void preloadExteriorGrid(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos);
         void preloadFastTravelDestinations(
             const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions);
@@ -206,6 +207,10 @@ namespace MWWorld
         void testInteriorCells();
 
         void reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const;
+
+        static bool appendExteriorDoorTerrainPreload(std::vector<PositionCellGrid>& exteriorPositions,
+            const osg::Vec3f& doorDestPos, bool isExterior, const osg::Vec2i& destCellGrid,
+            ESM::RefId destWorldspace, ESM::RefId terrainWorldspace);
     };
 }
 

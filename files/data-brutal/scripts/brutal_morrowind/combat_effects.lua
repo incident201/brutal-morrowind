@@ -536,6 +536,7 @@ return {
     },
     engineHandlers = {
         onUpdate = function(dt)
+            if not dt or dt <= 0 then return end
             local dismemberEnabled = settings.get('dismemberment')
             local wantDismemberRestore = dismemberEnabled
                 and (restoreLimbs or restoreDecapitation or restoreBisection)

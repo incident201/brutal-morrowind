@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <memory>
 
 #include <osg/Object>
@@ -252,6 +253,42 @@ namespace Resource
             ASSERT_EQ(cache.getRefFromObjectCache(key), value);
             cache.removeFromObjectCache(key);
             EXPECT_EQ(cache.getRefFromObjectCacheOrNone(key), std::nullopt);
+        }
+
+        TEST(ResourceGenericObjectCacheTest, batchRemovalCountsNullValuesAndIgnoresMissingAndDuplicateKeys)
+        {
+            ObjectCache cache;
+            cache.addEntryToObjectCache(1, new Object);
+            cache.addEntryToObjectCache(2, nullptr);
+            cache.addEntryToObjectCache(3, new Object);
+            const std::array keys{ 1, 2, 2, 42 };
+
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 2u);
+            EXPECT_EQ(cache.getStats().mSize, 1u);
+            EXPECT_EQ(cache.getStats().mGet, 0u);
+            EXPECT_EQ(cache.getStats().mHit, 0u);
+            EXPECT_EQ(cache.getStats().mExpired, 0u);
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 0u);
+            EXPECT_THAT(cache.getRefFromObjectCacheOrNone(3), Optional(_));
+        }
+
+        TEST(ResourceGenericObjectCacheTest, batchRemovalHandlesEmptyExpiredAndClearedCaches)
+        {
+            SharedCache cache;
+            const std::array keys{ 1, 2 };
+            EXPECT_EQ(cache.removeObjectsFromCache({}), 0u);
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 0u);
+
+            cache.addEntryToObjectCache(1, std::make_shared<const std::string>("expired"), 1);
+            cache.update(3, 1);
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 0u);
+            EXPECT_EQ(cache.getStats().mExpired, 1u);
+
+            cache.addEntryToObjectCache(2, std::make_shared<const std::string>("cleared"));
+            cache.clear();
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 0u);
+            cache.addEntryToObjectCache(2, nullptr);
+            EXPECT_EQ(cache.removeObjectsFromCache(keys), 1u);
         }
 
         TEST(ResourceGenericObjectCacheTest, clearShouldRemoveAllItems)

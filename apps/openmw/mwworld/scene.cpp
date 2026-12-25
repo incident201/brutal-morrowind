@@ -1167,7 +1167,7 @@ namespace MWWorld
         if (mPreloadEnabled)
         {
             if (mPreloadDoors)
-                preloadTeleportDoorDestinations(playerPos, predictedPos);
+                preloadTeleportDoorDestinations(playerPos, predictedPos, exteriorPositions);
             if (mPreloadExteriorGrid)
                 preloadExteriorGrid(playerPos, predictedPos);
             if (mPreloadFastTravel)
@@ -1177,7 +1177,23 @@ namespace MWWorld
         mPreloader->setTerrainPreloadPositions(exteriorPositions);
     }
 
-    void Scene::preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos)
+    bool Scene::appendExteriorDoorTerrainPreload(std::vector<PositionCellGrid>& exteriorPositions,
+        const osg::Vec3f& doorDestPos, bool isExterior, const osg::Vec2i& destCellGrid, ESM::RefId destWorldspace,
+        ESM::RefId terrainWorldspace)
+    {
+        if (!isExterior || destWorldspace != terrainWorldspace)
+            return false;
+
+        const int halfGridSize
+            = ESM::isEsm4Ext(destWorldspace) ? Constants::ESM4CellGridRadius : Constants::CellGridRadius;
+        const osg::Vec4i bounds(destCellGrid.x() - halfGridSize, destCellGrid.y() - halfGridSize,
+            destCellGrid.x() + halfGridSize + 1, destCellGrid.y() + halfGridSize + 1);
+        exteriorPositions.push_back(PositionCellGrid{ doorDestPos, bounds });
+        return true;
+    }
+
+    void Scene::preloadTeleportDoorDestinations(const osg::Vec3f& playerPos, const osg::Vec3f& predictedPos,
+        std::vector<PositionCellGrid>& exteriorPositions)
     {
         std::vector<MWWorld::ConstPtr> teleportDoors;
         for (const MWWorld::CellStore* cellStore : mActiveCells)
@@ -1194,6 +1210,7 @@ namespace MWWorld
             }
         }
 
+        auto* terrain = mRendering.getTerrain();
         for (const MWWorld::ConstPtr& door : teleportDoors)
         {
             float sqrDistToPlayer = (playerPos - door.getRefData().getPosition().asVec3()).length2();
@@ -1204,7 +1221,16 @@ namespace MWWorld
             {
                 CellStore* dest = mWorld.getWorldModel().findCell(door.getCellRef().getDestCell());
                 if (dest != nullptr)
+                {
                     preloadCellWithSurroundings(*dest);
+                    if (dest->isExterior() && terrain != nullptr)
+                    {
+                        const osg::Vec3f doorDestPos = door.getCellRef().getDoorDest().asVec3();
+                        const osg::Vec2i destCellGrid(dest->getCell()->getGridX(), dest->getCell()->getGridY());
+                        appendExteriorDoorTerrainPreload(exteriorPositions, doorDestPos, true, destCellGrid,
+                            dest->getCell()->getWorldSpace(), terrain->getWorldspace());
+                    }
+                }
             }
         }
     }

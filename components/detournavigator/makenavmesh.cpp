@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace DetourNavigator
 {
@@ -225,25 +226,75 @@ namespace DetourNavigator
         [[nodiscard]] bool rasterizeTriangles(RecastContext& context, const Rectangle& rectangle, AreaType areaType,
             const RecastParams& params, rcHeightfield& solid)
         {
-            const std::array vertices{
-                rectangle.mBounds.mMin.x(), rectangle.mHeight, rectangle.mBounds.mMin.y(), // vertex 0
-                rectangle.mBounds.mMin.x(), rectangle.mHeight, rectangle.mBounds.mMax.y(), // vertex 1
-                rectangle.mBounds.mMax.x(), rectangle.mHeight, rectangle.mBounds.mMax.y(), // vertex 2
-                rectangle.mBounds.mMax.x(), rectangle.mHeight, rectangle.mBounds.mMin.y(), // vertex 3
+            const std::array coordinates{
+                rectangle.mBounds.mMin.x(),
+                rectangle.mBounds.mMin.y(),
+                rectangle.mBounds.mMax.x(),
+                rectangle.mBounds.mMax.y(),
+                rectangle.mHeight,
             };
 
-            if (!isSupportedCoordinates(vertices.begin(), vertices.end()))
+            if (!isSupportedCoordinates(coordinates.begin(), coordinates.end()))
                 return false;
 
-            const std::array indices{
-                0, 1, 2, // triangle 0
-                0, 2, 3, // triangle 1
-            };
+            if (solid.width <= 0 || solid.height <= 0)
+                return true;
 
-            const std::array<unsigned char, 2> areas{ areaType, areaType };
+            const float minX = rectangle.mBounds.mMin.x();
+            const float maxX = rectangle.mBounds.mMax.x();
+            const float minZ = rectangle.mBounds.mMin.y();
+            const float maxZ = rectangle.mBounds.mMax.y();
+            const float y = rectangle.mHeight;
 
-            return rcRasterizeTriangles(&context, vertices.data(), static_cast<int>(vertices.size() / 3),
-                indices.data(), areas.data(), static_cast<int>(areas.size()), solid, params.mWalkableClimb);
+            if (minX >= maxX || minZ >= maxZ)
+                return true;
+
+            if (minX > solid.bmax[0] || maxX < solid.bmin[0] || y > solid.bmax[1] || y < solid.bmin[1]
+                || minZ > solid.bmax[2] || maxZ < solid.bmin[2])
+                return true;
+
+            const float clampedMinX = std::clamp(minX, solid.bmin[0], solid.bmax[0]);
+            const float clampedMaxX = std::clamp(maxX, solid.bmin[0], solid.bmax[0]);
+            const float clampedMinZ = std::clamp(minZ, solid.bmin[2], solid.bmax[2]);
+            const float clampedMaxZ = std::clamp(maxZ, solid.bmin[2], solid.bmax[2]);
+
+            if (clampedMinX >= clampedMaxX || clampedMinZ >= clampedMaxZ)
+                return true;
+
+            const float by = solid.bmax[1] - solid.bmin[1];
+            const float spanHeight = std::clamp(y - solid.bmin[1], 0.0f, by);
+            const float clampedScaledHeight
+                = std::clamp(spanHeight / solid.ch, 0.0f, static_cast<float>(RC_SPAN_MAX_HEIGHT));
+
+            const int clampedMin
+                = std::clamp(static_cast<int>(std::floor(clampedScaledHeight)), 0, RC_SPAN_MAX_HEIGHT - 1);
+            const int clampedMax
+                = std::clamp(static_cast<int>(std::ceil(clampedScaledHeight)), clampedMin + 1, RC_SPAN_MAX_HEIGHT);
+            const auto spanMinCellIndex = static_cast<unsigned short>(clampedMin);
+            const auto spanMaxCellIndex = static_cast<unsigned short>(clampedMax);
+
+            const int x0 = std::clamp(
+                static_cast<int>(std::floor((clampedMinX - solid.bmin[0]) / solid.cs)), 0, solid.width - 1);
+            const int x1 = std::clamp(
+                static_cast<int>(std::ceil((clampedMaxX - solid.bmin[0]) / solid.cs)) - 1, 0, solid.width - 1);
+            const int z0 = std::clamp(
+                static_cast<int>(std::floor((clampedMinZ - solid.bmin[2]) / solid.cs)), 0, solid.height - 1);
+            const int z1 = std::clamp(
+                static_cast<int>(std::ceil((clampedMaxZ - solid.bmin[2]) / solid.cs)) - 1, 0, solid.height - 1);
+
+            rcScopedTimer timer(&context, RC_TIMER_RASTERIZE_TRIANGLES);
+
+            for (int z = z0; z <= z1; ++z)
+            {
+                for (int x = x0; x <= x1; ++x)
+                {
+                    if (!rcAddSpan(
+                            &context, solid, x, z, spanMinCellIndex, spanMaxCellIndex, areaType, params.mWalkableClimb))
+                        return false;
+                }
+            }
+
+            return true;
         }
 
         [[nodiscard]] bool rasterizeTriangles(RecastContext& context, float agentHalfExtentsZ,

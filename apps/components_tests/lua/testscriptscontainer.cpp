@@ -737,4 +737,177 @@ CUSTOM: test1.lua
         EXPECT_EQ(newScriptId, 2);
         EXPECT_TRUE(scripts2.hasScript(newScriptId));
     }
+
+    TEST_F(LuaScriptsContainerTest, RemoveScriptCancelsTimers)
+    {
+        using TimerType = LuaUtil::ScriptsContainer::TimerType;
+        LuaUtil::ScriptsContainer scripts(&mLua, "Test");
+        const int test1Id = getId(test1Path);
+        const int test2Id = getId(test2Path);
+
+        EXPECT_TRUE(scripts.addCustomScript(test1Id));
+        EXPECT_TRUE(scripts.addCustomScript(test2Id));
+
+        int removedCalls = 0;
+        int keptCalls = 0;
+        sol::function removedFn = sol::make_object(mLua.unsafeState(), [&]() { removedCalls++; });
+        sol::function removedArgFn = sol::make_object(mLua.unsafeState(), [&](int d) { removedCalls += d; });
+        sol::function keptFn = sol::make_object(mLua.unsafeState(), [&]() { keptCalls++; });
+        sol::function keptArgFn = sol::make_object(mLua.unsafeState(), [&](int d) { keptCalls += d; });
+
+        scripts.registerTimerCallback(test1Id, "Removed", removedArgFn);
+        scripts.registerTimerCallback(test2Id, "Kept", keptArgFn);
+
+        for (TimerType type : { TimerType::SIMULATION_TIME, TimerType::GAME_TIME, TimerType::REAL_TIME })
+        {
+            scripts.setupUnsavableTimer(type, 5, test1Id, removedFn);
+            scripts.setupSerializableTimer(type, 6, test1Id, "Removed", sol::make_object(mLua.unsafeState(), 1));
+            scripts.setupUnsavableTimer(type, 5, test2Id, keptFn);
+            scripts.setupSerializableTimer(type, 6, test2Id, "Kept", sol::make_object(mLua.unsafeState(), 10));
+        }
+
+        scripts.removeScript(test1Id);
+
+        testing::internal::CaptureStdout();
+        scripts.processTimers(20, 20, 20);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(removedCalls, 0);
+        EXPECT_EQ(keptCalls, 33);
+    }
+
+    TEST_F(LuaScriptsContainerTest, ReaddScriptDoesNotFireRemovedTimers)
+    {
+        using TimerType = LuaUtil::ScriptsContainer::TimerType;
+        LuaUtil::ScriptsContainer scripts(&mLua, "Test");
+        const int test1Id = getId(test1Path);
+        const int test2Id = getId(test2Path);
+
+        EXPECT_TRUE(scripts.addCustomScript(test1Id));
+        EXPECT_TRUE(scripts.addCustomScript(test2Id));
+
+        int oldCalls = 0;
+        int newCalls = 0;
+        sol::function oldTmpFn = sol::make_object(mLua.unsafeState(), [&]() { oldCalls++; });
+        sol::function oldSerFn = sol::make_object(mLua.unsafeState(), [&](int d) { oldCalls += d; });
+        sol::function newTmpFn = sol::make_object(mLua.unsafeState(), [&]() { newCalls++; });
+        sol::function newSerFn = sol::make_object(mLua.unsafeState(), [&](int d) { newCalls += d; });
+
+        scripts.registerTimerCallback(test1Id, "A", oldSerFn);
+        for (TimerType type : { TimerType::SIMULATION_TIME, TimerType::GAME_TIME, TimerType::REAL_TIME })
+        {
+            scripts.setupUnsavableTimer(type, 10, test1Id, oldTmpFn);
+            scripts.setupSerializableTimer(type, 10, test1Id, "A", sol::make_object(mLua.unsafeState(), 100));
+        }
+
+        scripts.removeScript(test1Id);
+        EXPECT_TRUE(scripts.addCustomScript(test1Id));
+        scripts.registerTimerCallback(test1Id, "A", newSerFn);
+        scripts.setupUnsavableTimer(TimerType::SIMULATION_TIME, 15, test1Id, newTmpFn);
+        scripts.setupSerializableTimer(TimerType::GAME_TIME, 15, test1Id, "A", sol::make_object(mLua.unsafeState(), 7));
+
+        testing::internal::CaptureStdout();
+        scripts.processTimers(12, 12, 12);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(oldCalls, 0);
+        EXPECT_EQ(newCalls, 0);
+
+        testing::internal::CaptureStdout();
+        scripts.processTimers(20, 20, 20);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(oldCalls, 0);
+        EXPECT_EQ(newCalls, 8);
+
+        // Also cover the same-frame dueTimers queue: script B's earlier due timer removes and re-adds script A
+        // before script A's already-popped due timer runs.
+        int sameFrameOldCalls = 0;
+        int sameFrameNewCalls = 0;
+        sol::function sameFrameOldFn
+            = sol::make_object(mLua.unsafeState(), sol::as_function([&](int d) { sameFrameOldCalls += d; }));
+        sol::function sameFrameNewFn
+            = sol::make_object(mLua.unsafeState(), sol::as_function([&](int d) { sameFrameNewCalls += d; }));
+        sol::function oldTmp26Fn
+            = sol::make_object(mLua.unsafeState(), sol::as_function([&]() { oldCalls++; }));
+        scripts.registerTimerCallback(test1Id, "SameFrame", sameFrameOldFn);
+        scripts.setupSerializableTimer(
+            TimerType::SIMULATION_TIME, 25, test1Id, "SameFrame", sol::make_object(mLua.unsafeState(), 1));
+        scripts.setupUnsavableTimer(TimerType::SIMULATION_TIME, 26, test1Id, oldTmp26Fn);
+
+        int removeAndReaddCalls = 0;
+        sol::function removeAndReaddA = sol::make_object(mLua.unsafeState(), sol::as_function([&]() {
+            removeAndReaddCalls++;
+            scripts.removeScript(test1Id);
+            EXPECT_TRUE(scripts.addCustomScript(test1Id));
+            scripts.registerTimerCallback(test1Id, "SameFrame", sameFrameNewFn);
+        }));
+        scripts.setupUnsavableTimer(TimerType::SIMULATION_TIME, 24, test2Id, removeAndReaddA);
+
+        testing::internal::CaptureStdout();
+        scripts.processTimers(30, 30, 30);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(removeAndReaddCalls, 1);
+        EXPECT_EQ(oldCalls, 0);
+        EXPECT_EQ(sameFrameOldCalls, 0);
+        EXPECT_EQ(sameFrameNewCalls, 0);
+    }
+
+    TEST_F(LuaScriptsContainerTest, SaveAfterRemoveScriptDropsRemovedTimers)
+    {
+        using TimerType = LuaUtil::ScriptsContainer::TimerType;
+        LuaUtil::ScriptsContainer scripts(&mLua, "Test");
+        const int test1Id = getId(test1Path);
+        const int test2Id = getId(test2Path);
+
+        EXPECT_TRUE(scripts.addCustomScript(test1Id));
+        EXPECT_TRUE(scripts.addCustomScript(test2Id));
+
+        int removedCalls = 0;
+        int keptCalls = 0;
+        sol::function removedFn = sol::make_object(mLua.unsafeState(), [&](int d) { removedCalls += d; });
+        sol::function keptFn = sol::make_object(mLua.unsafeState(), [&](int d) { keptCalls += d; });
+
+        scripts.registerTimerCallback(test1Id, "A", removedFn);
+        scripts.registerTimerCallback(test2Id, "B", keptFn);
+
+        scripts.setupSerializableTimer(
+            TimerType::SIMULATION_TIME, 10, test1Id, "A", sol::make_object(mLua.unsafeState(), 1));
+        scripts.setupSerializableTimer(TimerType::GAME_TIME, 10, test1Id, "A", sol::make_object(mLua.unsafeState(), 2));
+        scripts.setupSerializableTimer(
+            TimerType::SIMULATION_TIME, 10, test2Id, "B", sol::make_object(mLua.unsafeState(), 5));
+        scripts.setupSerializableTimer(TimerType::GAME_TIME, 10, test2Id, "B", sol::make_object(mLua.unsafeState(), 6));
+
+        scripts.removeScript(test1Id);
+
+        ESM::LuaScripts saved;
+        scripts.save(saved);
+        ASSERT_EQ(saved.mScripts.size(), 1u);
+        EXPECT_EQ(saved.mScripts[0].mScriptId, test2Id);
+        EXPECT_EQ(saved.mScripts[0].mTimers.size(), 2u);
+
+        LuaUtil::ScriptsContainer reloaded(&mLua, "Test");
+        reloaded.load(saved);
+        EXPECT_FALSE(reloaded.hasScript(test1Id));
+        EXPECT_TRUE(reloaded.hasScript(test2Id));
+        EXPECT_TRUE(reloaded.addCustomScript(test1Id));
+        reloaded.registerTimerCallback(test1Id, "A", removedFn);
+        reloaded.registerTimerCallback(test2Id, "B", keptFn);
+
+        testing::internal::CaptureStdout();
+        reloaded.processTimers(20, 20, 20);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(removedCalls, 0);
+        EXPECT_EQ(keptCalls, 11);
+
+        // Second save/load round trip stays clean.
+        ESM::LuaScripts savedAgain;
+        reloaded.save(savedAgain);
+        LuaUtil::ScriptsContainer reloadedAgain(&mLua, "Test");
+        reloadedAgain.load(savedAgain);
+        reloadedAgain.registerTimerCallback(test1Id, "A", removedFn);
+        reloadedAgain.registerTimerCallback(test2Id, "B", keptFn);
+        testing::internal::CaptureStdout();
+        reloadedAgain.processTimers(40, 40, 40);
+        EXPECT_EQ(internal::GetCapturedStdout(), "");
+        EXPECT_EQ(removedCalls, 0);
+        EXPECT_EQ(keptCalls, 11);
+    }
 }

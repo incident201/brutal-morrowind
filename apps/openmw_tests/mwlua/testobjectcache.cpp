@@ -1,10 +1,26 @@
+#include "apps/openmw/mwbase/environment.hpp"
+#include "apps/openmw/mwclass/creature.hpp"
+#include "apps/openmw/mwlua/context.hpp"
+#include "apps/openmw/mwlua/magicbindings.hpp"
 #include "apps/openmw/mwlua/object.hpp"
+#include "apps/openmw/mwmechanics/creaturestats.hpp"
+#include "apps/openmw/mwworld/esmstore.hpp"
+#include "apps/openmw/mwworld/livecellref.hpp"
+#include "apps/openmw/mwworld/worldimp.hpp"
+#include "apps/openmw/mwworld/worldmodel.hpp"
 
 #include <cstddef>
+#include <string>
+#include <tuple>
 
 #include <gtest/gtest.h>
 
+#include <components/esm3/activespells.hpp>
+#include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadmgef.hpp>
 #include <components/lua/luastate.hpp>
+#include <components/resource/resourcesystem.hpp>
+#include <components/testing/util.hpp>
 
 namespace MWLua
 {
@@ -173,6 +189,103 @@ namespace MWLua
             lua.collect_garbage();
 
             EXPECT_TRUE(probe.raw_get<sol::object>(1) == sol::nil);
+        }
+
+        TEST(MWLuaMagicBindingsTest, activeSpellsAndEffectsPairsSurviveCoroutineCollection)
+        {
+            MWBase::Environment environment;
+            const auto vfs = TestingOpenMW::createTestVFS({});
+            Resource::ResourceSystem resourceSystem(vfs.get(), 1.0, nullptr);
+            MWWorld::World world{ nullptr, -1, {}, {} };
+            MWWorld::ESMStore& store = world.getStore();
+            MWWorld::WorldModel& worldModel = world.getWorldModel();
+            environment.setResourceSystem(resourceSystem);
+            environment.setWorld(world);
+            environment.setESMStore(store);
+            environment.setWorldModel(worldModel);
+            MWClass::Creature::registerSelf();
+
+            ESM::MagicEffect effectRec;
+            effectRec.blank();
+            effectRec.mId = ESM::MagicEffect::WaterBreathing;
+            effectRec.mName = "Water Breathing";
+            effectRec.mData.mFlags = 0;
+            store.insertStatic(effectRec);
+
+            ESM::Creature creatureRec;
+            creatureRec.blank();
+            creatureRec.mId = ESM::RefId::stringRefId("pairs_test_creature");
+            creatureRec.mData.mHealth = 50;
+            store.insertStatic(creatureRec);
+            store.setUp();
+
+            ESM::CellRef cellRef;
+            cellRef.blank();
+            cellRef.mRefID = creatureRec.mId;
+            MWWorld::LiveCellRef<ESM::Creature> liveRef(cellRef, store.get<ESM::Creature>().find(creatureRec.mId));
+            const MWWorld::Ptr ptr(&liveRef);
+            worldModel.registerPtr(ptr);
+
+            auto& stats = ptr.getClass().getCreatureStats(ptr);
+            ESM::ActiveSpells activeSpellsState;
+            ESM::ActiveSpells::ActiveSpellParams spellParams{};
+            spellParams.mActiveSpellId = ESM::RefId::stringRefId("pairs_active_1");
+            spellParams.mSourceSpellId = ESM::RefId::stringRefId("pairs_source_spell");
+            spellParams.mDisplayName = "Pairs Test Spell";
+            spellParams.mFlags = ESM::ActiveSpells::Flag_Temporary;
+            activeSpellsState.mSpells.push_back(spellParams);
+            stats.getActiveSpells().readState(activeSpellsState);
+            stats.getMagicEffects().modifyBase(MWMechanics::EffectKey(ESM::MagicEffect::WaterBreathing), 5);
+
+            LuaUtil::LuaState luaState{ nullptr, nullptr };
+            Context context;
+            context.mType = Context::Global;
+            context.mLua = &luaState;
+            sol::state_view lua = luaState.unsafeState();
+            lua["magic"] = initCoreMagicBindings(context);
+            sol::table actorApi(lua, sol::create);
+            addActorMagicBindings(actorApi, context);
+            lua["actorApi"] = actorApi;
+            lua["target"] = GObject(ptr);
+
+            const sol::protected_function_result result = lua.safe_script(R"lua(
+                local spellsIter, spellsState, spellsInit
+                local effectsIter, effectsState, effectsInit
+                do
+                    local co = coroutine.create(function()
+                        spellsIter, spellsState, spellsInit = pairs(actorApi.activeSpells(target))
+                        effectsIter, effectsState, effectsInit = pairs(actorApi.activeEffects(target))
+                    end)
+                    assert(coroutine.resume(co))
+                end
+                collectgarbage('collect')
+                collectgarbage('collect')
+
+                local spellCount, spellId, spellName = 0, nil, nil
+                for id, params in spellsIter, spellsState, spellsInit do
+                    spellCount = spellCount + 1
+                    spellId = id
+                    spellName = params.name
+                end
+
+                local effectCount, effectKey, effectMag = 0, nil, nil
+                for key, effect in effectsIter, effectsState, effectsInit do
+                    effectCount = effectCount + 1
+                    effectKey = key
+                    effectMag = effect.magnitude
+                end
+
+                return spellCount, spellId, spellName, effectCount, effectKey, effectMag
+            )lua");
+            ASSERT_TRUE(result.valid());
+            const auto [spellCount, spellId, spellName, effectCount, effectKey, effectMag]
+                = result.get<std::tuple<int, std::string, std::string, int, std::string, float>>();
+            EXPECT_EQ(spellCount, 1);
+            EXPECT_EQ(spellId, "pairs_source_spell");
+            EXPECT_EQ(spellName, "Pairs Test Spell");
+            EXPECT_EQ(effectCount, 1);
+            EXPECT_EQ(effectKey, "Water Breathing");
+            EXPECT_FLOAT_EQ(effectMag, 5.f);
         }
     }
 }

@@ -262,10 +262,12 @@ namespace MWMechanics
 
     bool CreatureStats::isParalyzed() const
     {
-        MWBase::World* world = MWBase::Environment::get().getWorld();
-        const MWWorld::Ptr player = world->getPlayerPtr();
-        if (world->getGodModeState() && this == &player.getClass().getCreatureStats(player))
-            return false;
+        if (MWBase::World* world = MWBase::Environment::get().getWorld(); world && world->getGodModeState())
+        {
+            const MWWorld::Ptr player = world->getPlayerPtr();
+            if (!player.isEmpty() && this == &player.getClass().getCreatureStats(player))
+                return false;
+        }
 
         return mMagicEffects.getOrDefault(ESM::MagicEffect::Paralyze).getMagnitude() > 0;
     }

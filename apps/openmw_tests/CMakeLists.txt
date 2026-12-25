@@ -26,9 +26,11 @@ file(GLOB UNITTEST_SRC_FILES
     mwrender/testbrutalblood.cpp
     mwrender/testcutsurface.cpp
     mwrender/testlimbsevering.cpp
+    mwrender/testpagingchunk.cpp
     mwrender/testplayerview.cpp
     mwrender/testnpcweaponpreload.cpp
     mwrender/testreleasedequipment.cpp
+    mwrender/testupstreamrenderfixes.cpp
     mwrender/testweaponsweep.cpp
 
     mwphysics/testpeacefulpass.cpp

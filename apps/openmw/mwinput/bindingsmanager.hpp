@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,19 @@ namespace MWInput
 {
     class BindingsListener;
     class InputControlSystem;
+
+    struct GamepadChordState
+    {
+        bool mToggleWeaponHeld = false;
+        bool mToggleWeaponChordUsed = false;
+        bool mToggleSpellHeld = false;
+        bool mToggleSpellChordUsed = false;
+
+        void reset();
+
+        std::optional<int> handleActionValueChanged(int action, float currentValue, float previousValue,
+            bool gamepadChordsActive, bool toggleWeaponActive, bool toggleSpellActive, int& remappedAction);
+    };
 
     class BindingsManager
     {
@@ -77,6 +91,7 @@ namespace MWInput
 
         bool mDragDrop;
         bool mSwallowedRightMouse = false;
+        GamepadChordState mGamepadChordState;
     };
 }
 #endif

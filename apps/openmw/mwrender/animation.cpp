@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <future>
 #include <thread>
 
@@ -1851,7 +1853,8 @@ namespace MWRender
         const bool paired = (strikes && filename != "shortblade.kf")
             || kfname.value().starts_with("animations/brutal_fp_paired/")
             || kfname.value().starts_with("animations/brutal_fp_paired_blunt/");
-        const bool importedFamily = mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr()
+        MWBase::World* const world = MWBase::Environment::get().getWorld();
+        const bool importedFamily = world != nullptr && !mPtr.isEmpty() && mPtr == world->getPlayerPtr()
             && (kfname.value().starts_with("animations/brutal_fp/")
                 || kfname.value().starts_with("animations/brutal_fp_shield/")
                 || polearm
@@ -2279,6 +2282,8 @@ namespace MWRender
         bool loopfallback)
     {
         if (mRagdollPose || !mObjectRoot || mAnimSources.empty())
+            return;
+        if (!std::isfinite(speedmult) || speedmult < 0.f || !std::isfinite(startpoint))
             return;
 
         if (!groupname.empty() && !groupname.starts_with("brutal_clinch") && !mPtr.isEmpty()
@@ -3319,7 +3324,8 @@ namespace MWRender
                     && (stateData.mGroupname.starts_with("weapon") || stateData.mGroupname == "blunttwohand")
                     && (stateData.mStartKey.ends_with(" max attack") || stateData.mStartKey.ends_with(" follow start")))
                     stateData.mStartKey = stateData.mStartKey.substr(0, stateData.mStartKey.find(' ')) + " start";
-                const bool player = mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr();
+                MWBase::World* const world = MWBase::Environment::get().getWorld();
+                const bool player = world != nullptr && !mPtr.isEmpty() && mPtr == world->getPlayerPtr();
                 const bool playerArm = player
                     && (blendMask == BoneGroup_LeftArm || blendMask == BoneGroup_RightArm);
                 const bool slideArmState = isSlideArmBlendState(playerArm, blendMask, stateData.mGroupname,
@@ -3523,6 +3529,8 @@ namespace MWRender
 
     void Animation::adjustSpeedMult(const std::string& groupname, float speedmult)
     {
+        if (!std::isfinite(speedmult) || speedmult < 0.f)
+            return;
         AnimStateMap::iterator state(mStates.find(groupname));
         if (state != mStates.end())
             state->second.mSpeedMult = speedmult;
@@ -3924,8 +3932,10 @@ namespace MWRender
 
     void Animation::restoreBodyProjectiles()
     {
+        if (mPtr.isEmpty() || !mPtr.getClass().isActor())
+            return;
         const auto& saved = mPtr.getRefData().getAnimationState().mBodyProjectiles;
-        if (saved.empty() || !mPtr.getClass().isActor())
+        if (saved.empty())
             return;
         const auto& nodes = getNodeMap();
         for (const auto& entry : saved)
@@ -4098,6 +4108,8 @@ namespace MWRender
     osg::Vec3f Animation::advanceAnimationStates(float duration)
     {
         osg::Vec3f movement(0.f, 0.f, 0.f);
+        if (!std::isfinite(duration) || duration < 0.f)
+            return movement;
         bool anyEnded = false;
         AnimStateMap::iterator stateiter = mStates.begin();
         while (stateiter != mStates.end())
@@ -4113,11 +4125,21 @@ namespace MWRender
             auto textkey = textkeys.upperBound(state.getTime());
 
             float timepassed = duration * state.mSpeedMult;
+            if (!std::isfinite(timepassed) || timepassed < 0.f || !std::isfinite(state.getTime()))
+            {
+                ++stateiter;
+                continue;
+            }
+
+            constexpr std::uint32_t maxLoopsPerTick = 16;
+            std::uint32_t loopIterations = 0;
             while (state.mPlaying)
             {
                 if (!state.shouldLoop())
                 {
                     float targetTime = state.getTime() + timepassed;
+                    if (!std::isfinite(targetTime))
+                        break;
                     if (textkey == textkeys.end() || textkey->first > targetTime)
                     {
                         if (mAccumCtrl && state.mTime == mAnimationTimePtr[0]->getTimePtr())
@@ -4139,6 +4161,29 @@ namespace MWRender
                 }
                 if (state.shouldLoop())
                 {
+                    if (loopIterations > maxLoopsPerTick + 2)
+                        break;
+
+                    const float loopLength = state.mLoopStopTime - state.mLoopStartTime;
+                    if (loopIterations >= maxLoopsPerTick && loopLength > 0.f && std::isfinite(loopLength)
+                        && timepassed >= loopLength)
+                    {
+                        const double fullLoops = std::floor(static_cast<double>(timepassed) / loopLength);
+                        const std::uint32_t skippable = state.mLoopCount > 1 ? state.mLoopCount - 1 : 0;
+                        const std::uint32_t skip = fullLoops >= static_cast<double>(skippable)
+                            ? skippable
+                            : static_cast<std::uint32_t>(fullLoops);
+                        if (skip > 0)
+                        {
+                            state.mLoopCount -= skip;
+                            timepassed = static_cast<float>(std::max(
+                                0.0, static_cast<double>(timepassed) - static_cast<double>(skip) * loopLength));
+                        }
+                        if (timepassed >= loopLength && state.mLoopCount > 1)
+                            timepassed = std::fmod(timepassed, loopLength);
+                    }
+
+                    ++loopIterations;
                     state.mLoopCount--;
                     state.setTime(state.mLoopStartTime);
                     state.mPlaying = true;
@@ -4151,7 +4196,7 @@ namespace MWRender
                         break;
                 }
 
-                if (timepassed <= 0.0f)
+                if (!std::isfinite(timepassed) || timepassed <= 0.0f)
                     break;
             }
 
@@ -4340,6 +4385,8 @@ namespace MWRender
         mUnkeyedNpcRoot = nullptr;
         mAccumRoot = nullptr;
         mAccumCtrl = nullptr;
+        // Still holds the callbacks nested after it on the old accumulation root, which it would bring to the new one
+        mResetAccumRootCallback = nullptr;
         mHeadController = nullptr;
         mSpineController = nullptr;
         mRootController = nullptr;
@@ -4347,7 +4394,7 @@ namespace MWRender
         std::string defaultSkeleton;
         bool inject = false;
 
-        if (Settings::game().mUseAdditionalAnimSources && mPtr.getClass().isActor())
+        if (Settings::game().mUseAdditionalAnimSources && !mPtr.isEmpty() && mPtr.getClass().isActor())
         {
             if (isCreature)
             {
@@ -4931,8 +4978,9 @@ namespace MWRender
 
     void Animation::animationEnded(AnimState& state) const
     {
-        MWBase::Environment::get().getLuaManager()->animationEnded(
-            mPtr, state.mGroupname, state.getTime(), state.getCompletion(), state.mStartKey, state.mStopKey);
+        if (MWBase::LuaManager* const luaManager = MWBase::Environment::get().getLuaManager())
+            luaManager->animationEnded(
+                mPtr, state.mGroupname, state.getTime(), state.getCompletion(), state.mStartKey, state.mStopKey);
     }
 
     MWWorld::MovementDirectionFlags Animation::getSupportedMovementDirections(

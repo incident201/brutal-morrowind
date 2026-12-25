@@ -5,6 +5,7 @@ local core = require('openmw.core')
 local world = require('openmw.world')
 local types = require('openmw.types')
 local lease
+local pauseStartedAt
 local accepted, rejected, restored = 0, 0, 0
 local seen, order = {}, {}
 local lastReason = 'idle'
@@ -17,10 +18,11 @@ local function status()
     return {active = lease ~= nil, scale = core.getSimulationTimeScale(),
         previous = lease and lease.previous or nil, owned = lease and lease.owned or nil,
         attackId = lease and lease.attackId or nil, extended = lease and lease.extended or 0,
-        remaining = lease and math.max(0, lease.expires-core.getRealTime()) or 0,
+        remaining = lease and math.max(0, lease.expires-(pauseStartedAt or core.getRealTime())) or 0,
         accepted = accepted, rejected = rejected, restored = restored, reason = lastReason}
 end
 local function finish(reason)
+    pauseStartedAt = nil
     if not lease then return end
     local old = lease
     lease = nil
@@ -60,6 +62,7 @@ local function start(data)
     seen[data.attackId] = true
     order[#order+1] = data.attackId
     if #order > 128 then seen[table.remove(order, 1)] = nil end
+    pauseStartedAt = nil
     lease = {player = data.player, attackId = data.attackId, previous = previous,
         owned = previous * data.factor, expires = core.getRealTime()+data.duration, pending = true}
     accepted, lastReason = accepted+1, 'started'
@@ -95,10 +98,19 @@ return {
         end,
     },
     engineHandlers = {
-        onUpdate = function()
+        onUpdate = function(dt)
             if not settings.get('adrenalineEnabled') or not settings.get('slowMotionEnabled') then finish('disabled');return end
-            if not lease then return end
+            if not lease then pauseStartedAt = nil; return end
             if not validPlayer(lease.player) or types.Actor.isDead(lease.player) then finish('death'); return end
+            if not dt or dt <= 0 then
+                pauseStartedAt = pauseStartedAt or core.getRealTime()
+                return
+            end
+            if pauseStartedAt then
+                local paused = core.getRealTime() - pauseStartedAt
+                if paused > 0 then lease.expires = lease.expires + paused end
+                pauseStartedAt = nil
+            end
             local current = core.getSimulationTimeScale()
             if same(current, lease.owned) then lease.pending = false
             elseif not lease.pending or not same(current, lease.previous) then finish('external-speed-change'); return end
@@ -114,6 +126,7 @@ return {
                 and same(core.getSimulationTimeScale(), data.owned) then
                 world.setSimulationTimeScale(data.previous)
             end
+            pauseStartedAt = nil
             seen, order = {}, {}
             accepted, rejected, restored = 0, 0, 0
             lastReason = 'loaded'

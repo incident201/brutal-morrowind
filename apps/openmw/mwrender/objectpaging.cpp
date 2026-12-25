@@ -1023,13 +1023,9 @@ namespace MWRender
                 return false;
         }
 
-        CollectIntersecting ccf(true, pos, cell, mWorldspace);
-        mCache->call(ccf);
-        if (ccf.getCollected().empty())
-            return false;
-        for (const ChunkId& chunk : ccf.getCollected())
-            mCache->removeFromObjectCache(chunk);
-        return true;
+        const osg::Vec2f position = clampToCell(pos / static_cast<float>(getCellSize(mWorldspace)), cell);
+        const std::vector<ChunkId> chunks = getContainingActiveGridChunks(position);
+        return mCache->removeObjectsFromCache(chunks) != 0;
     }
 
     void ObjectPaging::clear()

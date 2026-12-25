@@ -1,5 +1,7 @@
 #include "aicombataction.hpp"
 
+#include <functional>
+
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/settings/values.hpp>
@@ -161,6 +163,26 @@ namespace MWMechanics
         return mWeapon.get<ESM::Weapon>()->mBase;
     }
 
+    bool applyBrutalPureCasterFallback(const Spells& spells,
+        const std::function<float(const ESM::Spell*)>& rateIgnoringActive, float& bestActionRating,
+        std::unique_ptr<Action>& bestAction)
+    {
+        bool selected = false;
+        for (const ESM::Spell* spell : spells)
+        {
+            if (!(getRangeTypes(spell->mEffects) & (RangeTypes::Touch | RangeTypes::Target)))
+                continue;
+            const float rating = rateIgnoringActive(spell);
+            if (rating > bestActionRating)
+            {
+                bestActionRating = rating;
+                bestAction = std::make_unique<ActionSpell>(spell->mId);
+                selected = true;
+            }
+        }
+        return selected;
+    }
+
     std::unique_ptr<Action> chooseNextAction(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy,
         WeaponPreference preference)
     {
@@ -265,21 +287,14 @@ namespace MWMechanics
         // because its last spell is still ticking. Keep the spell's combat range
         // while waiting; AiCombat will only press cast once the effect permits it.
         // A usable weapon or another ready action still takes precedence.
+        // Leave antiFleeRating untouched (0.f) because the spell cannot actually be
+        // cast yet; raising it would block fleeing (including post-summon retreat).
         if (bestActionRating <= 0.f && Settings::game().mBrutalEnabled && actor.getClass().isNpc()
             && actor != getPlayer())
         {
-            for (const ESM::Spell* spell : spells)
-            {
-                if (!(getRangeTypes(spell->mEffects) & (RangeTypes::Touch | RangeTypes::Target)))
-                    continue;
-                const float rating = rateSpell(spell, actor, enemy, true, false);
-                if (rating > bestActionRating)
-                {
-                    bestActionRating = rating;
-                    bestAction = std::make_unique<ActionSpell>(spell->mId);
-                    antiFleeRating = vanillaRateSpell(spell, actor, enemy);
-                }
-            }
+            applyBrutalPureCasterFallback(
+                spells, [&](const ESM::Spell* spell) { return rateSpell(spell, actor, enemy, true, false); },
+                bestActionRating, bestAction);
         }
 
         // Defer a cast (including a summoned blocker from an enchanted

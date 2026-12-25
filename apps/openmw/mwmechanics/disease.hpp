@@ -67,7 +67,7 @@ namespace MWMechanics
             {
                 // Contracted disease!
                 MWMechanics::CreatureStats& creatureStats = actor.getClass().getCreatureStats(actor);
-                creatureStats.getSpells().add(spell);
+                creatureStats.getSpells().add(spell, false);
                 creatureStats.getActiveSpells().addSpell(spell, actor, false);
                 MWBase::Environment::get().getWorld()->applyLoopingParticles(actor);
 

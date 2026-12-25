@@ -29,13 +29,26 @@
 #include <type_traits>
 
 #include <apps/openmw/mwbase/environment.hpp>
+#include <apps/openmw/mwclass/npc.hpp>
+#include <apps/openmw/mwmechanics/activespells.hpp>
+#include <apps/openmw/mwmechanics/aicombataction.hpp>
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
 #include <apps/openmw/mwmechanics/combat.hpp>
 #include <apps/openmw/mwmechanics/creaturestats.hpp>
+#include <apps/openmw/mwmechanics/magiceffects.hpp>
 #include <apps/openmw/mwmechanics/npcapproach.hpp>
+#include <apps/openmw/mwmechanics/npcstats.hpp>
+#include <apps/openmw/mwmechanics/spelleffects.hpp>
+#include <apps/openmw/mwmechanics/spellpriority.hpp>
+#include <apps/openmw/mwmechanics/spells.hpp>
 #include <apps/openmw/mwmechanics/wristcontact.hpp>
+#include <apps/openmw/mwworld/class.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
+#include <apps/openmw/mwworld/livecellref.hpp>
+#include <apps/openmw/mwworld/worldimp.hpp>
 #include <array>
+#include <functional>
+#include <map>
 #include <span>
 #include <utility>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
@@ -47,9 +60,15 @@
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/formatversion.hpp>
+#include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadgmst.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadspel.hpp>
+#include <components/esm3/magiceffects.hpp>
 #include <components/esm3/objectstate.hpp>
 #include <components/esm3/projectilestate.hpp>
+#include <components/esm3/spellstate.hpp>
 #include <components/misc/convert.hpp>
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/shadowcullcapture.hpp>
@@ -59,6 +78,16 @@ namespace MWMechanics
 {
     float integrateLethalMagicTimeline(float startHp, float maxHp, float windowSeconds,
         std::span<const std::pair<float, float>> rates, std::span<const std::pair<float, float>> steps);
+
+    void syncAppliedMagicEffectMagnitude(MagicEffects& magnitudes, ESM::ActiveEffect& effect, int32_t appliedFlags,
+        bool wasApplied, float oldMagnitude, float newMagnitude);
+
+    bool evaluateHeldCombatSpell(float currentRating, float ratingIgnoringActive, float& actionCooldown,
+        std::unique_ptr<Action>& currentAction, bool& readyToAttack);
+
+    bool applyBrutalPureCasterFallback(const Spells& spells,
+        const std::function<float(const ESM::Spell*)>& rateIgnoringActive, float& bestActionRating,
+        std::unique_ptr<Action>& bestAction);
 }
 
 namespace
@@ -831,6 +860,537 @@ namespace
             EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(5.f, 50.f, 0.f, rates, {}), 0.f);
             EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(0.f, 50.f, 3.f, rates, {}), 0.f);
             EXPECT_FLOAT_EQ(MWMechanics::integrateLethalMagicTimeline(0.5f, 50.f, 3.f, rates, {}), 0.f);
+        }
+    }
+
+    class TestNpcStubClass final : public MWWorld::Class
+    {
+    public:
+        explicit TestNpcStubClass(std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*>& statsByRef)
+            : MWWorld::Class(ESM::REC_NPC_)
+            , mStatsByRef(statsByRef)
+        {
+        }
+
+        std::string_view getName(const MWWorld::ConstPtr&) const override { return "test_npc"; }
+        bool isActor() const override { return true; }
+        bool isNpc() const override { return true; }
+
+        MWMechanics::CreatureStats& getCreatureStats(const MWWorld::Ptr& ptr) const override
+        {
+            return *mStatsByRef.at(ptr.getBase());
+        }
+
+        MWMechanics::NpcStats& getNpcStats(const MWWorld::Ptr& ptr) const override
+        {
+            return *mStatsByRef.at(ptr.getBase());
+        }
+
+    private:
+        std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*>& mStatsByRef;
+    };
+
+    void insertFloatGmst(MWWorld::ESMStore& store, std::string_view id, float value)
+    {
+        ESM::GameSetting gmst;
+        gmst.blank();
+        gmst.mId = ESM::RefId::stringRefId(id);
+        gmst.mValue = ESM::Variant(value);
+        store.insertStatic(gmst);
+    }
+
+    void insertIntGmst(MWWorld::ESMStore& store, std::string_view id, int32_t value)
+    {
+        ESM::GameSetting gmst;
+        gmst.blank();
+        gmst.mId = ESM::RefId::stringRefId(id);
+        gmst.mValue = ESM::Variant(value);
+        store.insertStatic(gmst);
+    }
+
+    TEST(BrutalUpstreamFixes, MagicEffectsQuantizationEliminatesDriftAndRoundTrips)
+    {
+        using MWMechanics::EffectKey;
+        using MWMechanics::EffectParam;
+        using MWMechanics::MagicEffects;
+
+        const EffectKey key(ESM::MagicEffect::FireDamage);
+
+        // Classic #8539 repro: adding 0.67f and 1.0f then removing in reverse or forward order
+        // previously left -1/1024 (-0.0009765625f) drift because truncate() truncated toward zero.
+        {
+            MagicEffects effects;
+            effects.add(key, EffectParam(0.67f));
+            effects.add(key, EffectParam(1.0f));
+            effects.add(key, EffectParam(-0.67f));
+            effects.add(key, EffectParam(-1.0f));
+            EXPECT_FLOAT_EQ(effects.getOrDefault(key).getModifier(), 0.f);
+        }
+
+        // Reverse add/remove ordering across multiple fractional magnitudes must cancel identically.
+        {
+            MagicEffects effects;
+            const std::array<float, 6> mags{ 0.67f, 1.0f, 0.33f, 0.1f, 0.2f, 3.14159f };
+            for (float m : mags)
+                effects.add(key, EffectParam(m));
+            for (float m : mags)
+                effects.add(key, EffectParam(-m));
+            EXPECT_FLOAT_EQ(effects.getOrDefault(key).getModifier(), 0.f);
+
+            // Clean zeroed modifiers must NOT emit stale MODI entries on save.
+            ESM::MagicEffects saved;
+            effects.writeState(saved);
+            EXPECT_TRUE(saved.mEffects.empty());
+        }
+
+        // Updating an already-applied magnitude (0.1f -> 0.2f) then removing must not drift by 1/1024.
+        {
+            MagicEffects effects;
+            ESM::ActiveEffect active{};
+            active.mEffectId = ESM::MagicEffect::FireDamage;
+            active.mFlags = ESM::ActiveEffect::Flag_None;
+
+            MWMechanics::syncAppliedMagicEffectMagnitude(
+                effects, active, ESM::ActiveEffect::Flag_Applied, false, 0.f, 0.1f);
+            active.mFlags |= ESM::ActiveEffect::Flag_Applied;
+            MWMechanics::syncAppliedMagicEffectMagnitude(
+                effects, active, ESM::ActiveEffect::Flag_Applied, true, active.mMagnitude, 0.2f);
+            effects.add(key, EffectParam(-active.mMagnitude));
+            EXPECT_FLOAT_EQ(effects.getOrDefault(key).getModifier(), 0.f);
+        }
+
+        // Binary save/load round trip of active quantized modifiers and legacy unquantized MODI recovery.
+        {
+            MagicEffects src;
+            src.add(key, EffectParam(0.67f));
+            src.add(key, EffectParam(1.0f));
+
+            ESM::MagicEffects esmOut;
+            src.writeState(esmOut);
+            ASSERT_EQ(esmOut.mEffects.size(), 1u);
+
+            std::stringstream stream;
+            ESM::ESMWriter writer;
+            writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+            writer.setRecordCount(1);
+            writer.save(stream);
+            writer.startRecord(ESM::REC_CSTA);
+            esmOut.save(writer);
+            writer.endRecord(ESM::REC_CSTA);
+            writer.close();
+
+            ESM::ESMReader reader;
+            reader.open(std::make_unique<std::istringstream>(stream.str()), "magiceffects.omwsave");
+            ASSERT_EQ(reader.getRecName(), ESM::REC_CSTA);
+            reader.getRecHeader();
+            ESM::MagicEffects esmIn;
+            esmIn.load(reader);
+            EXPECT_FALSE(reader.hasMoreSubs());
+
+            MagicEffects loaded;
+            loaded.readState(esmIn);
+            loaded.add(key, EffectParam(-0.67f));
+            loaded.add(key, EffectParam(-1.0f));
+            EXPECT_FLOAT_EQ(loaded.getOrDefault(key).getModifier(), 0.f);
+
+            // Legacy save containing an unquantized 0.67f modifier heals to 0.0f on removal.
+            ESM::MagicEffects legacy;
+            legacy.mEffects[ESM::MagicEffect::FireDamage] = { 0, 0.67f };
+            MagicEffects legacyLoaded;
+            legacyLoaded.readState(legacy);
+            legacyLoaded.add(key, EffectParam(-0.67f));
+            EXPECT_FLOAT_EQ(legacyLoaded.getOrDefault(key).getModifier(), 0.f);
+        }
+
+        // Large / non-finite guard in quantizeModifier must not overflow or corrupt values.
+        {
+            EffectParam large(20000.f);
+            EXPECT_FLOAT_EQ(large.getModifier(), 20000.f);
+            large -= EffectParam(20000.f);
+            EXPECT_FLOAT_EQ(large.getModifier(), 0.f);
+        }
+    }
+
+    TEST(BrutalUpstreamFixes, UnappliedMagicEffectsDoNotLeakModifiers)
+    {
+        using MWMechanics::EffectKey;
+        using MWMechanics::EffectParam;
+        using MWMechanics::MagicEffects;
+
+        // #9188 case 1: applyActorMagicEffect returns Flag_Remove without Flag_Applied
+        // (e.g. DrainHealth/AbsorbHealth under tgm, DrainSkill on creature).
+        {
+            MagicEffects magnitudes;
+            ESM::ActiveEffect effect{};
+            effect.mEffectId = ESM::MagicEffect::DrainHealth;
+            effect.mFlags = ESM::ActiveEffect::Flag_None;
+
+            const int32_t applied = ESM::ActiveEffect::Flag_Remove;
+            MWMechanics::syncAppliedMagicEffectMagnitude(magnitudes, effect, applied, false, 0.f, 25.f);
+            effect.mFlags |= applied;
+
+            EXPECT_FLOAT_EQ(effect.mMagnitude, 0.f);
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(EffectKey(ESM::MagicEffect::DrainHealth)).getModifier(), 0.f);
+
+            // onMagicEffectRemoved must early-return when Flag_Applied is unset.
+            MWMechanics::ActiveSpells::ActiveSpellParams params(
+                MWWorld::Ptr(), ESM::RefId::stringRefId("test_drain"), "Drain", ESM::RefNum{});
+            MWMechanics::onMagicEffectRemoved(MWWorld::Ptr(), params, effect);
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(EffectKey(ESM::MagicEffect::DrainHealth)).getModifier(), 0.f);
+        }
+
+        // #9188 case 2: applyActorMagicEffect returns Flag_Invalid without Flag_Applied
+        // (e.g. DisintegrateWeapon on creature without inventory).
+        {
+            MagicEffects magnitudes;
+            ESM::ActiveEffect effect{};
+            effect.mEffectId = ESM::MagicEffect::DisintegrateWeapon;
+            effect.mFlags = ESM::ActiveEffect::Flag_None;
+
+            const int32_t applied = ESM::ActiveEffect::Flag_Remove | ESM::ActiveEffect::Flag_Invalid;
+            MWMechanics::syncAppliedMagicEffectMagnitude(magnitudes, effect, applied, false, 0.f, 15.f);
+            effect.mFlags |= applied;
+
+            EXPECT_FLOAT_EQ(effect.mMagnitude, 0.f);
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(EffectKey(ESM::MagicEffect::DisintegrateWeapon)).getModifier(), 0.f);
+        }
+
+        // #9188 case 3: effect applied on tick 1, then tgm toggled on tick 2 (wasApplied == true,
+        // applied lacks Flag_Applied). Must preserve oldMagnitude so removal balances cleanly to 0.0f.
+        {
+            MagicEffects magnitudes;
+            const EffectKey key(ESM::MagicEffect::AbsorbHealth);
+            ESM::ActiveEffect effect{};
+            effect.mEffectId = ESM::MagicEffect::AbsorbHealth;
+            effect.mFlags = ESM::ActiveEffect::Flag_None;
+
+            MWMechanics::syncAppliedMagicEffectMagnitude(
+                magnitudes, effect, ESM::ActiveEffect::Flag_Applied | ESM::ActiveEffect::Flag_Remove, false, 0.f, 10.5f);
+            effect.mFlags |= ESM::ActiveEffect::Flag_Applied | ESM::ActiveEffect::Flag_Remove;
+            EXPECT_FLOAT_EQ(effect.mMagnitude, 10.5f);
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(key).getModifier(), 10.5f);
+
+            // Tick 2 under tgm: applyActorMagicEffect returns Flag_Remove only; new roll was 14.25f.
+            MWMechanics::syncAppliedMagicEffectMagnitude(
+                magnitudes, effect, ESM::ActiveEffect::Flag_Remove, true, effect.mMagnitude, 14.25f);
+            EXPECT_FLOAT_EQ(effect.mMagnitude, 10.5f);
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(key).getModifier(), 10.5f);
+
+            // Removal subtracts effect.mMagnitude -> exact 0.0f.
+            magnitudes.add(key, EffectParam(-effect.mMagnitude));
+            EXPECT_FLOAT_EQ(magnitudes.getOrDefault(key).getModifier(), 0.f);
+        }
+    }
+
+    TEST(BrutalUpstreamFixes, DiseaseContractPersistsPerInstanceWithoutMutatingBaseRecord)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+
+        const ESM::RefId diseaseId = ESM::RefId::stringRefId("test_brown_rot");
+        const ESM::RefId blightId = ESM::RefId::stringRefId("test_ash_woe");
+        const ESM::RefId creatureId = ESM::RefId::stringRefId("test_summon_scamp");
+        const ESM::RefId npcId = ESM::RefId::stringRefId("test_guard_clone");
+
+        ESM::Spell disease;
+        disease.blank();
+        disease.mId = diseaseId;
+        disease.mData.mType = ESM::Spell::ST_Disease;
+        store.insertStatic(disease);
+
+        ESM::Spell blight;
+        blight.blank();
+        blight.mId = blightId;
+        blight.mData.mType = ESM::Spell::ST_Blight;
+        store.insertStatic(blight);
+
+        ESM::Creature crea;
+        crea.blank();
+        crea.mId = creatureId;
+        store.insertStatic(crea);
+
+        ESM::NPC npc;
+        npc.blank();
+        npc.mId = npcId;
+        store.insertStatic(npc);
+
+        store.setUp();
+
+        const ESM::Spell* diseasePtr = store.get<ESM::Spell>().find(diseaseId);
+        const ESM::Spell* blightPtr = store.get<ESM::Spell>().find(blightId);
+
+        // Two summoned creatures sharing the same base ESM::Creature record.
+        MWMechanics::Spells summonA;
+        MWMechanics::Spells summonB;
+        summonA.setSpells(creatureId, false);
+        summonB.setSpells(creatureId, false);
+
+        // #9365: diseaseContact calls add(spell, false) so only summonA catches the diseases.
+        summonA.add(diseasePtr, false);
+        summonA.add(blightPtr, false);
+
+        EXPECT_TRUE(summonA.hasSpell(diseaseId));
+        EXPECT_TRUE(summonA.hasSpell(blightId));
+        EXPECT_TRUE(summonA.hasCommonDisease());
+        EXPECT_TRUE(summonA.hasBlightDisease());
+        EXPECT_FALSE(summonB.hasSpell(diseaseId));
+        EXPECT_FALSE(summonB.hasSpell(blightId));
+        EXPECT_TRUE(store.get<ESM::Creature>().find(creatureId)->mSpells.mList.empty());
+
+        // Same isolation for shared base ESM::NPC records.
+        MWMechanics::Spells npcA;
+        MWMechanics::Spells npcB;
+        npcA.setSpells(npcId, false);
+        npcB.setSpells(npcId, false);
+        npcA.add(diseasePtr, false);
+        EXPECT_TRUE(npcA.hasSpell(diseaseId));
+        EXPECT_FALSE(npcB.hasSpell(diseaseId));
+        EXPECT_TRUE(store.get<ESM::NPC>().find(npcId)->mSpells.mList.empty());
+
+        // Save/load round trip via ESM::SpellState must persist diseases on summonA only.
+        ESM::SpellState savedState;
+        summonA.writeState(savedState);
+
+        std::stringstream stream;
+        ESM::ESMWriter writer;
+        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+        writer.setRecordCount(1);
+        writer.save(stream);
+        writer.startRecord(ESM::REC_CSTA);
+        savedState.save(writer);
+        writer.endRecord(ESM::REC_CSTA);
+        writer.close();
+
+        ESM::ESMReader reader;
+        reader.open(std::make_unique<std::istringstream>(stream.str()), "disease.omwsave");
+        ASSERT_EQ(reader.getRecName(), ESM::REC_CSTA);
+        reader.getRecHeader();
+        ESM::SpellState loadedState;
+        loadedState.load(reader);
+        EXPECT_FALSE(reader.hasMoreSubs());
+
+        MWMechanics::Spells reloadedA;
+        reloadedA.setSpells(creatureId, false);
+        reloadedA.readState(loadedState, nullptr);
+        EXPECT_TRUE(reloadedA.hasSpell(diseaseId));
+        EXPECT_TRUE(reloadedA.hasSpell(blightId));
+
+        // Freshly spawned instance of the same base creature remains disease-free.
+        MWMechanics::Spells summonC;
+        summonC.setSpells(creatureId, false);
+        EXPECT_FALSE(summonC.hasSpell(diseaseId));
+        EXPECT_FALSE(summonC.hasSpell(blightId));
+        EXPECT_TRUE(store.get<ESM::Creature>().find(creatureId)->mSpells.mList.empty());
+
+        // Purging disease from reloadedA cures only reloadedA without affecting summonA or base record.
+        reloadedA.purgeCommonDisease();
+        EXPECT_FALSE(reloadedA.hasSpell(diseaseId));
+        EXPECT_TRUE(reloadedA.hasSpell(blightId));
+        EXPECT_TRUE(summonA.hasSpell(diseaseId));
+        EXPECT_TRUE(store.get<ESM::Creature>().find(creatureId)->mSpells.mList.empty());
+    }
+
+    TEST(BrutalUpstreamFixes, PureCasterFallbackLeavesAntiFleeAtZeroForSummonerFlee)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+        MWClass::Npc::registerSelf();
+
+        insertFloatGmst(store, "fAIFleeHealthMult", 7.f);
+        insertFloatGmst(store, "fAIFleeFleeMult", 0.3f);
+        insertIntGmst(store, "iWereWolfLevelToAttack", 20);
+        insertIntGmst(store, "iWereWolfFleeMod", 100);
+
+        const ESM::RefId selfSpellId = ESM::RefId::stringRefId("test_shield_self");
+        const ESM::RefId dotSpellId = ESM::RefId::stringRefId("test_fire_touch_dot");
+        const ESM::RefId npcId = ESM::RefId::stringRefId("test_summoner_npc");
+
+        ESM::Spell selfSpell;
+        selfSpell.blank();
+        selfSpell.mId = selfSpellId;
+        selfSpell.mData.mType = ESM::Spell::ST_Spell;
+        selfSpell.mEffects.populate(
+            { ESM::ENAMstruct{ ESM::MagicEffect::Shield, {}, {}, ESM::RT_Self, 0, 10, 10, 10 } });
+        store.insertStatic(selfSpell);
+
+        ESM::Spell dotSpell;
+        dotSpell.blank();
+        dotSpell.mId = dotSpellId;
+        dotSpell.mData.mType = ESM::Spell::ST_Spell;
+        dotSpell.mEffects.populate(
+            { ESM::ENAMstruct{ ESM::MagicEffect::FireDamage, {}, {}, ESM::RT_Touch, 0, 10, 5, 5 } });
+        store.insertStatic(dotSpell);
+
+        ESM::NPC npcBase;
+        npcBase.blank();
+        npcBase.mId = npcId;
+        store.insertStatic(npcBase);
+        store.setUp();
+
+        MWMechanics::Spells casterSpells;
+        casterSpells.setSpells(npcId, false);
+        casterSpells.add(store.get<ESM::Spell>().find(selfSpellId), false);
+        casterSpells.add(store.get<ESM::Spell>().find(dotSpellId), false);
+
+        float bestActionRating = 0.f;
+        float antiFleeRating = 0.f;
+        std::unique_ptr<MWMechanics::Action> bestAction = std::make_unique<MWMechanics::ActionWeapon>(MWWorld::Ptr());
+
+        // Fallback picks the Touch DoT spell (ignoring RT_Self) without modifying antiFleeRating.
+        const bool picked = MWMechanics::applyBrutalPureCasterFallback(
+            casterSpells,
+            [&](const ESM::Spell* spell) { return spell->mId == dotSpellId ? 42.f : 100.f; },
+            bestActionRating, bestAction);
+        EXPECT_TRUE(picked);
+        EXPECT_FLOAT_EQ(bestActionRating, 42.f);
+        EXPECT_EQ(bestAction->getSpell(), dotSpellId);
+        EXPECT_FLOAT_EQ(antiFleeRating, 0.f);
+
+        // Set up two stub NPCs to exercise real makeFleeDecision.
+        std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*> statsByRef;
+        TestNpcStubClass stubClass(statsByRef);
+
+        MWMechanics::NpcStats casterStats;
+        casterStats.setHealth(100.f);
+        casterStats.setAiSetting(MWMechanics::AiSetting::Flee, 0);
+        MWMechanics::NpcStats targetStats;
+        targetStats.setHealth(100.f);
+
+        ESM::CellRef refA{};
+        refA.blank();
+        refA.mRefID = npcId;
+        MWWorld::LiveCellRef<ESM::NPC> liveCaster(refA, store.get<ESM::NPC>().find(npcId));
+        MWWorld::LiveCellRef<ESM::NPC> liveTarget(refA, store.get<ESM::NPC>().find(npcId));
+        liveCaster.mClass = &stubClass;
+        liveTarget.mClass = &stubClass;
+        statsByRef[&liveCaster] = &casterStats;
+        statsByRef[&liveTarget] = &targetStats;
+
+        MWWorld::Ptr casterPtr(&liveCaster);
+        MWWorld::Ptr targetPtr(&liveTarget);
+
+        // Non-summoner pure caster with flee == 0 does NOT flee and keeps holding spell range.
+        EXPECT_FALSE(MWMechanics::makeFleeDecision(casterPtr, targetPtr, antiFleeRating));
+
+        // Summoner with an active summon MUST flee when antiFleeRating stays 0.f (#5354).
+        casterStats.getSummonedCreatureMap().emplace(
+            ESM::MagicEffect::SummonAncestralGhost, ESM::RefNum{ 1u, -1 });
+        EXPECT_TRUE(MWMechanics::makeFleeDecision(casterPtr, targetPtr, antiFleeRating));
+        // Confirm the old bug: raising antiFleeRating > 0 blocked post-summon flee.
+        EXPECT_FALSE(MWMechanics::makeFleeDecision(casterPtr, targetPtr, 42.f));
+    }
+
+    TEST(BrutalUpstreamFixes, HeldCombatSpellInvalidatesOnDrawStateSwitchButKeepsTickingDot)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+        MWClass::Npc::registerSelf();
+
+        insertFloatGmst(store, "fEffectCostMult", 0.5f);
+        insertFloatGmst(store, "iAlchemyMod", 2.f);
+
+        auto addHarmfulMgef = [&](ESM::RefId id, int32_t extraFlags = 0) {
+            ESM::MagicEffect mgef;
+            mgef.blank();
+            mgef.mId = id;
+            mgef.mData.mBaseCost = 2.f;
+            mgef.mData.mFlags = ESM::MagicEffect::Harmful | ESM::MagicEffect::CastTouch | extraFlags;
+            store.insertStatic(mgef);
+        };
+        addHarmfulMgef(ESM::MagicEffect::Blind);
+        addHarmfulMgef(ESM::MagicEffect::Sound);
+        addHarmfulMgef(ESM::MagicEffect::Silence, ESM::MagicEffect::NoMagnitude);
+
+        const ESM::RefId npcId = ESM::RefId::stringRefId("test_caster_target");
+        ESM::NPC npcBase;
+        npcBase.blank();
+        npcBase.mId = npcId;
+        store.insertStatic(npcBase);
+        store.setUp();
+
+        std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*> statsByRef;
+        TestNpcStubClass stubClass(statsByRef);
+        MWMechanics::NpcStats casterStats;
+        MWMechanics::NpcStats targetStats;
+
+        ESM::CellRef ref{};
+        ref.blank();
+        ref.mRefID = npcId;
+        MWWorld::LiveCellRef<ESM::NPC> liveCaster(ref, store.get<ESM::NPC>().find(npcId));
+        MWWorld::LiveCellRef<ESM::NPC> liveTarget(ref, store.get<ESM::NPC>().find(npcId));
+        liveCaster.mClass = &stubClass;
+        liveTarget.mClass = &stubClass;
+        statsByRef[&liveCaster] = &casterStats;
+        statsByRef[&liveTarget] = &targetStats;
+
+        MWWorld::Ptr casterPtr(&liveCaster);
+        MWWorld::Ptr targetPtr(&liveTarget);
+
+        const ESM::ENAMstruct blindEffect{ ESM::MagicEffect::Blind, {}, {}, ESM::RT_Touch, 0, 10, 20, 20 };
+        const ESM::ENAMstruct silenceEffect{ ESM::MagicEffect::Silence, {}, {}, ESM::RT_Touch, 0, 10, 1, 1 };
+
+        // Blind rates > 0 against Weapon draw state, then drops to 0 when target switches to Spell/Nothing.
+        targetStats.setDrawState(MWMechanics::DrawState::Weapon);
+        const float blindVsWeapon = MWMechanics::rateEffect(blindEffect, casterPtr, targetPtr);
+        EXPECT_GT(blindVsWeapon, 0.f);
+
+        targetStats.setDrawState(MWMechanics::DrawState::Spell);
+        const float blindVsSpell = MWMechanics::rateEffect(blindEffect, casterPtr, targetPtr);
+        EXPECT_FLOAT_EQ(blindVsSpell, 0.f);
+
+        // Silence rates > 0 against Spell draw state, then drops to 0 when target switches to Weapon.
+        EXPECT_GT(MWMechanics::rateEffect(silenceEffect, casterPtr, targetPtr), 0.f);
+        targetStats.setDrawState(MWMechanics::DrawState::Weapon);
+        EXPECT_FLOAT_EQ(MWMechanics::rateEffect(silenceEffect, casterPtr, targetPtr), 0.f);
+
+        // #7111: When DrawState switch invalidates the held spell (both current and ignoring-active ratings <= 0),
+        // evaluateHeldCombatSpell immediately clears mActionCooldown, mCurrentAction, and mReadyToAttack.
+        {
+            float actionCooldown = 2.5f;
+            std::unique_ptr<MWMechanics::Action> currentAction
+                = std::make_unique<MWMechanics::ActionSpell>(ESM::RefId::stringRefId("test_blind_spell"));
+            bool readyToAttack = true;
+
+            const bool canStart = MWMechanics::evaluateHeldCombatSpell(
+                blindVsSpell, blindVsSpell, actionCooldown, currentAction, readyToAttack);
+            EXPECT_FALSE(canStart);
+            EXPECT_FLOAT_EQ(actionCooldown, 0.f);
+            EXPECT_EQ(currentAction, nullptr);
+            EXPECT_FALSE(readyToAttack);
+        }
+
+        // Pure caster waiting for a still-ticking DoT (current == 0, ignoring-active > 0) MUST keep holding its spell.
+        {
+            float actionCooldown = 0.5f;
+            const ESM::RefId dotId = ESM::RefId::stringRefId("test_dot_spell");
+            std::unique_ptr<MWMechanics::Action> currentAction = std::make_unique<MWMechanics::ActionSpell>(dotId);
+            bool readyToAttack = true;
+
+            const bool canStart = MWMechanics::evaluateHeldCombatSpell(
+                0.f, 25.f, actionCooldown, currentAction, readyToAttack);
+            EXPECT_FALSE(canStart);
+            EXPECT_FLOAT_EQ(actionCooldown, 0.5f);
+            ASSERT_NE(currentAction, nullptr);
+            EXPECT_EQ(currentAction->getSpell(), dotId);
+            EXPECT_TRUE(readyToAttack);
+        }
+
+        // Ready-to-cast spell (current > 0) returns true and preserves state.
+        {
+            float actionCooldown = 0.f;
+            const ESM::RefId readyId = ESM::RefId::stringRefId("test_ready_spell");
+            std::unique_ptr<MWMechanics::Action> currentAction = std::make_unique<MWMechanics::ActionSpell>(readyId);
+            bool readyToAttack = true;
+
+            const bool canStart = MWMechanics::evaluateHeldCombatSpell(
+                blindVsWeapon, blindVsWeapon, actionCooldown, currentAction, readyToAttack);
+            EXPECT_TRUE(canStart);
+            ASSERT_NE(currentAction, nullptr);
+            EXPECT_EQ(currentAction->getSpell(), readyId);
+            EXPECT_TRUE(readyToAttack);
         }
     }
 }

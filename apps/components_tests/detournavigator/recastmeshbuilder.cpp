@@ -1,8 +1,17 @@
 #include "operators.hpp"
+#include "settings.hpp"
 #include <memory>
 
+#include <components/detournavigator/agentbounds.hpp>
+#include <components/detournavigator/flags.hpp>
+#include <components/detournavigator/makenavmesh.hpp>
+#include <components/detournavigator/navmeshdata.hpp>
+#include <components/detournavigator/offmeshconnection.hpp>
+#include <components/detournavigator/preparednavmeshdata.hpp>
 #include <components/detournavigator/recastmesh.hpp>
 #include <components/detournavigator/recastmeshbuilder.hpp>
+#include <components/detournavigator/settingsutils.hpp>
+#include <components/esm3/loadland.hpp>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
@@ -21,6 +30,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 
 namespace DetourNavigator
 {
@@ -772,5 +782,87 @@ namespace
         expected.mMinX = 1;
         expected.mMinY = 1;
         EXPECT_EQ(recastMesh->getHeightfields(), std::vector<Heightfield>({ expected }));
+    }
+
+    TEST_F(DetourNavigatorRecastMeshBuilderTest, prepare_navmesh_water_at_issue_8281_coordinates)
+    {
+        const Settings settings = Tests::makeSettings();
+        const AgentBounds agentBounds{ CollisionShapeType::Aabb, { 29.0f, 29.0f, 66.0f } };
+        const ESM::RefId worldspace = ESM::RefId::stringRefId("sys::default");
+        // Tile (-52, -52) spans navmesh X/Z around -668.8..-652.8 (exact #8281 crash neighborhood at -657.2)
+        // inside exterior cell (-5, -5).
+        const TilePosition tilePosition(-52, -52);
+        const TileBounds realTileBounds = makeRealTileBoundsWithBorder(settings.mRecast, tilePosition);
+
+        RecastMeshBuilder builder(realTileBounds);
+        builder.addWater(osg::Vec2i(-5, -5), Water{ ESM::Land::REAL_SIZE, 0.0f });
+        const auto recastMesh = std::move(builder).create(mVersion);
+
+        const auto prepared
+            = prepareNavMeshTileData(*recastMesh, worldspace, tilePosition, agentBounds, settings.mRecast);
+        ASSERT_NE(prepared, nullptr);
+        ASSERT_GT(prepared->mPolyMesh.npolys, 0);
+        for (int i = 0; i < prepared->mPolyMesh.npolys; ++i)
+        {
+            EXPECT_EQ(prepared->mPolyMesh.areas[i], AreaType_water);
+            EXPECT_EQ(prepared->mPolyMesh.flags[i], Flag_swim);
+        }
+
+        const NavMeshData tileData = makeNavMeshTileData(*prepared, {}, agentBounds, tilePosition, settings.mRecast);
+        EXPECT_NE(tileData.mValue, nullptr);
+        EXPECT_GT(tileData.mSize, 0);
+    }
+
+    TEST_F(DetourNavigatorRecastMeshBuilderTest, prepare_navmesh_water_and_flat_heightfield_at_extreme_coordinates)
+    {
+        const Settings settings = Tests::makeSettings();
+        const AgentBounds agentBounds{ CollisionShapeType::Aabb, { 29.0f, 29.0f, 66.0f } };
+        const ESM::RefId worldspace = ESM::RefId::stringRefId("sys::default");
+
+        // Large world coordinates near tile boundaries (navmesh coords ~ +/- 1.28e6, well within 2^22).
+        const TilePosition waterTile(100000, -100000);
+        const TileBounds waterTileBounds = makeRealTileBoundsWithBorder(settings.mRecast, waterTile);
+        const osg::Vec2i waterCell(
+            static_cast<int>(std::floor(waterTileBounds.mMin.x() / ESM::Land::REAL_SIZE)),
+            static_cast<int>(std::floor(waterTileBounds.mMin.y() / ESM::Land::REAL_SIZE)));
+
+        RecastMeshBuilder waterBuilder(waterTileBounds);
+        for (int dx = 0; dx <= 1; ++dx)
+            for (int dy = 0; dy <= 1; ++dy)
+                waterBuilder.addWater(waterCell + osg::Vec2i(dx, dy), Water{ ESM::Land::REAL_SIZE, -12.5f });
+        const auto waterMesh = std::move(waterBuilder).create(mVersion);
+
+        const auto preparedWater
+            = prepareNavMeshTileData(*waterMesh, worldspace, waterTile, agentBounds, settings.mRecast);
+        ASSERT_NE(preparedWater, nullptr);
+        ASSERT_GT(preparedWater->mPolyMesh.npolys, 0);
+        for (int i = 0; i < preparedWater->mPolyMesh.npolys; ++i)
+        {
+            EXPECT_EQ(preparedWater->mPolyMesh.areas[i], AreaType_water);
+            EXPECT_EQ(preparedWater->mPolyMesh.flags[i], Flag_swim);
+        }
+
+        // Flat heightfield rasterization through the same Rectangle fast path.
+        const TilePosition flatTile(-50000, 50000);
+        const TileBounds flatTileBounds = makeRealTileBoundsWithBorder(settings.mRecast, flatTile);
+        const osg::Vec2i flatCell(
+            static_cast<int>(std::floor(flatTileBounds.mMin.x() / ESM::Land::REAL_SIZE)),
+            static_cast<int>(std::floor(flatTileBounds.mMin.y() / ESM::Land::REAL_SIZE)));
+
+        RecastMeshBuilder flatBuilder(flatTileBounds);
+        for (int dx = 0; dx <= 1; ++dx)
+            for (int dy = 0; dy <= 1; ++dy)
+                flatBuilder.addHeightfield(flatCell + osg::Vec2i(dx, dy), ESM::Land::REAL_SIZE, 256.0f);
+        const auto flatMesh = std::move(flatBuilder).create(mVersion);
+
+        const auto preparedFlat
+            = prepareNavMeshTileData(*flatMesh, worldspace, flatTile, agentBounds, settings.mRecast);
+        ASSERT_NE(preparedFlat, nullptr);
+        ASSERT_GT(preparedFlat->mPolyMesh.npolys, 0);
+        for (int i = 0; i < preparedFlat->mPolyMesh.npolys; ++i)
+        {
+            EXPECT_EQ(preparedFlat->mPolyMesh.areas[i], AreaType_ground);
+            EXPECT_EQ(preparedFlat->mPolyMesh.flags[i], Flag_walk);
+        }
     }
 }

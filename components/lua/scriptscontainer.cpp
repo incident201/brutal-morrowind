@@ -1,6 +1,7 @@
 #include <components/esm3/saverecovery.hpp>
 #include "scriptscontainer.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "scripttracker.hpp"
@@ -107,6 +108,7 @@ namespace LuaUtil
         debugName.push_back(']');
 
         Script& script = data.mScripts[scriptId];
+        script.mGeneration = mNextScriptGeneration++;
         script.mHiddenData = view.newTable();
         script.mHiddenData[sScriptIdKey] = ScriptId{ this, scriptId };
         script.mHiddenData[sScriptDebugNameKey] = debugName;
@@ -240,6 +242,9 @@ namespace LuaUtil
             removeHandler(handlers->mList, scriptId);
         for (auto& [_, handlers] : data.mEventHandlers)
             removeHandler(handlers, scriptId);
+        removeTimers(data.mSimulationTimersQueue, scriptId);
+        removeTimers(data.mGameTimersQueue, scriptId);
+        removeTimers(data.mRealTimeTimersQueue, scriptId);
     }
 
     void ScriptsContainer::insertInterface(int scriptId, const Script& script)
@@ -428,6 +433,9 @@ namespace LuaUtil
         auto saveTimerFn = [&](const Timer& timer, TimerType timerType) {
             if (!timer.mSerializable)
                 return;
+            auto scriptIt = loadedData.mScripts.find(timer.mScriptId);
+            if (scriptIt == loadedData.mScripts.end() || scriptIt->second.mGeneration != timer.mScriptGeneration)
+                return;
             ESM::LuaTimer savedTimer;
             savedTimer.mTime = timer.mTime;
             if (timerType == TimerType::REAL_TIME)
@@ -592,12 +600,17 @@ namespace LuaUtil
                         ESM::SaveRecovery::scriptError("Lua onLoad failed");
                     }
                 }
+                auto scriptIt = data.mScripts.find(scriptId);
+                if (scriptIt == data.mScripts.end())
+                    continue;
+                const uint64_t scriptGeneration = scriptIt->second.mGeneration;
                 for (const ESM::LuaTimer& savedTimer : scriptInfo.mSavedData->mTimers)
                 {
                     Timer timer;
                     timer.mCallback = savedTimer.mCallbackName;
                     timer.mSerializable = true;
                     timer.mScriptId = scriptId;
+                    timer.mScriptGeneration = scriptGeneration;
                     timer.mTime = savedTimer.mType == TimerType::REAL_TIME ? (currentRealTime + savedTimer.mTime)
                                                                            : savedTimer.mTime;
 
@@ -706,17 +719,27 @@ namespace LuaUtil
         std::push_heap(timerQueue.begin(), timerQueue.end());
     }
 
+    void ScriptsContainer::removeTimers(std::vector<Timer>& timerQueue, int scriptId)
+    {
+        const size_t erased
+            = std::erase_if(timerQueue, [scriptId](const Timer& t) { return t.mScriptId == scriptId; });
+        if (erased > 0)
+            std::make_heap(timerQueue.begin(), timerQueue.end());
+    }
+
     void ScriptsContainer::setupSerializableTimer(
         TimerType type, double time, int scriptId, std::string_view callbackName, sol::main_object callbackArg)
     {
+        LoadedData& data = ensureLoaded();
+        Script& script = getScript(scriptId);
         Timer t;
         t.mCallback = std::string(callbackName);
         t.mScriptId = scriptId;
+        t.mScriptGeneration = script.mGeneration;
         t.mSerializable = true;
         t.mTime = time;
         t.mArg = std::move(callbackArg);
         t.mSerializedArg = serialize(t.mArg, mSerializer);
-        LoadedData& data = ensureLoaded();
 
         if (type == TimerType::REAL_TIME)
             insertTimer(data.mRealTimeTimersQueue, std::move(t));
@@ -728,15 +751,17 @@ namespace LuaUtil
     void ScriptsContainer::setupUnsavableTimer(
         TimerType type, double time, int scriptId, sol::main_protected_function callback)
     {
+        LoadedData& data = ensureLoaded();
+        Script& script = getScript(scriptId);
         Timer t;
         t.mScriptId = scriptId;
+        t.mScriptGeneration = script.mGeneration;
         t.mSerializable = false;
         t.mTime = time;
 
         t.mCallback = mTemporaryCallbackCounter;
-        getScript(t.mScriptId).mTemporaryCallbacks.emplace(mTemporaryCallbackCounter, std::move(callback));
+        script.mTemporaryCallbacks.emplace(mTemporaryCallbackCounter, std::move(callback));
         mTemporaryCallbackCounter++;
-        LoadedData& data = ensureLoaded();
 
         if (type == TimerType::REAL_TIME)
             insertTimer(data.mRealTimeTimersQueue, std::move(t));
@@ -749,7 +774,11 @@ namespace LuaUtil
     {
         try
         {
-            Script& script = getScript(t.mScriptId);
+            LoadedData& data = ensureLoaded();
+            auto scriptIt = data.mScripts.find(t.mScriptId);
+            if (scriptIt == data.mScripts.end() || scriptIt->second.mGeneration != t.mScriptGeneration)
+                return;
+            Script& script = scriptIt->second;
             if (t.mSerializable)
             {
                 const std::string& callbackName = std::get<std::string>(t.mCallback);
@@ -761,8 +790,12 @@ namespace LuaUtil
             else
             {
                 int64_t id = std::get<int64_t>(t.mCallback);
-                LuaUtil::call({ this, t.mScriptId }, script.mTemporaryCallbacks.at(id));
-                script.mTemporaryCallbacks.erase(id);
+                auto it = script.mTemporaryCallbacks.find(id);
+                if (it == script.mTemporaryCallbacks.end())
+                    return;
+                sol::main_protected_function fn = std::move(it->second);
+                script.mTemporaryCallbacks.erase(it);
+                LuaUtil::call({ this, t.mScriptId }, fn);
             }
         }
         catch (std::exception& e)

@@ -148,4 +148,95 @@ namespace
         });
     }
 
+    TEST(LuaUtilStorageTest, AtomicSaveCleanRoundTripAndNoLeftoverTempFile)
+    {
+        LuaUtil::LuaState luaState{ nullptr, nullptr };
+        const auto testDir = std::filesystem::temp_directory_path() / "openmw_test_lua_storage_atomic_roundtrip";
+        std::error_code ec;
+        std::filesystem::remove_all(testDir, ec);
+        ASSERT_TRUE(std::filesystem::create_directories(testDir));
+
+        const auto storagePath = testDir / "player_storage.bin";
+        auto tmpPath = storagePath;
+        tmpPath += ".tmp";
+
+        luaState.protectedCall([&](LuaUtil::LuaView& view) {
+            LuaUtil::LuaStorage::initLuaBindings(view);
+            LuaUtil::LuaStorage storage;
+            auto& lua = view.sol();
+            storage.setActive(true);
+
+            lua["sec"] = storage.getMutableSection(lua, "sec");
+            lua.safe_script("sec:set('x', 10)");
+            storage.save(lua, storagePath);
+
+            EXPECT_TRUE(std::filesystem::exists(storagePath));
+            EXPECT_FALSE(std::filesystem::exists(tmpPath));
+
+            // Overwrite-save replaces the existing file atomically with no leftover .tmp.
+            lua.safe_script("sec:set('x', 20)");
+            lua.safe_script("sec:set('label', 'updated')");
+            storage.save(lua, storagePath);
+
+            EXPECT_TRUE(std::filesystem::exists(storagePath));
+            EXPECT_FALSE(std::filesystem::exists(tmpPath));
+
+            LuaUtil::LuaStorage loaded;
+            loaded.setActive(true);
+            loaded.load(lua, storagePath);
+            lua["loadedSec"] = loaded.getMutableSection(lua, "sec");
+            EXPECT_EQ(get<int>(lua, "loadedSec:get('x')"), 20);
+            EXPECT_EQ(get<std::string>(lua, "loadedSec:get('label')"), "updated");
+        });
+
+        std::filesystem::remove_all(testDir, ec);
+    }
+
+    TEST(LuaUtilStorageTest, AtomicSavePreservesExistingFileOnFailure)
+    {
+        LuaUtil::LuaState luaState{ nullptr, nullptr };
+        const auto testDir = std::filesystem::temp_directory_path() / "openmw_test_lua_storage_atomic_preserve";
+        std::error_code ec;
+        std::filesystem::remove_all(testDir, ec);
+        ASSERT_TRUE(std::filesystem::create_directories(testDir));
+
+        const auto storagePath = testDir / "player_storage.bin";
+        auto tmpPath = storagePath;
+        tmpPath += ".tmp";
+        const auto targetIsDirPath = testDir / "dir_target";
+        auto targetIsDirTmpPath = targetIsDirPath;
+        targetIsDirTmpPath += ".tmp";
+
+        luaState.protectedCall([&](LuaUtil::LuaView& view) {
+            LuaUtil::LuaStorage::initLuaBindings(view);
+            LuaUtil::LuaStorage storage;
+            auto& lua = view.sol();
+            storage.setActive(true);
+
+            lua["sec"] = storage.getMutableSection(lua, "sec");
+            lua.safe_script("sec:set('x', 42)");
+            storage.save(lua, storagePath);
+            ASSERT_TRUE(std::filesystem::exists(storagePath));
+
+            // Block opening the sibling .tmp file by placing a directory at its path.
+            ASSERT_TRUE(std::filesystem::create_directory(tmpPath));
+            lua.safe_script("sec:set('x', 999)");
+            EXPECT_NO_THROW(storage.save(lua, storagePath));
+
+            // Existing good storage file must remain intact and readable.
+            LuaUtil::LuaStorage loaded;
+            loaded.setActive(true);
+            loaded.load(lua, storagePath);
+            lua["loadedSec"] = loaded.getMutableSection(lua, "sec");
+            EXPECT_EQ(get<int>(lua, "loadedSec:get('x')"), 42);
+
+            // When rename fails (target path is a directory), the temporary file must be cleaned up.
+            ASSERT_TRUE(std::filesystem::create_directory(targetIsDirPath));
+            EXPECT_NO_THROW(storage.save(lua, targetIsDirPath));
+            EXPECT_FALSE(std::filesystem::exists(targetIsDirTmpPath));
+        });
+
+        std::filesystem::remove_all(testDir, ec);
+    }
+
 }

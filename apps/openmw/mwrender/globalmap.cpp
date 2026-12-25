@@ -1,5 +1,8 @@
 #include "globalmap.hpp"
 
+#include <cassert>
+#include <cstring>
+
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/Image>
@@ -203,11 +206,7 @@ namespace MWRender
             mAlphaTexture->setImage(alphaImage);
             mAlphaTexture->setResizeNonPowerOfTwoHint(false);
 
-            mOverlayImage = new osg::Image;
-            mOverlayImage->allocateImage(mWidth, mHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE);
-            assert(mOverlayImage->isDataContiguous());
-
-            memset(mOverlayImage->data(), 0, mOverlayImage->getTotalSizeInBytes());
+            mOverlayImage = GlobalMap::createEmptyOverlayImage(mWidth, mHeight);
 
             mOverlayTexture = new osg::Texture2D;
             mOverlayTexture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
@@ -246,10 +245,10 @@ namespace MWRender
     };
 
     GlobalMap::GlobalMap(osg::Group* root, const std::shared_ptr<SceneUtil::WorkQueue>& workQueue)
-        : mRoot(new osg::Group)
-        , mWorkQueue(workQueue)
-        , mWidth(0)
+        : mWidth(0)
         , mHeight(0)
+        , mRoot(new osg::Group)
+        , mWorkQueue(workQueue)
         , mMinX(0)
         , mMaxX(0)
         , mMinY(0)
@@ -437,11 +436,29 @@ namespace MWRender
             originX, mHeight - originY, cellSize, cellSize, std::move(localMapTexture), false, true);
     }
 
+    osg::ref_ptr<osg::Image> GlobalMap::createEmptyOverlayImage(int width, int height)
+    {
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        image->allocateImage(width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+        assert(image->isDataContiguous());
+        if (image->data() != nullptr && image->getTotalSizeInBytes() > 0)
+            std::memset(image->data(), 0, image->getTotalSizeInBytes());
+        return image;
+    }
+
+    osg::ref_ptr<osg::Image> GlobalMap::cloneOverlayImage(const osg::Image& source)
+    {
+        return new osg::Image(source, osg::CopyOp::DEEP_COPY_ALL);
+    }
+
     void GlobalMap::clear()
     {
         ensureLoaded();
 
-        memset(mOverlayImage->data(), 0, mOverlayImage->getTotalSizeInBytes());
+        // Allocate a fresh zeroed image instead of mutating mOverlayImage in place,
+        // avoiding data races if any texture or async PNG job still holds a previous image.
+        mOverlayImage = createEmptyOverlayImage(mWidth, mHeight);
+        mWritePng = nullptr;
 
         mPendingImageDest.clear();
 
@@ -564,7 +581,9 @@ namespace MWRender
 
         if (srcBox == destBox && imageWidth == mWidth && imageHeight == mHeight)
         {
-            mOverlayImage = image;
+            // Keep CPU overlay state independent from the texture's osg::Image so DrawThread
+            // uploads in osg::Texture2D::apply() can never race with main-thread updates.
+            mOverlayImage = cloneOverlayImage(*image);
 
             requestOverlayTextureUpdate(0, 0, mWidth, mHeight, std::move(texture), true, false);
         }

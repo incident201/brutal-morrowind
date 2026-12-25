@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <system_error>
 
 #include <components/debug/debuglog.hpp>
 
@@ -298,9 +299,44 @@ namespace LuaUtil
         }
         std::string serializedData = serialize(data);
         Log(Debug::Info) << "Saving Lua storage \"" << path << "\" (" << serializedData.size() << " bytes)";
-        std::ofstream fout(path, std::fstream::binary);
-        fout.write(serializedData.data(), serializedData.size());
-        fout.close();
+        auto tmpPath = path;
+        tmpPath += ".tmp";
+        auto removeTmp = [&]() {
+            std::error_code removeEc;
+            std::filesystem::remove(tmpPath, removeEc);
+        };
+        {
+            std::ofstream fout(tmpPath, std::fstream::binary | std::fstream::trunc);
+            if (!fout)
+            {
+                Log(Debug::Error) << "Cannot open \"" << tmpPath << "\" for writing Lua storage";
+                return;
+            }
+            fout.write(serializedData.data(), static_cast<std::streamsize>(serializedData.size()));
+            fout.flush();
+            fout.close();
+            if (!fout)
+            {
+                Log(Debug::Error) << "Failed to write Lua storage to \"" << tmpPath << "\"";
+                removeTmp();
+                return;
+            }
+        }
+        std::error_code sizeEc;
+        const auto writtenSize = std::filesystem::file_size(tmpPath, sizeEc);
+        if (sizeEc || writtenSize != serializedData.size())
+        {
+            Log(Debug::Error) << "Failed to verify Lua storage size for \"" << tmpPath << "\"";
+            removeTmp();
+            return;
+        }
+        std::error_code renameEc;
+        std::filesystem::rename(tmpPath, path, renameEc);
+        if (renameEc)
+        {
+            Log(Debug::Error) << "Cannot rename \"" << tmpPath << "\" to \"" << path << "\": " << renameEc.message();
+            removeTmp();
+        }
     }
 
     const std::shared_ptr<LuaStorage::Section>& LuaStorage::getSection(std::string_view sectionName)

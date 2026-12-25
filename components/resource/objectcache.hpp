@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -171,6 +172,17 @@ namespace Resource
             const auto itr = mItems.find(key);
             if (itr != mItems.end())
                 mItems.erase(itr);
+        }
+
+        /** Remove the supplied keys under one lock, including cached nullptr values.
+            Returns the number of removed entries without changing lookup or expiry statistics. */
+        std::size_t removeObjectsFromCache(std::span<const KeyType> keys)
+        {
+            const std::lock_guard<std::mutex> lock(mMutex);
+            std::size_t removed = 0;
+            for (const KeyType& key : keys)
+                removed += mItems.erase(key);
+            return removed;
         }
 
         /** Get a value from the object cache; a default-constructed one if absent. */

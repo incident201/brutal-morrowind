@@ -304,6 +304,7 @@ local function deduct(amount)
     return actual
 end
 local function update(dt)
+    if not dt or dt <= 0 then return end
     -- Loaded events are delivered before onUpdate. A release that succeeded
     -- before saving has already been handled, and an unlaunched prop is gone.
     if loadingThrow then pendingThrow,loadingThrow=nil,false end

@@ -3,6 +3,8 @@
 #include <apps/openmw/mwbase/environment.hpp>
 #include <apps/openmw/mwclass/container.hpp>
 #include <apps/openmw/mwclass/misc.hpp>
+#include <apps/openmw/mwinput/actions.hpp>
+#include <apps/openmw/mwinput/bindingsmanager.hpp>
 #include <apps/openmw/mwsound/openaloutput.hpp>
 #include <apps/openmw/mwsound/sound.hpp>
 #include <apps/openmw/mwsound/sounddecoder.hpp>
@@ -35,10 +37,16 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
+
+namespace MWWorld
+{
+    float selectGroundDropZ(float fallbackZ, std::optional<float> physicsHitZ, std::optional<float> renderHitZ);
+}
 
 namespace
 {
@@ -725,5 +733,92 @@ namespace
         ASSERT_TRUE(SceneUtil::RigGeometry::tryComputeDynamicSkinBound(*skeleton, bs));
         EXPECT_TRUE(bs.contains(osg::Vec3f(100.f, 0.f, 0.f)));
         EXPECT_TRUE(bs.contains(osg::Vec3f(100.f, 0.f, 140.f)));
+    }
+
+    // -------------------------------------------------------------------------
+    // Upstream #8435: Ground drop height selection must prefer an invisible
+    // physics collider over a lower visual floor while preserving visual fallback.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave3, GroundDropHeightSelectionPrefersHigherPhysicsColliderOverVisualFloor)
+    {
+        // Invisible collision wall at Z=500 above visual floor at Z=100 -> collider wins.
+        EXPECT_FLOAT_EQ(MWWorld::selectGroundDropZ(500.f, 500.f, 100.f), 500.f);
+        // Invisible collision wall over void (no visual hit) -> collider wins.
+        EXPECT_FLOAT_EQ(MWWorld::selectGroundDropZ(500.f, 500.f, std::nullopt), 500.f);
+        // Non-colliding visual rug/plank slightly above physics floor -> higher visual surface wins.
+        EXPECT_FLOAT_EQ(MWWorld::selectGroundDropZ(105.f, 100.f, 105.f), 105.f);
+        // Visual-only floor with no physics hit -> visual floor used.
+        EXPECT_FLOAT_EQ(MWWorld::selectGroundDropZ(120.f, std::nullopt, 100.f), 100.f);
+        // Neither ray hits -> actor's fallback Z preserved.
+        EXPECT_FLOAT_EQ(MWWorld::selectGroundDropZ(250.f, std::nullopt, std::nullopt), 250.f);
+    }
+
+    // -------------------------------------------------------------------------
+    // Upstream #8892: Gamepad X/Y chords defer ToggleWeapon/ToggleSpell until
+    // release, suppress toggle when a cycle chord was used, and keep keyboard
+    // ToggleWeapon/ToggleSpell immediate on press.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave3, GamepadChordDefersToggleUntilReleaseAndSuppressesAfterCycle)
+    {
+        MWInput::GamepadChordState chord;
+        int remapped = -1;
+
+        // 1. Gamepad X press + release (no chord) -> fires ToggleWeapon on release only.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 1.f, 0.f, true, false, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 0.f, 1.f, true, true, false, remapped),
+            std::optional<int>(MWInput::A_ToggleWeapon));
+
+        // 2. Gamepad X press + RT (Use) + release -> fires CycleWeaponRight, suppresses ToggleWeapon on release.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 1.f, 0.f, true, false, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Use, 1.f, 0.5f, true, true, false, remapped),
+            std::optional<int>(MWInput::A_CycleWeaponRight));
+        EXPECT_EQ(remapped, MWInput::A_CycleWeaponRight);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Use, 0.5f, 1.f, true, true, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(remapped, MWInput::A_CycleWeaponRight);
+        // Second cycle during the same hold also works.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Use, 1.f, 0.5f, true, true, false, remapped),
+            std::optional<int>(MWInput::A_CycleWeaponRight));
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Use, 0.5f, 1.f, true, true, false, remapped),
+            std::nullopt);
+        // Releasing X after cycling must NOT fire ToggleWeapon (no holster / _requestWeaponWipe).
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 0.f, 1.f, true, true, false, remapped),
+            std::nullopt);
+
+        // 3. Gamepad Y press + LT (Jump) + release -> fires CycleSpellLeft, suppresses ToggleSpell on release.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 1.f, 0.f, true, false, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Jump, 1.f, 0.5f, true, false, true, remapped),
+            std::optional<int>(MWInput::A_CycleSpellLeft));
+        EXPECT_EQ(remapped, MWInput::A_CycleSpellLeft);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_Jump, 0.5f, 1.f, true, false, true, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 0.f, 1.f, true, false, true, remapped),
+            std::nullopt);
+
+        // 4. Gamepad Y press + release (no chord) -> fires ToggleSpell on release.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 1.f, 0.f, true, false, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 0.f, 1.f, true, false, true, remapped),
+            std::optional<int>(MWInput::A_ToggleSpell));
+
+        // 5. Keyboard F / R (gamepadChordsActive == false) -> fires immediately on press, nothing on release.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 1.f, 0.f, false, false, false, remapped),
+            std::optional<int>(MWInput::A_ToggleWeapon));
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 0.f, 1.f, false, true, false, remapped),
+            std::nullopt);
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 1.f, 0.f, false, false, false, remapped),
+            std::optional<int>(MWInput::A_ToggleSpell));
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleSpell, 0.f, 1.f, false, false, true, remapped),
+            std::nullopt);
+
+        // 6. Reset while held (e.g. GUI mode / drag-drop) suppresses stale release.
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 1.f, 0.f, true, false, false, remapped),
+            std::nullopt);
+        chord.reset();
+        EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 0.f, 1.f, true, false, false, remapped),
+            std::nullopt);
     }
 }
