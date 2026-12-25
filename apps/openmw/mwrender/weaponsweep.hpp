@@ -107,9 +107,10 @@ namespace MWRender
     struct WeaponColliderAdjust
     {
         float tipExtension = 0.f;      // Extra length past mesh.tip along blade axis (combat only, never wall bounce)
+        float baseExtension = 0.f;     // Extra length past mesh.base along -Y for double-ended staves (combat only)
         float halfWidth = 0.f;         // Half-width of extra combat band around blade edges
         float combatDepthScale = 1.f;  // Pixel-preserving view-space depth restoration for 1st-person combat (never wall bounce)
-        float forwardBias = 0.f;       // Optional forward reach along aim/facing for unarmed hands
+        float forwardBias = 0.f;       // Optional forward reach along aim/facing
         osg::Vec3f aimForward;         // World-space forward direction used when forwardBias > 0
     };
 
@@ -221,6 +222,7 @@ namespace MWRender
     void mergeActorContact(
         std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop);
     bool hasPropBeforeOrAtWall(const WeaponSweepResult& result);
+    bool hasRagdollBeforeOrAtWall(const WeaponSweepResult& result);
     void pruneAndSortSweepContacts(WeaponSweepResult& result);
 
     osg::Matrixf interpolateWeaponPose(const WeaponPoseDecomposed& a, const WeaponPoseDecomposed& b, float t);

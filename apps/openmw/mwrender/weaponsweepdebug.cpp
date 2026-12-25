@@ -261,12 +261,34 @@ namespace MWRender
                 pushLine(
                     mFrameLines, osg::Vec3f(w, extTip, 0.f) * cm, osg::Vec3f(-w, extTip, 0.f) * cm, extCol, 0.f, false);
             }
+            if (combatAdjust->baseExtension > 0.1f)
+            {
+                const float extBase = base - combatAdjust->baseExtension;
+                const float lowMidY = base + (tip - base) * 0.45f;
+                pushLine(mFrameLines, osg::Vec3f(0.f, base, 0.f) * cm, osg::Vec3f(0.f, extBase, 0.f) * cm, extCol, 0.f,
+                    false);
+                if (w > 0.1f)
+                {
+                    pushLine(mFrameLines, osg::Vec3f(w, lowMidY, 0.f) * cm, osg::Vec3f(w, extBase, 0.f) * cm, extCol,
+                        0.f, false);
+                    pushLine(mFrameLines, osg::Vec3f(-w, lowMidY, 0.f) * cm, osg::Vec3f(-w, extBase, 0.f) * cm, extCol,
+                        0.f, false);
+                    pushLine(mFrameLines, osg::Vec3f(w, extBase, 0.f) * cm, osg::Vec3f(-w, extBase, 0.f) * cm, extCol,
+                        0.f, false);
+                }
+            }
             if (combatAdjust->forwardBias > 0.1f && combatAdjust->aimForward.length2() > 0.01f)
             {
                 osg::Vec3f fwd = combatAdjust->aimForward;
                 fwd.normalize();
-                const osg::Vec3f p0 = osg::Vec3f(0.f, tip, 0.f) * cm;
+                const bool doubleEnded = combatAdjust->baseExtension > 0.1f;
+                const osg::Vec3f p0 = osg::Vec3f(0.f, doubleEnded ? extTip : tip, 0.f) * cm;
                 pushLine(mFrameLines, p0, p0 + fwd * combatAdjust->forwardBias, extCol, 0.f, false);
+                if (doubleEnded)
+                {
+                    const osg::Vec3f b0 = osg::Vec3f(0.f, base - combatAdjust->baseExtension, 0.f) * cm;
+                    pushLine(mFrameLines, b0, b0 + fwd * combatAdjust->forwardBias, extCol, 0.f, false);
+                }
             }
         }
     }

@@ -22,6 +22,9 @@ namespace MWMechanics
         static constexpr float MinDistance = 116.f;
         static constexpr float MinOpenLeapDistance = 160.f;
         static constexpr float MaxDistance = 420.f;
+        // Morrowind's vanilla gravity (627 u/s^2) makes horizontal NPC leap arcs
+        // float in slow motion for ~1s. Use snappier athletic gravity during leaps.
+        static constexpr float GravityMultiplier = 1.85f;
 
         BrutalNpcAction action = BrutalNpcAction::None;
         osg::Vec3f direction, landing;

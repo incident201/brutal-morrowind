@@ -555,7 +555,8 @@ namespace MWWorld
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) override;
         bool applySingleMeleeRagdollHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,
             const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal, const osg::Vec3f& forward,
-            int attackType, float attackStrength, bool charged, bool weak, bool slashRight) override;
+            int attackType, float attackStrength, bool charged, bool weak, bool slashRight,
+            int contactPart = -1, const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr) override;
         bool applyMeleePropHit(const Ptr& attacker, const Ptr& weapon, int attackType,
             float attackStrength, bool charged, bool weak, bool slashRight,
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) override;

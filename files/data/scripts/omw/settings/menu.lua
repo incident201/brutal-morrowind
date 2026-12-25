@@ -128,7 +128,11 @@ local function renderSetting(group, setting, value, global)
 
     -- A self-labelled renderer owns the whole row, without an empty growing
     -- title/spacer shifting it toward the edge of a wide window.
-    if (setting.renderer == 'brutalCompact' or (type(argument) == 'table' and argument.selfLabelled == true))
+    -- Storage returns read-only tables as userdata, so accept both table and userdata.
+    local selfLabelled = argument ~= nil
+        and (type(argument) == 'table' or type(argument) == 'userdata')
+        and argument.selfLabelled == true
+    if (setting.renderer == 'brutalCompact' or selfLabelled)
         and l10n(setting.name) == '' then
         return {
             name = setting.key,

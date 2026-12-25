@@ -21,7 +21,7 @@ namespace MWMechanics
     namespace
     {
         constexpr int solid = MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD;
-        constexpr float gravity = Constants::GravityUnits;
+        constexpr float gravity = Constants::GravityUnits * NpcApproach::GravityMultiplier;
         const osg::Vec3f up(0.f, 0.f, 1.f);
 
         struct Corridor
@@ -81,7 +81,7 @@ namespace MWMechanics
                 plan.flight = std::sqrt(2.f * plan.lift / gravity) + std::sqrt(2.f * fall / gravity);
                 auto travel = plan.landing - start;
                 travel.z() = 0.f;
-                if (travel.length() > 480.f * plan.flight)
+                if (travel.length() > 580.f * plan.flight)
                     return false;
                 const float vz = std::sqrt(2.f * gravity * plan.lift);
                 auto prev = start + up * 2.f;
@@ -229,10 +229,10 @@ namespace MWMechanics
                     return p;
             return {};
         }
-        // Open-ground and ledge warrior leaps use a genuine athletic arc scaled
+        // Open-ground and ledge warrior leaps use a driving athletic arc scaled
         // with horizontal travel, falling back to a lower arc only under low ceilings.
-        const float desiredLift = std::max(std::clamp(50.f + travel * .14f, 56.f, 88.f), uphillMin);
-        for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
+        const float desiredLift = std::max(std::clamp(38.f + travel * .10f, 42.f, 64.f), uphillMin);
+        for (float candidate : { desiredLift, desiredLift + 16.f, std::max(34.f, uphillMin) })
         {
             p.lift = candidate;
             if (path.arc(p, takeoff))
@@ -285,9 +285,9 @@ namespace MWMechanics
                             updated.drop = liveDrop;
                             const float uphillMin = liveDrop < 0.f ? (-liveDrop + 30.f) : 0.f;
                             const float desiredLift = openGround
-                                ? std::max(std::clamp(50.f + liveTravel * .14f, 56.f, 88.f), uphillMin)
+                                ? std::max(std::clamp(38.f + liveTravel * .10f, 42.f, 64.f), uphillMin)
                                 : std::max(lift, uphillMin);
-                            for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
+                            for (float candidate : { desiredLift, desiredLift + 16.f, std::max(34.f, uphillMin) })
                             {
                                 updated.lift = candidate;
                                 if (path.arc(updated, start))

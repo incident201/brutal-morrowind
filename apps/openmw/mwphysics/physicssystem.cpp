@@ -2576,6 +2576,7 @@ namespace MWPhysics
         MWWorld::Ptr bestPtr;
         osg::Vec3f bestPoint, bestNormal(0.f, 0.f, 1.f);
         float bestFraction = 2.f;
+        std::optional<std::size_t> bestHitPart;
 
         for (std::size_t i = 0; i < rays.size(); ++i)
         {
@@ -2610,6 +2611,7 @@ namespace MWPhysics
                 bestPoint = ray.position;
                 bestNormal = ray.normal;
                 bestFraction = float(ray.fraction);
+                bestHitPart = static_cast<std::size_t>(std::distance(bodies.begin(), foundBody));
             // The fan fills in missed swings. A shoulder closer to a peripheral
             // ray must not steal a direct hit on the head under the crosshair.
             if (i == 0 && bestRagdoll)
@@ -2620,12 +2622,13 @@ namespace MWPhysics
             return false;
 
         return applySingleMeleeRagdollHit(attacker, weapon, bestPtr, bestPoint, bestNormal, dir, attackType,
-            attackStrength, charged, weak, slashRight);
+            attackStrength, charged, weak, slashRight, -1, nullptr, bestHitPart);
     }
 
     bool PhysicsSystem::applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
         const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
-        const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+        const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight,
+        int contactPart, const MWMechanics::MeleeSweepHitInfo* sweepInfo, std::optional<std::size_t> knownPart)
     {
         if (!Settings::game().mBrutalRagdoll || mRagdolls.empty() || attacker.isEmpty() || !attacker.isInCell()
             || target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled() || !contactPoint.valid()
@@ -2644,20 +2647,51 @@ namespace MWPhysics
             return false;
         std::size_t bestPart = 0;
         float bestDist2 = std::numeric_limits<float>::infinity();
-        const JPH::RVec3 jphPt(contactPoint.x(), contactPoint.y(), contactPoint.z());
-        for (std::size_t i = 0; i < bodies.size(); ++i)
+        if (knownPart && *knownPart < bodies.size() && bodies[*knownPart]
+            && !(target == mHeldObject && mHeldFragment != 0
+                && bestRagdoll->detachedFragment(bodies[*knownPart]) == mHeldFragment))
         {
-            const JPH::Body* body = bodies[i];
-            if (!body)
-                continue;
-            if (target == mHeldObject && mHeldFragment != 0 && bestRagdoll->detachedFragment(body) == mHeldFragment)
-                continue;
-            const JPH::Vec3 diff = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt);
-            const float d2 = diff.LengthSq();
-            if (d2 < bestDist2)
+            bestPart = *knownPart;
+            bestDist2 = 0.f;
+        }
+        else if (sweepInfo && sweepInfo->mHasSweepSegment
+            && (sweepInfo->mSweepTo - sweepInfo->mSweepFrom).length2() > 1e-6f)
+        {
+            // Resolve the exact struck Jolt body directly from the winning sweep segment so
+            // hitting a detached head/limb lying beside the body never steals the hit to the torso.
+            const std::vector<MWWorld::Ptr> onlyTarget{ target };
+            const auto segHit = traceSurface(mTaskScheduler->world(), sweepInfo->mSweepFrom, sweepInfo->mSweepTo,
+                Layers::DYNAMIC_WORLD, Layers::ACTOR | Layers::DYNAMIC_WORLD,
+                RayFilter({}, onlyTarget, Layers::ACTOR | Layers::DYNAMIC_WORLD));
+            if (segHit.hit && segHit.body)
             {
-                bestDist2 = d2;
-                bestPart = i;
+                const auto found = std::find(bodies.begin(), bodies.end(), segHit.body);
+                if (found != bodies.end()
+                    && !(target == mHeldObject && mHeldFragment != 0
+                        && bestRagdoll->detachedFragment(*found) == mHeldFragment))
+                {
+                    bestPart = static_cast<std::size_t>(std::distance(bodies.begin(), found));
+                    bestDist2 = 0.f;
+                }
+            }
+        }
+        if (!std::isfinite(bestDist2))
+        {
+            const JPH::RVec3 jphPt(contactPoint.x(), contactPoint.y(), contactPoint.z());
+            for (std::size_t i = 0; i < bodies.size(); ++i)
+            {
+                const JPH::Body* body = bodies[i];
+                if (!body)
+                    continue;
+                if (target == mHeldObject && mHeldFragment != 0 && bestRagdoll->detachedFragment(body) == mHeldFragment)
+                    continue;
+                const JPH::Vec3 diff = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt);
+                const float d2 = diff.LengthSq();
+                if (d2 < bestDist2)
+                {
+                    bestDist2 = d2;
+                    bestPart = i;
+                }
             }
         }
         if (!std::isfinite(bestDist2))
@@ -2720,26 +2754,16 @@ namespace MWPhysics
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
             && (meleeWeaponCut || werewolfAttacker))
         {
-            const unsigned zone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
-            if (zone)
+            const unsigned allowedMask = bestRagdoll->corpseFragmentZoneMask(bestPart);
+            if (allowedMask != 0u)
             {
-                const auto world = MWBase::Environment::get().getWorld();
-                const auto* animation = world ? world->getAnimation(bestPtr) : nullptr;
-                const auto caps = animation ? MWPhysics::classifyDismemberment(bestPtr, animation)
-                                            : MWPhysics::DismemberCapabilities{};
-                // A covered joint or an oversized cross-section should
-                // not consume a dismemberment roll in the Lua handler.
-                if (zone & caps.mask())
-                {
-                    constexpr std::array<std::string_view, 6> names{
-                        "leftLeg", "rightLeg", "leftArm", "rightArm", "head", "waist" };
-                    const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash"
-                        : attackType == ESM::Weapon::AT_Chop                          ? "chop"
-                                                                                      : "thrust";
-                    MWBase::Environment::get().getLuaManager()->corpseMeleeHit(
-                        attacker, bestPtr, weapon, kind, charged, weak, names[std::countr_zero(zone)],
-                        caps.canSeverLegs, bestPoint, pushDir);
-                }
+                const unsigned fallbackZone = bestRagdoll->classifyCorpseHitZone(bestPart, bestPoint);
+                const std::string_view kind = attackType == ESM::Weapon::AT_Slash ? "slash"
+                    : attackType == ESM::Weapon::AT_Chop                          ? "chop"
+                                                                                  : "thrust";
+                MWBase::Environment::get().getLuaManager()->corpseMeleeHit(
+                    attacker, bestPtr, weapon, kind, charged, weak, bestPoint, pushDir,
+                    contactPart, sweepInfo, allowedMask, fallbackZone);
             }
         }
 

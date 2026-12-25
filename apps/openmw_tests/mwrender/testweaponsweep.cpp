@@ -212,6 +212,56 @@ namespace
         EXPECT_NEAR(maxCombatY, 52.f, 1e-3f);
     }
 
+    TEST(WeaponSweepTest, StaffDoubleEndedCombatExtensionPreservesWallMesh)
+    {
+        osg::ref_ptr<osg::MatrixTransform> actorRoot = new osg::MatrixTransform;
+        auto staff = makeSyntheticBladeNode(-53.f, 53.f, 1.5f, 4);
+        actorRoot->addChild(staff);
+
+        MWRender::WeaponPoseHistory history;
+        std::vector<MWRender::WeaponSweepSegment> segs;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        osg::Matrixf raw, curr, prev, cam;
+        float fov = 1.f, nearClip = 1.f;
+        unsigned subSteps = 0;
+
+        MWRender::WeaponMeshGeometry staffMesh;
+        staffMesh.base = -53.f;
+        staffMesh.tip = 53.f;
+        const auto adj = MWRender::computeWeaponColliderAdjust(
+            true, false, ESM::WeaponType::BluntTwoWide, staffMesh, osg::Vec3f(0, 1, 0));
+        EXPECT_GT(adj.tipExtension, 12.f);
+        EXPECT_GT(adj.baseExtension, 20.f);
+
+        MWRender::sampleAndBuildWeaponSegments(history, staff.get(), actorRoot.get(), osg::Vec3f(0, 0, 0),
+            osg::Vec3f(1, 1, 1), osg::Vec3f(0, 0, 0), osg::Quat(), nullptr, false, 60.f, false,
+            ESM::WeaponType::BluntTwoWide, 0.016f, 0.10f, segs, rays, buckets, nullptr, raw, curr, prev, cam,
+            fov, nearClip, subSteps, adj);
+
+        float minWallY = 1e9f, maxWallY = -1e9f;
+        float minCombatY = 1e9f, maxCombatY = -1e9f;
+        for (const auto& s : segs)
+        {
+            const float lo = std::min(s.from.y(), s.to.y());
+            const float hi = std::max(s.from.y(), s.to.y());
+            if (s.combatOnly)
+            {
+                minCombatY = std::min(minCombatY, lo);
+                maxCombatY = std::max(maxCombatY, hi);
+            }
+            else
+            {
+                minWallY = std::min(minWallY, lo);
+                maxWallY = std::max(maxWallY, hi);
+            }
+        }
+        EXPECT_NEAR(minWallY, -53.f, 1e-3f);
+        EXPECT_NEAR(maxWallY, 53.f, 1e-3f);
+        EXPECT_NEAR(minCombatY, -53.f - adj.baseExtension, 1e-3f);
+        EXPECT_NEAR(maxCombatY, 53.f + adj.tipExtension + adj.forwardBias, 1e-3f);
+    }
+
     TEST(WeaponSweepTest, FirstPersonReachKeepsExactShaftThroughoutThrust)
     {
         osg::ref_ptr<osg::Camera> view = new osg::Camera;
@@ -463,6 +513,47 @@ namespace
             EXPECT_FALSE(res.wallContact.has_value());
             ASSERT_EQ(res.propContacts.size(), 1u);
             EXPECT_NEAR(res.propContacts[0].when, 0.25f, 1e-4f);
+        }
+    }
+
+    TEST(WeaponSweepTest, FloorWallDoesNotPruneLyingRagdollContacts)
+    {
+        // A vertical wall strictly before a ragdoll still prunes the ragdoll behind it.
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact wall;
+            wall.kind = MWRender::SweepContactKind::Wall;
+            wall.normal = osg::Vec3f(0.f, -1.f, 0.f);
+            wall.when = 0.25f;
+            res.wallContact = wall;
+
+            MWRender::SweepContact rag;
+            rag.kind = MWRender::SweepContactKind::Ragdoll;
+            rag.when = 0.55f;
+            res.ragdollContacts.push_back(rag);
+
+            EXPECT_FALSE(MWRender::hasRagdollBeforeOrAtWall(res));
+            MWRender::pruneAndSortSweepContacts(res);
+            EXPECT_TRUE(res.ragdollContacts.empty());
+        }
+
+        // A horizontal floor beneath a lying ragdoll must NOT prune the ragdoll contact.
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact floorWall;
+            floorWall.kind = MWRender::SweepContactKind::Wall;
+            floorWall.normal = osg::Vec3f(0.f, 0.f, 1.f);
+            floorWall.when = 0.25f;
+            res.wallContact = floorWall;
+
+            MWRender::SweepContact rag;
+            rag.kind = MWRender::SweepContactKind::Ragdoll;
+            rag.when = 0.45f;
+            res.ragdollContacts.push_back(rag);
+
+            MWRender::pruneAndSortSweepContacts(res);
+            ASSERT_EQ(res.ragdollContacts.size(), 1u);
+            EXPECT_NEAR(res.ragdollContacts[0].when, 0.45f, 1e-4f);
         }
     }
 

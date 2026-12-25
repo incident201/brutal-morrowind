@@ -3745,6 +3745,29 @@ namespace MWPhysics
         return true;
     }
 
+    unsigned Ragdoll::corpseFragmentZoneMask(std::size_t part) const
+    {
+        if (part >= mParts.size())
+            return 0u;
+        const unsigned frag = fragmentIndex(part);
+        if (frag != 0 && frag != LimbSevering::UpperBody)
+            return 0u;
+        unsigned allowed = 63u & ~cutMask();
+        if (mCreature && mCreature->mAnimalCuts.mMask)
+        {
+            unsigned fragMask = 0u;
+            for (std::size_t i = 0; i < mParts.size() && i < mCreature->mAnimalCuts.mZones.size(); ++i)
+                if (fragmentIndex(i) == frag)
+                    fragMask |= mCreature->mAnimalCuts.mZones[i];
+            return allowed & fragMask;
+        }
+        if (mTorsoDetached)
+            allowed &= (frag == LimbSevering::UpperBody)
+                ? (16u | LimbSevering::LeftArm | LimbSevering::RightArm)
+                : (LimbSevering::LeftLeg | LimbSevering::RightLeg);
+        return allowed;
+    }
+
     unsigned Ragdoll::classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const
     {
         if (part >= mParts.size() || (fragmentIndex(part) != 0 && fragmentIndex(part) != LimbSevering::UpperBody))

@@ -146,7 +146,7 @@ namespace MWLua
 
         MeleeLimbContact classifyMeleeLimbContact(const MWWorld::Ptr& attacker, const MWRender::Animation& animation,
             const MWPhysics::DismemberCapabilities& caps, const osg::Vec3f& hitPosition, int contactPart,
-            const MWMechanics::MeleeSweepHitInfo* sweepInfo)
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo, unsigned effectiveMask = 63u)
         {
             MeleeLimbContact result;
             result.legsAllowed = caps.canSeverLegs;
@@ -156,26 +156,65 @@ namespace MWLua
                 if (const auto m = animation.getBoneWorldMatrix(resolved)) return osg::Vec3f(m->getTrans());
                 return {};
             };
-            const auto pelvis = bone("Bip01 Pelvis"), neck = bone("Bip01 Neck");
+            const auto pelvis = bone("Bip01 Pelvis"), spine1 = bone("Bip01 Spine1"), neck = bone("Bip01 Neck");
             const auto leftFoot = bone("Bip01 L Foot"), rightFoot = bone("Bip01 R Foot");
+            const bool bisected = (effectiveMask & 32u) == 0u && caps.canBisect;
             // Coverage changes what may detach, not where the blow landed.
             // A slide into the hem must not turn into a waist finisher.
-            if (pelvis && neck && leftFoot && rightFoot)
-                if (const auto region = LimbContact::legs(*pelvis, *neck, *leftFoot, *rightFoot))
-                    result.legHit = region->contains(hitPosition, contactPart);
-            if (caps.canSeverArms)
+            if (effectiveMask & 3u)
+            {
+                if (!bisected && pelvis && neck && leftFoot && rightFoot)
+                {
+                    if (const auto region = LimbContact::legs(*pelvis, *neck, *leftFoot, *rightFoot))
+                        result.legHit = region->contains(hitPosition, contactPart);
+                }
+                else if (bisected && LimbContact::finite(hitPosition))
+                {
+                    // On a bisected lower half, Pelvis and Neck are on independent detached bodies;
+                    // classify leg hits directly against the lower-half thigh/calf/foot segments.
+                    const auto lt = bone("Bip01 L Thigh"), lc = bone("Bip01 L Calf");
+                    const auto rt = bone("Bip01 R Thigh"), rc = bone("Bip01 R Calf");
+                    float bestLeg2 = std::numeric_limits<float>::infinity();
+                    if ((effectiveMask & 1u) && lt && lc && leftFoot)
+                        bestLeg2 = std::min({ bestLeg2, LimbContact::segmentDistance2(hitPosition, *lt, *lc),
+                            LimbContact::segmentDistance2(hitPosition, *lc, *leftFoot) });
+                    if ((effectiveMask & 2u) && rt && rc && rightFoot)
+                        bestLeg2 = std::min({ bestLeg2, LimbContact::segmentDistance2(hitPosition, *rt, *rc),
+                            LimbContact::segmentDistance2(hitPosition, *rc, *rightFoot) });
+                    const float legRad = 18.f * caps.torsoScale;
+                    result.legHit = (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg)
+                        || bestLeg2 <= legRad * legRad;
+                }
+            }
+            const unsigned armAvail = effectiveMask & 12u;
+            if (caps.canSeverArms && armAvail != 0u)
             {
                 const auto ls = bone("Bip01 L UpperArm"), le = bone("Bip01 L Forearm"), lh = bone("Bip01 L Hand");
                 const auto rs = bone("Bip01 R UpperArm"), re = bone("Bip01 R Forearm"), rh = bone("Bip01 R Hand");
                 if (ls && le && lh && rs && re && rh)
                 {
-                    result.closestArm = LimbContact::closestArm(hitPosition, *ls, *le, *lh, *rs, *re, *rh);
-                    const bool explicitLeftArm = contactPart == ESM::PRT_LUpperarm || contactPart == ESM::PRT_LForearm
-                        || contactPart == ESM::PRT_LWrist || contactPart == ESM::PRT_LHand;
-                    const bool explicitRightArm = contactPart == ESM::PRT_RUpperarm || contactPart == ESM::PRT_RForearm
-                        || contactPart == ESM::PRT_RWrist || contactPart == ESM::PRT_RHand;
+                    const auto armDistSq = [&](const osg::Vec3f& pt, unsigned bit) -> float {
+                        if (!(armAvail & bit))
+                            return std::numeric_limits<float>::infinity();
+                        if (bit == 4u)
+                            return std::min(LimbContact::segmentDistance2(pt, *ls, *le),
+                                LimbContact::segmentDistance2(pt, *le, *lh));
+                        return std::min(LimbContact::segmentDistance2(pt, *rs, *re),
+                            LimbContact::segmentDistance2(pt, *re, *rh));
+                    };
+                    const float initL2 = armDistSq(hitPosition, 4u);
+                    const float initR2 = armDistSq(hitPosition, 8u);
+                    result.closestArm = initL2 <= initR2 ? ((armAvail & 4u) ? 4u : 8u) : ((armAvail & 8u) ? 8u : 4u);
+                    const bool explicitLeftArm = (armAvail & 4u) && (contactPart == ESM::PRT_LUpperarm
+                        || contactPart == ESM::PRT_LForearm || contactPart == ESM::PRT_LWrist
+                        || contactPart == ESM::PRT_LHand);
+                    const bool explicitRightArm = (armAvail & 8u) && (contactPart == ESM::PRT_RUpperarm
+                        || contactPart == ESM::PRT_RForearm || contactPart == ESM::PRT_RWrist
+                        || contactPart == ESM::PRT_RHand);
                     const bool headOrNeck = contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair
                         || contactPart == ESM::PRT_Neck;
+                    // On a bisected upper half, Spine1 belongs to the upper fragment whereas Pelvis stays on the lower half.
+                    const std::optional<osg::Vec3f> torsoBase = (bisected && spine1) ? spine1 : pelvis;
                     if (!headOrNeck)
                     {
                         if (explicitLeftArm)
@@ -188,35 +227,36 @@ namespace MWLua
                             result.armHit = true;
                             result.closestArm = 8u;
                         }
-                        else if (!result.legHit && pelvis && neck && LimbContact::finite(hitPosition))
+                        else if (!result.legHit && torsoBase && neck && LimbContact::finite(hitPosition))
                         {
-                            osg::Vec3f axis = *neck - *pelvis;
+                            osg::Vec3f axis = *neck - *torsoBase;
                             const float span = axis.normalize();
                             const bool belowNeck = std::isfinite(span) && span >= 1.f
                                 && (hitPosition - *neck) * axis < -3.f * caps.torsoScale;
                             if (belowNeck)
                             {
-                                if (contactPart == ESM::PRT_LPauldron)
+                                if (contactPart == ESM::PRT_LPauldron && (armAvail & 4u))
                                 {
                                     result.armHit = true;
                                     result.closestArm = 4u;
                                 }
-                                else if (contactPart == ESM::PRT_RPauldron)
+                                else if (contactPart == ESM::PRT_RPauldron && (armAvail & 8u))
                                 {
                                     result.armHit = true;
                                     result.closestArm = 8u;
                                 }
                                 else
                                 {
-                                    const float leftDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *ls, *le),
-                                        LimbContact::segmentDistance2(hitPosition, *le, *lh));
-                                    const float rightDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *rs, *re),
-                                        LimbContact::segmentDistance2(hitPosition, *re, *rh));
+                                    const float leftDist2 = armDistSq(hitPosition, 4u);
+                                    const float rightDist2 = armDistSq(hitPosition, 8u);
                                     const float armDist2 = std::min(leftDist2, rightDist2);
-                                    const float torsoDist2 = LimbContact::segmentDistance2(hitPosition, *pelvis, *neck);
+                                    const float torsoDist2 = LimbContact::segmentDistance2(hitPosition, *torsoBase, *neck);
                                     const float armRadius = 14.f * caps.torsoScale;
                                     if (armDist2 < torsoDist2 && armDist2 <= armRadius * armRadius)
+                                    {
                                         result.armHit = true;
+                                        result.closestArm = leftDist2 <= rightDist2 ? 4u : 8u;
+                                    }
                                     else if (sweepInfo && sweepInfo->mFromWeaponSweep)
                                     {
                                         // If the player's aim ray or swept blade segment passes right across an arm
@@ -224,12 +264,10 @@ namespace MWLua
                                         const auto [eye, aimDir] = MWMechanics::getMeleeAim(attacker);
                                         const float depth = std::max(0.f, (hitPosition - eye) * aimDir);
                                         const osg::Vec3f aimedPt = eye + aimDir * depth;
-                                        const float aimLeft2 = std::min(LimbContact::segmentDistance2(aimedPt, *ls, *le),
-                                            LimbContact::segmentDistance2(aimedPt, *le, *lh));
-                                        const float aimRight2 = std::min(LimbContact::segmentDistance2(aimedPt, *rs, *re),
-                                            LimbContact::segmentDistance2(aimedPt, *re, *rh));
+                                        const float aimLeft2 = armDistSq(aimedPt, 4u);
+                                        const float aimRight2 = armDistSq(aimedPt, 8u);
                                         const float aimArm2 = std::min(aimLeft2, aimRight2);
-                                        const float aimTorso2 = LimbContact::segmentDistance2(aimedPt, *pelvis, *neck);
+                                        const float aimTorso2 = LimbContact::segmentDistance2(aimedPt, *torsoBase, *neck);
                                         const float aimArmRad = 11.5f * caps.torsoScale;
                                         if (aimArm2 < aimTorso2 && aimArm2 <= aimArmRad * aimArmRad)
                                         {
@@ -248,12 +286,10 @@ namespace MWLua
                                             const osg::Vec3f sampleA = sweepInfo->mSweepFrom + seg * std::max(0.f, tHit - 0.15f);
                                             const osg::Vec3f sampleB = sweepInfo->mSweepFrom + seg * std::min(1.f, tHit + 0.15f);
                                             const auto testPt = [&](const osg::Vec3f& pt) {
-                                                const float swLeft2 = std::min(LimbContact::segmentDistance2(pt, *ls, *le),
-                                                    LimbContact::segmentDistance2(pt, *le, *lh));
-                                                const float swRight2 = std::min(LimbContact::segmentDistance2(pt, *rs, *re),
-                                                    LimbContact::segmentDistance2(pt, *re, *rh));
+                                                const float swLeft2 = armDistSq(pt, 4u);
+                                                const float swRight2 = armDistSq(pt, 8u);
                                                 const float swArm2 = std::min(swLeft2, swRight2);
-                                                const float swTorso2 = LimbContact::segmentDistance2(pt, *pelvis, *neck);
+                                                const float swTorso2 = LimbContact::segmentDistance2(pt, *torsoBase, *neck);
                                                 if (swArm2 < swTorso2 && swArm2 <= aimArmRad * aimArmRad)
                                                 {
                                                     result.armHit = true;
@@ -309,7 +345,7 @@ namespace MWLua
         // Classify the same aimed contact that selected the melee victim as a neck/head blow.
         MeleeHeadContact classifyMeleeHeadContact(const MWWorld::Ptr& attacker,
             const MWRender::Animation& animation, float scale, const osg::Vec3f& hitPosition, int contactPart,
-            const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr)
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr, bool isCorpse = false)
         {
             MeleeHeadContact result;
             const auto [origin, direction] = MWMechanics::getMeleeAim(attacker);
@@ -332,9 +368,12 @@ namespace MWLua
             // the neck-to-skull segment, or an aim line passing close to the neck-to-skull segment.
             const float neckMargin = 5.5f * scale;
             const float aimTolerance = 14.f * scale;
-            const float hitAlongNeck = (hitPosition - result.neck) * result.axis;
+            const osg::Vec3f relNeck = hitPosition - result.neck;
+            const float hitAlongNeck = relNeck * result.axis;
+            const float neckRadial2 = (relNeck - result.axis * hitAlongNeck).length2();
+            const float maxHeadRadial = 18.f * scale;
             if (contactPart == ESM::PRT_Head || contactPart == ESM::PRT_Hair || contactPart == ESM::PRT_Neck
-                || hitAlongNeck >= -neckMargin)
+                || (hitAlongNeck >= -neckMargin && neckRadial2 <= maxHeadRadial * maxHeadRadial))
             {
                 result.point = hitPosition;
                 result.direct = true;
@@ -345,7 +384,8 @@ namespace MWLua
             // Under swept weapon collision, a horizontal slash across the neck/head often touches
             // the protruding shoulder or collar slightly before the neck. If the swept blade segment
             // itself passed close to the neck/head while striking the upper body, treat it as direct.
-            if (sweepInfo && sweepInfo->mHasSweepSegment && hitAlongNeck >= -18.f * scale)
+            const float sweepBelowNeck = isCorpse ? -26.f * scale : -18.f * scale;
+            if (sweepInfo && sweepInfo->mHasSweepSegment && hitAlongNeck >= sweepBelowNeck)
             {
                 const osg::Vec3f u = sweepInfo->mSweepTo - sweepInfo->mSweepFrom;
                 const osg::Vec3f v = segment;
@@ -386,6 +426,197 @@ namespace MWLua
             if((origin+direction*along-onSegment).length()<=aimTolerance)
                 result.point=onSegment;
             return result;
+        }
+
+        struct UnifiedDismembermentContact
+        {
+            MWPhysics::DismemberCapabilities caps;
+            MeleeHeadContact head;
+            MeleeWaistContact waist;
+            MeleeLimbContact limb;
+            unsigned animalZone = 0;
+        };
+
+        // Shared anatomical dismemberment classifier used identically for BOTH living actors
+        // (LuaManager::actorHit) and dead ragdolls (LuaManager::corpseMeleeHit), for both
+        // humanoids and creatures. `allowedMask` masks out already-severed or other-fragment zones.
+        UnifiedDismembermentContact classifyUnifiedDismemberment(const MWWorld::Ptr& attacker,
+            const MWWorld::Ptr& target, const MWRender::Animation* animation, const osg::Vec3f& hitPos,
+            int contactPart, const MWMechanics::MeleeSweepHitInfo* sweepInfo, unsigned allowedMask = 63u,
+            bool isCorpse = false, bool allowAnimalHeadAimAssist = true)
+        {
+            UnifiedDismembermentContact out;
+            if (!animation)
+                return out;
+            out.caps = MWPhysics::classifyDismemberment(target, animation);
+            const unsigned effectiveMask = out.caps.mask() & allowedMask;
+            if (out.caps.animal)
+            {
+                unsigned zone = out.caps.animal->mAnimalCuts.contact(
+                    *out.caps.animal, *animation, hitPos, contactPart, effectiveMask) & effectiveMask;
+                // Only rescue torso/neck/unclassified grazes near the head — never steal explicit leg/arm hits
+                // or living chop/slide cuts where head decapitation is ineligible.
+                if (allowAnimalHeadAimAssist && (effectiveMask & 16u) && (zone == 0u || zone == 32u))
+                {
+                    const auto [origin, direction] = MWMechanics::getMeleeAim(attacker);
+                    const osg::Vec3f* sFrom = (sweepInfo && sweepInfo->mHasSweepSegment) ? &sweepInfo->mSweepFrom : nullptr;
+                    const osg::Vec3f* sTo = (sweepInfo && sweepInfo->mHasSweepSegment) ? &sweepInfo->mSweepTo : nullptr;
+                    if (out.caps.animal->mAnimalCuts.aimedHeadContact(
+                            *out.caps.animal, *animation, hitPos, origin, direction, sFrom, sTo))
+                        zone = 16u;
+                }
+                if (zone == 16u)
+                {
+                    out.head.point = hitPos;
+                    out.head.direct = true;
+                }
+                out.waist.hit = zone == 32u;
+                out.limb.legsAllowed = out.caps.canSeverLegs;
+                out.limb.legHit = (zone & 3u) != 0u;
+                out.limb.armHit = (zone & 12u) != 0u;
+                out.limb.closestArm = zone & 12u;
+                out.animalZone = zone;
+                return out;
+            }
+            if (!out.caps.allowed)
+                return out;
+
+            if (effectiveMask & 16u)
+                out.head = classifyMeleeHeadContact(
+                    attacker, *animation, out.caps.torsoScale, hitPos, contactPart, sweepInfo, isCorpse);
+            if (effectiveMask & 32u)
+                out.waist = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
+            out.limb = classifyMeleeLimbContact(
+                attacker, *animation, out.caps, hitPos, contactPart, sweepInfo, effectiveMask);
+
+            // Resolve head vs waist: decapitation wins on a direct/swept head-neck hit or whenever
+            // aiming at the head/neck and landing in the upper torso/shoulders. Waist bisection only
+            // outranks the aim-line fallback when the actual contact landed low in the true waist band.
+            if (out.waist.hit && out.head.point)
+            {
+                const bool lowWaistHit = out.waist.anatomical
+                    && ((hitPos - out.waist.center) * out.waist.axis <= out.waist.upper * 0.40f);
+                if (!out.head.direct && lowWaistHit)
+                    out.head.point.reset();
+                else
+                    out.waist.hit = false;
+            }
+            return out;
+        }
+
+        // On a lying ragdoll, all body parts sit in the same horizontal plane. When the aim-line
+        // fallback matched the head while the blade actually grazed a leg/arm, compare which zone
+        // the player's crosshair ray is pointing closer to (and hits first along the ray) so aiming
+        // at a lying head wins over incidental grazes without ever hijacking aimed leg/arm cuts.
+        bool corpseAimPrefersHead(const MWRender::Animation& animation, const MeleeHeadContact& head,
+            const MeleeLimbContact& limb, unsigned availableMask)
+        {
+            if (!head.point || head.direct)
+                return head.point.has_value();
+            const osg::Vec3f& orig = head.origin;
+            const osg::Vec3f& dir = head.direction;
+            const auto rayToPoint = [&](const osg::Vec3f& pt) -> std::pair<float, float> {
+                const osg::Vec3f d = pt - orig;
+                const float along = std::max(0.f, d * dir);
+                return { (orig + dir * along - pt).length(), along };
+            };
+            const auto rayToSegment = [&](const osg::Vec3f& a, const osg::Vec3f& b) -> std::pair<float, float> {
+                const osg::Vec3f seg = b - a;
+                const float c = seg * seg;
+                if (c < 1e-5f)
+                    return rayToPoint(a);
+                const osg::Vec3f w = orig - a;
+                const float bDot = dir * seg, dDot = dir * w, eDot = seg * w;
+                const float denom = c - bDot * bDot;
+                float s = denom > 1e-4f ? std::clamp((eDot - bDot * dDot) / denom, 0.f, 1.f) : 0.f;
+                float along = std::max(0.f, bDot * s - dDot);
+                s = std::clamp((along * bDot + eDot) / c, 0.f, 1.f);
+                along = std::max(0.f, bDot * s - dDot);
+                const osg::Vec3f onSeg = a + seg * s;
+                return { (orig + dir * along - onSeg).length(), along };
+            };
+            const auto [headErr, headAlong] = rayToPoint(*head.point);
+            const auto bone = [&animation](const char* name) -> std::optional<osg::Vec3f> {
+                const std::string resolved = MWPhysics::resolveHumanoidBoneName(animation, name);
+                if (resolved.empty())
+                    return {};
+                if (const auto m = animation.getBoneWorldMatrix(resolved))
+                    return osg::Vec3f(m->getTrans());
+                return {};
+            };
+            float bestLimbErr = std::numeric_limits<float>::infinity();
+            float bestLimbAlong = std::numeric_limits<float>::infinity();
+            const auto testSeg = [&](const std::optional<osg::Vec3f>& a, const std::optional<osg::Vec3f>& b) {
+                if (!a || !b)
+                    return;
+                const auto [err, along] = rayToSegment(*a, *b);
+                if (err < bestLimbErr)
+                {
+                    bestLimbErr = err;
+                    bestLimbAlong = along;
+                }
+            };
+            if (limb.legHit && (availableMask & 3u))
+            {
+                if (availableMask & 1u)
+                {
+                    const auto lt = bone("Bip01 L Thigh"), lc = bone("Bip01 L Calf"), lf = bone("Bip01 L Foot");
+                    testSeg(lt, lc);
+                    testSeg(lc, lf);
+                }
+                if (availableMask & 2u)
+                {
+                    const auto rt = bone("Bip01 R Thigh"), rc = bone("Bip01 R Calf"), rf = bone("Bip01 R Foot");
+                    testSeg(rt, rc);
+                    testSeg(rc, rf);
+                }
+            }
+            if (limb.armHit && (limb.closestArm & availableMask))
+            {
+                if (limb.closestArm & 4u)
+                {
+                    const auto ls = bone("Bip01 L UpperArm"), le = bone("Bip01 L Forearm"), lh = bone("Bip01 L Hand");
+                    testSeg(ls, le);
+                    testSeg(le, lh);
+                }
+                if (limb.closestArm & 8u)
+                {
+                    const auto rs = bone("Bip01 R UpperArm"), re = bone("Bip01 R Forearm"), rh = bone("Bip01 R Hand");
+                    testSeg(rs, re);
+                    testSeg(re, rh);
+                }
+            }
+            if (!std::isfinite(bestLimbErr))
+                return true;
+            return headErr <= bestLimbErr + 2.f && headAlong <= bestLimbAlong + 10.f;
+        }
+
+        unsigned closestLegZoneBit(const MWRender::Animation& animation, const osg::Vec3f& hitPos, unsigned mask)
+        {
+            const unsigned legMask = mask & 3u;
+            if (legMask == 1u || legMask == 2u)
+                return legMask;
+            if (legMask == 0u)
+                return 0u;
+            const auto bone = [&animation](const char* name) -> std::optional<osg::Vec3f> {
+                const std::string resolved = MWPhysics::resolveHumanoidBoneName(animation, name);
+                if (resolved.empty())
+                    return {};
+                if (const auto m = animation.getBoneWorldMatrix(resolved))
+                    return osg::Vec3f(m->getTrans());
+                return {};
+            };
+            const auto lt = bone("Bip01 L Thigh"), lc = bone("Bip01 L Calf"), lf = bone("Bip01 L Foot");
+            const auto rt = bone("Bip01 R Thigh"), rc = bone("Bip01 R Calf"), rf = bone("Bip01 R Foot");
+            if (lt && lc && lf && rt && rc && rf)
+            {
+                const float lDist2 = std::min(
+                    LimbContact::segmentDistance2(hitPos, *lt, *lc), LimbContact::segmentDistance2(hitPos, *lc, *lf));
+                const float rDist2 = std::min(
+                    LimbContact::segmentDistance2(hitPos, *rt, *rc), LimbContact::segmentDistance2(hitPos, *rc, *rf));
+                return lDist2 <= rDist2 ? 1u : 2u;
+            }
+            return 1u;
         }
 
 
@@ -1223,41 +1454,22 @@ namespace MWLua
                     && victim.getClass().isActor() && victim != attacker)
                 {
                     const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(victim);
-                    const auto caps = MWPhysics::classifyDismemberment(victim, animation);
+                    const bool slideAttack = attacker.getClass().getCreatureStats(attacker).mBrutalSlideAttack;
+                    const bool allowAnimalHeadAim = (attackType == ESM::Weapon::AT_Slash) && !slideAttack;
+                    auto unified = classifyUnifiedDismemberment(
+                        attacker, victim, animation, hitPos, contactPart, sweepInfo, 63u,
+                        /*isCorpse=*/false, allowAnimalHeadAim);
+                    const auto& caps = unified.caps;
+                    headContact = std::move(unified.head);
+                    waistContact = std::move(unified.waist);
+                    limbContact = std::move(unified.limb);
                     data["brutalWaistAllowed"] = caps.canBisect;
                     if (caps.animal)
                     {
-                        const unsigned zone = caps.animal->mAnimalCuts.contact(
-                            *caps.animal, *animation, hitPos, contactPart) & caps.mask();
-                        if (zone == 16)
-                            headContact.point = hitPos;
-                        waistContact.hit = zone == 32;
-                        limbContact.legsAllowed = caps.canSeverLegs;
-                        limbContact.legHit = zone & 3u;
-                        limbContact.armHit = zone & 12u;
-                        limbContact.closestArm = zone & 12u;
-                        data["brutalAnimalContact"] = zone;
+                        data["brutalAnimalContact"] = unified.animalZone;
                     }
                     else if (caps.allowed)
                     {
-                        if (caps.canDecapitate)
-                            headContact = classifyMeleeHeadContact(attacker, *animation, caps.torsoScale, hitPos, contactPart, sweepInfo);
-                        if (caps.canBisect)
-                            waistContact = classifyMeleeWaistContact(attacker, *animation, hitPos, contactPart);
-                        limbContact = classifyMeleeLimbContact(attacker, *animation, caps, hitPos, contactPart, sweepInfo);
-                        // Resolve head vs waist before competing wrist checks: decapitation wins on a
-                        // direct/swept head-neck hit or whenever aiming at the head/neck and landing in
-                        // the upper torso/shoulders. Waist bisection only outranks the aim-line fallback
-                        // when the actual contact landed low in the true waist/abdomen band.
-                        if (waistContact.hit && headContact.point)
-                        {
-                            const bool lowWaistHit = waistContact.anatomical
-                                && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
-                            if (!headContact.direct && lowWaistHit)
-                                headContact.point.reset();
-                            else
-                                waistContact.hit = false;
-                        }
                         // A raised grip can project over the shoulder. Keep an
                         // overhead strike on the upper arm in the whole-arm zone.
                         const bool upperArmChop = attackType == ESM::Weapon::AT_Chop && limbContact.armHit
@@ -1544,10 +1756,56 @@ namespace MWLua
 
     void LuaManager::corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
         const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
-        std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction)
+        const osg::Vec3f& hitPos, const osg::Vec3f& direction, int contactPart,
+        const MWMechanics::MeleeSweepHitInfo* sweepInfo, unsigned allowedZoneMask, unsigned fallbackZone)
     {
-        if (corpse.isEmpty())
+        if (corpse.isEmpty() || allowedZoneMask == 0u)
             return;
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto* animation = world ? world->getAnimation(corpse) : nullptr;
+        if (!animation)
+            return;
+
+        const auto unified = classifyUnifiedDismemberment(
+            attacker, corpse, animation, hitPos, contactPart, sweepInfo, allowedZoneMask,
+            /*isCorpse=*/true, /*allowAnimalHeadAimAssist=*/true);
+        const unsigned availableMask = unified.caps.mask() & allowedZoneMask;
+        if (availableMask == 0u)
+            return;
+
+        unsigned zone = 0u;
+        if (unified.caps.animal)
+        {
+            zone = unified.animalZone & availableMask;
+            if (zone == 0u)
+                zone = fallbackZone & availableMask;
+        }
+        else if (unified.caps.allowed)
+        {
+            const bool headPreferred = (availableMask & 16u) && unified.head.point
+                && corpseAimPrefersHead(*animation, unified.head, unified.limb, availableMask);
+            if (headPreferred)
+                zone = 16u;
+            else if (unified.limb.legHit && (availableMask & 3u))
+                zone = closestLegZoneBit(*animation, hitPos, availableMask);
+            else if (unified.limb.armHit && (unified.limb.closestArm & availableMask))
+                zone = unified.limb.closestArm & availableMask;
+            else if ((availableMask & 32u) && unified.waist.hit)
+                zone = 32u;
+            if (zone == 0u)
+                zone = fallbackZone & availableMask;
+        }
+        if (zone == 0u)
+            return;
+
+        constexpr std::array<std::string_view, 6> names{
+            "leftLeg", "rightLeg", "leftArm", "rightArm", "head", "waist" };
+        const std::size_t bitIdx = static_cast<std::size_t>(std::countr_zero(zone));
+        if (bitIdx >= names.size())
+            return;
+        const std::string_view zoneName = names[bitIdx];
+        const bool legsAllowed = unified.caps.canSeverLegs;
+
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table data = view.newTable();
             if (!attacker.isEmpty())
@@ -1557,7 +1815,7 @@ namespace MWLua
             data["attackType"] = std::string(attackType);
             data["charged"] = charged;
             data["weak"] = weak;
-            data["zone"] = std::string(zone);
+            data["zone"] = std::string(zoneName);
             data["legsAllowed"] = legsAllowed;
             data["hitPos"] = hitPos;
             data["direction"] = direction;

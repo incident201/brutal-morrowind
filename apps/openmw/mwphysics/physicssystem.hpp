@@ -68,6 +68,11 @@ namespace ESMTerrain
     class LandObject;
 }
 
+namespace MWMechanics
+{
+    struct MeleeSweepHitInfo;
+}
+
 namespace MWPhysics
 {
     class HeightField;
@@ -151,6 +156,7 @@ namespace MWPhysics
         JPH::Body* mCollisionObject;
         const int mCollisionMask;
         const float mSwimLevel;
+        float mGravityScale = 1.f;
         const float mSlowFall;
         osg::Vec2f mRotation;
         osg::Vec3f mMovement;
@@ -516,7 +522,9 @@ namespace MWPhysics
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach);
         bool applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
             const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
-            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight);
+            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight,
+            int contactPart = -1, const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr,
+            std::optional<std::size_t> knownPart = std::nullopt);
         bool applyProjectileRagdollHit(const MWWorld::Ptr& target, const osg::Vec3f& hitPosition,
             const osg::Vec3f& velocity, const MWWorld::Ptr& projectile);
         // Kicks the nearest reachable ragdoll part (body or severed head). Returns the corpse,

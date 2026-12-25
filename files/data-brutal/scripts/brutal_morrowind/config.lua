@@ -6,10 +6,10 @@ return {
     -- Dark Messiah stamina, in its own units out of `staminaMax` (player_stamina_base_max);
     -- applied as fractions of the Morrowind fatigue maximum.
     staminaMax = 9,
-    kickStaminaNeeded = 2, -- 1.5x lower than Dark Messiah's 3/9 base reserve
-    kickStaminaNpc = 2, -- 1.5x lower than 3/9: spent up front on kick launch
-    kickStaminaOther = 2 / 3, -- 1.5x lower than 1/9
-    slideStaminaCost = 8 / 3, -- 1.5x lower than 4/9: spent immediately when the slide starts (misses and finisher slides included)
+    kickStaminaNeeded = 1.4, -- 30% below previous 2/9 reserve
+    kickStaminaNpc = 1.4, -- 30% below previous 2/9: spent up front on kick launch
+    kickStaminaOther = 7 / 15, -- 30% below previous (2/3)/9
+    slideStaminaCost = 28 / 15, -- 30% below previous (8/3)/9: spent immediately when the slide starts (misses and finisher slides included)
     slideRunUpTime = 0.35, -- continuous forward sprint/run seconds required before sliding
     slideMinSpeedFraction = 0.80, -- required actual horizontal speed fraction during run-up
     slideMinTripSpeed = 220, -- minimum active slide speed to ragdoll-trip an NPC
@@ -39,7 +39,7 @@ return {
     ragdollKickLift = 0.35,
     -- Shield bash from the raised guard: breaks the target's guard and spends
     -- stamina up front on launch (including misses), uniform with kick and slide.
-    bashStaminaCost = 2.5,
+    bashStaminaCost = 1.75, -- 30% below previous 2.5/9
     bashWindup = 0.30, -- source hit event 2102
     guardChargeTime = 0.36, -- Dark Messiah's mm_player_mintime_to_bigslash, scaled: a longer press charges
     bashHealthDamage = 1,

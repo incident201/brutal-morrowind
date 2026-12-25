@@ -643,14 +643,14 @@ namespace MWPhysics
         return -1;
     }
 
-    unsigned CreatureCuts::contact(
-        const CreatureRig& rig, const MWRender::Animation& animation, const osg::Vec3f& point, int hit) const
+    unsigned CreatureCuts::contact(const CreatureRig& rig, const MWRender::Animation& animation, const osg::Vec3f& point,
+        int hit, unsigned allowedMask) const
     {
         if (hit == ESM::PRT_Tail)
             return 0;
         for (unsigned i = 0; i < sAnimalParts.size(); ++i)
             if (hit == sAnimalParts[i])
-                return (1u << i) & mMask;
+                return (1u << i) & mMask & allowedMask;
         // Bounds-based combat and unweighted attachments supply no
         // triangle. Use the animated hulls only for these contacts.
         if (mZones.empty())
@@ -659,7 +659,7 @@ namespace MWPhysics
         unsigned zone = 0;
         for (std::size_t i = 0; i < rig.mParts.size(); ++i)
         {
-            if (i >= mZones.size())
+            if (i >= mZones.size() || (mZones[i] & allowedMask) == 0u)
                 continue;
             const auto& part = rig.mParts[i];
             const auto pose = animation.getBoneWorldMatrix(part.mBone);
@@ -686,5 +686,52 @@ namespace MWPhysics
             }
         }
         return zone;
+    }
+
+    bool CreatureCuts::aimedHeadContact(const CreatureRig& rig, const MWRender::Animation& animation,
+        const osg::Vec3f& hitPos, const osg::Vec3f& aimOrigin, const osg::Vec3f& aimDir,
+        const osg::Vec3f* sweepFrom, const osg::Vec3f* sweepTo) const
+    {
+        if (!(mMask & 16u) || mZones.empty())
+            return false;
+        const auto pointToRayDist = [](const osg::Vec3f& pt, const osg::Vec3f& orig, const osg::Vec3f& dir) -> float {
+            const osg::Vec3f d = pt - orig;
+            const float along = std::max(0.f, d * dir);
+            return (orig + dir * along - pt).length();
+        };
+        const auto pointToSegDist = [](const osg::Vec3f& pt, const osg::Vec3f& a, const osg::Vec3f& b) -> float {
+            const osg::Vec3f ab = b - a;
+            const float len2 = ab.length2();
+            const float t = len2 > 1e-6f ? std::clamp(((pt - a) * ab) / len2, 0.f, 1.f) : 0.f;
+            return (a + ab * t - pt).length();
+        };
+        for (std::size_t i = 0; i < rig.mParts.size() && i < mZones.size(); ++i)
+        {
+            if (mZones[i] != 16u)
+                continue;
+            const auto& part = rig.mParts[i];
+            const auto pose = animation.getBoneWorldMatrix(part.mBone);
+            if (!pose)
+                continue;
+            for (const auto& hull : part.mHulls)
+            {
+                osg::BoundingBoxf worldBounds;
+                for (const auto& v : hull.mVertices)
+                    worldBounds.expandBy(v * *pose);
+                if (!worldBounds.valid())
+                    continue;
+                const osg::Vec3f centerWorld = worldBounds.center();
+                const float radius = std::clamp(worldBounds.radius() * 0.65f, 5.f, 22.f);
+                // Keep head aim-assist localized near the head/neck region so a hit on the
+                // rump or hind legs cannot be hijacked by an infinite aim ray.
+                if ((hitPos - centerWorld).length() > radius + 24.f)
+                    continue;
+                if (pointToRayDist(centerWorld, aimOrigin, aimDir) <= radius + 5.f)
+                    return true;
+                if (sweepFrom && sweepTo && pointToSegDist(centerWorld, *sweepFrom, *sweepTo) <= radius + 4.f)
+                    return true;
+            }
+        }
+        return false;
     }
 }

@@ -141,7 +141,8 @@ namespace MWLua
             std::uint64_t superKickId, bool superKickAccepted, bool head, bool secondary = false) override;
         void corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
             const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
-            std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction) override;
+            const osg::Vec3f& hitPos, const osg::Vec3f& direction, int contactPart,
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo, unsigned allowedZoneMask, unsigned fallbackZone) override;
         void playerAdrenalineKill(const MWWorld::Ptr& target, bool groundFinisher) override;
         void missileLanded(const MWWorld::Ptr& caster, const MWWorld::Ptr& target, const MWWorld::Ptr& item,
             const ESM::RefId& missile, std::string_view outcome, std::string_view material,

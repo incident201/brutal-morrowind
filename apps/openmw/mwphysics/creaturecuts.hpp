@@ -57,8 +57,11 @@ namespace MWPhysics
         const Joint& joint(unsigned bit) const { return mJoints[std::countr_zero(bit)]; }
         static CreatureCuts build(const CreatureRig& rig, const MWRender::Animation& animation);
         int hitPart(const CreatureRig& rig, std::string_view bone) const;
-        unsigned contact(
-            const CreatureRig& rig, const MWRender::Animation& animation, const osg::Vec3f& point, int part) const;
+        unsigned contact(const CreatureRig& rig, const MWRender::Animation& animation, const osg::Vec3f& point,
+            int part, unsigned allowedMask = 63u) const;
+        bool aimedHeadContact(const CreatureRig& rig, const MWRender::Animation& animation,
+            const osg::Vec3f& hitPos, const osg::Vec3f& aimOrigin, const osg::Vec3f& aimDir,
+            const osg::Vec3f* sweepFrom = nullptr, const osg::Vec3f* sweepTo = nullptr) const;
     };
 }
 

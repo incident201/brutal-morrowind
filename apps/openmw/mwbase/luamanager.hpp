@@ -132,7 +132,8 @@ namespace MWBase
             std::uint64_t superKickId, bool superKickAccepted, bool head, bool secondary = false) {}
         virtual void corpseMeleeHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& corpse,
             const MWWorld::Ptr& weapon, std::string_view attackType, bool charged, bool weak,
-            std::string_view zone, bool legsAllowed, const osg::Vec3f& hitPos, const osg::Vec3f& direction) = 0;
+            const osg::Vec3f& hitPos, const osg::Vec3f& direction, int contactPart,
+            const MWMechanics::MeleeSweepHitInfo* sweepInfo, unsigned allowedZoneMask, unsigned fallbackZone) = 0;
         virtual void playerAdrenalineKill(const MWWorld::Ptr& target, bool groundFinisher) = 0;
         virtual void missileLanded(const MWWorld::Ptr& caster, const MWWorld::Ptr& target, const MWWorld::Ptr& item,
             const ESM::RefId& missile, std::string_view outcome, std::string_view material, const osg::Vec3f& position)

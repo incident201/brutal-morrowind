@@ -716,7 +716,7 @@ namespace MWPhysics
             // Subsequent airborne steps are owned entirely by ordinary gravity.
             if (slideSupportNormal.z() > 0.f)
                 actor.mInertia.z() = std::min(actor.mInertia.z(), origVelocity.z());
-            actor.mInertia.z() -= time * Constants::GravityUnits;
+            actor.mInertia.z() -= time * Constants::GravityUnits * actor.mGravityScale;
             if (actor.mInertia.z() < 0)
                 actor.mInertia.z() *= actor.mSlowFall;
             actor.mInertia.z() = std::max(actor.mInertia.z(), Constants::MaxFallSpeed);

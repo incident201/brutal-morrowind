@@ -136,6 +136,8 @@ namespace MWPhysics
         void syncDetachedFragmentTransforms(unsigned fragment) const;
         // A single cut bit in the common layout, or zero for no valid joint.
         unsigned classifyCorpseHitZone(std::size_t part, const osg::Vec3f& hitPoint) const;
+        // Bitmask of unsevered cut zones still physically attached to the fragment containing `part`.
+        unsigned corpseFragmentZoneMask(std::size_t part) const;
         std::vector<osg::Vec3f> getHeadState() const;
         // Nearest unobstructed collision surface in the kick cone, using the
         // current physical pose. Returns its distance, or a negative value.

@@ -591,6 +591,20 @@ namespace MWRender
                 adj.forwardBias = firstPersonViewmodel ? 10.f : 4.f;
                 adj.aimForward = aimForward;
             }
+            else if (weaponType == ESM::WeaponType::BluntTwoWide)
+            {
+                // Quarterstaves are gripped near the center of the shaft, so each half extends
+                // less past the hand than a pommel-gripped sword and the opening combo strikes
+                // with the rear (-Y) butt end. Give both ends a proportional combat margin so
+                // side swings match/exceed a one-handed longsword without breaking wall bounce.
+                const float estLen = rawLen > 1.f ? rawLen : 100.f;
+                adj.combatDepthScale = firstPersonViewmodel ? (1.44f + downwardBonus) : 1.f;
+                adj.tipExtension = std::clamp(estLen * 0.24f, 16.f, 26.f);
+                adj.baseExtension = std::clamp(estLen * 0.28f, 20.f, 30.f);
+                adj.halfWidth = 5.5f;
+                adj.forwardBias = firstPersonViewmodel ? 22.f : 8.f;
+                adj.aimForward = aimForward;
+            }
             else
             {
                 const float estLen = rawLen > 1.f ? rawLen : 52.f;
@@ -650,6 +664,15 @@ namespace MWRender
             [wallTime](const SweepContact& prop) { return prop.when <= wallTime + 1e-4f; });
     }
 
+    bool hasRagdollBeforeOrAtWall(const WeaponSweepResult& result)
+    {
+        if (!result.wallContact)
+            return false;
+        const float wallTime = result.wallContact->when;
+        return std::any_of(result.ragdollContacts.begin(), result.ragdollContacts.end(),
+            [wallTime](const SweepContact& rag) { return rag.when <= wallTime + 1e-4f; });
+    }
+
     void pruneAndSortSweepContacts(WeaponSweepResult& result)
     {
         if (result.wallContact)
@@ -659,9 +682,10 @@ namespace MWRender
             result.actorContacts.erase(
                 std::remove_if(result.actorContacts.begin(), result.actorContacts.end(), afterWall),
                 result.actorContacts.end());
-            result.ragdollContacts.erase(
-                std::remove_if(result.ragdollContacts.begin(), result.ragdollContacts.end(), afterWall),
-                result.ragdollContacts.end());
+            if (result.wallContact->normal.z() <= 0.65f)
+                result.ragdollContacts.erase(
+                    std::remove_if(result.ragdollContacts.begin(), result.ragdollContacts.end(), afterWall),
+                    result.ragdollContacts.end());
             result.propContacts.erase(
                 std::remove_if(result.propContacts.begin(), result.propContacts.end(), afterWall),
                 result.propContacts.end());
@@ -920,11 +944,13 @@ namespace MWRender
             outBuckets.push_back(bucket);
         };
 
-        // Optional gaming combat-only collider margin: extends the blade tip / adds a narrow
-        // swept band ONLY for actor/guard/ragdoll/prop collision while keeping wall bounce 1:1.
+        // Optional gaming combat-only collider margin: extends the blade tip (and rear butt on
+        // double-ended staves) / adds a narrow swept band ONLY for actor/guard/ragdoll/prop
+        // collision while keeping wall bounce 1:1.
         std::vector<osg::Vec3f> combatVerts;
         std::vector<std::pair<std::size_t, std::size_t>> combatEdges;
-        const bool hasCombatMargin = colliderAdjust.tipExtension > 0.1f || colliderAdjust.halfWidth > 0.1f;
+        const bool hasCombatMargin = colliderAdjust.tipExtension > 0.1f || colliderAdjust.baseExtension > 0.1f
+            || colliderAdjust.halfWidth > 0.1f;
         const bool hasForwardBias = colliderAdjust.forwardBias > 0.1f && colliderAdjust.aimForward.length2() > 0.01f;
         if (hasCombatMargin)
         {
@@ -952,6 +978,29 @@ namespace MWRender
                 combatEdges.emplace_back(baseIdx + 1, baseIdx + 3);
                 combatEdges.emplace_back(baseIdx + 2, baseIdx + 3);
                 combatEdges.emplace_back(baseIdx + 4, baseIdx + 5);
+            }
+            if (colliderAdjust.baseExtension > 0.1f)
+            {
+                const float extBase = base - colliderAdjust.baseExtension;
+                const float lowMidY = base + (tip - base) * 0.45f;
+                const std::size_t bAnchor = combatVerts.size();
+                combatVerts.push_back({ 0.f, base, 0.f });
+                combatVerts.push_back({ 0.f, extBase, 0.f });
+                combatEdges.emplace_back(bAnchor + 0, bAnchor + 1);
+                if (w > 0.1f)
+                {
+                    const std::size_t bBand = combatVerts.size();
+                    combatVerts.push_back({ w, lowMidY, 0.f });
+                    combatVerts.push_back({ -w, lowMidY, 0.f });
+                    combatVerts.push_back({ w, extBase, 0.f });
+                    combatVerts.push_back({ -w, extBase, 0.f });
+                    combatVerts.push_back({ 0.f, extBase, w });
+                    combatVerts.push_back({ 0.f, extBase, -w });
+                    combatEdges.emplace_back(bBand + 0, bBand + 2);
+                    combatEdges.emplace_back(bBand + 1, bBand + 3);
+                    combatEdges.emplace_back(bBand + 2, bBand + 3);
+                    combatEdges.emplace_back(bBand + 4, bBand + 5);
+                }
             }
         }
         osg::Vec3f biasVec;
@@ -1008,15 +1057,33 @@ namespace MWRender
             }
             if (hasForwardBias)
             {
-                const osg::Vec3f handCurr = osg::Vec3f(osg::Vec3d(0.0, state.mesh.tip, 0.0) * cCurrD);
+                const bool doubleEnded = colliderAdjust.baseExtension > 0.1f;
+                const float tipAnchorY = doubleEnded
+                    ? (state.mesh.tip + std::max(colliderAdjust.tipExtension, 0.f))
+                    : state.mesh.tip;
+                const osg::Vec3f handCurr = osg::Vec3f(osg::Vec3d(0.0, tipAnchorY, 0.0) * cCurrD);
                 const osg::Vec3f reachCurr = handCurr + biasVec;
-                add(handCurr, reachCurr, t1, t1, false, { 0.f, state.mesh.tip, 0.f }, { 0.f, state.mesh.tip, 0.f },
+                add(handCurr, reachCurr, t1, t1, false, { 0.f, tipAnchorY, 0.f }, { 0.f, tipAnchorY, 0.f },
                     bucket, Source::Margin);
                 if (withMotion)
                 {
-                    const osg::Vec3f handPrev = osg::Vec3f(osg::Vec3d(0.0, state.mesh.tip, 0.0) * cPrevD);
-                    add(handPrev + biasVec, reachCurr, t0, t1, true, { 0.f, state.mesh.tip, 0.f },
-                        { 0.f, state.mesh.tip, 0.f }, bucket, Source::Margin);
+                    const osg::Vec3f handPrev = osg::Vec3f(osg::Vec3d(0.0, tipAnchorY, 0.0) * cPrevD);
+                    add(handPrev + biasVec, reachCurr, t0, t1, true, { 0.f, tipAnchorY, 0.f },
+                        { 0.f, tipAnchorY, 0.f }, bucket, Source::Margin);
+                }
+                if (doubleEnded)
+                {
+                    const float baseAnchorY = state.mesh.base - colliderAdjust.baseExtension;
+                    const osg::Vec3f buttCurr = osg::Vec3f(osg::Vec3d(0.0, baseAnchorY, 0.0) * cCurrD);
+                    const osg::Vec3f buttReach = buttCurr + biasVec;
+                    add(buttCurr, buttReach, t1, t1, false, { 0.f, baseAnchorY, 0.f },
+                        { 0.f, baseAnchorY, 0.f }, bucket, Source::Margin);
+                    if (withMotion)
+                    {
+                        const osg::Vec3f buttPrev = osg::Vec3f(osg::Vec3d(0.0, baseAnchorY, 0.0) * cPrevD);
+                        add(buttPrev + biasVec, buttReach, t0, t1, true, { 0.f, baseAnchorY, 0.f },
+                            { 0.f, baseAnchorY, 0.f }, bucket, Source::Margin);
+                    }
                 }
             }
         };
@@ -1035,7 +1102,8 @@ namespace MWRender
         const std::size_t estPerStep
             = state.mesh.vertices.size() + state.mesh.edges.size()
             + (hasDepthScale ? (state.mesh.vertices.size() + state.mesh.edges.size()) : 0)
-            + (hasCombatMargin ? (combatVerts.size() + combatEdges.size()) : 0) + (hasForwardBias ? 2 : 0);
+            + (hasCombatMargin ? (combatVerts.size() + combatEdges.size()) : 0)
+            + (hasForwardBias ? (colliderAdjust.baseExtension > 0.1f ? 4 : 2) : 0);
         const std::size_t estTotal = static_cast<std::size_t>(steps + 1) * estPerStep;
         outSegments.reserve(estTotal);
         outRays.reserve(estTotal);
@@ -1543,6 +1611,66 @@ namespace MWRender
             return existing == list.end() || when + 0.001f < existing->when;
         };
 
+        const auto aimRayError = [&](const osg::Vec3f& pt) -> float {
+            const osg::Vec3f d = pt - config.eye;
+            const float along = std::max(0.f, d * config.camForward);
+            return (config.eye + config.camForward * along - pt).length();
+        };
+        const auto isHeadHitPart = [](int hitPart) -> bool {
+            return hitPart == ESM::PRT_Head || hitPart == ESM::PRT_Hair || hitPart == ESM::PRT_Neck;
+        };
+        const auto isBetterRagdollContact = [&](const SweepContact& candidate, const SweepContact& existing) -> bool {
+            if (!config.isPlayer)
+                return candidate.when + 0.001f < existing.when;
+            const float candErr = aimRayError(candidate.position);
+            const float existErr = aimRayError(existing.position);
+            const bool candHead = isHeadHitPart(candidate.hitPart) && candErr <= 22.f;
+            const bool existHead = isHeadHitPart(existing.hitPart) && existErr <= 22.f;
+            if (candHead != existHead)
+                return candHead;
+            if (candErr + 4.f < existErr)
+                return true;
+            if (existErr + 4.f < candErr)
+                return false;
+            return candidate.when + 0.001f < existing.when;
+        };
+        const auto canImproveRagdollContact = [&](const MWWorld::Ptr& target, float when, const osg::Vec3f& pos,
+                                                  int hitPart) -> bool {
+            if (config.alreadyHitRagdolls
+                && std::find(config.alreadyHitRagdolls->begin(), config.alreadyHitRagdolls->end(), target)
+                    != config.alreadyHitRagdolls->end())
+                return false;
+            auto existing = std::find_if(result.ragdollContacts.begin(), result.ragdollContacts.end(),
+                [&](const SweepContact& c) { return c.target == target; });
+            if (existing == result.ragdollContacts.end())
+                return true;
+            SweepContact probe;
+            probe.when = when;
+            probe.position = pos;
+            probe.hitPart = hitPart;
+            return isBetterRagdollContact(probe, *existing);
+        };
+        const auto recordRagdollContact = [&](const SweepContact& candidate) {
+            if (config.alreadyHitRagdolls
+                && std::find(config.alreadyHitRagdolls->begin(), config.alreadyHitRagdolls->end(), candidate.target)
+                    != config.alreadyHitRagdolls->end())
+                return;
+            auto existing = std::find_if(result.ragdollContacts.begin(), result.ragdollContacts.end(),
+                [&](const SweepContact& c) { return c.target == candidate.target; });
+            if (existing != result.ragdollContacts.end())
+            {
+                if (isBetterRagdollContact(candidate, *existing))
+                    *existing = candidate;
+            }
+            else
+                result.ragdollContacts.push_back(candidate);
+        };
+        const auto allowsRagdollAgainstWall = [&](float when) -> bool {
+            return when <= earliestWall + 1e-3f
+                || (result.wallContact && result.wallContact->normal.z() > 0.65f);
+        };
+
+        const bool denseRagdollPile = nearbyRagdollBoxes.size() > 4;
         const auto acceptWallBounce = [&](const MWPhysics::RayCastingResult& hit, const WeaponSweepSegment& seg,
                                           float ratio, float when, const osg::Vec3f& materialPt) -> bool {
             if (config.isHalberd && !seg.motion && materialPt.y() < 0.f)
@@ -1585,7 +1713,13 @@ namespace MWRender
                 return false;
 
             earliestWall = when;
-            if (config.checkWallBounce)
+            // When swinging down at a nearby lying ragdoll on a horizontal floor, do not abort
+            // remaining sweep buckets via earliestStop; let Step 2b still find the corpse on this
+            // frame (bounded to its first hit bucket) and clear the floor bounce if it connects.
+            const bool allowFloorRagdollContinue
+                = config.isPlayer && config.checkRagdolls && hasNearbyDeadRagdoll && !denseRagdollPile
+                && normal.z() > 0.65f;
+            if (config.checkWallBounce && !allowFloorRagdollContinue)
                 earliestStop = std::min(earliestStop, when);
             SweepContact wall;
             wall.kind = SweepContactKind::Wall;
@@ -1907,17 +2041,25 @@ namespace MWRender
                 }
             }
 
-            // 2b. Test nearby Jolt ragdolls (tight AABB-culled so corpses outside the blade arc cost zero Jolt rays!).
-            if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion && seg.t0 <= earliestRagdoll + 1e-3f
+            // 2b. Test nearby Jolt ragdolls. In dense piles (>4 corpses overlapping the sweep),
+            // bound to the first hit bucket so 50-100 corpse piles stay O(1) bucket instead of
+            // scanning all 24 buckets. For small counts (<=4 corpses), allow player sweeps to
+            // continue across buckets so grazing a foot/leg at the start of an arc cannot steal
+            // the hit from a head/limb directly under the crosshair.
+            if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion
+                && ((!config.isPlayer || denseRagdollPile) ? (seg.t0 <= earliestRagdoll + 1e-3f) : true)
                 && segBox.intersects(ragdollsUnionBox))
             {
-                bool touchesRagBox = false;
-                for (const auto& rBox : nearbyRagdollBoxes)
+                bool touchesRagBox = denseRagdollPile;
+                if (!touchesRagBox)
                 {
-                    if (segmentHitsBox(seg.from, seg.to, rBox))
+                    for (const auto& rBox : nearbyRagdollBoxes)
                     {
-                        touchesRagBox = true;
-                        break;
+                        if (segmentHitsBox(seg.from, seg.to, rBox))
+                        {
+                            touchesRagBox = true;
+                            break;
+                        }
                     }
                 }
                 if (touchesRagBox)
@@ -1929,9 +2071,9 @@ namespace MWRender
                     {
                         const float ratio = std::clamp(((ragHit.mHitPos - seg.from) * segVec) / segLen2, 0.f, 1.f);
                         const float when = seg.t0 + ratio * (seg.t1 - seg.t0);
-                        if (when <= earliestWall + 1e-3f && when < earliestRagdoll
-                            && canImproveAuxContact(
-                                result.ragdollContacts, ragHit.mHitObject, when, config.alreadyHitRagdolls)
+                        if (allowsRagdollAgainstWall(when)
+                            && (config.isPlayer || when < earliestRagdoll)
+                            && canImproveRagdollContact(ragHit.mHitObject, when, ragHit.mHitPos, -1)
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(
                                     *world, config.eye, ragHit.mHitPos, ragHit.mHitObject, sceneryIgnoreScratch)))
@@ -1953,7 +2095,7 @@ namespace MWRender
                             contact.fraction = ratio;
                             contact.zone = seg.zone;
                             contact.motion = seg.motion;
-                            recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
+                            recordRagdollContact(contact);
                         }
                     }
                 }
@@ -2035,8 +2177,8 @@ namespace MWRender
                                 break;
                             continue;
                         }
-                        else if (config.checkRagdolls && when <= earliestWall + 1e-3f
-                            && canImproveAuxContact(result.ragdollContacts, hitObj, when, config.alreadyHitRagdolls)
+                        else if (config.checkRagdolls && allowsRagdollAgainstWall(when)
+                            && canImproveRagdollContact(hitObj, when, layer.position, layer.hitPart)
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(
                                     *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch)))
@@ -2055,7 +2197,7 @@ namespace MWRender
                             contact.hitPart = layer.hitPart;
                             contact.zone = seg.zone;
                             contact.motion = seg.motion;
-                            recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
+                            recordRagdollContact(contact);
                         }
                         continue;
                     }
@@ -2189,8 +2331,8 @@ namespace MWRender
                         }
                         break;
                     }
-                    else if (config.checkRagdolls && when <= earliestWall + 1e-3f
-                        && canImproveAuxContact(result.ragdollContacts, hit.mHitObject, when, config.alreadyHitRagdolls)
+                    else if (config.checkRagdolls && allowsRagdollAgainstWall(when)
+                        && canImproveRagdollContact(hit.mHitObject, when, hit.mHitPos, hit.mHitPart)
                         && (!config.checkWallOcclusion
                             || isClearSceneryLine(*world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch)))
                     {
@@ -2208,7 +2350,7 @@ namespace MWRender
                         contact.hitPart = hit.mHitPart;
                         contact.zone = seg.zone;
                         contact.motion = seg.motion;
-                        recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
+                        recordRagdollContact(contact);
                     }
                     if (std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) == segIgnore.end())
                     {
@@ -2340,6 +2482,36 @@ namespace MWRender
                     MWPhysics::RayCastingResult aim{};
                     if (world->castRenderingRay(aim, origin, origin + direction * reach, true, false)
                         && isDynamicProp(*world, aim.mHitObject))
+                        result.wallContact.reset();
+                }
+            }
+        }
+
+        // Preserve ragdoll corpse strike over floor/wall bounce when swinging at a lying corpse:
+        // a blade slicing a corpse on the ground inevitably grazes the floor beneath it,
+        // and aiming directly at a corpse within reach must not bounce off the floor first.
+        if (result.wallContact && config.isPlayer && config.checkRagdolls && Settings::game().mBrutalRagdoll)
+        {
+            const bool floorWall = result.wallContact->normal.z() > 0.65f;
+            const bool hasRagdoll = !result.ragdollContacts.empty()
+                && (floorWall || hasRagdollBeforeOrAtWall(result));
+            if (hasRagdoll)
+                result.wallContact.reset();
+            else if (floorWall && hasNearbyDeadRagdoll && config.attacker.getClass().hasInventoryStore(config.attacker))
+            {
+                auto& inventory = config.attacker.getClass().getInventoryStore(config.attacker);
+                const int slot = config.mount == 1u ? MWWorld::InventoryStore::Slot_CarriedLeft
+                                                    : MWWorld::InventoryStore::Slot_CarriedRight;
+                const auto weaponSlot = inventory.getSlot(slot);
+                if (weaponSlot != inventory.end() && weaponSlot->getType() == ESM::Weapon::sRecordId)
+                {
+                    const auto [origin, direction] = MWMechanics::getMeleeAim(config.attacker);
+                    const float reach = MWMechanics::getMeleeWeaponReach(config.attacker, *weaponSlot)
+                        + world->getHalfExtents(config.attacker).y();
+                    const auto aimRag = world->getRayCasting()->castRay(origin, origin + direction * reach,
+                        ragIgnore, {}, MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD);
+                    if (aimRag.mHit && !aimRag.mHitObject.isEmpty() && aimRag.mHitObject.getClass().isActor()
+                        && aimRag.mHitObject.getClass().getCreatureStats(aimRag.mHitObject).isDead())
                         result.wallContact.reset();
                 }
             }

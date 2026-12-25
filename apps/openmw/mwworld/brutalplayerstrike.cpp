@@ -1380,10 +1380,11 @@ namespace MWWorld
 
     bool World::applySingleMeleeRagdollHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,
         const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal, const osg::Vec3f& forward,
-        int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+        int attackType, float attackStrength, bool charged, bool weak, bool slashRight,
+        int contactPart, const MWMechanics::MeleeSweepHitInfo* sweepInfo)
     {
         return mPhysics && mPhysics->applySingleMeleeRagdollHit(attacker, weapon, target, contactPoint, contactNormal,
-            forward, attackType, attackStrength, charged, weak, slashRight);
+            forward, attackType, attackStrength, charged, weak, slashRight, contactPart, sweepInfo);
     }
 
     bool World::applySingleMeleePropHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,

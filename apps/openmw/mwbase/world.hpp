@@ -69,6 +69,11 @@ namespace ESM
     struct ExteriorCellLocation;
 }
 
+namespace MWMechanics
+{
+    struct MeleeSweepHitInfo;
+}
+
 namespace MWPhysics
 {
     class RayCastingResult;
@@ -416,7 +421,8 @@ namespace MWBase
             const osg::Vec3f& origin, const osg::Vec3f& forward, float reach) = 0;
         virtual bool applySingleMeleeRagdollHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& weapon,
             const MWWorld::Ptr& target, const osg::Vec3f& contactPoint, const osg::Vec3f& contactNormal,
-            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight)
+            const osg::Vec3f& forward, int attackType, float attackStrength, bool charged, bool weak, bool slashRight,
+            int contactPart = -1, const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr)
         {
             return false;
         }

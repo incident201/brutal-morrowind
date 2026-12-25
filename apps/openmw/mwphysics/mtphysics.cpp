@@ -27,6 +27,7 @@
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
+#include "../mwmechanics/npcapproach.hpp"
 #include "../mwmechanics/npcstats.hpp"
 
 #include "../mwworld/class.hpp"
@@ -651,7 +652,8 @@ namespace
                 // response own the entire jump, even if the pose is interrupted.
                 if (mAdvanceSimulation && !frameData.mIsPlayer && !frameData.mInert)
                 {
-                    auto& launch = actor->getPtr().getClass().getCreatureStats(actor->getPtr()).mBrutalLeapLaunch;
+                    auto& stats = actor->getPtr().getClass().getCreatureStats(actor->getPtr());
+                    auto& launch = stats.mBrutalLeapLaunch;
                     if (launch.z() > 0.f)
                     {
                         if (frameData.mIsOnGround && !frameData.mFlying && !isUnderWater(frameData))
@@ -662,6 +664,9 @@ namespace
                         }
                         launch = {};
                     }
+                    frameData.mGravityScale = stats.mBrutalNpcLeapDrop.has_value()
+                        ? MWMechanics::NpcApproach::GravityMultiplier
+                        : 1.f;
                 }
                 frameData.mStuckFrames = actor->getStuckFrames();
                 frameData.mLastStuckPosition = actor->getLastStuckPosition();
