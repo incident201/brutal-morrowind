@@ -250,6 +250,7 @@ namespace MWRender
         std::atomic<unsigned int> lastResolvedFrame{ 0 };
         std::atomic<unsigned int> resetFrame{ 0 };
         std::atomic<unsigned int> lastCullFrame{ 0 };
+        std::atomic<unsigned int> lastMainWaterCullFrame{ 0 };
 
         void reset()
         {
@@ -263,6 +264,36 @@ namespace MWRender
             {
             }
         }
+    };
+
+    class WaterCullTrackCallback : public osg::DrawableCullCallback
+    {
+    public:
+        explicit WaterCullTrackCallback(std::shared_ptr<WaterOcclusionState> occlusion)
+            : mOcclusion(std::move(occlusion))
+        {
+        }
+
+        using osg::DrawableCullCallback::cull;
+
+        bool cull(osg::NodeVisitor* nv, osg::Drawable* drawable, osg::RenderInfo* /*renderInfo*/) const override
+        {
+            auto* cv = dynamic_cast<osgUtil::CullVisitor*>(nv);
+            if (!cv || !drawable || !mOcclusion)
+                return false;
+            const osg::Camera* camera = cv->getCurrentCamera();
+            const bool isMainCamera = !camera || camera->getName() == Constants::SceneCamera;
+            if (isMainCamera && !cv->isCulled(drawable->getBoundingBox()))
+            {
+                const unsigned int frame = cv->getFrameStamp() ? cv->getFrameStamp()->getFrameNumber() : 0;
+                if (frame > 0)
+                    mOcclusion->lastMainWaterCullFrame.store(frame, std::memory_order_release);
+            }
+            return false;
+        }
+
+    private:
+        std::shared_ptr<WaterOcclusionState> mOcclusion;
     };
 
     class Reflection : public SceneUtil::RTTNode
@@ -355,6 +386,15 @@ namespace MWRender
                 mHasRenderedOnce = true;
                 return true;
             }
+
+            // If mWaterGeom was frustum-culled out of the main camera (e.g. looking straight up
+            // at the sky or away from interior water), DepthClampCallback does not run and GPU
+            // occlusion queries stop advancing. Skip the Reflection RTT instead of failing open
+            // after 6 frames (cameraChanged above still fails open conservatively on motion).
+            const unsigned int lastWaterCull = mOcclusion->lastMainWaterCullFrame.load(std::memory_order_acquire);
+            if (mHasRenderedOnce && frame > 1
+                && (lastWaterCull == 0 || (frame > lastWaterCull && (frame - lastWaterCull) > 1)))
+                return false;
 
             const unsigned int resolved = mOcclusion->lastResolvedFrame.load(std::memory_order_acquire);
             const unsigned int resetFrame = mOcclusion->resetFrame.load(std::memory_order_acquire);
@@ -666,6 +706,9 @@ namespace MWRender
         geom2->setNodeMask(Mask_SimpleWater);
         geom2->setName("Simple Water Geometry");
         mWaterNode->addChild(geom2);
+
+        if (mOcclusion)
+            mWaterGeom->setCullCallback(new WaterCullTrackCallback(mOcclusion));
 
         mSceneRoot->addChild(mWaterNode);
 

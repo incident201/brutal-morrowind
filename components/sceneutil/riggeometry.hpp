@@ -280,6 +280,9 @@ namespace SceneUtil
             std::vector<std::uint16_t> mFlatVertices;
             std::vector<std::size_t> mOverflowGroupIndices;
             std::vector<std::uint16_t> mUninfluencedVertices;
+            std::size_t mNumVertices = 0;
+            std::size_t mMaxVertexIndex = 0;
+            bool mHasInfluencedVertices = false;
             osg::Matrixf mTransform;
             std::string mRootBone;
 

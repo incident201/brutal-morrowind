@@ -133,10 +133,7 @@ namespace MWRender
             {
                 osg::ref_ptr<ActorAnimation> actor;
                 if (visitor->getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR && owner.lock(actor))
-                {
-                    actor->restoreGuardPoses();
-                    actor->ActorAnimation::restoreTransientPose();
-                }
+                    actor->restoreGuardAndHitPoses();
                 traverse(node, visitor);
                 // Evaluate after the keyframes, blend and aim controllers, before skinning.
                 if (actor)
@@ -172,7 +169,10 @@ namespace MWRender
                 if (paths.empty())
                     return;
                 const auto parent = SceneUtil::computeLocalToWorldUnmasked(paths.front());
-                Vec axis = parent.getRotate().inverse() * degrees;
+                osg::Matrixd invParent;
+                if (!invParent.invert(osg::Matrixd(parent)))
+                    return;
+                Vec axis = osg::Vec3f(osg::Matrixd::transform3x3(osg::Vec3d(degrees), invParent));
                 if (!std::isfinite(axis.x()) || !std::isfinite(axis.y()) || !std::isfinite(axis.z())
                     || axis.normalize() < .001f)
                     return;
@@ -416,11 +416,17 @@ namespace MWRender
             mSkeleton->bumpPoseVersion();
     }
 
+    void ActorAnimation::restoreGuardAndHitPoses()
+    {
+        restoreGuardPoses();
+        ActorAnimation::restoreTransientPose();
+    }
+
     void ActorAnimation::clearHitPose()
     {
         if (!mHitPose)
             return;
-        ActorAnimation::restoreTransientPose();
+        restoreGuardAndHitPoses();
         if (mHitPose->root.valid())
             mHitPose->root->removeUpdateCallback(mHitPose->callback);
         mHitPose.reset();
@@ -459,7 +465,7 @@ namespace MWRender
 
     void ActorAnimation::updateHitPose(float dt)
     {
-        ActorAnimation::restoreTransientPose();
+        restoreGuardAndHitPoses();
         auto& pose = *mHitPose;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         pose.age += dt;

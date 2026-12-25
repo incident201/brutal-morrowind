@@ -180,7 +180,14 @@ namespace MWPhysics
         }
         const unsigned mask = wound.resolvedMask();
         auto* animation = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
-        if (!animation || !animation->severWrists(mask))
+        if (!animation)
+        {
+            for (auto& body : mHands)
+                if (body)
+                    mTaskScheduler->destroyCollisionObject(std::exchange(body, nullptr));
+            return;
+        }
+        if (!animation->severWrists(mask))
             return;
 
         // Like loose pieces on creature rigs, these have no item identity.

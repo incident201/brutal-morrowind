@@ -166,12 +166,14 @@ namespace SceneUtil
 
         FrameSlot* acquireWriteSlot(std::uint64_t frameTag)
         {
+            if (frameTag == 0)
+                return nullptr;
             return reserveBatchSlot(mFrames, frameTag, mLatestFrameTag.load(std::memory_order_relaxed));
         }
 
         void commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag, const osg::BoundingBoxf& totalBounds)
         {
-            if (!slot)
+            if (!slot || frameTag == 0)
                 return;
             slot->frameTag.store(frameTag, std::memory_order_release);
             mLatestFrameTag.store(frameTag, std::memory_order_release);
@@ -181,9 +183,14 @@ namespace SceneUtil
 
         void publishEmptySlot(FrameSlot* slot, std::uint64_t frameTag)
         {
-            if (!slot)
+            if (!slot || frameTag == 0)
             {
                 mLatestFrameTag.store(0, std::memory_order_release);
+                if (mPaddedBounds.valid())
+                {
+                    mPaddedBounds.init();
+                    dirtyBound();
+                }
                 return;
             }
             slot->poolTag = 0;

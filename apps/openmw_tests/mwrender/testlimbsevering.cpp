@@ -1,5 +1,6 @@
 #include "apps/openmw/mwphysics/creaturecuts.hpp"
 #include "apps/openmw/mwphysics/creaturerig.hpp"
+#include "apps/openmw/mwrender/animation.hpp"
 #include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <components/sceneutil/skeleton.hpp>
 #include <gtest/gtest.h>
 #include <limits>
+#include <osgUtil/CullVisitor>
 
 namespace
 {
@@ -1150,5 +1152,99 @@ namespace
         EXPECT_EQ(fullCuts.hitPart(rig, "Bip01 Tail"), ESM::PRT_Tail);
         EXPECT_EQ(fullCuts.hitPart(rig, "WeldedTail"), ESM::PRT_Tail);
         EXPECT_EQ(fullCuts.hitPart(rig, "BadOob"), -1);
+
+        // CreatureCuts::contact must safely guard empty/short mZones without OOB reads.
+        osg::ref_ptr<osg::Group> parentNode = new osg::Group;
+        MWRender::Animation anim(MWWorld::Ptr(), parentNode, nullptr);
+        EXPECT_EQ(emptyCuts.contact(rig, anim, osg::Vec3f(), ESM::PRT_Tail), 0u);
+        EXPECT_EQ(emptyCuts.contact(rig, anim, osg::Vec3f(), -1), 0u);
+        EXPECT_EQ(partialCuts.contact(rig, anim, osg::Vec3f(), ESM::PRT_Head), 16u);
+        EXPECT_EQ(partialCuts.contact(rig, anim, osg::Vec3f(), -1), 0u);
+    }
+
+    TEST_F(LimbGeometry, QuerySampleDoesNotPoisonSleepingRagdollPoseCache)
+    {
+        struct CaptureDraw final : osgUtil::CullVisitor
+        {
+            osg::ref_ptr<osg::Geometry> mDraw;
+            using osgUtil::CullVisitor::apply;
+            void apply(osg::Geometry& geometry) override { mDraw = &geometry; }
+        };
+
+        const auto identity = osg::Matrixf::identity();
+        const auto liveBones = [&](std::string_view) { return std::optional<osg::Matrixf>(identity); };
+        const auto waist = descriptor(32, "waist", "Pelvis", "Spine", {}, identity);
+        const auto torso = [](std::string_view) { return LimbSeveringGeometry::Waist; };
+        const auto upper = [](std::string_view name) { return name == "Spine" ? 1u : 0u; };
+
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton;
+        auto mesh = skinPatch(*skeleton, box(0, -2, 6), "Spine", 0.f, 1.f);
+        auto* skin = static_cast<SceneUtil::RigGeometry*>(mesh.sourceDrawable.get());
+        skin->setBoneInfo({ { "Pelvis", {}, identity }, { "Spine", {}, identity } });
+
+        LimbSeveringGeometry cut;
+        ASSERT_TRUE(cut.build({ mesh }, { waist }, liveBones, liveBones, upper, torso, distal, material, material, 1.f,
+            "Pelvis", LimbSeveringGeometry::Waist))
+            << cut.failure;
+        cut.prepareDrawBuffers();
+
+        ASSERT_EQ(cut.regions.size(), 2u);
+        ASSERT_GT(cut.regions[1]->getNumChildren(), 0u);
+        auto* surface = dynamic_cast<MWRender::CutSurface*>(cut.regions[1]->getChild(0));
+        ASSERT_NE(surface, nullptr);
+
+        // Frame 10: initial live cull populates cachedMatrices and sampled[1] with live pose.
+        osg::ref_ptr<CaptureDraw> cull10 = new CaptureDraw;
+        cull10->setTraversalNumber(10);
+        surface->accept(*cull10);
+        ASSERT_TRUE(cull10->mDraw.valid());
+
+        // Interleave sQuery via getCreatureCollisionVertices with a far-shifted assembly pose.
+        MWPhysics::CreatureRig rig;
+        for (const auto& name : { "Pelvis", "Spine" })
+        {
+            auto& part = rig.mParts.emplace_back();
+            part.mBone = name;
+            part.mParent = rig.mParts.size() == 1 ? -1 : 0;
+        }
+        rig.mBind["pelvis"].mOwner = 0;
+        rig.mBind["spine"].mOwner = 1;
+
+        // Invalid roots must fail safely without out-of-bounds access.
+        EXPECT_TRUE(cut.getCreatureCollisionVertices(rig, { 0, 99 }, {}).empty());
+        EXPECT_TRUE(cut.getCreatureCollisionVertices(rig, { -1, 1 }, {}).empty());
+
+        std::map<std::string, osg::Matrixf, std::less<>> shiftedAssembly;
+        shiftedAssembly["Pelvis"] = identity;
+        shiftedAssembly["Spine"] = osg::Matrixf::translate(100.f, 200.f, 300.f);
+        const auto queryVerts = cut.getCreatureCollisionVertices(rig, { 0, 1 }, shiftedAssembly);
+        ASSERT_EQ(queryVerts.size(), 2u);
+
+        // Frame 11 (sleeping ragdoll: live bones unchanged):
+        // First cull hits isPoseUnchanged(1, 11) -> updates traversal[1] = 11.
+        osg::ref_ptr<CaptureDraw> cull11 = new CaptureDraw;
+        cull11->setTraversalNumber(11);
+        surface->accept(*cull11);
+        ASSERT_TRUE(cull11->mDraw.valid());
+
+        // Force a fresh pose evaluation on frame 11 (e.g. cap or newly attached decal sharing Source).
+        ASSERT_GT(cut.cuts[0].caps[1]->getNumChildren(), 0u);
+        auto* capSurface = dynamic_cast<MWRender::CutSurface*>(cut.cuts[0].caps[1]->getChild(0));
+        ASSERT_NE(capSurface, nullptr);
+        capSurface->prepare();
+        capSurface->invalidatePose();
+        osg::ref_ptr<CaptureDraw> cullCap11 = new CaptureDraw;
+        cullCap11->setTraversalNumber(11);
+        capSurface->accept(*cullCap11);
+        ASSERT_TRUE(cullCap11->mDraw.valid());
+        const auto* capPts = dynamic_cast<const osg::Vec3Array*>(cullCap11->mDraw->getVertexArray());
+        ASSERT_NE(capPts, nullptr);
+        ASSERT_FALSE(capPts->empty());
+        for (const auto& p : *capPts)
+        {
+            EXPECT_LT(std::abs(p.x()), 5.f);
+            EXPECT_LT(std::abs(p.y()), 5.f);
+            EXPECT_LT(std::abs(p.z()), 10.f);
+        }
     }
 }

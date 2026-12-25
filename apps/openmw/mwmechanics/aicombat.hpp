@@ -86,9 +86,13 @@ namespace MWMechanics
         float mBrutalPickupGearScan = 0.f;
         bool mBrutalPickupCachedArmed = false;
         bool mBrutalPickupCachedHasShield = false;
-        ESM::RefNum mBrutalPickupCachedRight;
-        ESM::RefNum mBrutalPickupCachedLeft;
-        ESM::RefNum mBrutalPickupCachedTarget;
+        ESM::RefId mBrutalPickupCachedRightId;
+        int mBrutalPickupCachedRightCount = 0;
+        ESM::RefId mBrutalPickupCachedLeftId;
+        int mBrutalPickupCachedLeftCount = 0;
+        ESM::RefId mBrutalPickupCachedAmmoId;
+        int mBrutalPickupCachedAmmoCount = 0;
+        MWWorld::SafePtr mBrutalPickupCachedTarget;
         bool mBrutalPickupCachedRightHealthy = false;
         bool mBrutalPickupCachedLeftHealthy = false;
         osg::Vec3f mBrutalPickupActorLast; // the NPC's position in the direct approach
@@ -143,7 +147,7 @@ namespace MWMechanics
         bool mDmBackstep = false; // owns the timed melee retreat, not a ranged actor's backing up
         BrutalCounter::State mDmCounter;
         MWWorld::SafePtr mDmCounterTarget;
-        ESM::RefNum mDmPressureTarget;
+        MWWorld::SafePtr mDmPressureTarget;
         BrutalMissileGuard::State mDmMissile;
         bool mDmMissileGuard = false;
         bool mDmMissileAimed = false;

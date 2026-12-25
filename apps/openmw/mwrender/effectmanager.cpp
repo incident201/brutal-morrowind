@@ -346,6 +346,14 @@ namespace MWRender
         : mParentNode(std::move(parent))
         , mResourceSystem(resourceSystem)
     {
+        if (mResourceSystem)
+        {
+            if (const auto* vfs = mResourceSystem->getVFS())
+            {
+                mDmBloodAvailable = vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/blood_drop.png"));
+                mDmSparksAvailable = vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/spark.png"));
+            }
+        }
     }
 
     EffectManager::~EffectManager()
@@ -749,13 +757,12 @@ namespace MWRender
 
     std::map<std::string, double> EffectManager::getBrutalImpactStats() const
     {
-        const auto* vfs = mResourceSystem->getVFS();
         const bool enabled = Settings::game().mBrutalImpactEffects;
         return { {"enabled", enabled ? 1.0 : 0.0},
             {"bloodAvailable", enabled ? 1.0 : 0.0},
             {"sparksAvailable", enabled ? 1.0 : 0.0},
-            {"dmBloodAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/blood_drop.png")) ? 1.0 : 0.0},
-            {"dmSparksAvailable", vfs->exists(VFS::Path::NormalizedView("textures/brutal_dm/spark.png")) ? 1.0 : 0.0},
+            {"dmBloodAvailable", mDmBloodAvailable ? 1.0 : 0.0},
+            {"dmSparksAvailable", mDmSparksAvailable ? 1.0 : 0.0},
             {"spawnedBlood", double(mBrutalBloodCount)}, {"spawnedSparks", double(mBrutalSparkCount)},
             {"cutSprayFrames",double(mCutSprayFrames.size())},
             {"decapBursts", double(mBrutalDecapitationBursts)},

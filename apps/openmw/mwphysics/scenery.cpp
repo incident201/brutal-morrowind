@@ -29,7 +29,6 @@
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
-#include <components/physicshelpers/runtime.hpp>
 
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -121,7 +120,7 @@ namespace MWPhysics
             }
         }
 
-        float cargoMass(const MWWorld::Ptr& ptr)
+        float cargoMass(const MWWorld::Ptr& ptr, PhysicsTaskScheduler* scheduler)
         {
             if (ptr.getType() != ESM::REC_CONT)
                 return 0.f;
@@ -133,30 +132,10 @@ namespace MWPhysics
             if (!base)
                 return 0.f;
             const auto& store = MWBase::Environment::get().getWorld()->getStore();
-
-            static std::mutex cacheMutex;
-            static const MWWorld::ESMStore* cachedStore = nullptr;
-            static std::unordered_map<const ESM::Container*, float> baseMassCache;
-            static bool cacheHooked = false;
-            {
-                std::lock_guard lock(cacheMutex);
-                if (!cacheHooked)
-                {
-                    cacheHooked = true;
-                    PhysicsSystemHelpers::Runtime::addShutdownHook([] {
-                        std::lock_guard guard(cacheMutex);
-                        baseMassCache.clear();
-                        cachedStore = nullptr;
-                    });
-                }
-                if (cachedStore != &store)
-                {
-                    baseMassCache.clear();
-                    cachedStore = &store;
-                }
-                else if (const auto it = baseMassCache.find(base); it != baseMassCache.end())
-                    return it->second;
-            }
+            const bool canCache = scheduler && !store.get<ESM::Container>().isDynamic(base->mId);
+            if (canCache)
+                if (const auto cached = scheduler->findCachedContainerBaseMass(&store, base))
+                    return *cached;
 
             float load = 0.f;
             for (const auto& entry : base->mInventory.mList)
@@ -168,11 +147,8 @@ namespace MWPhysics
                 if (weight > 0.f)
                     load += std::abs(static_cast<float>(entry.mCount)) * weight * .5f;
             }
-            {
-                std::lock_guard lock(cacheMutex);
-                if (cachedStore == &store)
-                    baseMassCache.emplace(base, load);
-            }
+            if (canCache)
+                scheduler->cacheContainerBaseMass(&store, base, load);
             return load;
         }
 
@@ -214,6 +190,36 @@ namespace MWPhysics
         };
     }
 
+    std::optional<float> PhysicsTaskScheduler::findCachedContainerBaseMass(
+        const MWWorld::ESMStore* store, const ESM::Container* base)
+    {
+        std::lock_guard lock(mContainerBaseMassMutex);
+        if (mContainerBaseMassStore != store)
+        {
+            mContainerBaseMassCache.clear();
+            mContainerBaseMassStore = store;
+            return std::nullopt;
+        }
+        if (const auto it = mContainerBaseMassCache.find(base); it != mContainerBaseMassCache.end())
+            return it->second;
+        return std::nullopt;
+    }
+
+    void PhysicsTaskScheduler::cacheContainerBaseMass(
+        const MWWorld::ESMStore* store, const ESM::Container* base, float mass)
+    {
+        std::lock_guard lock(mContainerBaseMassMutex);
+        if (mContainerBaseMassStore == store)
+            mContainerBaseMassCache.emplace(base, mass);
+    }
+
+    void PhysicsTaskScheduler::clearContainerMassCache()
+    {
+        std::lock_guard lock(mContainerBaseMassMutex);
+        mContainerBaseMassCache.clear();
+        mContainerBaseMassStore = nullptr;
+    }
+
     JPH::ShapeRefC Object::sceneryShape() const
     {
         if (!mScenery || !mScenery->shape || !std::isfinite(mScale) || mScale <= 1e-4f || mScale == 1.f)
@@ -235,7 +241,7 @@ namespace MWPhysics
         if (!(emptyMass < solverLimit))
             return {};
 
-        const float cargo = cargoMass(ptr);
+        const float cargo = cargoMass(ptr, mTaskScheduler);
         const bool liftable = std::isfinite(cargo) && canLiftScenery(emptyMass + std::max(0.f, cargo));
         if (std::isfinite(cargo) && cargo <= 0.f)
             return { std::max(.5f, emptyMass), liftable };
@@ -727,6 +733,8 @@ namespace MWPhysics
         {
             const auto& object = mObjects.at(entry.ptr.mRef);
             const float mass = object->sceneryLoad().mass;
+            if (!(mass > 0.f))
+                continue;
             if (!object->isDynamic())
             {
                 mStaticSceneryRefs.erase(entry.ptr.mRef);

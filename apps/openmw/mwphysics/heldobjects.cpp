@@ -37,7 +37,10 @@ namespace MWPhysics
     {
         if (&a == &b)
             return;
-        const bool inserted = mExcluded.insert_or_assign(key(a, b), Exclusion{ &a, &b, minimumTime, false }).second;
+        const bool inserted = mExcluded.insert_or_assign(
+            key(a, b), Exclusion{ &a, &b, minimumTime, false, JPH::RVec3::sZero(), JPH::Quat::sIdentity(),
+                           JPH::RVec3::sZero(), JPH::Quat::sIdentity() })
+                                  .second;
         if (inserted)
         {
             mExcludedMask |= bloomBit(a.GetID()) | bloomBit(b.GetID());
@@ -78,13 +81,25 @@ namespace MWPhysics
             auto& pair = entry.second;
             if (pair.minimumTime > 0.f)
                 return false;
-            const bool bothAsleep = !pair.a->IsActive() && !pair.b->IsActive();
-            if (bothAsleep && pair.checkedWhileAsleep)
+            const bool bothInactive = !pair.a->IsActive() && !pair.b->IsActive();
+            const JPH::RVec3 posA = pair.a->GetPosition();
+            const JPH::Quat rotA = pair.a->GetRotation();
+            const JPH::RVec3 posB = pair.b->GetPosition();
+            const JPH::Quat rotB = pair.b->GetRotation();
+            if (bothInactive && pair.checkedWhileAsleep
+                && posA == pair.checkedPosA && rotA == pair.checkedRotA
+                && posB == pair.checkedPosB && rotB == pair.checkedRotB)
                 return false;
             if (bodiesOverlap(*pair.a, *pair.b, .05f))
             {
-                if (bothAsleep)
+                if (bothInactive)
+                {
                     pair.checkedWhileAsleep = true;
+                    pair.checkedPosA = posA;
+                    pair.checkedRotA = rotA;
+                    pair.checkedPosB = posB;
+                    pair.checkedRotB = rotB;
+                }
                 return false;
             }
             // A filtered pair may have a cached empty manifold on either body.
@@ -282,27 +297,68 @@ namespace MWPhysics
             return false;
 
         auto* object = held.fragment.empty() ? dynamic_cast<Object*>(getUserPointer(held.body)) : nullptr;
-        if (leaveInPlace && held.fragment.empty())
+        if (leaveInPlace)
         {
-            const auto id = held.body->GetID();
+            const auto linear = Misc::Convert::toJolt<JPH::Vec3>(linearVelocity);
+            const auto angular = Misc::Convert::toJolt<JPH::Vec3>(angularVelocity);
+            if (held.fragment.empty())
+            {
+                const auto id = held.body->GetID();
+                const auto activation = keepActive ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+                bodies().SetMotionType(id, JPH::EMotionType::Dynamic, activation);
+                bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(held.body->GetObjectLayer()));
+                if (keepActive)
+                {
+                    bodies().SetLinearAndAngularVelocity(id, linear, angular);
+                    bodies().InvalidateContactCache(id);
+                }
+                else
+                {
+                    bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                    bodies().DeactivateBody(id);
+                }
+                if (object)
+                {
+                    if (object->getScenery() && mass > 0.f && mass != object->getDynamicMass())
+                        object->restoreDynamicProperties(mass);
+                    else
+                        object->syncDynamicMassProperties();
+                    object->enableSackJoint();
+                    if (auto* tip = object->getSackTip(); tip && keepActive)
+                    {
+                        const auto baseCom = held.body->GetCenterOfMassPosition();
+                        const auto tipCom = tip->GetCenterOfMassPosition();
+                        bodies().SetLinearAndAngularVelocity(
+                            tip->GetID(), linear + angular.Cross(JPH::Vec3(tipCom - baseCom)), angular);
+                        bodies().ActivateBody(tip->GetID());
+                        trackDynamicProp(*object, held.body);
+                    }
+                }
+                return true;
+            }
+            const auto root = held.body->GetCenterOfMassPosition();
             const auto activation = keepActive ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
-            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, activation);
-            bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(held.body->GetObjectLayer()));
-            if (keepActive)
+            for (const auto& part : held.fragment)
             {
-                bodies().SetLinearAndAngularVelocity(id, Misc::Convert::toJolt<JPH::Vec3>(linearVelocity),
-                    Misc::Convert::toJolt<JPH::Vec3>(angularVelocity));
-                bodies().InvalidateContactCache(id);
+                const auto id = part.body->GetID();
+                bodies().SetMotionType(id, JPH::EMotionType::Dynamic, activation);
+                bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(part.body->GetObjectLayer()));
+                if (keepActive)
+                {
+                    bodies().SetLinearAndAngularVelocity(
+                        id, linear + angular.Cross(JPH::Vec3(part.body->GetCenterOfMassPosition() - root)), angular);
+                    bodies().InvalidateContactCache(id);
+                }
+                else
+                {
+                    bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                    bodies().DeactivateBody(id);
+                }
             }
-            else
+            for (auto* joint : held.joints)
             {
-                bodies().SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
-                bodies().DeactivateBody(id);
-            }
-            if (object)
-            {
-                object->syncDynamicMassProperties();
-                object->enableSackJoint();
+                joint->constraint()->ResetWarmStart();
+                joint->constraint()->SetEnabled(true);
             }
             return true;
         }
@@ -424,6 +480,24 @@ namespace MWPhysics
     {
         if (mHeldState.body)
             releaseHeldObject(nullptr, {}, {}, false, false, 0.f);
+    }
+
+    void PhysicsTaskScheduler::discardHeldState()
+    {
+        auto held = std::exchange(mHeldState, {});
+        for (const auto& part : held.fragment)
+        {
+            if (!part.body || !part.body->IsInBroadPhase())
+                continue;
+            const auto id = part.body->GetID();
+            bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::DontActivate);
+            bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(part.body->GetObjectLayer()));
+        }
+        for (auto* joint : held.joints)
+        {
+            joint->constraint()->ResetWarmStart();
+            joint->constraint()->SetEnabled(true);
+        }
     }
 
     bool PhysicsTaskScheduler::hasHeldObject() const

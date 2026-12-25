@@ -688,6 +688,7 @@ namespace MWRender
 
         // World transforms are applied parents first after physics moves the actor root.
         std::optional<osg::Matrixf> getBoneWorldMatrix(std::string_view bone) const;
+        std::optional<osg::Matrixf> tryGetBoneWorldMatrixReadOnly(std::string_view bone) const;
         osg::MatrixTransform* getBoneTransform(std::string_view bone);
         bool hasBoneController(std::string_view bone) const;
         std::optional<osg::Matrixf> sampleBoneInModelSpace(

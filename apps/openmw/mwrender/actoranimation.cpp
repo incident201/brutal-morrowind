@@ -802,12 +802,18 @@ namespace MWRender
             }
         };
 
-        osg::StateSet* getQuantizedFadeStateSet(float alpha)
+        std::size_t quantizeFadeBucket(float alpha)
         {
             const float clamped = std::clamp(std::isfinite(alpha) ? alpha : 1.f, 0.f, 1.f);
-            const std::size_t bucket = static_cast<std::size_t>(std::lround(clamped * 255.f));
+            return static_cast<std::size_t>(std::lround(clamped * 255.f));
+        }
+
+        osg::StateSet* getQuantizedFadeStateSet(std::size_t bucket)
+        {
+            if (bucket >= 255)
+                return nullptr;
             static std::mutex sMutex;
-            static std::array<osg::ref_ptr<osg::StateSet>, 256> sBuckets;
+            static std::array<osg::ref_ptr<osg::StateSet>, 255> sBuckets;
             std::lock_guard lock(sMutex);
             auto& ss = sBuckets[bucket];
             if (!ss)
@@ -835,11 +841,67 @@ namespace MWRender
             float alpha = 1.f;
             osg::observer_ptr<osg::Node> node;
             osg::ref_ptr<DetachedFragmentCullGuard> guard;
+            osg::observer_ptr<const osg::Node> directParent;
+            std::vector<osg::observer_ptr<const osg::Transform>> ancestorTransforms;
+            bool chainValid = false;
         };
 
         float mTorsoAlpha = 1.f;
         std::map<unsigned, float> mFragmentAlphas;
         std::vector<Entry> mEntries;
+        osg::observer_ptr<const osg::Node> mCachedRoot;
+        osg::observer_ptr<const SceneUtil::Skeleton> mSkeleton;
+        unsigned int mCachedStructureVersion = 0;
+
+        static bool rebuildEntryChain(Entry& entry, const osg::Node* root, const osg::Node* node)
+        {
+            entry.ancestorTransforms.clear();
+            entry.directParent = nullptr;
+            entry.chainValid = false;
+            if (!root || !node)
+                return false;
+            if (node->getNumParents() == 1)
+            {
+                const osg::Node* directParent = node->getParent(0);
+                const osg::Node* cur = directParent;
+                bool singleParentPath = true;
+                while (cur && cur != root)
+                {
+                    if (const auto* transform = cur->asTransform())
+                        entry.ancestorTransforms.emplace_back(transform);
+                    if (cur->getNumParents() != 1)
+                    {
+                        singleParentPath = false;
+                        break;
+                    }
+                    cur = cur->getParent(0);
+                }
+                if (singleParentPath && cur == root)
+                {
+                    std::reverse(entry.ancestorTransforms.begin(), entry.ancestorTransforms.end());
+                    entry.directParent = directParent;
+                    entry.chainValid = true;
+                    return true;
+                }
+                entry.ancestorTransforms.clear();
+            }
+            const osg::NodePathList paths = const_cast<osg::Node*>(node)->getParentalNodePaths(
+                const_cast<osg::Node*>(root));
+            for (const auto& path : paths)
+            {
+                if (path.size() >= 2 && path.front() == root)
+                {
+                    entry.ancestorTransforms.reserve(path.size() - 2);
+                    for (std::size_t i = 1; i + 1 < path.size(); ++i)
+                        if (const auto* transform = path[i]->asTransform())
+                            entry.ancestorTransforms.emplace_back(transform);
+                    entry.directParent = path[path.size() - 2];
+                    entry.chainValid = true;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         void clearGuards()
         {
@@ -848,6 +910,9 @@ namespace MWRender
                     node->removeCullCallback(entry.guard);
             mEntries.clear();
             mFragmentAlphas.clear();
+            mCachedRoot = nullptr;
+            mSkeleton = nullptr;
+            mCachedStructureVersion = 0;
         }
 
         void update(float torsoAlpha, const MWWorld::DetachedFragmentValues& fragmentAlphas,
@@ -855,6 +920,11 @@ namespace MWRender
         {
             mTorsoAlpha = torsoAlpha;
             mFragmentAlphas.clear();
+            const osg::Node* root = owner.mObjectRoot.get();
+            mCachedRoot = root;
+            mSkeleton = owner.mSkeleton;
+            mCachedStructureVersion = owner.mSkeleton ? owner.mSkeleton->getStructureVersion() : 0;
+
             std::vector<std::tuple<unsigned, float, osg::Node*>> desired;
             for (const auto& [frag, alpha] : fragmentAlphas)
             {
@@ -890,6 +960,7 @@ namespace MWRender
                 {
                     it->fragment = frag;
                     it->alpha = alpha;
+                    rebuildEntryChain(*it, root, rawNode);
                 }
                 else
                 {
@@ -900,6 +971,7 @@ namespace MWRender
                     e.alpha = alpha;
                     e.node = rawNode;
                     e.guard = std::move(guard);
+                    rebuildEntryChain(e, root, rawNode);
                     mEntries.push_back(std::move(e));
                 }
             }
@@ -916,12 +988,23 @@ namespace MWRender
 
             if (mTorsoAlpha > 0.f)
             {
-                const bool fadeTorso = mTorsoAlpha < 1.f;
-                if (fadeTorso)
-                    cv->pushStateSet(getQuantizedFadeStateSet(mTorsoAlpha));
+                osg::StateSet* torsoState = getQuantizedFadeStateSet(quantizeFadeBucket(mTorsoAlpha));
+                if (torsoState)
+                    cv->pushStateSet(torsoState);
                 traverse(root, cv);
-                if (fadeTorso)
+                if (torsoState)
                     cv->popStateSet();
+            }
+
+            const unsigned int structureVersion = mSkeleton.valid() ? mSkeleton->getStructureVersion() : 0;
+            const bool invalidateAll
+                = (mCachedRoot.get() != root) || (mSkeleton.valid() && structureVersion != mCachedStructureVersion);
+            if (invalidateAll)
+            {
+                mCachedRoot = root;
+                mCachedStructureVersion = structureVersion;
+                for (auto& entry : mEntries)
+                    entry.chainValid = false;
             }
 
             for (auto& entry : mEntries)
@@ -931,32 +1014,51 @@ namespace MWRender
                 osg::ref_ptr<osg::Node> node = entry.node.get();
                 if (!node || !cv->validNodeMask(*node))
                     continue;
-                const osg::NodePathList paths = node->getParentalNodePaths(root);
-                const osg::NodePath* chosen = nullptr;
-                for (const auto& path : paths)
+                bool chainReady = entry.chainValid
+                    && (node->getNumParents() != 1 || node->getParent(0) == entry.directParent.get());
+                osg::Matrix localToRoot;
+                if (chainReady)
                 {
-                    if (path.size() >= 2 && path.front() == root)
+                    for (const auto& weakTransform : entry.ancestorTransforms)
                     {
-                        chosen = &path;
-                        break;
+                        osg::ref_ptr<const osg::Transform> transform;
+                        if (!weakTransform.lock(transform))
+                        {
+                            chainReady = false;
+                            entry.chainValid = false;
+                            break;
+                        }
+                        transform->computeLocalToWorldMatrix(localToRoot, cv);
                     }
                 }
-                if (!chosen)
-                    continue;
-                osg::Matrix localToRoot;
-                for (std::size_t i = 1; i + 1 < chosen->size(); ++i)
-                    if (const auto* transform = (*chosen)[i]->asTransform())
+                if (!chainReady)
+                {
+                    if (!rebuildEntryChain(entry, root, node.get()))
+                        continue;
+                    localToRoot.makeIdentity();
+                    for (const auto& weakTransform : entry.ancestorTransforms)
+                    {
+                        osg::ref_ptr<const osg::Transform> transform;
+                        if (!weakTransform.lock(transform))
+                        {
+                            entry.chainValid = false;
+                            break;
+                        }
                         transform->computeLocalToWorldMatrix(localToRoot, cv);
+                    }
+                    if (!entry.chainValid)
+                        continue;
+                }
                 osg::ref_ptr<osg::RefMatrix> childMV = new osg::RefMatrix(localToRoot * (*cv->getModelViewMatrix()));
                 cv->pushModelViewMatrix(childMV, osg::Transform::RELATIVE_RF);
-                const bool fadeFrag = entry.alpha < 1.f;
-                if (fadeFrag)
-                    cv->pushStateSet(getQuantizedFadeStateSet(entry.alpha));
+                osg::StateSet* fragState = getQuantizedFadeStateSet(quantizeFadeBucket(entry.alpha));
+                if (fragState)
+                    cv->pushStateSet(fragState);
                 {
                     ScopedDetachedCullVisitor scope(cv);
                     node->accept(*cv);
                 }
-                if (fadeFrag)
+                if (fragState)
                     cv->popStateSet();
                 cv->popModelViewMatrix();
             }
@@ -1414,7 +1516,7 @@ namespace MWRender
             return out;
         for (int side = 0; side < 2; ++side)
         {
-            const auto world = getBoneWorldMatrix(side ? mDecapitation->headBone : mDecapitation->neckBone);
+            const auto world = tryGetBoneWorldMatrixReadOnly(side ? mDecapitation->headBone : mDecapitation->neckBone);
             if (!world)
                 continue;
             const auto u = osg::Matrixf::transform3x3(mDecapitation->surfaceU[side], *world);
@@ -1496,7 +1598,7 @@ namespace MWRender
                 continue;
             for (unsigned side = 0; side < 2; ++side)
             {
-                auto world = getBoneWorldMatrix(side ? cut.child : cut.parent);
+                auto world = tryGetBoneWorldMatrixReadOnly(side ? cut.child : cut.parent);
                 if (side && (cut.bit & LimbSeveringGeometry::Hands))
                 {
                     const auto& hand = mLimbSevering->hands[cut.bit == LimbSeveringGeometry::LeftHand ? 0 : 1];

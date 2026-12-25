@@ -237,15 +237,28 @@ namespace MWRender
             return same;
         }
 
-        osg::Geometry* sample(unsigned region, unsigned frame, const BoneWorld& skeleton,
-            const std::optional<osg::Vec3d>& origin = {})
+        osg::ref_ptr<osg::Geometry> sample(unsigned region, unsigned frame, const BoneWorld& skeleton,
+            const std::optional<osg::Vec3d>& origin = {}, osg::Matrixd* outToLocal = nullptr)
         {
-            if (frame != CutSurface::sQuery && traversal[region] == frame) return sampled[region];
-            traversal[region] = frame;
-            sampled[region] = nullptr;
+            const bool isQuery = frame == CutSurface::sQuery;
+            if (!isQuery && traversal[region] == frame)
+            {
+                if (outToLocal)
+                    *outToLocal = toLocal[region];
+                return sampled[region];
+            }
+            if (!isQuery)
+            {
+                traversal[region] = frame;
+                sampled[region] = nullptr;
+            }
             const auto anchor = skeleton(anchors[region]);
-            if (!anchor) return nullptr;
-            toLocal[region] = osg::Matrixd::inverse(*anchor);
+            if (!anchor)
+                return nullptr;
+            osg::Matrixd localToLocal;
+            if (!localToLocal.invert(osg::Matrixd(*anchor)))
+                return nullptr;
+            osg::ref_ptr<osg::Geometry> result;
             if (rig)
             {
                 osg::NodePath path;
@@ -253,43 +266,61 @@ namespace MWRender
                 for (const auto& weak : sourcePath)
                 {
                     osg::ref_ptr<osg::Node> node;
-                    if (!weak.lock(node)) return nullptr;
+                    if (!weak.lock(node))
+                        return nullptr;
                     path.push_back(node.get());
                     keepAlive.push_back(std::move(node));
                 }
                 const BoneWorld posed = [&](std::string_view name) { return pose(name, region, skeleton); };
-                sampled[region] = rig->snapshotWorldGeometry(path, posed, false, true, origin);
+                result = rig->snapshotWorldGeometry(path, posed, false, true, origin);
             }
             else
             {
                 const auto found = bonePoses.find(rigidAnchor);
                 const auto current = pose(rigidAnchor, region, skeleton);
-                if (found == bonePoses.end() || !current) return nullptr;
-                const auto correction = osg::Matrixd::inverse(found->second.world) * osg::Matrixd(*current);
-                sampled[region] = new osg::Geometry(*snapshot.geometry, osg::CopyOp::DEEP_COPY_ARRAYS);
-                for (auto& p : *static_cast<osg::Vec3Array*>(sampled[region]->getVertexArray())) p = p * correction;
-                if (auto* normals = dynamic_cast<osg::Vec3Array*>(sampled[region]->getNormalArray()))
-                    for (auto& n : *normals) n = osg::Matrixd::transform3x3(n, correction);
-                if (auto* tangents = dynamic_cast<osg::Vec4Array*>(sampled[region]->getTexCoordArray(7)))
-                    for (auto& t : *tangents) t = osg::Vec4f(osg::Matrixd::transform3x3(
-                        osg::Vec3f(t.x(), t.y(), t.z()), correction), t.w());
+                if (found == bonePoses.end() || !current)
+                    return nullptr;
+                osg::Matrixd invBindWorld;
+                if (!invBindWorld.invert(osg::Matrixd(found->second.world)))
+                    return nullptr;
+                const auto correction = invBindWorld * osg::Matrixd(*current);
+                result = new osg::Geometry(*snapshot.geometry, osg::CopyOp::DEEP_COPY_ARRAYS);
+                auto* verts = dynamic_cast<osg::Vec3Array*>(result->getVertexArray());
+                if (!verts)
+                    return nullptr;
+                for (auto& p : *verts)
+                    p = p * correction;
+                if (auto* normals = dynamic_cast<osg::Vec3Array*>(result->getNormalArray()))
+                    for (auto& n : *normals)
+                        n = osg::Matrixd::transform3x3(n, correction);
+                if (auto* tangents = dynamic_cast<osg::Vec4Array*>(result->getTexCoordArray(7)))
+                    for (auto& t : *tangents)
+                        t = osg::Vec4f(
+                            osg::Matrixd::transform3x3(osg::Vec3f(t.x(), t.y(), t.z()), correction), t.w());
             }
-            if (frame != CutSurface::sQuery && sampled[region])
+            if (outToLocal)
+                *outToLocal = localToLocal;
+            if (!isQuery)
             {
-                if (poseRevision.size() <= region)
+                toLocal[region] = localToLocal;
+                sampled[region] = result;
+                if (result)
                 {
-                    poseRevision.resize(region + 1, 0);
-                    checkedFrame.resize(region + 1, CutSurface::sQuery);
-                    checkedUnchanged.resize(region + 1, false);
-                    cachedMatrices.resize(region + 1);
+                    if (poseRevision.size() <= region)
+                    {
+                        poseRevision.resize(region + 1, 0);
+                        checkedFrame.resize(region + 1, CutSurface::sQuery);
+                        checkedUnchanged.resize(region + 1, false);
+                        cachedMatrices.resize(region + 1);
+                    }
+                    ++poseRevision[region];
+                    if (!captureRegionMatrices(region, skeleton, cachedMatrices[region]))
+                        cachedMatrices[region].clear();
+                    checkedFrame[region] = frame;
+                    checkedUnchanged[region] = false;
                 }
-                ++poseRevision[region];
-                if (!captureRegionMatrices(region, skeleton, cachedMatrices[region]))
-                    cachedMatrices[region].clear();
-                checkedFrame[region] = frame;
-                checkedUnchanged[region] = false;
             }
-            return sampled[region];
+            return result;
         }
 
         bool rigidRim(const BoundVertex& vertex) const
@@ -297,7 +328,8 @@ namespace MWRender
             return vertex.fixedCut >= 0 && !(skinnedRims & cuts[vertex.fixedCut].bit);
         }
 
-        osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region, const BoneWorld& skeleton) const
+        osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region, const BoneWorld& skeleton,
+            const osg::Matrixd& regionToLocal) const
         {
             const auto& cut = cuts[vertex.fixedCut];
             const bool detached = region == unsigned(vertex.fixedCut + 1);
@@ -310,7 +342,7 @@ namespace MWRender
                 return initialInverse[region];
             const auto current = skeleton(detached ? cut.child : cut.parent);
             if (!current) return initialInverse[region];
-            return (detached ? cut.inverseChild : cut.inverseParent) * osg::Matrixd(*current) * toLocal[region];
+            return (detached ? cut.inverseChild : cut.inverseParent) * osg::Matrixd(*current) * regionToLocal;
         }
 
         // Whole sleeves, boots, and folded limbs can project through
@@ -471,7 +503,8 @@ namespace MWRender
         bool pose(osg::Geometry* buffer, unsigned frame) const override
         {
             std::lock_guard sourceLock(source->mutex);
-            const auto* sampled = source->sample(side, frame, source->bones);
+            osg::Matrixd localToLocal;
+            const auto sampled = source->sample(side, frame, source->bones, {}, &localToLocal);
             if (sampled)
             {
                 const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
@@ -491,7 +524,7 @@ namespace MWRender
                     // use the same interpolants as the surrounding skin.
                     if (source->rigidRim(vertex))
                     {
-                        const auto transform = source->boundaryTransform(vertex, side, source->bones);
+                        const auto transform = source->boundaryTransform(vertex, side, source->bones, localToLocal);
                         (*outP)[i] = vertex.vertex.p * transform;
                         if (outN && outN->size() >= vertices.size())
                         {
@@ -510,10 +543,10 @@ namespace MWRender
                     }
                     if (!validIndices(p->size(), vertex))
                         continue;
-                    (*outP)[i] = interpolate(*p, vertex) * source->toLocal[side];
+                    (*outP)[i] = interpolate(*p, vertex) * localToLocal;
                     if (hasOutN)
                     {
-                        (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal[side]);
+                        (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), localToLocal);
                         (*outN)[i].normalize();
                     }
                     if (hasOutT)
@@ -522,7 +555,7 @@ namespace MWRender
                         for (unsigned j = 0; j < 3; ++j)
                             tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
                         auto xyz = osg::Matrixd::transform3x3(
-                            osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal[side]);
+                            osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), localToLocal);
                         xyz.normalize();
                         (*outT)[i] = osg::Vec4f(xyz, tangent.w());
                     }
@@ -628,7 +661,7 @@ namespace MWRender
                 for (const auto& [source, links] : mLinks)
                 {
                     std::lock_guard lock(source->mutex);
-                    const auto* sampled = source->sample(mRegion, frame, source->bones);
+                    const auto sampled = source->sample(mRegion, frame, source->bones);
                     if (!sampled)
                         return false;
                     if (frame != CutSurface::sQuery)
@@ -722,9 +755,13 @@ namespace MWRender
                 {
                     const auto& source = *candidate.source;
                     const auto& tri = candidate.vertex->indices;
-                    const auto& points = *static_cast<const osg::Vec3Array*>(source->snapshot.geometry->getVertexArray());
-                    const osg::Vec3d a = points[tri[0]], ab = osg::Vec3d(points[tri[1]]) - a,
-                        ac = osg::Vec3d(points[tri[2]]) - a, ap = osg::Vec3d(cap[i].p) - a;
+                    const auto* points = source->snapshot.geometry
+                        ? dynamic_cast<const osg::Vec3Array*>(source->snapshot.geometry->getVertexArray())
+                        : nullptr;
+                    if (!points || !validIndices(points->size(), *candidate.vertex))
+                        continue;
+                    const osg::Vec3d a = (*points)[tri[0]], ab = osg::Vec3d((*points)[tri[1]]) - a,
+                        ac = osg::Vec3d((*points)[tri[2]]) - a, ap = osg::Vec3d(cap[i].p) - a;
                     const auto normal = ab ^ ac;
                     const double area2 = normal.length2();
                     if (area2 < 1e-14 || std::abs(normal * ap) > .01 * std::sqrt(area2))
@@ -741,28 +778,80 @@ namespace MWRender
             if (result->mLinks.empty() || uniqueLinked.empty())
                 return geometry;
             // Interior fan centers or tessellator Steiner vertices are not on a rim
-            // triangle. Bind them to the nearest linked rim vertices so they never stay
-            // frozen at the initial cut pose when the ragdoll deforms.
+            // triangle. Bind them to angularly-binned (8 octants) nearest linked rim
+            // vertices so unevenly subdivided custom meshes (e.g. Better Bodies /
+            // Robert's Bodies) never cluster all weights onto one narrow arc.
             constexpr std::size_t MaxDerivedRimTerms = 8;
+            osg::Vec3f capNormal(0.f, 0.f, 1.f);
+            for (std::size_t ti = 0; ti + 2 < cap.size(); ti += 3)
+            {
+                auto n = (cap[ti + 1].p - cap[ti].p) ^ (cap[ti + 2].p - cap[ti].p);
+                if (n.normalize() > 1e-5f)
+                {
+                    capNormal = n;
+                    break;
+                }
+            }
+            osg::Vec3f axisU = (std::abs(capNormal.z()) < 0.9f ? osg::Z_AXIS : osg::X_AXIS) ^ capNormal;
+            if (axisU.normalize() < 1e-5f)
+                axisU = osg::X_AXIS;
+            osg::Vec3f axisV = capNormal ^ axisU;
+            axisV.normalize();
+
             std::vector<std::pair<float, std::size_t>> candidates;
             candidates.reserve(uniqueLinked.size());
+            std::vector<std::pair<float, std::size_t>> selected;
+            selected.reserve(MaxDerivedRimTerms);
             for (std::size_t i = 0; i < cap.size(); ++i)
             {
                 if (linked[i])
                     continue;
+                std::array<float, MaxDerivedRimTerms> octantDist2;
+                octantDist2.fill(std::numeric_limits<float>::infinity());
+                std::array<std::size_t, MaxDerivedRimTerms> octantSrc{};
+                std::array<bool, MaxDerivedRimTerms> octantUsed{};
                 candidates.clear();
                 for (std::size_t src : uniqueLinked)
-                    candidates.emplace_back((cap[src].p - cap[i].p).length2(), src);
-                if (candidates.size() > MaxDerivedRimTerms)
                 {
-                    std::nth_element(candidates.begin(), candidates.begin() + MaxDerivedRimTerms, candidates.end(),
+                    const osg::Vec3f delta = cap[src].p - cap[i].p;
+                    const float dist2 = delta.length2();
+                    candidates.emplace_back(dist2, src);
+                    const float u = delta * axisU;
+                    const float v = delta * axisV;
+                    if (u * u + v * v > 1e-10f)
+                    {
+                        const double angle = std::atan2(static_cast<double>(v), static_cast<double>(u));
+                        const std::size_t oct = static_cast<std::size_t>(
+                            std::clamp(static_cast<int>(std::floor((angle + osg::PI) * (4.0 / osg::PI))), 0, 7));
+                        if (!octantUsed[oct] || dist2 < octantDist2[oct])
+                        {
+                            octantUsed[oct] = true;
+                            octantDist2[oct] = dist2;
+                            octantSrc[oct] = src;
+                        }
+                    }
+                }
+                selected.clear();
+                for (std::size_t oct = 0; oct < MaxDerivedRimTerms; ++oct)
+                    if (octantUsed[oct])
+                        selected.emplace_back(octantDist2[oct], octantSrc[oct]);
+                if (selected.size() < MaxDerivedRimTerms && candidates.size() > selected.size())
+                {
+                    std::sort(candidates.begin(), candidates.end(),
                         [](const auto& a, const auto& b) { return a.first < b.first; });
-                    candidates.resize(MaxDerivedRimTerms);
+                    for (const auto& [dist2, src] : candidates)
+                    {
+                        if (selected.size() >= MaxDerivedRimTerms)
+                            break;
+                        if (std::none_of(selected.begin(), selected.end(),
+                                [src](const auto& entry) { return entry.second == src; }))
+                            selected.emplace_back(dist2, src);
+                    }
                 }
                 SkinCap::Derived derived{ i, {} };
-                derived.terms.reserve(candidates.size());
+                derived.terms.reserve(selected.size());
                 float totalWeight = 0.f;
-                for (const auto& [dist2, src] : candidates)
+                for (const auto& [dist2, src] : selected)
                 {
                     const float w = 1.f / (dist2 + 1e-4f);
                     derived.terms.emplace_back(src, w);
@@ -2146,6 +2235,9 @@ namespace MWRender
         std::vector<std::vector<osg::Vec3f>> result(parts.size());
         std::vector<bool> changed(parts.size());
         std::vector<unsigned> region(parts.size());
+        for (std::size_t i = 0; i < roots.size(); ++i)
+            if (roots[i] < 0 || static_cast<std::size_t>(roots[i]) >= parts.size())
+                return {};
         for (std::size_t i = 1; i < roots.size(); ++i)
             region[roots[i]] = static_cast<unsigned>(i);
         if (sources.empty())
@@ -2227,13 +2319,16 @@ namespace MWRender
                     continue;
                 const unsigned side = surface->side;
                 std::lock_guard lock(source->mutex);
-                const auto* sample = source->sample(side, CutSurface::sQuery, fit, assemblyOrigin);
+                osg::Matrixd localToLocal;
+                const auto sample = source->sample(side, CutSurface::sQuery, fit, assemblyOrigin, &localToLocal);
                 if (!sample)
                     continue;
                 const auto* skin = dynamic_cast<const osg::Vec3Array*>(sample->getVertexArray());
                 if (!skin)
                     continue;
-                const auto world = osg::Matrixd::inverse(source->toLocal[side]);
+                osg::Matrixd world;
+                if (!world.invert(localToLocal))
+                    continue;
                 // Some creature skins include a permanent accessory bound
                 // to a helper outside the physical skeleton (Draugr Lord).
                 // Only fit it to a detached arm with one unambiguous owner.
@@ -2259,13 +2354,14 @@ namespace MWRender
                     if (v.fixedCut >= 0)
                     {
                         const unsigned child = unsigned(v.fixedCut + 1);
-                        if (side == child)
+                        if (side == child && child < roots.size())
                             part = roots[child];
-                        else if (side == source->cuts[v.fixedCut].parentRegion)
+                        else if (static_cast<std::size_t>(v.fixedCut) < source->cuts.size()
+                            && side == source->cuts[v.fixedCut].parentRegion && child < roots.size())
                             part = parts[roots[child]].mParent;
-                        else
+                        else if (side < roots.size())
                             part = roots[side]; // Same frame as Source::boundaryTransform.
-                        if (part >= 0)
+                        if (part >= 0 && static_cast<std::size_t>(part) < changed.size())
                             changed[part] = true;
                         // The rim on a skinned model moves with the clipped
                         // edge. For example, a short waist can reach skin
@@ -2292,7 +2388,7 @@ namespace MWRender
                     {
                         const unsigned corner = v.weights.y() > .5f ? 1 : v.weights.z() > .5f ? 2 : 0;
                         part = v.indices[corner] < owners.size() ? owners[v.indices[corner]] : -1;
-                        if (part < 0 && attachment >= 0)
+                        if (part < 0 && attachment >= 0 && static_cast<std::size_t>(attachment) < changed.size())
                         {
                             part = attachment;
                             changed[part] = true;
@@ -2309,14 +2405,15 @@ namespace MWRender
                             // Same missing joint as Source::pose. A piece of
                             // the original upper arm now belongs to the chest.
                             const unsigned origin = region[part];
-                            part = roots[side];
-                            for (unsigned child = origin; child; child = source->cuts[child - 1].parentRegion)
+                            part = side < roots.size() ? roots[side] : -1;
+                            for (unsigned child = origin; child && child - 1 < source->cuts.size();
+                                 child = source->cuts[child - 1].parentRegion)
                                 if (source->cuts[child - 1].parentRegion == side)
                                 {
-                                    part = parts[roots[child]].mParent;
+                                    part = child < roots.size() ? parts[roots[child]].mParent : -1;
                                     break;
                                 }
-                            if (part >= 0)
+                            if (part >= 0 && static_cast<std::size_t>(part) < changed.size())
                                 changed[part] = true;
                         }
                     }
@@ -2325,7 +2422,8 @@ namespace MWRender
                         if (!source->rigidRim(v) && !validIndices(skin->size(), v))
                             continue;
                         const auto point = source->rigidRim(v)
-                            ? v.vertex.p * source->boundaryTransform(v, side, fit) * world : interpolate(*skin, v);
+                            ? v.vertex.p * source->boundaryTransform(v, side, fit, localToLocal) * world
+                            : interpolate(*skin, v);
                         result[part].push_back(point * inverseBones[part]);
                     }
                 }
@@ -2374,8 +2472,11 @@ namespace MWRender
             for (const auto& v : surface->vertices)
             {
                 float weight = 0.f;
-                for (unsigned i = 0; i < 3; ++i)
-                    weight += weights[v.indices[i]] * v.weights[i];
+                if (validIndices(weights.size(), v))
+                {
+                    for (unsigned i = 0; i < 3; ++i)
+                        weight += weights[v.indices[i]] * v.weights[i];
+                }
                 if (v.fixedCut < 0 && weight >= .5f)
                     distal.push_back(v.vertex.p * cut.toDistal);
                 else

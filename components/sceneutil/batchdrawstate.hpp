@@ -3,6 +3,11 @@
 
 #include "batchmaterial.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
 #include <osg/Program>
 #include <osg/State>
 
@@ -25,7 +30,37 @@ namespace SceneUtil
                 return;
             static const unsigned int shadowId = osg::Uniform::getNameID("alphaTestShadows");
             mOpaqueShadow = !snapshot.hasAlphaTest && mProgram->getUniformLocation(shadowId) >= 0;
-            if (mOpaqueShadow || !mActiveUnits)
+            if (mOpaqueShadow)
+                return;
+
+            // Capture inherited ancestor uniforms from OSG's state stack (e.g. GlowUpdater
+            // envMapColor on mObjectRoot or ShadowsBin useDiffuseMapForShadowAlpha) so
+            // sub-batches without an override inherit them and ~BatchDrawState restores them.
+            if (!mDefaults.empty())
+            {
+                const auto& umap = mState.getUniformMap();
+                const std::size_t count = std::min(mDefaults.size(), mRestoreUniforms.size());
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const osg::Uniform* fallback = mDefaults[i].get();
+                    mRestoreUniforms[i] = fallback;
+                    if (!fallback)
+                        continue;
+                    if (auto it = umap.find(fallback->getName());
+                        it != umap.end() && !it->second.uniformVec.empty())
+                    {
+                        const auto& top = it->second.uniformVec.back();
+                        if (top.first)
+                        {
+                            mRestoreUniforms[i] = top.first;
+                            if (top.second & osg::StateAttribute::OVERRIDE)
+                                mLockedMask |= (1u << i);
+                        }
+                    }
+                }
+            }
+
+            if (!mActiveUnits)
                 return;
             for (unsigned int unit = 0; unit < BatchTextureUnits; ++unit)
             {
@@ -42,11 +77,26 @@ namespace SceneUtil
 
         void apply(std::uint32_t material, std::uint8_t textureMask, const BatchTextures& textures)
         {
+            if (mOpaqueShadow)
+                return;
             if (mProgram && material != mCurrentMaterial && material < mMaterials.size())
             {
-                for (const auto& uniform : mMaterials[material].uniforms)
+                const auto& uniforms = mMaterials[material].uniforms;
+                for (std::size_t i = 0; i < uniforms.size(); ++i)
+                {
+                    if (i < mRestoreUniforms.size() && (mLockedMask & (1u << i)))
+                        continue;
+                    const osg::Uniform* uniform = uniforms[i].get();
+                    if (!uniform)
+                    {
+                        if (i < mRestoreUniforms.size())
+                            uniform = mRestoreUniforms[i];
+                        else if (i < mDefaults.size())
+                            uniform = mDefaults[i].get();
+                    }
                     if (uniform)
                         mProgram->apply(*uniform);
+                }
                 mCurrentMaterial = material;
             }
             const auto mask = textureMask & mActiveUnits;
@@ -76,19 +126,31 @@ namespace SceneUtil
                 if (mTouched > 1)
                     mState.setActiveTextureUnit(0);
             }
-            if (mCurrentMaterial != UINT32_MAX)
-                for (const auto& uniform : mDefaults)
+            if (!mOpaqueShadow && mProgram && mCurrentMaterial != UINT32_MAX)
+            {
+                for (std::size_t i = 0; i < mDefaults.size(); ++i)
+                {
+                    if (i < mRestoreUniforms.size() && (mLockedMask & (1u << i)))
+                        continue;
+                    const osg::Uniform* uniform
+                        = (i < mRestoreUniforms.size()) ? mRestoreUniforms[i] : mDefaults[i].get();
                     if (uniform)
                         mProgram->apply(*uniform);
+                }
+            }
         }
 
     private:
+        static constexpr std::size_t kMaxInlineDefaults = 16;
+
         osg::State& mState;
         const osg::Program::PerContextProgram* mProgram;
         const std::vector<MaterialUniformSet>& mMaterials;
         const std::vector<osg::ref_ptr<const osg::Uniform>>& mDefaults;
+        std::array<const osg::Uniform*, kMaxInlineDefaults> mRestoreUniforms{};
         std::array<const osg::Texture*, BatchTextureUnits> mBound{};
         std::uint32_t mCurrentMaterial = UINT32_MAX;
+        std::uint32_t mLockedMask = 0;
         std::uint8_t mActiveUnits;
         std::uint8_t mTouched = 0;
         bool mOpaqueShadow = false;

@@ -39,6 +39,15 @@ namespace SceneUtil
             return (n + 15u) & ~std::size_t(15u);
         }
 
+        // Access OSG's protected CullStack::createOrReuseMatrix without UB or per-leaf heap allocs.
+        struct CullStackAccess : osg::CullStack
+        {
+            static osg::RefMatrix* reuseMatrix(osg::CullStack& cs, const osg::Matrix& value)
+            {
+                return (cs.*(&CullStackAccess::createOrReuseMatrix))(value);
+            }
+        };
+
         struct WorldSubIndexCopy
         {
             std::uint32_t srcIndexOffset = 0;
@@ -455,6 +464,21 @@ namespace SceneUtil
             std::vector<osg::observer_ptr<osg::Transform>> transforms;
         };
 
+        struct CullFastPathEntry
+        {
+            bool built = false;
+            bool valid = false;
+            bool excludedBoundsValid = false;
+            unsigned int version = 0;
+            osg::Node::NodeMask travMask = 0;
+            osg::Node::NodeMask excludedMaskUnion = 0;
+            std::uint64_t lastUseStamp = 0;
+            std::vector<UnbatchedLeaf> unbatchedLeaves;
+            std::vector<ExcludedBoundNode> excludedBoundNodes;
+            std::vector<osg::observer_ptr<osg::Node>> zeroMaskNodes;
+        };
+        static constexpr std::size_t kCullFastPathCacheSize = 4;
+
         unsigned int structureVersion = 0;
         unsigned int lastStreamedFrame = 0;
         unsigned int lastValidatedFrame = 0;
@@ -463,15 +487,10 @@ namespace SceneUtil
         std::vector<Partition> partitions;
         std::unordered_set<const RigGeometry*> batchedSet;
 
-        // Cached Cull fast-path state (lazily built on cullCacheVersion changes).
-        bool cullFastPathBuilt = false;
-        bool cullFastPathValid = false;
-        bool excludedBoundsValid = false;
-        unsigned int cullFastPathVersion = 0;
-        osg::Node::NodeMask cullExcludedMaskUnion = 0;
-        std::vector<UnbatchedLeaf> unbatchedLeaves;
-        std::vector<ExcludedBoundNode> excludedBoundNodes;
-        std::vector<osg::observer_ptr<osg::Node>> zeroMaskNodes;
+        // Cached Cull fast-path state keyed by traversal mask so main camera,
+        // shadow cascades, and water reflection do not thrash each other.
+        std::array<CullFastPathEntry, kCullFastPathCacheSize> cullFastPathCache{};
+        std::uint64_t cullFastPathClock = 0;
 
         // Cached Update fast-path state (skips bone MatrixTransform traversal when Skeleton
         // has no Group/Transform UpdateCallbacks beneath it, running any leaf Drawable
@@ -480,6 +499,7 @@ namespace SceneUtil
         bool updateFastPathValid = false;
         unsigned int updateFastPathVersion = 0;
         std::vector<osg::observer_ptr<osg::Drawable>> updateCallbackDrawables;
+        std::vector<osg::observer_ptr<osg::Node>> updateZeroMaskNodes;
     };
 
     namespace
@@ -583,32 +603,63 @@ namespace SceneUtil
 
         const unsigned int cullVer = skeleton.getCullCacheVersion();
         const osg::Node::NodeMask travMask = cv->getTraversalMask();
-        bool zeroMaskChanged = false;
-        if (batch->cullFastPathBuilt && batch->cullFastPathValid)
+
+        DynamicSkinBatch::CullFastPathEntry* entry = nullptr;
+        for (auto& slot : batch->cullFastPathCache)
         {
-            for (const auto& obs : batch->zeroMaskNodes)
+            if (slot.built && slot.version == cullVer && slot.travMask == travMask)
+            {
+                entry = &slot;
+                break;
+            }
+        }
+        bool needBuild = false;
+        if (!entry)
+        {
+            // Reuse an empty/stale slot first; otherwise evict the least-recently-used slot.
+            for (auto& slot : batch->cullFastPathCache)
+            {
+                if (!slot.built || slot.version != cullVer)
+                {
+                    entry = &slot;
+                    break;
+                }
+            }
+            if (!entry)
+            {
+                entry = &batch->cullFastPathCache[0];
+                for (std::size_t i = 1; i < batch->cullFastPathCache.size(); ++i)
+                {
+                    if (batch->cullFastPathCache[i].lastUseStamp < entry->lastUseStamp)
+                        entry = &batch->cullFastPathCache[i];
+                }
+            }
+            needBuild = true;
+        }
+        else if (entry->valid)
+        {
+            for (const auto& obs : entry->zeroMaskNodes)
             {
                 osg::ref_ptr<osg::Node> n;
                 if (!obs.lock(n) || n->getNodeMask() != 0)
                 {
-                    zeroMaskChanged = true;
+                    needBuild = true;
                     break;
                 }
             }
         }
-        const bool needBuild = !batch->cullFastPathBuilt || batch->cullFastPathVersion != cullVer
-            || (batch->cullExcludedMaskUnion & travMask) != 0 || zeroMaskChanged;
 
         if (needBuild)
         {
-            batch->cullFastPathBuilt = true;
-            batch->cullFastPathVersion = cullVer;
-            batch->cullFastPathValid = true;
-            batch->excludedBoundsValid = true;
-            batch->cullExcludedMaskUnion = 0;
-            batch->unbatchedLeaves.clear();
-            batch->excludedBoundNodes.clear();
-            batch->zeroMaskNodes.clear();
+            entry->built = true;
+            entry->version = cullVer;
+            entry->travMask = travMask;
+            entry->valid = true;
+            entry->excludedBoundsValid = true;
+            entry->excludedMaskUnion = 0;
+            entry->unbatchedLeaves.clear();
+            entry->excludedBoundNodes.clear();
+            entry->zeroMaskNodes.clear();
 
             struct FastPathCollector : osg::NodeVisitor
             {
@@ -646,8 +697,8 @@ namespace SceneUtil
                             const auto* grp = node.asGroup();
                             if (!grp || grp->getNumChildren() > 0)
                             {
-                                DynamicSkinBatch::ExcludedBoundNode entry;
-                                entry.node = &node;
+                                DynamicSkinBatch::ExcludedBoundNode exNode;
+                                exNode.node = &node;
                                 for (osg::Node* anc : stack)
                                 {
                                     if (auto* xf = anc->asTransform())
@@ -657,10 +708,10 @@ namespace SceneUtil
                                             excludedBoundsOk = false;
                                             return false;
                                         }
-                                        entry.transforms.emplace_back(xf);
+                                        exNode.transforms.emplace_back(xf);
                                     }
                                 }
-                                excludedNodes.push_back(std::move(entry));
+                                excludedNodes.push_back(std::move(exNode));
                             }
                         }
                         return false;
@@ -728,27 +779,28 @@ namespace SceneUtil
 
             FastPathCollector collector(*batch, travMask);
             skeleton.osg::Group::traverse(collector);
-            batch->cullFastPathValid = collector.ok;
-            batch->cullExcludedMaskUnion = collector.excludedUnion;
-            batch->excludedBoundsValid = collector.excludedBoundsOk;
+            entry->valid = collector.ok;
+            entry->excludedMaskUnion = collector.excludedUnion;
+            entry->excludedBoundsValid = collector.excludedBoundsOk;
             if (collector.ok)
             {
-                batch->unbatchedLeaves = std::move(collector.leaves);
-                batch->zeroMaskNodes = std::move(collector.zeroMaskNodes);
+                entry->unbatchedLeaves = std::move(collector.leaves);
+                entry->zeroMaskNodes = std::move(collector.zeroMaskNodes);
                 if (collector.excludedBoundsOk)
-                    batch->excludedBoundNodes = std::move(collector.excludedNodes);
+                    entry->excludedBoundNodes = std::move(collector.excludedNodes);
             }
         }
 
-        if (!batch->cullFastPathValid)
+        entry->lastUseStamp = ++batch->cullFastPathClock;
+        if (!entry->valid)
             return false;
 
         // Verify observers are alive before skipping bone traversal.
-        for (const auto& leaf : batch->unbatchedLeaves)
+        for (const auto& leaf : entry->unbatchedLeaves)
         {
             if (!leaf.drawable.valid())
             {
-                batch->cullFastPathBuilt = false;
+                entry->built = false;
                 return false;
             }
             for (const auto& obs : leaf.chain)
@@ -756,13 +808,13 @@ namespace SceneUtil
                 osg::ref_ptr<osg::Node> n;
                 if (!obs.lock(n))
                 {
-                    batch->cullFastPathBuilt = false;
+                    entry->built = false;
                     return false;
                 }
                 if (const osg::Transform* tr = n->asTransform();
                     tr && tr->getReferenceFrame() != osg::Transform::RELATIVE_RF)
                 {
-                    batch->cullFastPathBuilt = false;
+                    entry->built = false;
                     return false;
                 }
             }
@@ -770,7 +822,7 @@ namespace SceneUtil
 
         // Cull the 0..4 remaining unbatched drawables (e.g. MorphGeometry head) with their
         // exact bone transform chain and ancestor StateSets.
-        for (const auto& leaf : batch->unbatchedLeaves)
+        for (const auto& leaf : entry->unbatchedLeaves)
         {
             osg::ref_ptr<osg::Drawable> drw;
             if (!leaf.drawable.lock(drw) || !cv->validNodeMask(*drw))
@@ -824,9 +876,9 @@ namespace SceneUtil
                 bool pushedMV = false;
                 if (hasTransform)
                 {
-                    osg::ref_ptr<osg::RefMatrix> mv = new osg::RefMatrix(*cv->getModelViewMatrix());
+                    osg::RefMatrix* mv = CullStackAccess::reuseMatrix(*cv, *cv->getModelViewMatrix());
                     mv->preMult(accum);
-                    cv->pushModelViewMatrix(mv.get(), osg::Transform::RELATIVE_RF);
+                    cv->pushModelViewMatrix(mv, osg::Transform::RELATIVE_RF);
                     pushedMV = true;
                 }
                 // Use accept(*cv) rather than cv->apply(*drw) so custom drawables
@@ -857,27 +909,51 @@ namespace SceneUtil
             return false;
 
         const unsigned int cullVer = skeleton.getCullCacheVersion();
-        if (!batch->updateFastPathBuilt || batch->updateFastPathVersion != cullVer)
+        bool updateZeroMaskChanged = false;
+        if (batch->updateFastPathBuilt && batch->updateFastPathValid)
+        {
+            for (const auto& obs : batch->updateZeroMaskNodes)
+            {
+                osg::ref_ptr<osg::Node> n;
+                if (!obs.lock(n) || n->getNodeMask() != 0)
+                {
+                    updateZeroMaskChanged = true;
+                    break;
+                }
+            }
+        }
+        if (!batch->updateFastPathBuilt || batch->updateFastPathVersion != cullVer || updateZeroMaskChanged)
         {
             batch->updateFastPathBuilt = true;
             batch->updateFastPathVersion = cullVer;
             batch->updateCallbackDrawables.clear();
+            batch->updateZeroMaskNodes.clear();
 
             struct UpdateProbe final : osg::NodeVisitor
             {
                 const DynamicSkinBatch& batch;
                 std::vector<osg::observer_ptr<osg::Drawable>>& cbDrawables;
+                std::vector<osg::observer_ptr<osg::Node>>& zeroMaskNodes;
                 bool ok = true;
-                UpdateProbe(const DynamicSkinBatch& b, std::vector<osg::observer_ptr<osg::Drawable>>& cbs)
+                UpdateProbe(const DynamicSkinBatch& b, std::vector<osg::observer_ptr<osg::Drawable>>& cbs,
+                    std::vector<osg::observer_ptr<osg::Node>>& zeros)
                     : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                     , batch(b)
                     , cbDrawables(cbs)
+                    , zeroMaskNodes(zeros)
                 {
+                    // Visit NodeMask == 0 children so we can record them and invalidate if unhidden later.
+                    setNodeMaskOverride(~0u);
                 }
                 void apply(osg::Node& node) override
                 {
-                    if (!ok || node.getNodeMask() == 0)
+                    if (!ok)
                         return;
+                    if (node.getNodeMask() == 0)
+                    {
+                        zeroMaskNodes.emplace_back(&node);
+                        return;
+                    }
                     if (node.getUpdateCallback() || BatchStateUtil::hasDynamicCallbacks(node.getStateSet())
                         || dynamic_cast<const osg::Switch*>(&node)
                         || dynamic_cast<const osg::Sequence*>(&node) || dynamic_cast<const osg::LOD*>(&node))
@@ -890,8 +966,13 @@ namespace SceneUtil
                 }
                 void apply(osg::Drawable& drawable) override
                 {
-                    if (!ok || drawable.getNodeMask() == 0)
+                    if (!ok)
                         return;
+                    if (drawable.getNodeMask() == 0)
+                    {
+                        zeroMaskNodes.emplace_back(&drawable);
+                        return;
+                    }
                     if (dynamic_cast<const osgParticle::ParticleSystem*>(&drawable))
                     {
                         ok = false;
@@ -907,11 +988,14 @@ namespace SceneUtil
                         cbDrawables.emplace_back(&drawable);
                 }
             };
-            UpdateProbe probe(*batch, batch->updateCallbackDrawables);
+            UpdateProbe probe(*batch, batch->updateCallbackDrawables, batch->updateZeroMaskNodes);
             skeleton.osg::Group::traverse(probe);
             batch->updateFastPathValid = probe.ok;
             if (!probe.ok)
+            {
                 batch->updateCallbackDrawables.clear();
+                batch->updateZeroMaskNodes.clear();
+            }
         }
 
         if (!batch->updateFastPathValid)
@@ -1054,13 +1138,30 @@ namespace SceneUtil
     bool RigGeometry::tryComputeDynamicSkinBound(const Skeleton& skeleton, osg::BoundingSphere& outBound)
     {
         const auto& batch = skeleton.getDynamicSkinBatch();
+        const unsigned int cullVer = skeleton.getCullCacheVersion();
         if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
-            || !batch->cullFastPathBuilt || batch->cullFastPathVersion != skeleton.getCullCacheVersion()
-            || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty() || batch->partitions.empty())
+            || batch->partitions.empty())
             return false;
-        if (batch->cullExcludedMaskUnion != 0u && !batch->excludedBoundsValid)
+
+        // Pick a consistent fast-path cache entry for the current cullCacheVersion, preferring
+        // entries with no excluded masks (most inclusive camera) and most recent use.
+        const DynamicSkinBatch::CullFastPathEntry* entry = nullptr;
+        for (const auto& candidate : batch->cullFastPathCache)
+        {
+            if (!candidate.built || candidate.version != cullVer || !candidate.valid
+                || !candidate.unbatchedLeaves.empty())
+                continue;
+            if (candidate.excludedMaskUnion != 0u && !candidate.excludedBoundsValid)
+                continue;
+            if (!entry
+                || (candidate.excludedMaskUnion == 0u && entry->excludedMaskUnion != 0u)
+                || (candidate.excludedMaskUnion == entry->excludedMaskUnion
+                    && candidate.lastUseStamp > entry->lastUseStamp))
+                entry = &candidate;
+        }
+        if (!entry)
             return false;
-        for (const auto& obs : batch->zeroMaskNodes)
+        for (const auto& obs : entry->zeroMaskNodes)
         {
             osg::ref_ptr<osg::Node> n;
             if (!obs.lock(n) || n->getNodeMask() != 0)
@@ -1087,7 +1188,7 @@ namespace SceneUtil
                 }
             }
         }
-        for (const auto& ex : batch->excludedBoundNodes)
+        for (const auto& ex : entry->excludedBoundNodes)
         {
             osg::ref_ptr<osg::Node> node;
             if (!ex.node.lock(node))
@@ -1146,6 +1247,8 @@ namespace SceneUtil
                 osg::NodePath path;
             };
             std::vector<CollectedRig> rigs;
+            std::unordered_set<const RigGeometry*> seenRigs;
+            std::unordered_set<const RigGeometry*> duplicateRigs;
             CollectVisitor()
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
             {
@@ -1161,7 +1264,11 @@ namespace SceneUtil
                 if (d.getNodeMask() == 0)
                     return;
                 if (auto* r = dynamic_cast<RigGeometry*>(&d))
+                {
+                    if (!seenRigs.insert(r).second)
+                        duplicateRigs.insert(r);
                     rigs.push_back(CollectedRig{ r, getNodePath() });
+                }
             }
         };
         CollectVisitor collector;
@@ -1171,8 +1278,14 @@ namespace SceneUtil
         if (collector.rigs.empty())
         {
             for (RigGeometry* r : queuedRigs)
+            {
                 if (r && isRigVisibleInSkeleton(*r, skel))
+                {
+                    if (!collector.seenRigs.insert(r).second || r->getNumParents() > 1)
+                        collector.duplicateRigs.insert(r);
                     collector.rigs.push_back(CollectVisitor::CollectedRig{ r, {} });
+                }
+            }
         }
 
         struct Candidate
@@ -1205,7 +1318,10 @@ namespace SceneUtil
         for (const auto& entry : collector.rigs)
         {
             RigGeometry* rig = entry.rig;
-            if (!rig || rig->mSkeleton.get() != skel || !rig->mSourceGeometry || !rig->mData)
+            // Exclude any RigGeometry reachable via multiple paths under the same Skeleton so
+            // parallel skinning workers never race on RigGeometry::mBoneMatScratch.
+            if (!rig || collector.duplicateRigs.contains(rig) || rig->mSkeleton.get() != skel
+                || !rig->mSourceGeometry || !rig->mData)
                 continue;
             if (!rig->hasValidSkinTransformCache(*skel) && !entry.path.empty())
             {
@@ -1298,10 +1414,6 @@ namespace SceneUtil
             snap->usedTexUnitMask = partState.usedTexUnitMask;
             snap->samplerNameIDs = partState.samplerNameIDs;
             snap->baseUniforms = std::move(partState.baseUniforms);
-            std::sort(snap->baseUniforms.begin(), snap->baseUniforms.end(),
-                [](const osg::ref_ptr<const osg::Uniform>& a, const osg::ref_ptr<const osg::Uniform>& b) {
-                    return a->getNameID() < b->getNameID();
-                });
             snap->hasAlphaTest = partState.hasAlphaTest;
             snap->hasNormals = acc.hasNormals;
             snap->hasTangents = acc.hasTangents;
@@ -1397,18 +1509,33 @@ namespace SceneUtil
                     {
                         const auto type = static_cast<std::uint32_t>(u->getType());
                         part.worldPartitionKey.append(reinterpret_cast<const char*>(&type), sizeof(type));
-                        const osg::Array* arr = u->getFloatArray()
-                            ? static_cast<const osg::Array*>(u->getFloatArray())
-                            : (u->getIntArray() ? static_cast<const osg::Array*>(u->getIntArray())
-                                                : static_cast<const osg::Array*>(u->getUIntArray()));
-                        const std::uint32_t dataSize
-                            = arr ? static_cast<std::uint32_t>(arr->getTotalDataSize()) : 0u;
-                        part.worldPartitionKey.append(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
-                        if (arr && dataSize > 0u)
-                            part.worldPartitionKey.append(
-                                reinterpret_cast<const char*>(arr->getDataPointer()), dataSize);
-                        else if (!arr)
+                        const osg::Array* arr = nullptr;
+                        if (const auto* a = u->getFloatArray())
+                            arr = a;
+                        else if (const auto* a = u->getIntArray())
+                            arr = a;
+                        else if (const auto* a = u->getUIntArray())
+                            arr = a;
+                        else if (const auto* a = u->getDoubleArray())
+                            arr = a;
+                        else if (const auto* a = u->getInt64Array())
+                            arr = a;
+                        else if (const auto* a = u->getUInt64Array())
+                            arr = a;
+                        const std::uint8_t kind = arr ? 0u : 1u;
+                        part.worldPartitionKey.push_back(static_cast<char>(kind));
+                        if (arr)
+                        {
+                            const std::uint32_t dataSize = static_cast<std::uint32_t>(arr->getTotalDataSize());
+                            part.worldPartitionKey.append(reinterpret_cast<const char*>(&dataSize), sizeof(dataSize));
+                            if (dataSize > 0u)
+                                part.worldPartitionKey.append(
+                                    reinterpret_cast<const char*>(arr->getDataPointer()), dataSize);
+                        }
+                        else
+                        {
                             part.worldPartitionKey.append(reinterpret_cast<const char*>(&u), sizeof(u));
+                        }
                     }
                 }
             }
@@ -1998,6 +2125,7 @@ namespace SceneUtil
                     {
                         osg::ref_ptr<RigGeometry> r;
                         if (!rs.rig.lock(r) || !r->mData || r->mSkeleton.get() != skel
+                            || !r->refreshBatchEffectiveNodeMask()
                             || !rs.matches(r->mSourceGeometry.get(), r->getStateSet())
                             || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask || r->mSurfaceDecals
                             || r->mBatchHasAncestorCullCallback || !isRigVisibleInSkeleton(*r, skel))
@@ -2023,7 +2151,20 @@ namespace SceneUtil
                 osg::Matrixf skelToWorld;
                 WorldSkinTileKey tileKey;
                 const char* rejectReason = nullptr;
-                if (worldBatchEnabled && batch->cullFastPathBuilt && batch->cullFastPathValid)
+                bool hasValidCullFastPath = false;
+                const unsigned int cullVer = skel->getCullCacheVersion();
+                for (const auto& cEntry : batch->cullFastPathCache)
+                {
+                    if (!cEntry.built || cEntry.version != cullVer)
+                        continue;
+                    if (!cEntry.valid)
+                    {
+                        hasValidCullFastPath = false;
+                        break;
+                    }
+                    hasValidCullFastPath = true;
+                }
+                if (worldBatchEnabled && hasValidCullFastPath)
                 {
                     osg::Vec3f worldPos;
                     if (tryExtractWorldTransform(skel, worldSceneRoot.get(), worldMgr.actorMask, skelToWorld, worldPos,
@@ -2040,8 +2181,8 @@ namespace SceneUtil
                     {
                         sLastRejectLogFrame = frameNumber;
                         Log(Debug::Info) << "WorldSkinBatch reject sample f=" << frameNumber
-                                         << " enabled=" << worldBatchEnabled << " cfBuilt=" << batch->cullFastPathBuilt
-                                         << " cfValid=" << batch->cullFastPathValid
+                                         << " enabled=" << worldBatchEnabled
+                                         << " cfValid=" << hasValidCullFastPath
                                          << " reason=" << (rejectReason ? rejectReason : "cf");
                     }
                 }

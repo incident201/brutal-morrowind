@@ -113,6 +113,7 @@ namespace MWRender
     class FogManager;
     class SkyManager;
     class NpcAnimation;
+    class WeaponActorAnimation;
     class Pathgrid;
     class Camera;
     class Water;
@@ -392,8 +393,19 @@ namespace MWRender
 
         const bool mSkyBlending;
 
+        struct AdaptiveGuardCandidate
+        {
+            MWWorld::Ptr actor;
+            const WeaponActorAnimation* animation = nullptr;
+            bool parry = false;
+        };
+
+        std::optional<AdaptiveGuardCandidate> resolveAdaptiveGuardCandidate(
+            const MWWorld::Ptr& actor, const MWWorld::Ptr& player, std::span<const MWWorld::Ptr> ignoreList) const;
+
         void intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
-            std::span<const MWWorld::Ptr> ignoreList, const std::vector<MWWorld::Ptr>* candidateActors = nullptr);
+            std::span<const MWWorld::Ptr> ignoreList,
+            const std::vector<AdaptiveGuardCandidate>* preResolvedCandidates = nullptr);
 
         osg::ref_ptr<osgUtil::IntersectionVisitor> getIntersectionVisitor(osgUtil::Intersector* intersector,
             bool ignorePlayer, bool ignoreActors, bool ignoreTerrain = false, std::span<const MWWorld::Ptr> ignoreList = {},

@@ -88,23 +88,27 @@ namespace LuaUtil
     template <class Lambda>
     void protectedCall(lua_State* luaState, Lambda&& f)
     {
+        const int top = lua_gettop(luaState);
         int result = invokeProtectedCall(luaState, std::forward<Lambda>(f));
         switch (result)
         {
             case LUA_OK:
                 break;
             case LUA_ERRMEM:
+                lua_settop(luaState, top);
                 throw std::runtime_error("Lua error: out of memory");
             case LUA_ERRRUN:
             {
-                sol::optional<std::string> error = sol::stack::check_get<std::string>(luaState);
-                if (lua_gettop(luaState) > 0)
-                    lua_pop(luaState, 1);
+                sol::optional<std::string> error;
+                if (lua_gettop(luaState) > top)
+                    error = sol::stack::check_get<std::string>(luaState);
+                lua_settop(luaState, top);
                 if (error)
                     throw std::runtime_error(*error);
             }
                 [[fallthrough]];
             default:
+                lua_settop(luaState, top);
                 throw std::runtime_error("Lua error: " + std::to_string(result));
         }
     }

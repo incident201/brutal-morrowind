@@ -771,6 +771,7 @@ namespace MWPhysics
                 bool mHasDirectDrawable = false;
                 bool mHasInlineController = false;
                 bool mInfluencesSkin = false;
+                bool mDuplicateName = false;
             };
             std::map<std::string, BoneNode, std::less<>> mBones;
             struct Attachment
@@ -1032,23 +1033,31 @@ namespace MWPhysics
                 {
                     if (!prevBone.empty())
                         mData.mBones[prevBone].mHasChildTransform = true;
-                    const std::string lower = Misc::StringUtils::lowerCase(transform.getName());
-                    if (!mData.mBones.contains(lower))
+                    const std::string baseLower = Misc::StringUtils::lowerCase(transform.getName());
+                    std::string lower = baseLower;
+                    const bool duplicate = mData.mBones.contains(lower);
+                    if (duplicate)
                     {
-                        mData.mBones.emplace(lower, TemplateData::BoneNode{
-                            transform.getName(), prevBone, mCurModel, osg::Matrixf(localMat), {} });
-                        mData.mOrder.push_back(lower);
+                        unsigned suffix = 2;
+                        do
+                        {
+                            lower = baseLower + "#" + std::to_string(suffix++);
+                        } while (mData.mBones.contains(lower));
                     }
+                    auto [it, _] = mData.mBones.emplace(lower, TemplateData::BoneNode{
+                        transform.getName(), prevBone, mCurModel, osg::Matrixf(localMat), {} });
+                    it->second.mDuplicateName = duplicate;
+                    mData.mOrder.push_back(lower);
                     if (transform.getUpdateCallback() != nullptr)
-                        mData.mBones[lower].mHasInlineController = true;
+                        it->second.mHasInlineController = true;
                     mCurBone = lower;
                     // Mesh holder names can repeat under different limbs. Track
                     // the animated pivot on this occurrence's path. Visibility
                     // keys on alternative meshes do not define joints.
-                    bool animated = mAnimation.hasBoneController(transform.getName());
+                    bool animated = !duplicate && mAnimation.hasBoneController(transform.getName());
                     for (auto* cb = transform.getUpdateCallback(); cb && !animated; cb = cb->getNestedCallback())
                         animated = dynamic_cast<NifOsg::KeyframeController*>(cb) != nullptr;
-                    if (animated)
+                    if (animated && !duplicate)
                     {
                         mCurPivot = lower;
                         mData.mAnimatedPivots.insert(lower);
@@ -1508,6 +1517,8 @@ namespace MWPhysics
             const auto* vfs = resourceSystem->getVFS();
             const VFS::Path::Normalized mesh = ptr.getClass().getCorrectedModel(ptr);
             const VFS::Path::Normalized animMesh = Misc::ResourceHelpers::correctActorModelPath(mesh, vfs);
+            if (!vfs->exists(animMesh) && !vfs->exists(mesh))
+                return { RigBuildStatus::Unsupported, std::nullopt };
 
             osg::ref_ptr<const osg::Node> tmpl;
             try
@@ -1589,8 +1600,10 @@ namespace MWPhysics
             std::set<std::string, std::less<>> liveBones;
             for (const auto& lower : td.mOrder)
             {
-                const auto& orig = td.mBones.at(lower).mOriginalName;
-                if (animation.getBoneWorldMatrix(orig))
+                const auto& node = td.mBones.at(lower);
+                if (node.mDuplicateName)
+                    continue;
+                if (animation.getBoneWorldMatrix(node.mOriginalName))
                     liveBones.insert(lower);
             }
             if (liveBones.empty())
@@ -2780,7 +2793,8 @@ namespace MWPhysics
                 const auto& bNode = td.mBones.at(lower);
                 const osg::Matrixf invBind = osg::Matrixf::inverse(bNode.mBindWorld);
                 const osg::Vec3f bScale = bNode.mBindWorld.getScale();
-                const float meanScale = std::max((std::abs(bScale.x()) + std::abs(bScale.y()) + std::abs(bScale.z())) / 3.f, 1e-3f);
+                const float rawMeanScale = (std::abs(bScale.x()) + std::abs(bScale.y()) + std::abs(bScale.z())) / 3.f;
+                const float meanScale = (std::isfinite(rawMeanScale) && rawMeanScale > 1e-3f) ? rawMeanScale : 1.f;
                 partBoneScales[i] = meanScale;
 
                 // Pelvis-weighted vertices below the hip can be actual
@@ -2825,6 +2839,31 @@ namespace MWPhysics
                 part.mBone = bNode.mOriginalName;
                 part.mParent = parentIdx[i];
                 part.mBindWorld = bNode.mBindWorld;
+                if (isUprightBiped)
+                {
+                    if (lower == resolvedBiped["Bip01 Pelvis"])
+                        part.mHumanoidRole = CreatureHumanoidRole::Pelvis;
+                    else if (lower == resolvedBiped["Bip01 Spine1"])
+                        part.mHumanoidRole = CreatureHumanoidRole::Spine;
+                    else if (lower == resolvedBiped["Bip01 Head"])
+                        part.mHumanoidRole = CreatureHumanoidRole::Head;
+                    else if (lower == resolvedBiped["Bip01 L UpperArm"])
+                        part.mHumanoidRole = CreatureHumanoidRole::LUpperArm;
+                    else if (lower == resolvedBiped["Bip01 L Forearm"])
+                        part.mHumanoidRole = CreatureHumanoidRole::LForearm;
+                    else if (lower == resolvedBiped["Bip01 R UpperArm"])
+                        part.mHumanoidRole = CreatureHumanoidRole::RUpperArm;
+                    else if (lower == resolvedBiped["Bip01 R Forearm"])
+                        part.mHumanoidRole = CreatureHumanoidRole::RForearm;
+                    else if (lower == resolvedBiped["Bip01 L Thigh"])
+                        part.mHumanoidRole = CreatureHumanoidRole::LThigh;
+                    else if (lower == resolvedBiped["Bip01 L Calf"])
+                        part.mHumanoidRole = CreatureHumanoidRole::LCalf;
+                    else if (lower == resolvedBiped["Bip01 R Thigh"])
+                        part.mHumanoidRole = CreatureHumanoidRole::RThigh;
+                    else if (lower == resolvedBiped["Bip01 R Calf"])
+                        part.mHumanoidRole = CreatureHumanoidRole::RCalf;
+                }
                 const float partMinThickness = std::clamp(bodyDiag * 0.009f, sMinHullThickness, 4.5f) / meanScale;
                 const bool foot = containsAny(lower, {"foot", "hoof", "toe"});
                 // A flat foot bearing the entire chain can pivot across a
@@ -3138,7 +3177,8 @@ namespace MWPhysics
             for (std::size_t i = 0; i < rig.mParts.size(); ++i)
             {
                 const float worldMass = std::max(0.4f, worldMasses[i] * normScale);
-                rig.mParts[i].mMass = std::max(0.25f, worldMass / std::pow(partBoneScales[i], 2.25f));
+                rig.mParts[i].mMass
+                    = std::max(0.25f, worldMass / std::pow(partBoneScales[i], sCreatureMassScaleExponent));
                 rig.mTotalMass += worldMass;
             }
 
@@ -3336,7 +3376,7 @@ namespace MWPhysics
 
     float CreatureRig::kickScale(float actorScale) const
     {
-        const float mass = mTotalMass * std::pow(std::max(actorScale, .01f), 2.25f);
+        const float mass = mTotalMass * std::pow(std::max(actorScale, .01f), sCreatureMassScaleExponent);
         return std::clamp(std::pow(sHumanMass / std::max(mass, 1.f), 0.85f), .16f, 1.f);
     }
 
@@ -3392,7 +3432,8 @@ namespace MWPhysics
                         const float length = (n->second.mWorld.getTrans() - p->second.mWorld.getTrans()).length();
                         const auto* node = ptr.getRefData().getBaseNode();
                         const float scale = node ? node->getScale().x() : ptr.getCellRef().getScale();
-                        return std::clamp(length * scale / 45.f, .5f, 3.f);
+                        if (std::isfinite(length) && length > 5.f && std::isfinite(scale) && scale > 0.f)
+                            return std::clamp(length * scale / 45.f, .5f, 3.f);
                     }
                 }
                 const auto p = animation->getBoneWorldMatrix(pName);

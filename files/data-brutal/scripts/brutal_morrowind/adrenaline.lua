@@ -114,9 +114,18 @@ local function getFortifyHealthEffect()
 end
 local function clinchActive()
     if not I.BrutalClinch then return false end
-    if I.BrutalClinch.isActive then return I.BrutalClinch.isActive() == true end
+    if type(I.BrutalClinch.isActive)=='function' then return I.BrutalClinch.isActive()==true end
     local s=I.BrutalClinch.status()
     return s~=nil and s.active==true
+end
+local function clinchIsLosing()
+    if not I.BrutalClinch then return false end
+    if type(I.BrutalClinch.isLosing)=='function' then
+        return I.BrutalClinch.isLosing()==true
+    else
+        local s=I.BrutalClinch.status()
+        return s~=nil and s.phase=='lose'
+    end
 end
 local function effectivePlayerHealth()
     local stat=types.Actor.stats.dynamic.health(self)
@@ -349,7 +358,7 @@ local function update(dt)
         -- passive equipment regen, abilities, and AbsorbHealth lifesteal).
         local effHp,maxHp=effectivePlayerHealth()
         local curActiveHealed=getActiveHealed and getActiveHealed(self) or nil
-        local inClinchLose=cState~=nil and cState.phase=='lose'
+        local inClinchLose=inClinch and clinchIsLosing()
         if S.prevEffectiveHealth~=nil and combat and not pendingKick and not pendingThrow then
             local pMode=penaltyMode()
             local delta=effHp-S.prevEffectiveHealth

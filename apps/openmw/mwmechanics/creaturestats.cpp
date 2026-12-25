@@ -666,7 +666,7 @@ namespace MWMechanics
         // to a saved actor. Lua reconfigures the supported player rig after load.
         mBrutalGrab = GrabPhase::None;
         mBrutalGrabber = {};
-        mBrutalClinchActive = mBrutalClinchInterrupted = mBrutalClinchReleaseUse = false;
+        mBrutalClinchActive = mBrutalClinchReleaseUse = false;
         mBrutalClinchBlendOut = 0.f;
         mBrutalClinchOpponent = {};
         mBrutalClinchId = mBrutalClinchLastResultId = 0;
@@ -674,7 +674,6 @@ namespace MWMechanics
         mBrutalClinchRemaining = mBrutalClinchElapsed = 0.f;
         mBrutalClinchLastResult.clear();
         mBrutalClinchLastReason.clear();
-        mBrutalClinchInterruptReason.clear();
         mBrutalClinchApplyingLossDamage = false;
         mBrutalClinchCooldownUntil = -1e9;
         mBrutalClinchVelocity = {};
@@ -685,6 +684,8 @@ namespace MWMechanics
         mBrutalCarryingObject = false;
         mBrutalBlockRequested = mBrutalBlockRaised = mBrutalBlockImpact = false;
         mBrutalPerfectShieldBlock = mBrutalParry = mBrutalParried = false;
+        mBrutalGuardBreakRecoil = mBrutalInterruptMelee = false;
+        mBrutalDeferredDeathVoiceTicks = 0;
         mBrutalBlockRaisedAt = -1.;
         mBrutalBlockLoweredAt = -1e9;
         mBrutalParryResult = 0;

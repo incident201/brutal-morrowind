@@ -9,6 +9,7 @@
 #include <cmath>
 #include <optional>
 #include <functional>
+#include <utility>
 
 #include <MyGUI_InputManager.h>
 
@@ -568,27 +569,25 @@ namespace MWLua
         struct PostLoadRecoveryScope
         {
             std::optional<ESM::SaveRecovery::Report> mReport;
+            const bool& mActive;
             unsigned& mDiscarded;
             unsigned& mScriptErrors;
-            bool* mMarkRan = nullptr;
 
-            PostLoadRecoveryScope(bool active, unsigned& discarded, unsigned& scriptErrors, bool* markRan = nullptr)
-                : mDiscarded(discarded)
+            PostLoadRecoveryScope(const bool& active, unsigned& discarded, unsigned& scriptErrors)
+                : mActive(active)
+                , mDiscarded(discarded)
                 , mScriptErrors(scriptErrors)
-                , mMarkRan(markRan)
             {
-                if (active)
+                if (mActive)
                     mReport.emplace();
             }
 
             ~PostLoadRecoveryScope()
             {
-                if (mReport)
+                if (mReport && mActive)
                 {
                     mDiscarded += mReport->mDiscarded;
                     mScriptErrors += mReport->mScriptErrors;
-                    if (mMarkRan)
-                        *mMarkRan = true;
                 }
             }
         };
@@ -596,11 +595,16 @@ namespace MWLua
 
     void LuaManager::beginPostLoadRecovery()
     {
-        // Cover the first post-load Lua update/apply cycle (global/local onLoad,
-        // SetBrutalBloodData, _mergeBloodDecalData) and the follow-up cycle for
-        // local-to-global restore events (BrutalRestoreBloodDecals -> RestoreNpcBloodDecals).
-        mPostLoadRecoveryTicks = 2;
-        mPostLoadUpdateRan = false;
+        // Keep recovery tracking active for this loaded save slot until cleared by
+        // StateManager (saveGame/deleteGame/newGame/cleanup/notifyPostLoadRecovery) or clear().
+        mPostLoadRecoveryActive = true;
+        mPostLoadDiscarded = 0;
+        mPostLoadScriptErrors = 0;
+    }
+
+    void LuaManager::clearPostLoadRecovery()
+    {
+        mPostLoadRecoveryActive = false;
         mPostLoadDiscarded = 0;
         mPostLoadScriptErrors = 0;
     }
@@ -611,7 +615,7 @@ namespace MWLua
             return; // The game is not started yet.
 
         PostLoadRecoveryScope recoveryScope(
-            mPostLoadRecoveryTicks > 0, mPostLoadDiscarded, mPostLoadScriptErrors, &mPostLoadUpdateRan);
+            mPostLoadRecoveryActive, mPostLoadDiscarded, mPostLoadScriptErrors);
 
         MWWorld::Ptr newPlayerPtr = MWBase::Environment::get().getWorld()->getPlayerPtr();
         if (!(getId(mPlayer) == getId(newPlayerPtr)))
@@ -732,7 +736,7 @@ namespace MWLua
         // We apply input events in `synchronizedUpdate` rather than in `update` in order to reduce input latency.
         {
             PostLoadRecoveryScope recoveryScope(
-                mPostLoadRecoveryTicks > 0, mPostLoadDiscarded, mPostLoadScriptErrors);
+                mPostLoadRecoveryActive, mPostLoadDiscarded, mPostLoadScriptErrors);
             BoolScopeGuard processingGuard(mProcessingInputEvents);
 
             for (const auto& event : mMenuInputEvents)
@@ -780,52 +784,50 @@ namespace MWLua
 
     void LuaManager::applyDelayedActions()
     {
-        const bool trackingPostLoad = mPostLoadRecoveryTicks > 0;
+        const bool trackingPostLoad = mPostLoadRecoveryActive;
+        struct PostLoadNotifyGuard
         {
-            PostLoadRecoveryScope recoveryScope(trackingPostLoad, mPostLoadDiscarded, mPostLoadScriptErrors);
-            BoolScopeGuard applyingGuard(mApplyingDelayedActions);
-            for (DelayedAction& action : mActionQueue)
-                action.apply();
-            mActionQueue.clear();
+            LuaManager& mSelf;
+            bool mActive;
 
-            if (mTeleportPlayerAction)
-                mTeleportPlayerAction->apply();
-            mTeleportPlayerAction.reset();
-        }
-        if (trackingPostLoad)
-        {
-            if (mPostLoadDiscarded > 0 || mPostLoadScriptErrors > 0)
+            ~PostLoadNotifyGuard()
             {
-                const unsigned discarded = mPostLoadDiscarded;
-                const unsigned scriptErrors = mPostLoadScriptErrors;
-                mPostLoadDiscarded = 0;
-                mPostLoadScriptErrors = 0;
-                mPostLoadRecoveryTicks = 0;
-                mPostLoadUpdateRan = false;
-                if (auto* stateManager
-                    = dynamic_cast<MWState::StateManager*>(&*MWBase::Environment::get().getStateManager()))
-                    stateManager->notifyPostLoadRecovery(discarded, scriptErrors);
-            }
-            else if (mPostLoadUpdateRan)
-            {
-                mPostLoadUpdateRan = false;
-                if (--mPostLoadRecoveryTicks <= 0)
+                if (!mActive || !mSelf.mPostLoadRecoveryActive)
+                    return;
+                if (mSelf.mPostLoadDiscarded > 0 || mSelf.mPostLoadScriptErrors > 0)
                 {
-                    mPostLoadRecoveryTicks = 0;
+                    const unsigned discarded = std::exchange(mSelf.mPostLoadDiscarded, 0);
+                    const unsigned scriptErrors = std::exchange(mSelf.mPostLoadScriptErrors, 0);
                     if (auto* stateManager
                         = dynamic_cast<MWState::StateManager*>(&*MWBase::Environment::get().getStateManager()))
-                        stateManager->finishPostLoadRecovery();
+                    {
+                        try
+                        {
+                            stateManager->notifyPostLoadRecovery(discarded, scriptErrors);
+                        }
+                        catch (const std::exception& e)
+                        {
+                            Log(Debug::Error) << "Failed to notify post-load save recovery: " << e.what();
+                        }
+                    }
                 }
             }
+        } notifyGuard{ *this, trackingPostLoad };
+        {
+            PostLoadRecoveryScope recoveryScope(mPostLoadRecoveryActive, mPostLoadDiscarded, mPostLoadScriptErrors);
+            BoolScopeGuard applyingGuard(mApplyingDelayedActions);
+            auto actions = std::exchange(mActionQueue, {});
+            for (DelayedAction& action : actions)
+                action.apply();
+
+            if (auto teleport = std::exchange(mTeleportPlayerAction, std::nullopt))
+                teleport->apply();
         }
     }
 
     void LuaManager::clear()
     {
-        mPostLoadRecoveryTicks = 0;
-        mPostLoadUpdateRan = false;
-        mPostLoadDiscarded = 0;
-        mPostLoadScriptErrors = 0;
+        clearPostLoadRecovery();
         mActionQueue.clear();
         mTeleportPlayerAction.reset();
         LuaUi::clearGameInterface();
@@ -883,10 +885,7 @@ namespace MWLua
 
     void LuaManager::newGameStarted()
     {
-        mPostLoadRecoveryTicks = 0;
-        mPostLoadUpdateRan = false;
-        mPostLoadDiscarded = 0;
-        mPostLoadScriptErrors = 0;
+        clearPostLoadRecovery();
         mGlobalStorage.setActive(true);
         mInputEvents.clear();
         mGlobalScripts.addAutoStartedScripts();
@@ -1123,19 +1122,20 @@ namespace MWLua
         const MWMechanics::WeaponGuardContact* guard, const osg::Vec3f* flightDirection, bool brutalPoweredResisted,
         const MWMechanics::MeleeSweepHitInfo* sweepInfo)
     {
-        const bool redBloodVictim = !victim.isEmpty()
-            && ((victim.getClass().isNpc() && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
-                || (victim.getType() == ESM::Creature::sRecordId && victim.get<ESM::Creature>()->mBase->mBloodType == 0));
-        const bool rangedContact
-            = sourceType == MWMechanics::DamageSourceType::Ranged && contactNormal && redBloodVictim;
-        if (rangedContact && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals
-            && successful && !brutalBlocked)
+        const bool rangedContact = sourceType == MWMechanics::DamageSourceType::Ranged && contactNormal != nullptr;
+        if (rangedContact && successful && !brutalBlocked && Settings::game().mBrutalEnabled
+            && Settings::game().mNpcBloodDecals && !victim.isEmpty())
         {
+            const bool redBloodVictim
+                = (victim.getClass().isNpc() && victim.get<ESM::NPC>()->mBase->mBloodType == 0)
+                || (victim.getType() == ESM::Creature::sRecordId
+                    && victim.get<ESM::Creature>()->mBase->mBloodType == 0);
             // Anchor to the pose that was hit, before damage or the next animation step moves the surface.
-            if (auto* anim
-                = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(victim)))
-                if (anim->addBloodDecal(hitPos, *contactNormal, "projectile", false, contactPart))
-                    storeNpcBloodDecals(victim, anim->getBloodDecalData());
+            if (redBloodVictim)
+                if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(
+                        MWBase::Environment::get().getWorld()->getAnimation(victim)))
+                    if (anim->addBloodDecal(hitPos, *contactNormal, "projectile", false, contactPart))
+                        storeNpcBloodDecals(victim, anim->getBloodDecalData());
         }
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table damageTable = view.newTable();

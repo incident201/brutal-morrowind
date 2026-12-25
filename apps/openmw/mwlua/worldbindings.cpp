@@ -242,10 +242,8 @@ namespace MWLua
                 if (ptr.isEmpty() || !ptr.getClass().isActor() || !ptr.getClass().hasInventoryStore(ptr)) return false;
             }
             intensity = std::clamp(intensity, 0.1f, 3.f);
-            const auto stats = MWBase::Environment::get().getWorld()->getBrutalImpactStats();
-            const bool particles = Settings::game().mBrutalEnabled
-                && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects)
-                && stats.at("enabled") && stats.at(kind == "blood" ? "bloodAvailable" : "sparksAvailable");
+            const bool particles = Settings::game().mBrutalEnabled && Settings::game().mBrutalImpactEffects
+                && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects);
             const bool marks = Settings::game().mBrutalEnabled && kind == "blood" && actor
                 && Settings::game().mNpcBloodDecals;
             if (!particles && !marks) return false;
@@ -368,7 +366,7 @@ namespace MWLua
                     if (contactExact)
                         ++shieldPlacement->data.exactContacts;
                 }
-                if (Settings::game().mBrutalEnabled
+                if (Settings::game().mBrutalEnabled && Settings::game().mBrutalImpactEffects
                     && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects))
                     world->spawnBrutalImpact(kind, actualPosition, direction, intensity, power, effectiveBloodType, woundKind);
                 if (redBlood && Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals

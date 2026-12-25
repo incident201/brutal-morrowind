@@ -58,13 +58,15 @@ namespace MWMechanics
                     const float frac = i / 6.f;
                     const auto pt = start + dir * (travel * frac);
                     const float stepZ = std::max(0.f, -drop * frac);
-                    const float probeBase = std::min(116.f, stepZ + std::max(28.f, half.z()));
-                    const auto ceiling = rays->castRay(pt + up * probeBase, pt + up * 120.f, solid);
+                    const float probeBase = stepZ + 28.f;
+                    const float probeMax = std::max(probeBase + 4.f, std::max(120.f, stepZ + half.z() * 2.f));
+                    const auto ceiling = rays->castRay(pt + up * probeBase, pt + up * probeMax, solid);
                     const float probeTop = ceiling.mHit
                         ? std::max(probeBase, ceiling.mHitPos.z() - pt.z() - 4.f)
-                        : 120.f;
+                        : probeMax;
                     const auto below = rays->castRay(pt + up * probeTop, pt - up * down, solid);
-                    if (!below.mHit || world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
+                    if (!below.mHit || below.mHitNormal.z() < 0.55f
+                        || world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
                         return false;
                 }
                 return true;

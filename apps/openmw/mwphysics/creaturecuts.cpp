@@ -653,10 +653,14 @@ namespace MWPhysics
                 return (1u << i) & mMask;
         // Bounds-based combat and unweighted attachments supply no
         // triangle. Use the animated hulls only for these contacts.
+        if (mZones.empty())
+            return 0;
         float best = std::numeric_limits<float>::max();
         unsigned zone = 0;
         for (std::size_t i = 0; i < rig.mParts.size(); ++i)
         {
+            if (i >= mZones.size())
+                continue;
             const auto& part = rig.mParts[i];
             const auto pose = animation.getBoneWorldMatrix(part.mBone);
             if (!pose)

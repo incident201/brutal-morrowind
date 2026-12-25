@@ -194,6 +194,7 @@ namespace MWMechanics
 
         CharacterState mDeathState{ CharState_None };
         float mBrutalSummonDeathElapsed = 0.f;
+        bool mIsSummonedAtDeath = false;
         std::string mCurrentDeath;
         bool mFloatToSurface{ true };
 
@@ -412,6 +413,27 @@ namespace MWMechanics
         };
         ActiveMeleeStroke mActiveStroke;
         struct ScopedStrokeFlags;
+        struct SweepStrokeParams
+        {
+            std::string mGroup;
+            int mAttackType = ESM::Weapon::AT_Slash;
+            float mStrength = 1.f;
+            float mWindUp = -1.f;
+            float mComboMultiplier = 1.f;
+            float mComboPush = 0.f;
+            float mWindowStart = -1.f;
+            bool mOffhand = false;
+            bool mSecondStroke = false;
+            bool mFast = false;
+            bool mSlashRight = false;
+            bool mRush = false;
+            bool mFalling = false;
+            bool mShieldRush = false;
+            bool mHitKeySeen = false;
+            bool mUseInventorySlot = true;
+        };
+        bool hasVisibleCarriedShield() const;
+        ActiveMeleeStroke buildSweepStroke(const SweepStrokeParams& params) const;
         ActiveMeleeStroke makeMeleeStroke(
             std::string group, int attackType, float strength, float windUp, bool offhand = false);
         ActiveMeleeStroke makeNpcActionMeleeStroke(

@@ -70,6 +70,21 @@ namespace MWRender
     constexpr inline unsigned int sToggleWorldMask
         = Mask_Actor | Mask_Terrain | Mask_Object | Mask_Static | Mask_Groundcover;
 
+    constexpr inline bool isActorPickOnlyHidden(unsigned int mask)
+    {
+        return (mask & Mask_ActorPickOnly) != 0 && (mask & Mask_Actor) == 0;
+    }
+
+    constexpr inline bool isObjectPickOnlyHidden(unsigned int mask)
+    {
+        return (mask & Mask_ObjectPickOnly) != 0 && (mask & Mask_Object) == 0;
+    }
+
+    constexpr inline unsigned int applyPickOnlyMask(unsigned int savedMask, unsigned int pickOnlyBit)
+    {
+        return pickOnlyBit | (savedMask & Mask_UpdateVisitor);
+    }
+
 }
 
 #endif

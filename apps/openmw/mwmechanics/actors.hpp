@@ -207,6 +207,12 @@ namespace MWMechanics
         };
         std::optional<PlayerGrab> mPlayerGrab;
         double mNextGrabCheck = 0.;
+        bool validGrabActor(const MWWorld::Ptr& ptr) const;
+        Actor* findValidGrabActor(const MWWorld::Ptr& ptr);
+        void beginPlayerGrabReach(const MWWorld::Ptr& player, const MWWorld::Ptr& npc, CharacterController& ctrl,
+            const osg::Vec3f& attackerStart, float yaw, float turn, float contact, float release, double now,
+            float speed = 1.f, float stepDistance = 0.f, float stepSpeed = 0.f, bool counterGrab = false,
+            bool forced = false);
         void updatePlayerGrab(float duration);
         void dropHeldPlayer();
         void finishPlayerGrab(std::optional<osg::Vec3f> launch = std::nullopt);
@@ -262,8 +268,17 @@ namespace MWMechanics
 
         void updateFatigue(const MWWorld::Ptr& ptr, float duration, bool sprinting, bool attacksPaused = false) const;
 
-        void updateBrutalAdrenalineArrest(const MWWorld::Ptr& guard, SidingCache& cachedAllies) const;
-        void updateCrimePursuit(const MWWorld::Ptr& ptr, float duration, SidingCache& cachedAllies) const;
+        struct AdrenalineArrestCache
+        {
+            bool mComputed = false;
+            bool mHasMultiple = false;
+            MWWorld::Ptr mFirstFighter;
+        };
+
+        void updateBrutalAdrenalineArrest(
+            const MWWorld::Ptr& guard, SidingCache& cachedAllies, AdrenalineArrestCache* arrestCache = nullptr) const;
+        void updateCrimePursuit(const MWWorld::Ptr& ptr, float duration, SidingCache& cachedAllies,
+            AdrenalineArrestCache* arrestCache = nullptr) const;
 
         void killDeadActors();
 

@@ -45,20 +45,144 @@ namespace MWRender
 {
     namespace
     {
-        struct TrianglesCollector
-        {
-            std::vector<std::array<unsigned int, 3>> triangles;
-            void operator()(unsigned int a, unsigned int b, unsigned int c) { triangles.push_back({ a, b, c }); }
-        };
-
         bool isFiniteVec(const osg::Vec3f& p)
         {
             return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z());
         }
 
+        bool isBetterActorContact(float candidateWhen, SweepContactKind candidateKind, WeaponZone candidateZone,
+            const SweepContact& existing)
+        {
+            if (std::abs(candidateWhen - existing.when) <= 0.025f)
+            {
+                const int candidatePrio = (candidateKind == SweepContactKind::Guard ? 2 : 0)
+                    + (candidateZone == WeaponZone::Blade ? 1 : 0);
+                const int existingPrio = (existing.kind == SweepContactKind::Guard ? 2 : 0)
+                    + (existing.zone == WeaponZone::Blade ? 1 : 0);
+                if (candidatePrio != existingPrio)
+                    return candidatePrio > existingPrio;
+                return candidateWhen + 0.001f < existing.when;
+            }
+            return candidateWhen + 0.025f < existing.when;
+        }
+
+        bool isDynamicProp(MWBase::World& world, const MWWorld::Ptr& ptr)
+        {
+            return !ptr.isEmpty() && ptr != world.getHeldObject()
+                && ((ptr.getClass().isItem(ptr) && world.canHoldObject(ptr)) || world.getSceneryMass(ptr) > 0.f);
+        }
+
         class WeaponMeshVisitor : public osg::NodeVisitor
         {
+            static constexpr std::size_t kMaxCollectedEdges = 4096;
+            static constexpr std::size_t kNumSupportDirs = 26;
+
+            struct GeometryEntry
+            {
+                const osg::Geometry* geometry = nullptr;
+                osg::Matrixf local;
+                std::size_t vertexCount = 0;
+            };
+
+            struct BoundedEdgeReservoir
+            {
+                const osg::Vec3Array* vertices = nullptr;
+                osg::Matrixf local;
+                std::size_t limit = 0;
+                std::size_t seen = 0;
+                std::uint64_t rngState = 0x9e3779b97f4a7c15ULL;
+                std::vector<std::pair<unsigned int, unsigned int>> edges;
+                std::array<std::pair<osg::Vec3f, osg::Vec3f>, 6>* extremeEdges = nullptr;
+                std::array<float, 6>* extremeSupport = nullptr;
+                std::array<bool, 6>* hasExtremeEdge = nullptr;
+
+                std::uint64_t nextRand()
+                {
+                    std::uint64_t x = rngState;
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    rngState = x;
+                    return x;
+                }
+
+                void considerEdge(unsigned int a, unsigned int b, const osg::Vec3f& pa, const osg::Vec3f& pb)
+                {
+                    if (a == b || !isFiniteVec(pa) || !isFiniteVec(pb))
+                        return;
+                    if (a > b)
+                        std::swap(a, b);
+
+                    for (unsigned axis = 0; axis < 3; ++axis)
+                    {
+                        const float negVal = std::max(-pa[axis], -pb[axis]);
+                        const unsigned negIdx = axis * 2;
+                        if (!(*hasExtremeEdge)[negIdx] || negVal > (*extremeSupport)[negIdx])
+                        {
+                            (*extremeSupport)[negIdx] = negVal;
+                            (*extremeEdges)[negIdx] = { pa, pb };
+                            (*hasExtremeEdge)[negIdx] = true;
+                        }
+                        const float posVal = std::max(pa[axis], pb[axis]);
+                        const unsigned posIdx = axis * 2 + 1;
+                        if (!(*hasExtremeEdge)[posIdx] || posVal > (*extremeSupport)[posIdx])
+                        {
+                            (*extremeSupport)[posIdx] = posVal;
+                            (*extremeEdges)[posIdx] = { pa, pb };
+                            (*hasExtremeEdge)[posIdx] = true;
+                        }
+                    }
+
+                    if (limit == 0)
+                        return;
+                    ++seen;
+                    if (edges.size() < limit)
+                        edges.emplace_back(a, b);
+                    else
+                    {
+                        const std::size_t slot = static_cast<std::size_t>(nextRand() % seen);
+                        if (slot < limit)
+                            edges[slot] = { a, b };
+                    }
+                }
+
+                void operator()(unsigned int a, unsigned int b, unsigned int c)
+                {
+                    if (!vertices)
+                        return;
+                    const std::size_t count = vertices->size();
+                    if (a >= count || b >= count || c >= count)
+                        return;
+                    const osg::Vec3f pa = (*vertices)[a] * local;
+                    const osg::Vec3f pb = (*vertices)[b] * local;
+                    const osg::Vec3f pc = (*vertices)[c] * local;
+                    considerEdge(a, b, pa, pb);
+                    considerEdge(b, c, pb, pc);
+                    considerEdge(c, a, pc, pa);
+                }
+            };
+
+            static const std::array<osg::Vec3f, kNumSupportDirs>& supportDirections()
+            {
+                static const std::array<osg::Vec3f, kNumSupportDirs> dirs = [] {
+                    std::array<osg::Vec3f, kNumSupportDirs> result;
+                    std::size_t idx = 0;
+                    for (int x = -1; x <= 1; ++x)
+                        for (int y = -1; y <= 1; ++y)
+                            for (int z = -1; z <= 1; ++z)
+                                if (x != 0 || y != 0 || z != 0)
+                                    result[idx++] = osg::Vec3f(
+                                        static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+                    return result;
+                }();
+                return dirs;
+            }
+
             osg::Matrixf mRootInverse;
+            std::vector<GeometryEntry> mGeometries;
+            std::array<osg::Vec3f, kNumSupportDirs> mExtremeVertices{};
+            std::array<float, kNumSupportDirs> mExtremeVertexSupport{};
+            std::array<bool, kNumSupportDirs> mHasExtremeVertex{};
 
         public:
             std::vector<std::pair<osg::Vec3f, osg::Vec3f>> edges;
@@ -68,6 +192,7 @@ namespace MWRender
             explicit WeaponMeshVisitor(osg::Node* root)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
             {
+                mExtremeVertexSupport.fill(-std::numeric_limits<float>::infinity());
                 osg::Matrixd invRootD;
                 if (invRootD.invert(osg::computeLocalToWorld(osg::NodePath{ root })))
                     mRootInverse = osg::Matrixf(invRootD);
@@ -81,12 +206,15 @@ namespace MWRender
                 if (edges.size() < 3 || edges.size() > 100000)
                     return {};
                 JPH::ConvexHullBuilder::Positions points;
-                points.reserve(edges.size() * 2);
+                points.reserve(edges.size() * 2 + kNumSupportDirs);
                 for (const auto& [a, b] : edges)
                 {
                     points.push_back(Misc::Convert::toJolt<JPH::Vec3>(a));
                     points.push_back(Misc::Convert::toJolt<JPH::Vec3>(b));
                 }
+                for (std::size_t i = 0; i < kNumSupportDirs; ++i)
+                    if (mHasExtremeVertex[i])
+                        points.push_back(Misc::Convert::toJolt<JPH::Vec3>(mExtremeVertices[i]));
                 JPH::ConvexHullBuilder hull(points);
                 const char* error = nullptr;
                 const auto result = hull.Initialize(128, .01f, error);
@@ -169,54 +297,89 @@ namespace MWRender
 
             void apply(osg::Geometry& geometry) override
             {
-                constexpr std::size_t kMaxCollectedEdges = 4096;
                 const auto* array = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
-                if (!array)
+                if (!array || array->empty())
                     return;
                 const osg::Matrixf local = osg::computeLocalToWorld(getNodePath()) * mRootInverse;
-                std::vector<osg::Vec3f> points;
-                points.reserve(array->size());
+                const auto& dirs = supportDirections();
                 for (const auto& vertex : *array)
                 {
                     const osg::Vec3f point = vertex * local;
-                    points.push_back(point);
-                    if (isFiniteVec(point))
+                    if (!isFiniteVec(point))
+                        continue;
+                    tip = std::max(tip, point.y());
+                    bounds.expandBy(point);
+                    for (std::size_t i = 0; i < kNumSupportDirs; ++i)
                     {
-                        tip = std::max(tip, point.y());
-                        bounds.expandBy(point);
+                        const float proj = point * dirs[i];
+                        if (!mHasExtremeVertex[i] || proj > mExtremeVertexSupport[i])
+                        {
+                            mExtremeVertexSupport[i] = proj;
+                            mExtremeVertices[i] = point;
+                            mHasExtremeVertex[i] = true;
+                        }
                     }
                 }
-                if (edges.size() >= kMaxCollectedEdges)
+                mGeometries.push_back({ &geometry, local, array->size() });
+            }
+
+            void finalize()
+            {
+                if (mGeometries.empty())
                     return;
-                osg::TriangleIndexFunctor<TrianglesCollector> triangles;
-                geometry.accept(triangles);
-                if (triangles.triangles.empty())
-                    return;
-                const std::size_t remaining = kMaxCollectedEdges - edges.size();
-                const std::size_t stride
-                    = triangles.triangles.size() > remaining ? (triangles.triangles.size() / remaining) : 1;
-                std::vector<std::pair<unsigned int, unsigned int>> unique;
-                unique.reserve(std::min(triangles.triangles.size() * 3, remaining * 3));
-                for (std::size_t ti = 0; ti < triangles.triangles.size(); ti += stride)
+                // Process lower-vertex-count geometries first so simple blades never starve behind ornate hilts,
+                // while rolling unused budget forward to higher-detail parts.
+                std::stable_sort(mGeometries.begin(), mGeometries.end(),
+                    [](const GeometryEntry& a, const GeometryEntry& b) { return a.vertexCount < b.vertexCount; });
+
+                std::array<std::pair<osg::Vec3f, osg::Vec3f>, 6> extremeEdges{};
+                std::array<float, 6> extremeSupport{};
+                extremeSupport.fill(-std::numeric_limits<float>::infinity());
+                std::array<bool, 6> hasExtremeEdge{};
+
+                edges.reserve(std::min(kMaxCollectedEdges, mGeometries.size() * 64 + 6));
+                for (std::size_t gi = 0; gi < mGeometries.size(); ++gi)
                 {
-                    const auto& triangle = triangles.triangles[ti];
-                    for (unsigned int i = 0; i < 3; ++i)
+                    const auto& entry = mGeometries[gi];
+                    const auto* array = dynamic_cast<const osg::Vec3Array*>(entry.geometry->getVertexArray());
+                    if (!array || array->empty())
+                        continue;
+                    const std::size_t remaining = edges.size() < kMaxCollectedEdges
+                        ? (kMaxCollectedEdges - edges.size())
+                        : 0;
+                    const std::size_t remainingGeoms = mGeometries.size() - gi;
+                    const std::size_t geomBudget
+                        = remaining > 0 ? std::max<std::size_t>(1, remaining / remainingGeoms) : 0;
+
+                    osg::TriangleIndexFunctor<BoundedEdgeReservoir> collector;
+                    collector.vertices = array;
+                    collector.local = entry.local;
+                    collector.limit = geomBudget;
+                    collector.rngState = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(gi + 1) * 0xbf58476d1ce4e5b9ULL);
+                    collector.extremeEdges = &extremeEdges;
+                    collector.extremeSupport = &extremeSupport;
+                    collector.hasExtremeEdge = &hasExtremeEdge;
+                    if (geomBudget > 0)
+                        collector.edges.reserve(std::min<std::size_t>(geomBudget, entry.vertexCount * 3));
+                    entry.geometry->accept(collector);
+
+                    if (!collector.edges.empty())
                     {
-                        auto a = triangle[i], b = triangle[(i + 1) % 3];
-                        if (a >= points.size() || b >= points.size() || a == b)
-                            continue;
-                        if (a > b)
-                            std::swap(a, b);
-                        if (isFiniteVec(points[a]) && isFiniteVec(points[b]))
-                            unique.emplace_back(a, b);
+                        std::sort(collector.edges.begin(), collector.edges.end());
+                        collector.edges.erase(
+                            std::unique(collector.edges.begin(), collector.edges.end()), collector.edges.end());
+                        for (const auto& [a, b] : collector.edges)
+                        {
+                            if (edges.size() >= kMaxCollectedEdges)
+                                break;
+                            edges.emplace_back((*array)[a] * entry.local, (*array)[b] * entry.local);
+                        }
                     }
                 }
-                std::sort(unique.begin(), unique.end());
-                unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
-                const std::size_t edgeStride = unique.size() > remaining ? ((unique.size() + remaining - 1) / remaining) : 1;
-                edges.reserve(edges.size() + std::min(unique.size(), remaining));
-                for (std::size_t ei = 0; ei < unique.size() && edges.size() < kMaxCollectedEdges; ei += edgeStride)
-                    edges.emplace_back(points[unique[ei].first], points[unique[ei].second]);
+
+                for (std::size_t i = 0; i < 6; ++i)
+                    if (hasExtremeEdge[i])
+                        edges.push_back(extremeEdges[i]);
             }
         };
 
@@ -318,6 +481,7 @@ namespace MWRender
             return result;
         WeaponMeshVisitor mesh(root);
         root->accept(mesh);
+        mesh.finalize();
         if (buildRecoilHull)
             result.recoilHull = mesh.buildRecoilHull();
         mesh.limitSamples();
@@ -466,12 +630,7 @@ namespace MWRender
             contacts.begin(), contacts.end(), [&](const SweepContact& c) { return c.target == candidate.target; });
         if (existing != contacts.end())
         {
-            const bool tie = std::abs(candidate.when - existing->when) <= 0.025f;
-            const bool betterPriority
-                = (candidate.kind == SweepContactKind::Guard && existing->kind != SweepContactKind::Guard)
-                || (candidate.kind == existing->kind && candidate.zone == WeaponZone::Blade
-                    && existing->zone != WeaponZone::Blade);
-            if (candidate.when + 0.001f < existing->when || (tie && betterPriority))
+            if (isBetterActorContact(candidate.when, candidate.kind, candidate.zone, *existing))
                 *existing = candidate;
         }
         else
@@ -552,7 +711,10 @@ namespace MWRender
             return osg::Matrixf(pose);
         // Perform view-space inversion and FOV rescaling in 64-bit double to prevent float cancellation
         // jitter/drift at large world coordinates (e.g. Tamriel Rebuilt / Narsis / Vos at ±350,000+ units).
-        return osg::Matrixf(projectFirstPersonMatrixD(pose, cameraWorld, osg::Matrixd::inverse(cameraWorld), fovRatio));
+        osg::Matrixd invCameraWorld;
+        if (!invCameraWorld.invert(cameraWorld))
+            return osg::Matrixf(pose);
+        return osg::Matrixf(projectFirstPersonMatrixD(pose, cameraWorld, invCameraWorld, fovRatio));
     }
 
     osg::Matrixf depthScaleFirstPersonMatrix(const osg::Matrixd& projectedPose, const osg::Matrixd& cameraWorld,
@@ -566,8 +728,10 @@ namespace MWRender
     {
         if (depthScale <= 1.001f)
             return osg::Matrixf(projectedPose);
-        return osg::Matrixf(
-            depthScaleFirstPersonMatrixD(projectedPose, cameraWorld, osg::Matrixd::inverse(cameraWorld), depthScale));
+        osg::Matrixd invCameraWorld;
+        if (!invCameraWorld.invert(cameraWorld))
+            return osg::Matrixf(projectedPose);
+        return osg::Matrixf(depthScaleFirstPersonMatrixD(projectedPose, cameraWorld, invCameraWorld, depthScale));
     }
 
     float angleBetweenQuats(const osg::Quat& a, const osg::Quat& b)
@@ -914,8 +1078,12 @@ namespace MWRender
             const float t0 = static_cast<float>(step - 1) / static_cast<float>(steps);
             const float t1 = static_cast<float>(step) / static_cast<float>(steps);
             const osg::Matrixd qCamD = step == steps ? cameraWorldD : camAt(t1);
-            const osg::Matrixd qInvCamD
-                = step == steps ? invCameraWorldD : (firstPersonViewmodel ? osg::Matrixd::inverse(qCamD) : invCameraWorldD);
+            osg::Matrixd qInvCamD = invCameraWorldD;
+            if (step != steps && firstPersonViewmodel)
+            {
+                if (!qInvCamD.invert(qCamD))
+                    qInvCamD = invCameraWorldD;
+            }
             const osg::Matrixd qD = step == steps ? matrixD : matrixAt(t1, qCamD, qInvCamD);
             if (outStepMatrices)
                 outStepMatrices->push_back(osg::Matrixf(qD));
@@ -992,6 +1160,14 @@ namespace MWRender
                 }
                 if (config.checkActors)
                 {
+                    if (config.alreadyHitActors
+                        && std::find(config.alreadyHitActors->begin(), config.alreadyHitActors->end(), other)
+                            != config.alreadyHitActors->end())
+                        continue;
+                    if (config.allowedTargets
+                        && std::find(config.allowedTargets->begin(), config.allowedTargets->end(), other)
+                            == config.allowedTargets->end())
+                        continue;
                     const osg::Vec3f aPos = other.getRefData().getPosition().asVec3();
                     const osg::Vec3f aExt = world->getHalfExtents(other, true);
                     const float padXY = std::max(aExt.x(), aExt.y()) + 56.f;
@@ -1045,6 +1221,10 @@ namespace MWRender
                 const auto& stats = actor.getClass().getCreatureStats(actor);
                 if (actor == playerPtr && !config.isPlayer)
                 {
+                    if (config.allowedTargets
+                        && std::find(config.allowedTargets->begin(), config.allowedTargets->end(), playerPtr)
+                            == config.allowedTargets->end())
+                        continue;
                     if (world->isFirstPerson())
                     {
                         const osg::Vec3f pPos = playerPtr.getRefData().getPosition().asVec3();
@@ -1101,36 +1281,54 @@ namespace MWRender
                                             if (!parryMesh.empty())
                                             {
                                                 const osg::Matrixd viewD(cam->getViewMatrix());
-                                                osg::Matrixd camWorldD = osg::Matrixd::inverse(viewD);
-                                                const osg::Vec3d viewPos = cam->getViewPosition();
-                                                if (std::isfinite(viewPos.length2())
-                                                    && (camWorldD.getTrans() - viewPos).length2() < 1.0)
-                                                    camWorldD.setTrans(viewPos);
-                                                const osg::Matrixd invCamWorldD = osg::Matrixd::inverse(camWorldD);
-                                                float fov = 75.f, aspect = 1.f, znear = 1.f, zfar = 1000.f;
-                                                cam->getProjectionMatrix().getPerspective(fov, aspect, znear, zfar);
-                                                const float vmFov = playerAnim->shieldViewmodelFov();
-                                                const float ratio = vmFov > 0.f
-                                                    ? std::tan(osg::DegreesToRadians(fov * 0.5f))
-                                                        / std::tan(osg::DegreesToRadians(vmFov * 0.5f))
-                                                    : 1.f;
-                                                const osg::Matrixf mat = projectFirstPersonMatrix(
-                                                    osg::computeLocalToWorld(paths.front()), camWorldD, invCamWorldD,
-                                                    ratio);
-                                                for (const auto& [i, j] : parryMesh.edges)
+                                                osg::Matrixd camWorldD;
+                                                osg::Matrixd invCamWorldD;
+                                                if (camWorldD.invert(viewD))
                                                 {
-                                                    if (i >= parryMesh.vertices.size() || j >= parryMesh.vertices.size())
-                                                        continue;
-                                                    const osg::Vec3f a = projectToHullFront(parryMesh.vertices[i] * mat);
-                                                    const osg::Vec3f b = projectToHullFront(parryMesh.vertices[j] * mat);
-                                                    playerParrySegments.emplace_back(a, b);
-                                                    playerGuardBox.expandBy(a);
-                                                    playerGuardBox.expandBy(b);
-                                                }
-                                                if (playerGuardBox.valid())
-                                                {
-                                                    playerGuardBox._min -= osg::Vec3f(14.f, 14.f, 14.f);
-                                                    playerGuardBox._max += osg::Vec3f(14.f, 14.f, 14.f);
+                                                    const osg::Vec3d viewPos = cam->getViewPosition();
+                                                    if (std::isfinite(viewPos.length2())
+                                                        && (camWorldD.getTrans() - viewPos).length2() < 1.0)
+                                                        camWorldD.setTrans(viewPos);
+                                                    if (invCamWorldD.invert(camWorldD))
+                                                    {
+                                                        double fov = 75.0, aspect = 1.0, znear = 1.0, zfar = 1000.0;
+                                                        float ratio = 1.f;
+                                                        const float vmFov = playerAnim->shieldViewmodelFov();
+                                                        if (cam->getProjectionMatrix().getPerspective(
+                                                                fov, aspect, znear, zfar)
+                                                            && vmFov > 1.f)
+                                                        {
+                                                            const double clampedFov = std::clamp(fov, 1.0, 179.0);
+                                                            const double clampedVmFov
+                                                                = std::clamp(static_cast<double>(vmFov), 1.0, 179.0);
+                                                            const double ratioD
+                                                                = std::tan(osg::DegreesToRadians(clampedFov) * 0.5)
+                                                                / std::tan(osg::DegreesToRadians(clampedVmFov) * 0.5);
+                                                            if (std::isfinite(ratioD) && ratioD > 1e-4)
+                                                                ratio = static_cast<float>(ratioD);
+                                                        }
+                                                        const osg::Matrixf mat = projectFirstPersonMatrix(
+                                                            osg::computeLocalToWorld(paths.front()), camWorldD,
+                                                            invCamWorldD, ratio);
+                                                        for (const auto& [i, j] : parryMesh.edges)
+                                                        {
+                                                            if (i >= parryMesh.vertices.size()
+                                                                || j >= parryMesh.vertices.size())
+                                                                continue;
+                                                            const osg::Vec3f a
+                                                                = projectToHullFront(parryMesh.vertices[i] * mat);
+                                                            const osg::Vec3f b
+                                                                = projectToHullFront(parryMesh.vertices[j] * mat);
+                                                            playerParrySegments.emplace_back(a, b);
+                                                            playerGuardBox.expandBy(a);
+                                                            playerGuardBox.expandBy(b);
+                                                        }
+                                                        if (playerGuardBox.valid())
+                                                        {
+                                                            playerGuardBox._min -= osg::Vec3f(14.f, 14.f, 14.f);
+                                                            playerGuardBox._max += osg::Vec3f(14.f, 14.f, 14.f);
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1332,14 +1530,8 @@ namespace MWRender
                       [&](const SweepContact& c) { return c.target == target; });
                   if (existing == result.actorContacts.end())
                       return true;
-                  if (when + 0.001f < existing->when)
-                      return true;
-                  const bool tie = std::abs(when - existing->when) <= 0.025f;
-                  if (!tie)
-                      return false;
-                  const bool existingGuard = existing->kind == SweepContactKind::Guard;
-                  return (isGuard && !existingGuard)
-                      || (isGuard == existingGuard && zone == WeaponZone::Blade && existing->zone != WeaponZone::Blade);
+                  return isBetterActorContact(
+                      when, isGuard ? SweepContactKind::Guard : SweepContactKind::Actor, zone, *existing);
               };
 
         const auto canImproveAuxContact = [](const std::vector<SweepContact>& list, const MWWorld::Ptr& target,
@@ -1868,10 +2060,7 @@ namespace MWRender
                         continue;
                     }
 
-                    const bool isDynamicProp = !hitObj.isEmpty() && hitObj != world->getHeldObject()
-                        && ((hitObj.getClass().isItem(hitObj) && world->canHoldObject(hitObj))
-                            || world->getSceneryMass(hitObj) > 0.f);
-                    if (isDynamicProp)
+                    if (isDynamicProp(*world, hitObj))
                     {
                         if (config.checkProps && when <= earliestWall + 1e-3f
                             && canImproveAuxContact(result.propContacts, hitObj, when, config.alreadyHitProps)
@@ -2031,10 +2220,7 @@ namespace MWRender
                 }
 
                 // Loose dynamic holdable prop OR movable physical furniture (crates/barrels/cabinets with sceneryMass > 0, H5)
-                const bool isDynamicProp = !hit.mHitObject.isEmpty() && hit.mHitObject != world->getHeldObject()
-                    && ((hit.mHitObject.getClass().isItem(hit.mHitObject) && world->canHoldObject(hit.mHitObject))
-                        || world->getSceneryMass(hit.mHitObject) > 0.f);
-                if (isDynamicProp)
+                if (isDynamicProp(*world, hit.mHitObject))
                 {
                     if (config.checkProps && when <= earliestWall + 1e-3f
                         && canImproveAuxContact(result.propContacts, hit.mHitObject, when, config.alreadyHitProps)
@@ -2143,17 +2329,17 @@ namespace MWRender
             else if (config.attacker.getClass().hasInventoryStore(config.attacker))
             {
                 auto& inventory = config.attacker.getClass().getInventoryStore(config.attacker);
-                const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-                if (right != inventory.end() && right->getType() == ESM::Weapon::sRecordId)
+                const int slot = config.mount == 1u ? MWWorld::InventoryStore::Slot_CarriedLeft
+                                                    : MWWorld::InventoryStore::Slot_CarriedRight;
+                const auto weaponSlot = inventory.getSlot(slot);
+                if (weaponSlot != inventory.end() && weaponSlot->getType() == ESM::Weapon::sRecordId)
                 {
                     const auto [origin, direction] = MWMechanics::getMeleeAim(config.attacker);
-                    const float reach = MWMechanics::getMeleeWeaponReach(config.attacker, *right)
+                    const float reach = MWMechanics::getMeleeWeaponReach(config.attacker, *weaponSlot)
                         + world->getHalfExtents(config.attacker).y();
                     MWPhysics::RayCastingResult aim{};
                     if (world->castRenderingRay(aim, origin, origin + direction * reach, true, false)
-                        && !aim.mHitObject.isEmpty() && aim.mHitObject != world->getHeldObject()
-                        && ((aim.mHitObject.getClass().isItem(aim.mHitObject) && world->canHoldObject(aim.mHitObject))
-                            || world->getSceneryMass(aim.mHitObject) > 0.f))
+                        && isDynamicProp(*world, aim.mHitObject))
                         result.wallContact.reset();
                 }
             }

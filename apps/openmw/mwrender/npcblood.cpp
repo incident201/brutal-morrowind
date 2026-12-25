@@ -324,6 +324,12 @@ namespace MWRender
                     throw std::runtime_error("Nonfinite NPC blood record");
                 return f;
             }
+            bool tryF32(float& out)
+            {
+                const auto n = u32();
+                std::memcpy(&out, &n, 4);
+                return std::isfinite(out);
+            }
             std::string string()
             {
                 const auto size = u32();
@@ -515,14 +521,20 @@ namespace MWRender
                             if (index > 65535)
                                 validAnchors = false;
                         }
+                        float u = 0.f, v = 0.f;
+                        if (validAnchors)
+                        {
+                            for (unsigned k = 0; k < 3; ++k)
+                                if (!in.tryF32(anchor.weights[k]))
+                                    validAnchors = false;
+                            if (validAnchors && (!in.tryF32(u) || !in.tryF32(v)))
+                                validAnchors = false;
+                        }
                         if (!validAnchors)
                         {
                             in.p = anchorsStart + bytes;
                             break;
                         }
-                        for (unsigned k = 0; k < 3; ++k)
-                            anchor.weights[k] = in.f32();
-                        const float u = in.f32(), v = in.f32();
                         anchor.uv = { u, v };
                         record.anchors.push_back(anchor);
                     }
@@ -607,6 +619,7 @@ namespace MWRender
             ESM::SaveRecovery::discard("Invalid NPC blood decals");
             return recentRecords ? writeBloodDecalData(*recentRecords) : std::string();
         }
+        filterValidBloodDecalRecords(*oldRecords);
         if (recentRecords)
             mergeBloodDecalRecords(*oldRecords, *recentRecords);
         return writeBloodDecalData(*oldRecords);
@@ -1132,7 +1145,10 @@ namespace MWRender
         {
             auto records = readBloodDecalData(data);
             if (!records)
+            {
+                ESM::SaveRecovery::discard("Invalid NPC blood decals");
                 return false;
+            }
             filterValidBloodDecalRecords(*records);
             if (merge)
                 mergeBloodDecalRecords(*records, mCreatureBloodDecals->records);
@@ -1144,6 +1160,7 @@ namespace MWRender
         }
         catch (const std::exception&)
         {
+            ESM::SaveRecovery::discard("Invalid NPC blood decals");
             return false;
         }
     }
@@ -1365,7 +1382,10 @@ namespace MWRender
         {
             auto records = readBloodDecalData(data);
             if (!records)
+            {
+                ESM::SaveRecovery::discard("Invalid NPC blood decals");
                 return false;
+            }
             filterValidBloodDecalRecords(*records);
             if (merge)
                 mergeBloodDecalRecords(*records, mBloodDecals->records);
@@ -1377,6 +1397,7 @@ namespace MWRender
         }
         catch (const std::exception&)
         {
+            ESM::SaveRecovery::discard("Invalid NPC blood decals");
             return false;
         }
     }

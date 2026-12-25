@@ -288,8 +288,14 @@ local function update(dt, state)
         end
         return state
     end
-    local adrenalineReady = settings.get('adrenalineEnabled') and I.BrutalAdrenaline
-        and (I.BrutalAdrenaline.isReady and I.BrutalAdrenaline.isReady() or I.BrutalAdrenaline.status().ready == true)
+    local adrenalineReady = false
+    if settings.get('adrenalineEnabled') and I.BrutalAdrenaline then
+        if type(I.BrutalAdrenaline.isReady) == 'function' then
+            adrenalineReady = I.BrutalAdrenaline.isReady() == true
+        else
+            adrenalineReady = I.BrutalAdrenaline.status().ready == true
+        end
+    end
     local adrenalineBowling = adrenalineReady
     if not adrenalineBowling and impacted then return state end
     -- Sword ownership suppresses foot damage, never the physical knockdown.

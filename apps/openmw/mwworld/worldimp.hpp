@@ -269,8 +269,9 @@ namespace MWWorld
         void wakeCargo(std::span<const Ptr> cargo, bool persistent);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
-        bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, const MWPhysics::ThrownObjectHitResult& res,
-            const osg::Vec3f& flight, float speed, const MWPhysics::WallPinProbeResult& probe);
+        bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, Ptr item, Ptr victim,
+            const MWPhysics::ThrownObjectHitResult& res, const osg::Vec3f& flight, float speed,
+            const MWPhysics::WallPinProbeResult& probe);
         void updateWallPins();
 
         void updateNavigator();

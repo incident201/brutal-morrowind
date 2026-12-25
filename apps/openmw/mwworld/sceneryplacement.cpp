@@ -3,6 +3,7 @@
 #include "cellstore.hpp"
 #include "class.hpp"
 #include "ptr.hpp"
+#include "surfacematerial.hpp"
 
 #include "../mwphysics/object.hpp"
 #include "../mwphysics/physicssystem.hpp"
@@ -12,11 +13,9 @@
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadstat.hpp>
-#include <components/misc/strings/algorithm.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <string_view>
 
@@ -33,32 +32,9 @@ namespace MWWorld
             constexpr std::string_view tetherWords[]
                 = { "hook", "hooks", "rope", "ropes", "chain", "chains", "pulley", "pulleys" };
 
-            const auto hasToken = [](std::string_view text, auto&& list) {
-                std::size_t i = 0;
-                const std::size_t n = text.size();
-                while (i < n)
-                {
-                    while (i < n && !std::isalpha(static_cast<unsigned char>(text[i])))
-                        ++i;
-                    const std::size_t start = i;
-                    while (i < n && std::isalpha(static_cast<unsigned char>(text[i])))
-                        ++i;
-                    if (i > start)
-                    {
-                        const std::string_view token = text.substr(start, i - start);
-                        for (const std::string_view word : list)
-                            if (Misc::StringUtils::ciEqual(token, word))
-                                return true;
-                    }
-                }
+            if (hasSurfaceToken(path, excluded))
                 return false;
-            };
-
-            if (hasToken(path, excluded))
-                return false;
-            const std::size_t slash = path.find_last_of("/\\");
-            const std::string_view file = slash == std::string_view::npos ? path : path.substr(slash + 1);
-            return hasToken(file, tetherWords);
+            return hasSurfaceToken(surfaceFileName(path), tetherWords);
         }
 
         // Some authored decorations are visible but have no collision object.

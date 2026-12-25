@@ -27,6 +27,16 @@
 #include "ragdollstep.hpp"
 #include "telemetry.hpp"
 
+namespace ESM
+{
+    struct Container;
+}
+
+namespace MWWorld
+{
+    class ESMStore;
+}
+
 namespace MWPhysics
 {
     namespace LimbSevering
@@ -244,6 +254,7 @@ namespace MWPhysics
         void setObjectKinematicForPin(const Object& object);
         void setPinnedWeaponPose(const Object& object, const osg::Vec3f& origin, const osg::Quat& rotation);
         void clearHeldState();
+        void discardHeldState();
         bool hasHeldObject() const;
         osg::Vec3f getHeldCenter() const;
         osg::Quat getHeldRotation() const;
@@ -299,6 +310,11 @@ namespace MWPhysics
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
         PtrHolder* getUserPointer(JPH::BodyID id) const;
+
+        std::optional<float> findCachedContainerBaseMass(
+            const MWWorld::ESMStore* store, const ESM::Container* base);
+        void cacheContainerBaseMass(const MWWorld::ESMStore* store, const ESM::Container* base, float mass);
+        void clearContainerMassCache();
 
         PhysicsTelemetry collectTelemetry() const;
         std::vector<ActiveBodyDiagnostic> diagnoseActiveBodies(std::size_t maxCount = 256) const;
@@ -454,6 +470,9 @@ namespace MWPhysics
         float mCrowdSleepCooldown = 0.f;
         std::vector<JPH::Body*> mCrowdSleepCandidates;
         std::vector<JPH::BodyID> mCrowdSleepIds;
+        std::mutex mContainerBaseMassMutex;
+        const MWWorld::ESMStore* mContainerBaseMassStore = nullptr;
+        std::unordered_map<const ESM::Container*, float> mContainerBaseMassCache;
         PhysicsTelemetry mFrameTelemetry;
     };
 

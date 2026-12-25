@@ -20,6 +20,56 @@
 
 namespace MWRender
 {
+    namespace
+    {
+        bool resolveNodePath(osg::Node* leaf, const osg::Node* requiredAncestor, osg::NodePath& outPath)
+        {
+            outPath.clear();
+            if (!leaf)
+                return false;
+            bool singleParentChain = true;
+            bool foundRequired = (requiredAncestor == nullptr);
+            osg::Node* cur = leaf;
+            while (cur)
+            {
+                outPath.push_back(cur);
+                if (cur == requiredAncestor)
+                    foundRequired = true;
+                const unsigned int np = cur->getNumParents();
+                if (np == 0)
+                    break;
+                if (np > 1)
+                {
+                    singleParentChain = false;
+                    break;
+                }
+                cur = cur->getParent(0);
+            }
+            if (singleParentChain)
+            {
+                if (!foundRequired)
+                {
+                    outPath.clear();
+                    return false;
+                }
+                std::reverse(outPath.begin(), outPath.end());
+                return true;
+            }
+            outPath.clear();
+            const auto paths = leaf->getParentalNodePaths();
+            for (const auto& candidate : paths)
+            {
+                if (!requiredAncestor
+                    || std::find(candidate.begin(), candidate.end(), requiredAncestor) != candidate.end())
+                {
+                    outPath = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     void PlayerViewCollision::resetPose()
     {
         mPreviousShift = {};
@@ -56,9 +106,8 @@ namespace MWRender
                 if (!slotWorldResolved)
                 {
                     slotWorldResolved = true;
-                    const auto paths = node->getParentalNodePaths();
-                    if (!paths.empty())
-                        cachedSlotWorld = SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                    if (resolveNodePath(node, nullptr, mScratchPath))
+                        cachedSlotWorld = SceneUtil::computeLocalToWorldUnmasked(mScratchPath);
                 }
                 return cachedSlotWorld;
             };
@@ -239,8 +288,11 @@ namespace MWRender
         const DecapitationGeometry::BoneWorld bones
             = [&player](std::string_view name) { return player.getBoneWorldMatrix(name); };
         const JPH::Vec3 eyeJolt(float(eye.x()), float(eye.y()), float(eye.z()));
-        const double searchReach = std::max(
-            48.0, double(radius) * 6.0 + mPreviousShift.length() + gaze.correction(eye).length() + 24.0);
+        const osg::Vec3d initialGaze = gaze.correction(eye);
+        const double initialGazeError = initialGaze.length2();
+        const double initialGazeLen = std::isfinite(initialGazeError) ? std::sqrt(initialGazeError) : 0.0;
+        const double searchReach
+            = std::max(48.0, double(radius) * 6.0 + mPreviousShift.length() + initialGazeLen + 24.0);
         const float searchReach2 = static_cast<float>(searchReach * searchReach);
         for (int slot = 0; slot < ESM::PRT_Count; ++slot)
         {
@@ -260,10 +312,9 @@ namespace MWRender
             else
             {
                 const osg::BoundingSphere& localSphere = node->getBound();
-                const auto nodePaths = node->getParentalNodePaths();
-                if (localSphere.valid() && !nodePaths.empty())
+                if (localSphere.valid() && resolveNodePath(node, nullptr, mScratchPath))
                 {
-                    const osg::Matrixd localToWorld = SceneUtil::computeLocalToWorldUnmasked(nodePaths.front());
+                    const osg::Matrixd localToWorld = SceneUtil::computeLocalToWorldUnmasked(mScratchPath);
                     const osg::Vec3d center = osg::Vec3d(localSphere.center()) * localToWorld;
                     const double scale = std::max({ localToWorld.getScale().x(), localToWorld.getScale().y(),
                         localToWorld.getScale().z(), 1.0 });
@@ -281,13 +332,9 @@ namespace MWRender
                 auto* rig = skin.mRig.get();
                 if (!rig)
                     continue;
-                const auto paths = rig->getParentalNodePaths();
-                const auto path = std::find_if(paths.begin(), paths.end(), [&](const osg::NodePath& candidate) {
-                    return std::find(candidate.begin(), candidate.end(), node) != candidate.end();
-                });
-                if (path == paths.end())
+                if (!resolveNodePath(rig, node, mScratchPath))
                     continue;
-                const auto posed = rig->snapshotWorldGeometry(*path, bones, true);
+                const auto posed = rig->snapshotWorldGeometry(mScratchPath, bones, true);
                 const auto* positions = posed ? dynamic_cast<const osg::Vec3Array*>(posed->getVertexArray()) : nullptr;
                 if (!positions)
                     continue;
@@ -355,7 +402,8 @@ namespace MWRender
             return osg::Vec3d(Misc::Convert::toOsg(displacement));
         };
         const osg::Vec3d first = penetration(eye);
-        if (!std::isfinite(first.length2()) || (first.length2() == 0. && gaze.correction(eye).length2() == 0.))
+        if (!std::isfinite(first.length2()) || !std::isfinite(initialGazeError)
+            || (first.length2() == 0. && initialGazeError == 0.))
         {
             mPreviousShift = {};
             return eye;
@@ -365,7 +413,7 @@ namespace MWRender
         // of any wall, including the floor on a sloping landing.
         osg::Vec3d best = eye;
         double bestDepth = first.length2();
-        double bestGazeError = gaze.correction(eye).length2();
+        double bestGazeError = initialGazeError;
         double bestCost = 0.;
         const auto fit = [&](osg::Vec3d delta, bool correctGaze = false) {
             osg::Vec3d center = eye;
@@ -384,6 +432,8 @@ namespace MWRender
                 const double cost = shift.length2() + (shift - mPreviousShift).length2();
                 const auto correction = gaze.correction(center);
                 const double gazeError = correction.length2();
+                if (!std::isfinite(gazeError))
+                    return;
                 // Solid clearance is mandatory. Among equally clear positions,
                 // preserve the line of sight, then minimize eye travel.
                 if (std::tie(depth, gazeError, cost) < std::tie(bestDepth, bestGazeError, bestCost))

@@ -3,6 +3,7 @@
 #include "swordsegmentintersector.hpp"
 #include "weaponsweepdebug.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <set>
@@ -966,8 +967,8 @@ namespace MWRender
         auto* node = ptr.getRefData().getBaseNode();
         const bool posChanged = (node->getPosition() - pos).length2() > 1e-10f;
         const auto curRot = node->getAttitude();
-        const float dot = curRot.x() * rot.x() + curRot.y() * rot.y() + curRot.z() * rot.z() + curRot.w() * rot.w();
-        const bool rotChanged = std::abs(dot) < 1.f - 1e-7f;
+        const double dot = curRot.x() * rot.x() + curRot.y() * rot.y() + curRot.z() * rot.z() + curRot.w() * rot.w();
+        const bool rotChanged = std::abs(dot) < 1.0 - 1e-7;
         if (posChanged)
             node->setPosition(pos);
         if (rotChanged)
@@ -1093,6 +1094,66 @@ namespace MWRender
         return osg::Vec2f(0.5f, 0.f);
     }
 
+    namespace
+    {
+        struct MeleePartClassification
+        {
+            int part = -1;
+            bool skip = false;
+        };
+
+        MeleePartClassification classifyMeleeEquipmentPart(const MWWorld::Ptr& hitPtr, const Animation* animation,
+            const osg::NodePath& path, const MWWorld::Ptr& playerPtr, bool dmNpcCombat)
+        {
+            MeleePartClassification out;
+            const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation);
+            if (npc)
+            {
+                out.part = npc->getPartForNodePath(path);
+                if (out.part == ESM::PRT_Shield
+                    && (hitPtr.getClass().isNpc() || npc->usesCreatureMelee()
+                        || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
+                {
+                    const auto& stats = hitPtr.getClass().getCreatureStats(hitPtr);
+                    const bool activeGuard = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
+                    // Passive shields carried at the side must not intercept melee swings or hide limbs/torso
+                    // (applies uniformly to both NPCs and 3rd-person player — M5).
+                    if (!activeGuard)
+                    {
+                        out.skip = true;
+                        return out;
+                    }
+                    if (hitPtr != playerPtr && dmNpcCombat
+                        && ((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                            || stats.mBrutalBlockAttackBracing)
+                        && npc->hasNpcGuardMeshForCombat())
+                    {
+                        // Combat tests the published shield on the segment to the body hit.
+                        out.skip = true;
+                        return out;
+                    }
+                }
+            }
+            // Carried weapons must not substitute for a body target unless the target is actively
+            // parrying without a separate adaptive combat guard mesh (e.g. 3rd-person player / non-DM NPC).
+            if (out.part == ESM::PRT_Weapon)
+            {
+                bool activeParryMesh = false;
+                if (hitPtr.getClass().isActor())
+                {
+                    const auto& stats = hitPtr.getClass().getCreatureStats(hitPtr);
+                    const bool parrying
+                        = (stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing) && stats.mBrutalParry;
+                    if (parrying && !(dmNpcCombat && npc && npc->hasNpcGuardMeshForCombat()))
+                        activeParryMesh = true;
+                }
+                if (!activeParryMesh)
+                    out.skip = true;
+            }
+            return out;
+        }
+    }
+
     RenderingManager::RayResult getIntersectionResult(osgUtil::LineSegmentIntersector* intersector,
         const osg::ref_ptr<osgUtil::IntersectionVisitor>& visitor, std::span<const MWWorld::Ptr> ignoreList = {}, bool melee = false)
     {
@@ -1103,6 +1164,9 @@ namespace MWRender
 
         if (!intersector->containsIntersections())
             return result;
+
+        const MWWorld::Ptr playerPtr = melee ? MWMechanics::getPlayer() : MWWorld::Ptr();
+        const bool dmNpcCombat = melee && Settings::game().mDarkMessiahNpcCombat;
 
         auto test = [&](const osgUtil::LineSegmentIntersector::Intersection& intersection) {
             const MWWorld::Ptr* hitPtr = nullptr;
@@ -1124,26 +1188,19 @@ namespace MWRender
 
             if (hitPtr)
             {
-                int part=-1;
+                int part = -1;
                 const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(*hitPtr);
-                if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
+                if (melee)
                 {
-                    part=npc->getPartForNodePath(intersection.nodePath);
-                    if (melee && part == ESM::PRT_Shield
-                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()
-                            || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
-                    {
-                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
-                        const bool activeGuard = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
-                        // Passive shields carried at the side must not intercept melee swings or hide limbs/torso
-                        // (applies uniformly to both NPCs and 3rd-person player — M5).
-                        if (!activeGuard)
-                            return;
-                        if (*hitPtr != MWMechanics::getPlayer() && Settings::game().mDarkMessiahNpcCombat
-                            && ((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-                                || stats.mBrutalBlockAttackBracing) && npc->hasNpcGuardMeshForCombat())
-                            return; // Combat tests the published shield on the segment to the body hit.
-                    }
+                    const auto classified
+                        = classifyMeleeEquipmentPart(*hitPtr, animation, intersection.nodePath, playerPtr, dmNpcCombat);
+                    if (classified.skip)
+                        return;
+                    part = classified.part;
+                }
+                else if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
+                {
+                    part = npc->getPartForNodePath(intersection.nodePath);
                 }
                 if (part < 0 && melee && animation && hitPtr->getType() == ESM::REC_CREA && Settings::game().mBrutalEnabled
                     && Settings::game().mBrutalDismemberment && Settings::game().mBrutalRagdoll)
@@ -1159,23 +1216,6 @@ namespace MWRender
                                 if ((part = cuts.hitPart(*rig, (*it)->getName())) >= 0)
                                     break;
                     }
-                }
-                // Carried weapons must not substitute for a body target unless the target is actively
-                // parrying without a separate adaptive combat guard mesh (e.g. 3rd-person player / non-DM NPC).
-                if (melee && part == ESM::PRT_Weapon)
-                {
-                    bool activeParryMesh = false;
-                    if (hitPtr->getClass().isActor())
-                    {
-                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
-                        const bool parrying = (stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing)
-                            && stats.mBrutalParry;
-                        const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation);
-                        if (parrying && !(Settings::game().mDarkMessiahNpcCombat && npc && npc->hasNpcGuardMeshForCombat()))
-                            activeParryMesh = true;
-                    }
-                    if (!activeParryMesh)
-                        return;
                 }
                 result.mHitObject = *hitPtr;
                 result.mHitPart = part;
@@ -1640,21 +1680,37 @@ namespace MWRender
                     }
             }
         }
-        std::set<std::pair<const osg::Drawable*, const osg::RefMatrix*>> seen;
+        struct SeenBloodDrawable
+        {
+            const osg::Drawable* drawable = nullptr;
+            const osg::RefMatrix* matrixPtr = nullptr;
+            osg::Matrixd matrix;
+        };
+        std::vector<SeenBloodDrawable> seen;
+        std::vector<int> remap;
+        osg::TriangleIndexFunctor<BloodTriangles> functor;
         for (const auto& hit : intersector->getIntersections())
         {
-            if (!hit.drawable || !seen.emplace(hit.drawable.get(), hit.matrix.get()).second)
+            if (!hit.drawable)
                 continue;
+            const osg::RefMatrix* matPtr = hit.matrix.get();
+            const osg::Matrixd matrix = matPtr ? osg::Matrixd(*matPtr) : osg::Matrixd();
+            const bool duplicate = std::any_of(seen.begin(), seen.end(), [&](const SeenBloodDrawable& entry) {
+                return entry.drawable == hit.drawable.get()
+                    && (entry.matrixPtr == matPtr || entry.matrix == matrix);
+            });
+            if (duplicate)
+                continue;
+            seen.push_back(SeenBloodDrawable{ hit.drawable.get(), matPtr, matrix });
             const auto* geometry = hit.drawable->asGeometry();
             if (!geometry)
                 continue;
             const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
             if (!vertices || vertices->empty())
                 continue;
-            osg::TriangleIndexFunctor<BloodTriangles> functor;
+            functor.triangles.clear();
             const_cast<osg::Geometry*>(geometry)->accept(functor);
-            const osg::Matrixd matrix = hit.matrix ? osg::Matrixd(*hit.matrix) : osg::Matrixd();
-            std::vector<int> remap(vertices->size(), -1);
+            remap.assign(vertices->size(), -1);
             for (const auto& t : functor.triangles)
             {
                 if (t[0] >= vertices->size() || t[1] >= vertices->size() || t[2] >= vertices->size())
@@ -1716,8 +1772,26 @@ namespace MWRender
             mWeaponSweepDebug->update(dt);
     }
 
+    std::optional<RenderingManager::AdaptiveGuardCandidate> RenderingManager::resolveAdaptiveGuardCandidate(
+        const MWWorld::Ptr& actor, const MWWorld::Ptr& player, std::span<const MWWorld::Ptr> ignoreList) const
+    {
+        if (actor == player || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor))
+            || (!ignoreList.empty() && std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end()))
+            return std::nullopt;
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        if (stats.isDead()
+            || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised) && !stats.mBrutalBlockAttackBracing))
+            return std::nullopt;
+        const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
+        if (!npc || !npc->hasNpcGuardMeshForCombat()
+            || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
+                && !npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
+            return std::nullopt;
+        return AdaptiveGuardCandidate{ actor, npc, stats.mBrutalParry };
+    }
+
     void RenderingManager::intersectMeleeGuards(RayResult& result, const osg::Vec3f& origin, const osg::Vec3f& dest,
-        std::span<const MWWorld::Ptr> ignoreList, const std::vector<MWWorld::Ptr>* candidateActors)
+        std::span<const MWWorld::Ptr> ignoreList, const std::vector<AdaptiveGuardCandidate>* preResolvedCandidates)
     {
         const osg::Vec3f segment = dest - origin;
         const float lengthSquared = segment.length2();
@@ -1727,31 +1801,26 @@ namespace MWRender
             // the next animation update. Insert the actual guard surfaces in
             // front-to-back order, retaining their owner even if that owner's
             // body is outside this ray and another actor stands behind it.
-            std::vector<MWWorld::Ptr> localActors;
-            const std::vector<MWWorld::Ptr>* actors = candidateActors;
-            if (!actors)
+            std::vector<AdaptiveGuardCandidate> localCandidates;
+            const std::vector<AdaptiveGuardCandidate>* candidates = preResolvedCandidates;
+            if (!candidates)
             {
+                std::vector<MWWorld::Ptr> nearbyActors;
                 MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
-                    origin, std::sqrt(lengthSquared) + 128.f, localActors);
-                actors = &localActors;
+                    origin, std::sqrt(lengthSquared) + 128.f, nearbyActors);
+                const MWWorld::Ptr player = MWMechanics::getPlayer();
+                localCandidates.reserve(nearbyActors.size());
+                for (const auto& actor : nearbyActors)
+                {
+                    if (auto cand = resolveAdaptiveGuardCandidate(actor, player, ignoreList))
+                        localCandidates.push_back(std::move(*cand));
+                }
+                candidates = &localCandidates;
             }
             float closest = result.mHit ? result.mRatio : 1.f;
-            for (const auto& actor : *actors)
+            for (const AdaptiveGuardCandidate& cand : *candidates)
             {
-                if (actor == MWMechanics::getPlayer()
-                    || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor))
-                    || std::find(ignoreList.begin(), ignoreList.end(), actor) != ignoreList.end())
-                    continue;
-                const auto& stats = actor.getClass().getCreatureStats(actor);
-                if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-                        && !stats.mBrutalBlockAttackBracing))
-                    continue;
-                const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
-                if (!npc || !npc->hasNpcGuardMeshForCombat()
-                    || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
-                        && !npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
-                    continue;
-                const auto guard = npc->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
+                const auto guard = cand.animation->traceNpcGuardMeshForCombat(origin, origin + segment * closest);
                 if (!guard || !std::isfinite(guard->gap) || guard->gap > MWMechanics::sNpcGuardContactMargin)
                     continue;
                 const float ratio = (guard->point - origin) * segment / lengthSquared;
@@ -1759,8 +1828,8 @@ namespace MWRender
                     continue;
                 RayResult contact;
                 contact.mHit = true;
-                contact.mHitObject = actor;
-                contact.mHitPart = stats.mBrutalParry ? ESM::PRT_Weapon : ESM::PRT_Shield;
+                contact.mHitObject = cand.actor;
+                contact.mHitPart = cand.parry ? ESM::PRT_Weapon : ESM::PRT_Shield;
                 contact.mHitPointWorld = guard->point;
                 contact.mHitNormalWorld = -segment / std::sqrt(lengthSquared);
                 contact.mRatio = ratio;
@@ -1781,7 +1850,7 @@ namespace MWRender
         mIntersectionVisitor->setSkipRagdolls(true);
         mIntersectionVisitor->mMelee.emplace(origin, ends);
 
-        std::vector<MWWorld::Ptr> guardActors;
+        std::vector<AdaptiveGuardCandidate> guardCandidates;
         if (Settings::game().mDarkMessiahNpcCombat && !ends.empty())
         {
             float maxLengthSquared = 0.f;
@@ -1793,22 +1862,11 @@ namespace MWRender
                 MWBase::Environment::get().getMechanicsManager()->getActorsInRange(
                     origin, std::sqrt(maxLengthSquared) + 128.f, nearbyActors);
                 const MWWorld::Ptr player = MWMechanics::getPlayer();
-                guardActors.reserve(nearbyActors.size());
+                guardCandidates.reserve(nearbyActors.size());
                 for (const auto& actor : nearbyActors)
                 {
-                    if (actor == player
-                        || (!actor.getClass().isNpc() && !actor.getClass().hasInventoryStore(actor)))
-                        continue;
-                    const auto& stats = actor.getClass().getCreatureStats(actor);
-                    if (stats.isDead() || (!(stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-                            && !stats.mBrutalBlockAttackBracing))
-                        continue;
-                    const auto* npc = dynamic_cast<const WeaponActorAnimation*>(getAnimation(actor));
-                    if (!npc || !npc->hasNpcGuardMeshForCombat()
-                        || (!actor.getClass().isNpc() && !actor.getClass().isBipedal(actor)
-                            && !npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
-                        continue;
-                    guardActors.push_back(actor);
+                    if (auto cand = resolveAdaptiveGuardCandidate(actor, player, {}))
+                        guardCandidates.push_back(std::move(*cand));
                 }
             }
         }
@@ -1836,8 +1894,8 @@ namespace MWRender
             {
                 auto* ray = static_cast<Ray*>(rays[i].get());
                 auto hit = getIntersectionResult(ray, visitor, {}, true);
-                if (!guardActors.empty())
-                    intersectMeleeGuards(hit, origin, samples[i], {}, &guardActors);
+                if (!guardCandidates.empty())
+                    intersectMeleeGuards(hit, origin, samples[i], {}, &guardCandidates);
                 if (hit.mHit && accept(hit))
                 {
                     done = true;
@@ -2027,32 +2085,14 @@ namespace MWRender
                 {
                     info.wallOnly = true;
                 }
-                int part = -1;
                 const auto* animation = world ? world->getAnimation(*hitPtr) : nullptr;
-                if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
+                const auto classified = classifyMeleeEquipmentPart(*hitPtr, animation, path, playerPtr, dmNpcCombat);
+                if (classified.skip)
                 {
-                    part = npc->getPartForNodePath(path);
-                    if (part == ESM::PRT_Shield
-                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()
-                            || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
-                    {
-                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
-                        const bool activeGuard = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
-                        if (!activeGuard)
-                        {
-                            info.skip = true;
-                            return info;
-                        }
-                        if (*hitPtr != playerPtr && dmNpcCombat
-                            && ((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
-                                || stats.mBrutalBlockAttackBracing)
-                            && npc->hasNpcGuardMeshForCombat())
-                        {
-                            info.skip = true;
-                            return info;
-                        }
-                    }
+                    info.skip = true;
+                    return info;
                 }
+                int part = classified.part;
                 if (part < 0 && animation && hitPtr->getType() == ESM::REC_CREA && animalCutsEnabled)
                 {
                     if (const auto* rig = MWPhysics::classifyDismemberment(*hitPtr, animation).animal)
@@ -2069,24 +2109,6 @@ namespace MWRender
                                 if ((part = cuts.hitPart(*rig, (*it)->getName())) >= 0)
                                     break;
                         }
-                    }
-                }
-                if (part == ESM::PRT_Weapon)
-                {
-                    bool activeParryMesh = false;
-                    if (hitPtr->getClass().isActor())
-                    {
-                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
-                        const bool parrying = (stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing)
-                            && stats.mBrutalParry;
-                        const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation);
-                        if (parrying && !(dmNpcCombat && npc && npc->hasNpcGuardMeshForCombat()))
-                            activeParryMesh = true;
-                    }
-                    if (!activeParryMesh)
-                    {
-                        info.skip = true;
-                        return info;
                     }
                 }
 
@@ -2411,6 +2433,8 @@ namespace MWRender
 
         mTerrain->updateTextureFiltering();
         mWater->processChangedSettings({});
+        if (mBrutalBlood)
+            mBrutalBlood->invalidateStateCaches();
 
         mViewer->startThreading();
     }
@@ -2632,6 +2656,8 @@ namespace MWRender
                 defines["classicFalloff"] = Settings::shaders().mClassicFalloff ? "1" : "0";
                 defines["clamp"] = Settings::shaders().mClampLighting ? "1" : "0";
                 mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
+                if (mBrutalBlood)
+                    mBrutalBlood->invalidateStateCaches();
 
                 if (MWMechanics::getPlayer().isInCell() && it->second == "classic falloff")
                     configureAmbient(*MWMechanics::getPlayer().getCell()->getCell());
@@ -2663,6 +2689,8 @@ namespace MWRender
                         defines[name] = key;
                     defines["particlePointLighting"] = Settings::shaders().mParticlePointLighting ? "1" : "0";
                     mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
+                    if (mBrutalBlood)
+                        mBrutalBlood->invalidateStateCaches();
 
                     mStateUpdater->reset();
 
@@ -2695,6 +2723,8 @@ namespace MWRender
                         defines[key] = value;
                     mViewer->stopThreading();
                     mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
+                    if (mBrutalBlood)
+                        mBrutalBlood->invalidateStateCaches();
                     mViewer->startThreading();
                     mAppliedShadowDefines = std::move(shadowDefines);
                 }

@@ -53,14 +53,7 @@ namespace MWRender
             osg::Matrixd& metricToWorldD)
         {
             rig.arm = original;
-            metricToWorldD = [&] {
-                const auto paths = original.bones[0]->getParentalNodePaths();
-                if (paths.empty())
-                    return osg::Matrixd(original.parent);
-                auto path = paths.front();
-                path.pop_back();
-                return osg::computeLocalToWorld(path);
-            }();
+            metricToWorldD = NpcGuardIk::metricToWorldD(original);
             rig.metricToWorld = osg::Matrixf(metricToWorldD);
             rig.metricToActor = osg::Matrixf(metricToWorldD * actorInverseD);
             // captureGuardArm verified a direct chain. Build it in shoulder-parent space:
@@ -778,7 +771,12 @@ namespace MWRender
 
     void WeaponActorAnimation::updateNpcTwoHandGuardPose(float duration)
     {
-        if (isWorldActor() && mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const bool wristWoundEligible = stats.mWristWound.active() && isWorldActor()
+            && mPtr != MWMechanics::getPlayer() && Settings::game().mDarkMessiahNpcCombat
+            && !Settings::game().mBrutalClassicNpcAnimations && !stats.isDead() && !stats.getKnockedDown()
+            && !isRagdollPose() && !stats.isParalyzed() && !stats.inPairedAnimation();
+        if (wristWoundEligible)
         {
             clearNpcGuardPose();
             if (!mNpcTwoHandGuardPose)
@@ -787,8 +785,7 @@ namespace MWRender
         if (!mNpcTwoHandGuardPose)
             return;
         auto& pose = *mNpcTwoHandGuardPose;
-        if (!pose.referenceReady && !pose.enabled && !pose.releasing
-            && !mPtr.getClass().getCreatureStats(mPtr).mWristWound.active())
+        if (!pose.referenceReady && !pose.enabled && !pose.releasing && !wristWoundEligible)
         {
             clearNpcTwoHandGuardPose();
             return;

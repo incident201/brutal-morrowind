@@ -294,13 +294,8 @@ namespace MWWorld
                                   [&](const auto& entry) { return entry.second == cellId; })))
                 continue;
             const auto owner = mWorldModel.getPtr(id);
-            if (!captureSeparatedCorpse(owner, record))
-            {
-                if (loading)
-                    removeFragmentDisplay(owner, record);
-                continue;
-            }
-            if (ownerCell && mPhysics->getHeldObject() == owner)
+            captureSeparatedCorpse(owner, record);
+            if (ownerCell && !owner.isEmpty() && mPhysics->getHeldObject() == owner)
             {
                 // A grid shift can unload the original torso while the
                 // player is still walking with a detached part in hand.
@@ -470,8 +465,11 @@ namespace MWWorld
     {
         for (const auto& [id, previous] : mSeparatedCorpses)
         {
+            const auto owner = mWorldModel.getPtr(id);
+            if (!owner.isEmpty() && !isCorpse(owner))
+                continue;
             auto record = previous;
-            captureSeparatedCorpse(mWorldModel.getPtr(id), record);
+            captureSeparatedCorpse(owner, record);
             std::erase_if(record.destinations, [&](const auto& entry) { return entry.second == record.ownerCell; });
             if (record.destinations.empty())
                 continue;

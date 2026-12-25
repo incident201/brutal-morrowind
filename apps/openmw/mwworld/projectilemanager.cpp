@@ -21,11 +21,13 @@
 #include <components/esm3/actoridconverter.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadench.hpp>
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadrace.hpp>
+#include <components/esm3/loadskil.hpp>
 #include <components/esm3/projectilestate.hpp>
 
 #include <components/esm/quaternion.hpp>
@@ -650,32 +652,31 @@ namespace MWWorld
                 }
         }
 
-        std::pair<float, float> missileYBounds(Resource::ResourceSystem* resources, VFS::Path::NormalizedView model)
-        {
-            static std::map<std::string, std::pair<float, float>, std::less<>> boundsCache;
-            if (const auto found = boundsCache.find(model.value()); found != boundsCache.end())
-                return found->second;
-            osg::ref_ptr<osg::Node> node = resources->getSceneManager()->getInstance(model);
-            osg::ComputeBoundsVisitor bounds;
-            node->accept(bounds);
-            const auto& box = bounds.getBoundingBox();
-            const std::pair<float, float> result = box.valid() ? std::pair(box.yMin(), box.yMax()) : std::pair(0.f, 0.f);
-            boundsCache.emplace(std::string(model.value()), result);
-            return result;
-        }
-
-        float missileTip(Resource::ResourceSystem* resources, VFS::Path::NormalizedView model, bool backward)
-        {
-            const auto [yMin, yMax] = missileYBounds(resources, model);
-            return backward ? yMin : yMax;
-        }
-
         void playMissileSound(const osg::Vec3f& position, std::string_view sound)
         {
             if (!sound.empty())
                 MWBase::Environment::get().getSoundManager()->playSound3D(
                     position, ESM::RefId::stringRefId(sound), 1.f, 1.f);
         }
+    }
+
+    std::pair<float, float> ProjectileManager::missileYBounds(VFS::Path::NormalizedView model) const
+    {
+        if (const auto found = mMissileYBoundsCache.find(model.value()); found != mMissileYBoundsCache.end())
+            return found->second;
+        osg::ref_ptr<osg::Node> node = mResourceSystem->getSceneManager()->getInstance(model);
+        osg::ComputeBoundsVisitor bounds;
+        node->accept(bounds);
+        const auto& box = bounds.getBoundingBox();
+        const std::pair<float, float> result = box.valid() ? std::pair(box.yMin(), box.yMax()) : std::pair(0.f, 0.f);
+        mMissileYBoundsCache.emplace(std::string(model.value()), result);
+        return result;
+    }
+
+    float ProjectileManager::missileTip(VFS::Path::NormalizedView model, bool backward) const
+    {
+        const auto [yMin, yMax] = missileYBounds(model);
+        return backward ? yMin : yMax;
     }
 
     MWWorld::Ptr ProjectileManager::placeMissile(
@@ -693,7 +694,7 @@ namespace MWWorld
         MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), id, 1);
         const auto model = ref.getPtr().getClass().getCorrectedModel(ref.getPtr());
         const bool backward = MWRender::projectileModelFacesBackward(model);
-        const float modelTip = missileTip(mResourceSystem, model, backward);
+        const float modelTip = missileTip(model, backward);
         ESM::Position pos;
         missileRotation(backward ? -d : d, pos.rot);
         const osg::Vec3f forward = Misc::Convert::makeOsgQuat(pos.rot) * osg::Vec3f(0, 1, 0);
@@ -742,7 +743,7 @@ namespace MWWorld
             MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), projectile.getCellRef().getRefId(), 1);
             const auto model = ref.getPtr().getClass().getCorrectedModel(ref.getPtr());
             const bool backward = MWRender::projectileModelFacesBackward(model);
-            const auto [yMin, yMax] = missileYBounds(mResourceSystem, model);
+            const auto [yMin, yMax] = missileYBounds(model);
             const float modelTip = backward ? yMin : yMax;
             float rot[3];
             missileRotation(backward ? -flight : flight, rot);
@@ -1095,10 +1096,72 @@ namespace MWWorld
             report(loose.isEmpty() ? "broken" : "glanced", material, loose, where);
         };
 
-        if (hitType == ProjectileHitType::Projectile || clinchProtected || (shieldHit && !actorHit))
+        const auto glanceShield = [&](const osg::Vec3f& where, const osg::Vec3f& normal) {
+            bool metalShield = false;
+            if (validTarget && liveTarget.getClass().hasInventoryStore(liveTarget))
+            {
+                const auto& inv = liveTarget.getClass().getInventoryStore(liveTarget);
+                const auto shieldSlot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                if (shieldSlot != inv.end() && shieldSlot->getType() == ESM::Armor::sRecordId)
+                {
+                    const std::string shieldModel(shieldSlot->getClass().getCorrectedModel(*shieldSlot).value());
+                    const auto skill = shieldSlot->getClass().getEquipmentSkill(*shieldSlot);
+                    const auto fallback = skill == ESM::Skill::HeavyArmor
+                        ? MWWorld::SurfaceMaterial::Metal : MWWorld::SurfaceMaterial::Wood;
+                    metalShield = !MWWorld::takesMissiles(MWWorld::classifySurface({}, shieldModel, fallback));
+                }
+            }
+            glance(where, normal, metalShield ? 0.2f : 0.15f, false,
+                metalShield ? "Brutal Arrow Metal" : "Brutal Arrow Wood",
+                metalShield ? "metal" : "wood");
+        };
+        const auto dropMissed = [&](const osg::Vec3f& where) {
+            if (enchanted)
+            {
+                report("spent", "", {}, where);
+                return;
+            }
+            const MWWorld::Ptr placed = placeMissile(id, where, flight, 0.f);
+            if (!placed.isEmpty())
+            {
+                const float mass = std::clamp(placed.getClass().getWeight(placed), 0.1f, 5.f);
+                const float passSpeed = std::clamp(velocity.length() * 0.35f, 120.f, 450.f);
+                try
+                {
+                    world->applyObjectImpulse(placed, flight * passSpeed * mass, mass);
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Verbose) << "Missed missile could not drop dynamically: " << e.what();
+                    const auto ground = mPhysics->castRay(where, where - osg::Vec3f(0.f, 0.f, 4096.f), {}, {},
+                        MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP, MWPhysics::Layers::PROJECTILE);
+                    world->deleteObject(placed);
+                    MWWorld::Ptr grounded;
+                    if (ground.mHit)
+                    {
+                        osg::Vec3f level(flight.x(), flight.y(), 0.f);
+                        if (level.normalize() < 1e-3f)
+                            level.set(0.f, 1.f, 0.f);
+                        grounded = placeMissile(id, ground.mHitPos + osg::Vec3f(0.f, 0.f, 1.f), level, 0.f);
+                    }
+                    report("missed", "", grounded, where);
+                    return;
+                }
+            }
+            report("missed", "", placed, where);
+        };
+
+        if (hitType == ProjectileHitType::Projectile)
         {
-            glance(hitPosition, hitNormal, .12f, false, {},
-                hitType == ProjectileHitType::Projectile ? "projectile" : shieldHit ? "shield" : "flesh");
+            glance(hitPosition, hitNormal, .12f, false, {}, "projectile");
+            return;
+        }
+        if (clinchProtected || (shieldHit && !actorHit))
+        {
+            if (shieldHit)
+                glanceShield(hitPosition, hitNormal);
+            else
+                dropMissed(hitPosition);
             return;
         }
 
@@ -1107,15 +1170,17 @@ namespace MWWorld
             switch (outcome)
             {
                 case MWMechanics::ProjectileOutcome::Missed:
-                    glance(hitPosition, shieldHit ? hitNormal : -flight, 0.1f, false, {},
-                        shieldHit ? "shield" : "flesh");
+                    if (shieldHit)
+                        glanceShield(hitPosition, hitNormal);
+                    else
+                        dropMissed(hitPosition);
                     return;
                 case MWMechanics::ProjectileOutcome::Body:
                 case MWMechanics::ProjectileOutcome::NoActor:
                 {
                     if (shieldHit)
                     {
-                        glance(hitPosition, hitNormal, .12f, false, {}, "shield");
+                        glanceShield(hitPosition, hitNormal);
                         return;
                     }
                     // The player's own body is never shown with missiles in it (it would fill the view).
@@ -1282,14 +1347,11 @@ namespace MWWorld
         {
             const float step = std::clamp(dt, 0.f, 0.5f);
             const float gravityDrop = 0.5f * MWMechanics::getProjectileGravity() * step * step;
-            auto mechanics = MWBase::Environment::get().getMechanicsManager();
-            const Ptr player = MWMechanics::getPlayer();
-            const bool playerValid = !player.isEmpty() && player.isInCell();
-            const osg::Vec3f playerPos = playerValid ? player.getRefData().getPosition().asVec3() : osg::Vec3f();
-
-            mShieldActorsDedup.clear();
-            mShieldActorsScratch.clear();
-            bool playerAdded = false;
+            mShieldBoxScratch.clear();
+            osg::Vec3f allMin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max());
+            osg::Vec3f allMax(-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
+                -std::numeric_limits<float>::max());
 
             for (const auto& state : mProjectiles)
             {
@@ -1300,45 +1362,53 @@ namespace MWWorld
                     continue;
                 const osg::Vec3f from = proj->getSimulationPosition();
                 const osg::Vec3f to = from + state.mVelocity * step - osg::Vec3f(0.f, 0.f, gravityDrop);
-                const osg::Vec3f center = (from + to) * 0.5f;
-                const float radius = std::min((to - from).length() * 0.5f + 256.f, 72000.f);
                 const osg::Vec3f lo(std::min(from.x(), to.x()) - 256.f, std::min(from.y(), to.y()) - 256.f,
                     std::min(from.z(), to.z()) - 256.f);
                 const osg::Vec3f hi(std::max(from.x(), to.x()) + 256.f, std::max(from.y(), to.y()) + 256.f,
                     std::max(from.z(), to.z()) + 256.f);
-
-                mShieldActorScratch.clear();
-                mechanics->getActorsInRange(center, radius, mShieldActorScratch);
-                for (const Ptr& actor : mShieldActorScratch)
-                {
-                    const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
-                    if (pos.x() < lo.x() || pos.x() > hi.x() || pos.y() < lo.y() || pos.y() > hi.y()
-                        || pos.z() < lo.z() || pos.z() > hi.z())
-                        continue;
-                    if (mShieldActorsDedup.insert(actor.mRef).second)
-                        mShieldActorsScratch.push_back(actor);
-                }
-                if (playerValid && !playerAdded
-                    && playerPos.x() >= lo.x() && playerPos.x() <= hi.x()
-                    && playerPos.y() >= lo.y() && playerPos.y() <= hi.y()
-                    && playerPos.z() >= lo.z() && playerPos.z() <= hi.z()
-                    && (playerPos - center).length2() <= radius * radius)
-                {
-                    if (mShieldActorsDedup.insert(player.mRef).second)
-                        mShieldActorsScratch.push_back(player);
-                    playerAdded = true;
-                }
+                mShieldBoxScratch.emplace_back(lo, hi);
+                allMin.set(std::min(allMin.x(), lo.x()), std::min(allMin.y(), lo.y()), std::min(allMin.z(), lo.z()));
+                allMax.set(std::max(allMax.x(), hi.x()), std::max(allMax.y(), hi.y()), std::max(allMax.z(), hi.z()));
             }
 
-            if (!mShieldActorsScratch.empty())
+            if (!mShieldBoxScratch.empty())
             {
+                auto mechanics = MWBase::Environment::get().getMechanicsManager();
+                const osg::Vec3f unionCenter = (allMin + allMax) * 0.5f;
+                const float unionRadius = (allMax - allMin).length() * 0.5f + 1.f;
+                mShieldActorScratch.clear();
+                mechanics->getActorsInRange(unionCenter, unionRadius, mShieldActorScratch);
+
+                const Ptr player = MWMechanics::getPlayer();
+                const bool playerValid = !player.isEmpty() && player.isInCell();
                 std::vector<MWPhysics::ProjectileShield> shields;
-                shields.reserve(mShieldActorsScratch.size());
-                for (const Ptr& actor : mShieldActorsScratch)
+
+                const auto tryCollectShield = [&](const Ptr& actor) {
+                    if (!MWMechanics::canInterceptProjectileWithShield(actor))
+                        return;
+                    const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
+                    for (const auto& [lo, hi] : mShieldBoxScratch)
+                    {
+                        if (pos.x() >= lo.x() && pos.x() <= hi.x()
+                            && pos.y() >= lo.y() && pos.y() <= hi.y()
+                            && pos.z() >= lo.z() && pos.z() <= hi.z())
+                        {
+                            if (auto shield = collectActorProjectileShield(actor))
+                                shields.push_back(std::move(*shield));
+                            return;
+                        }
+                    }
+                };
+
+                for (const Ptr& actor : mShieldActorScratch)
                 {
-                    if (auto shield = collectActorProjectileShield(actor))
-                        shields.push_back(std::move(*shield));
+                    if (actor == player)
+                        continue;
+                    tryCollectShield(actor);
                 }
+                if (playerValid)
+                    tryCollectShield(player);
+
                 mPhysics->setProjectileShields(shields.empty() ? nullptr
                     : std::make_shared<const std::vector<MWPhysics::ProjectileShield>>(std::move(shields)));
             }
@@ -1351,14 +1421,14 @@ namespace MWWorld
         moveMagicBolts(dt);
     }
 
-    std::vector<std::pair<osg::Vec3f, osg::Vec3f>> ProjectileManager::getActiveProjectileBoxes(float dt) const
+    void ProjectileManager::getActiveProjectileBoxes(
+        float dt, std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& out) const
     {
-        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> boxes;
         if (!Settings::game().mBrutalDynamicProps || mProjectiles.empty())
-            return boxes;
+            return;
         const float step = std::clamp(dt, 1.f / 60.f, 0.1f);
         const osg::Vec3f pad(14.f, 14.f, 14.f);
-        boxes.reserve(mProjectiles.size());
+        out.reserve(out.size() + mProjectiles.size());
         for (const auto& state : mProjectiles)
         {
             if (state.mToDelete)
@@ -1370,9 +1440,8 @@ namespace MWWorld
             const osg::Vec3f to = from + state.mVelocity * step;
             const osg::Vec3f lo(std::min(from.x(), to.x()), std::min(from.y(), to.y()), std::min(from.z(), to.z()));
             const osg::Vec3f hi(std::max(from.x(), to.x()), std::max(from.y(), to.y()), std::max(from.z(), to.z()));
-            boxes.emplace_back(lo - pad, hi + pad);
+            out.emplace_back(lo - pad, hi + pad);
         }
-        return boxes;
     }
 
     void ProjectileManager::periodicCleanup(float dt)
@@ -1829,8 +1898,8 @@ namespace MWWorld
             cleanupMagicBolt(mMagicBolt);
         mMagicBolts.clear();
         mShieldActorScratch.clear();
-        mShieldActorsScratch.clear();
-        mShieldActorsDedup.clear();
+        mShieldBoxScratch.clear();
+        mMissileYBoundsCache.clear();
         mPhysics->setProjectileShields(nullptr);
     }
 
@@ -1861,6 +1930,8 @@ namespace MWWorld
     {
         for (const ProjectileState& projectile : mProjectiles)
         {
+            if (projectile.mToDelete)
+                continue;
             ESM::ProjectileState state;
             state.mId = projectile.mIdArrow;
             state.mPosition = ESM::Vector3(osg::Vec3f(projectile.mNode->getPosition()));
@@ -1897,6 +1968,8 @@ namespace MWWorld
 
         for (const MagicBoltState& bolt : mMagicBolts)
         {
+            if (bolt.mToDelete)
+                continue;
             ESM::MagicBoltState state;
             state.mId = bolt.mIdMagic.at(0);
             state.mPosition = ESM::Vector3(osg::Vec3f(bolt.mNode->getPosition()));
@@ -2080,7 +2153,14 @@ namespace MWWorld
 
     size_t ProjectileManager::countSavedGameRecords() const
     {
-        return mMagicBolts.size() + mProjectiles.size();
+        size_t count = 0;
+        for (const auto& bolt : mMagicBolts)
+            if (!bolt.mToDelete)
+                ++count;
+        for (const auto& projectile : mProjectiles)
+            if (!projectile.mToDelete)
+                ++count;
+        return count;
     }
 
     void ProjectileManager::saveLoaded(const ESM::ESMReader& reader)

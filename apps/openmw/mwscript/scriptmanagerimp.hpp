@@ -4,6 +4,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <components/compiler/fileparser.hpp>
@@ -68,6 +70,7 @@ namespace MWScript
         };
 
         std::unordered_map<ESM::RefId, CompiledScript> mScripts;
+        std::unordered_set<ESM::RefId> mFailedHealthAnalysis;
         GlobalScripts mGlobalScripts;
         std::unordered_map<ESM::RefId, Compiler::Locals> mOtherLocals;
 

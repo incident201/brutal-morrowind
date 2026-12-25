@@ -2,6 +2,7 @@
 #define OPENMW_MWPHYSICS_CREATURERIG_H
 #include "creaturecuts.hpp"
 #include <array>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,24 @@ namespace MWPhysics
     // Bone-local scatter axes, ordered by decreasing variance.
     std::array<osg::Vec3f, 3> creaturePrincipalAxes(
         const std::vector<osg::Vec3f>& points, const osg::Vec3f& center);
+
+    inline constexpr float sCreatureMassScaleExponent = 2.25f;
+
+    enum class CreatureHumanoidRole : std::uint8_t
+    {
+        None,
+        Pelvis,
+        Spine,
+        Head,
+        LUpperArm,
+        LForearm,
+        RUpperArm,
+        RForearm,
+        LThigh,
+        LCalf,
+        RThigh,
+        RCalf,
+    };
 
     enum class CreatureArchetype
     {
@@ -75,6 +94,7 @@ namespace MWPhysics
         bool mIsTail = false;
         bool mIsAppendage = false; // tail, tentacle, antenna, long thin limb tip
         bool mIsThin = false;      // very high aspect ratio (e.g. netch tentacle, whip tail)
+        CreatureHumanoidRole mHumanoidRole = CreatureHumanoidRole::None;
 
         // A welded child can have its own animation. Only such parts keep
         // their source points, shared by every instance of the model.

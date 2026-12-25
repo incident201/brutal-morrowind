@@ -306,8 +306,10 @@ namespace MWRender
                         mValid = false;
                         return false;
                     }
-                const unsigned int visible = mProp ? (Mask_Object | Mask_ObjectPickOnly) : Mask_Actor;
-                if (!(mask & visible) || node.getEventCallback()
+                const bool visible = mProp
+                    ? ((mask & Mask_Object) != 0 || isObjectPickOnlyHidden(mask))
+                    : ((mask & Mask_Actor) != 0);
+                if (!visible || node.getEventCallback()
                     || (mProp && node.getNumChildrenRequiringUpdateTraversal()))
                 {
                     mValid = false;
@@ -530,7 +532,7 @@ namespace MWRender
 
     osg::Node::NodeMask CorpseBatcher::Entry::hiddenMask() const
     {
-        return kind == Kind::Prop ? Mask_ObjectPickOnly : Mask_ActorPickOnly;
+        return applyPickOnlyMask(savedNodeMask, kind == Kind::Prop ? Mask_ObjectPickOnly : Mask_ActorPickOnly);
     }
 
     CorpseBatcher::~CorpseBatcher()
@@ -675,7 +677,10 @@ namespace MWRender
         if (mCorpseRegistrationsThisFrame >= sMaxCorpseRegistrationsPerFrame)
             return false;
         auto* baseNode = ptr.getRefData().getBaseNode();
-        if (!baseNode || (baseNode->getNodeMask() & (Mask_Object | Mask_ObjectPickOnly)) == 0)
+        if (!baseNode)
+            return false;
+        const unsigned int baseMask = baseNode->getNodeMask();
+        if ((baseMask & Mask_Object) == 0 && !isObjectPickOnlyHidden(baseMask))
             return false;
         if (!ptr.getRefData().getAnimationState().mShieldProjectiles.empty())
             return false;
@@ -687,7 +692,7 @@ namespace MWRender
             mPropSnapshotRetry.erase(rit);
         }
 
-        if ((baseNode->getNodeMask() & Mask_Object) == 0
+        if (isObjectPickOnlyHidden(baseMask)
             && !(mDynamicRigidBatcher && mDynamicRigidBatcher->hasProp(ptr.mRef)))
             return false;
 
@@ -1085,8 +1090,12 @@ namespace MWRender
                 return;
             for (const auto& span : spans)
             {
+                if (span.numVertices == 0)
+                    continue;
+                ESM::RefNum refNum;
                 if (auto rit = refNumByOwner.find(span.ownerId); rit != refNumByOwner.end())
-                    SceneUtil::addUserData(obj, RefnumMarker{ rit->second, span.numVertices });
+                    refNum = rit->second;
+                SceneUtil::addUserData(obj, RefnumMarker{ refNum, span.numVertices });
             }
         };
 

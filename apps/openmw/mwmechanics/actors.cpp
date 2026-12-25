@@ -54,6 +54,7 @@
 #include "actor.hpp"
 #include "actorutil.hpp"
 #include "aicombat.hpp"
+#include "brutaloptions.hpp"
 #include "combat.hpp"
 #include "aicombataction.hpp"
 #include "aifollow.hpp"
@@ -347,7 +348,13 @@ namespace MWMechanics
                         float mDistanceSquared;
                         MWWorld::Ptr mTarget;
                     };
-                    std::vector<Candidate> candidates;
+                    thread_local std::vector<Candidate> candidates;
+                    candidates.clear();
+                    struct ClearCandidates
+                    {
+                        std::vector<Candidate>& vec;
+                        ~ClearCandidates() { vec.clear(); }
+                    } clearCandidates{ candidates };
                     for (const Actor& otherActor : actors)
                     {
                         if (otherActor.isInvalid())
@@ -1083,7 +1090,7 @@ namespace MWMechanics
         const bool npcBrutalStamina = !player && usesNpcMelee(ptr) && brutalStamina && game.mBrutalStaminaRegen
             && game.mDarkMessiahNpcCombat;
         const bool npcBrutalRegen = npcBrutalStamina && fatigue.getCurrent() >= 0.f;
-        const bool brutalSprint = player && game.mBrutalEnabled && game.mKineticPlayerMovement
+        const bool brutalSprint = player && brutalKineticPlayerMovement()
             && (!brutalStamina || game.mBrutalStaminaSprint);
         const bool spendingSprintFatigue = sprinting && !sliding && brutalSprint
             && !MWBase::Environment::get().getWorld()->getGodModeState();
@@ -1153,8 +1160,7 @@ namespace MWMechanics
                 const float gatedDuration
                     = BrutalStamina::recoveryDuration(stats.mBrutalStamina, attacking, now, duration, delayScale);
                 const bool beingGrabReached = player && mPlayerGrab && mPlayerGrab->player == ptr
-                    && !mPlayerGrab->holding && !mPlayerGrab->attacker.isEmpty()
-                    && mIndex.find(mPlayerGrab->attacker.mRef) != mIndex.end()
+                    && !mPlayerGrab->holding && validGrabActor(mPlayerGrab->attacker)
                     && mPlayerGrab->attacker.getClass().getCreatureStats(mPlayerGrab->attacker).mBrutalGrab
                         == CreatureStats::GrabPhase::Reach;
                 if (brutalRegen)
@@ -1170,9 +1176,10 @@ namespace MWMechanics
                 else if (beingGrabReached)
                     recoveryDuration = 0.f;
             }
-            if (player && (brutalCombat || brutalSprint) && !MWBase::Environment::get().getWorld()->getGodModeState())
+            const bool godMode = player && MWBase::Environment::get().getWorld()->getGodModeState();
+            if (player && (brutalCombat || brutalSprint) && !godMode)
                 BrutalStamina::updateExhaustion(stats.mBrutalStamina, fatigue.getCurrent(), fatigue.getBase());
-            else if (!brutalCombat && !brutalSprint)
+            else if ((!brutalCombat && !brutalSprint) || godMode)
             {
                 stats.mBrutalStamina.mExhausted = stats.mBrutalStamina.mExhaustedStrike = false;
                 stats.mBrutalStamina.mGrabAttempted = false;
@@ -1489,7 +1496,8 @@ namespace MWMechanics
         }
     }
 
-    void Actors::updateBrutalAdrenalineArrest(const MWWorld::Ptr& guard, SidingCache& cachedAllies) const
+    void Actors::updateBrutalAdrenalineArrest(
+        const MWWorld::Ptr& guard, SidingCache& cachedAllies, AdrenalineArrestCache* arrestCache) const
     {
         const MWWorld::Ptr player = getPlayer();
         auto& stats = guard.getClass().getCreatureStats(guard);
@@ -1528,16 +1536,62 @@ namespace MWMechanics
         // A player charged with adrenaline who is already fighting someone else is not
         // stopped for a conversation: the pursuing guard joins the fight.
         bool fighting = false;
-        for (const MWWorld::Ptr& enemy : getActorsFighting(player))
-            fighting = fighting || enemy != guard;
+        if (arrestCache && arrestCache->mComputed)
+        {
+            fighting = arrestCache->mHasMultiple
+                || (!arrestCache->mFirstFighter.isEmpty() && arrestCache->mFirstFighter != guard);
+        }
+        else
+        {
+            const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
+            const float range = static_cast<float>(Settings::game().mActorsProcessingRange);
+            const float range2 = range * range;
+            for (const Actor& otherActor : mActors)
+            {
+                if (otherActor.isInvalid())
+                    continue;
+                const MWWorld::Ptr& enemy = otherActor.getPtr();
+                if (enemy == player)
+                    continue;
+                if ((enemy.getRefData().getPosition().asVec3() - playerPos).length2() > range2)
+                    continue;
+                const CreatureStats& enemyStats = enemy.getClass().getCreatureStats(enemy);
+                if (enemyStats.isDead() || !enemyStats.getAiSequence().isInCombat(player))
+                    continue;
+                if (arrestCache)
+                {
+                    if (arrestCache->mFirstFighter.isEmpty())
+                        arrestCache->mFirstFighter = enemy;
+                    else if (arrestCache->mFirstFighter != enemy)
+                    {
+                        arrestCache->mHasMultiple = true;
+                        break;
+                    }
+                }
+                else if (enemy != guard)
+                {
+                    fighting = true;
+                    break;
+                }
+            }
+            if (arrestCache)
+            {
+                arrestCache->mComputed = true;
+                fighting = arrestCache->mHasMultiple
+                    || (!arrestCache->mFirstFighter.isEmpty() && arrestCache->mFirstFighter != guard);
+            }
+        }
         if (!fighting)
             return;
         sequence.stopPursuit();
         MWBase::Environment::get().getMechanicsManager()->startCombat(
             guard, player, &cachedAllies.getActorsSidingWith(player), true);
+        if (arrestCache)
+            arrestCache->mHasMultiple = true;
     }
 
-    void Actors::updateCrimePursuit(const MWWorld::Ptr& ptr, float duration, SidingCache& cachedAllies) const
+    void Actors::updateCrimePursuit(
+        const MWWorld::Ptr& ptr, float duration, SidingCache& cachedAllies, AdrenalineArrestCache* arrestCache) const
     {
         const MWWorld::Ptr player = getPlayer();
         if (ptr == player)
@@ -1592,7 +1646,7 @@ namespace MWMechanics
 
         // A newly stacked pursuit can reach the player in this same update.
         if (isGuard && (Settings::game().mBrutalEnabled || creatureStats.mBrutalAdrenalineArrestCombat))
-            updateBrutalAdrenalineArrest(ptr, cachedAllies);
+            updateBrutalAdrenalineArrest(ptr, cachedAllies, arrestCache);
 
         // if I was a witness to a crime
         if (npcStats.getCrimeId() != -1)
@@ -2228,6 +2282,7 @@ namespace MWMechanics
             /// \todo move update logic to Actor class where appropriate
 
             SidingCache cachedAllies{ *this, true }; // will be filled as engageCombat iterates
+            AdrenalineArrestCache arrestCache;
 
             const bool aiActive = MWBase::Environment::get().getMechanicsManager()->isAIActive();
             const ESM::RefNum attackedByPlayerNum = player.getClass().getCreatureStats(player).getHitAttemptActor();
@@ -2244,7 +2299,7 @@ namespace MWMechanics
             const bool deferCombatFatigue = game.mBrutalEnabled && game.mBrutalStamina
                 && (game.mBrutalStaminaCombat || game.mBrutalStaminaRegen || game.mBrutalStaminaSprint);
             const bool deferPlayerFatigue = deferCombatFatigue
-                || (game.mBrutalEnabled && game.mKineticPlayerMovement && !game.mBrutalStamina);
+                || (brutalKineticPlayerMovement() && !game.mBrutalStamina);
 
             // AI and magic effects update
             for (Actor& actor : mActors)
@@ -2385,7 +2440,7 @@ namespace MWMechanics
                             updateHeadTracking(actor.getPtr(), mActors, isPlayer, ctrl);
 
                         if (actor.getPtr().getClass().isNpc() && !isPlayer)
-                            updateCrimePursuit(actor.getPtr(), duration, cachedAllies);
+                            updateCrimePursuit(actor.getPtr(), duration, cachedAllies, &arrestCache);
 
                         if (!isPlayer)
                         {

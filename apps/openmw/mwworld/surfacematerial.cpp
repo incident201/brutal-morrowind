@@ -1,7 +1,5 @@
 #include "surfacematerial.hpp"
 
-#include <cctype>
-#include <span>
 #include <utility>
 
 #include <components/misc/strings/algorithm.hpp>
@@ -20,38 +18,43 @@ namespace MWWorld
             std::span<const std::string_view> prefixes;
         };
 
-        // Explicit flora/organic terms checked before metal so plants such as gold_kanet
-        // or marigold are never classified as metal.
-        constexpr std::string_view floraExact[] = { "flora", "kanet", "marigold", "flower", "flowers", "herb", "herbs",
-            "plant", "plants", "petal", "petals", "leaf", "leaves", "berry", "berries", "fruit", "fruits", "weed",
-            "weeds", "fern", "ferns", "moss", "mossy", "kelp", "saltrice", "marshmerrow", "comberry", "corkbulb",
-            "heather", "kresh", "wickwheat", "trama", "yam", "yams", "ivy", "vine", "vines", "reed", "reeds", "lichen",
-            "blossom", "bloom" };
+        // Explicit plant species/markers that beat metal color words (e.g. gold_kanet,
+        // marigold) without overriding structural wood/stone/cloth/containers.
+        constexpr std::string_view floraSpeciesExact[] = { "flora", "kanet", "marigold", "bloat", "comberry",
+            "corkbulb", "heather", "kresh", "marshmerrow", "saltrice", "wickwheat", "trama", "yam", "yams", "blossom",
+            "bloom", "petal", "petals" };
+
+        // Containers and furnishings must never be reclassified as paper or flora
+        // solely because their names mention contents such as scrolls, books, or herbs.
+        constexpr std::string_view containerOrFurnishingExact[] = { "contain", "container", "crate", "crates",
+            "barrel", "barrels", "sack", "sacks", "basket", "baskets", "chest", "chests", "case", "cases", "shelf",
+            "shelves", "bookshelf", "bookshelves", "bookcase", "bookcases", "cabinet", "cabinets", "desk", "desks",
+            "table", "tables", "chair", "chairs", "stool", "stools", "bench", "benches", "rack", "racks", "stand",
+            "stands", "furn", "furniture" };
 
         constexpr std::string_view paperExact[] = { "scroll", "scrolls", "paper", "papers", "parchment", "note",
-            "notes", "letter", "letters", "book", "books", "bk", "tome", "tomes", "journal", "journals", "pamphlet",
+            "notes", "letter", "letters", "book", "books", "tome", "tomes", "journal", "journals", "pamphlet",
             "pamphlets", "octavo", "folio", "quarto", "missive", "codex" };
 
         // Hard materials first: they win when a name has both.
-        constexpr std::string_view metalExact[]
-            = { "metal", "metallic", "iron", "steel", "bronze", "silver", "silverware", "gold", "golden", "gilded",
-                "brass", "copper", "pewter", "dwrv", "dwem", "dwemer" };
+        constexpr std::string_view metalExact[] = { "metal", "metallic", "iron", "steel", "bronze", "silver",
+            "silverware", "gold", "golden", "gilded", "brass", "copper", "pewter" };
         constexpr std::string_view metalPrefixes[] = { "dwrv", "dwem" };
 
         constexpr std::string_view ceramicExact[] = { "glass", "glassware", "crystal", "crystalline" };
 
         constexpr std::string_view stoneExact[] = { "stone", "stones", "rock", "rocks", "rocky", "brick", "bricks",
-            "cobble", "cobbled", "cobblestone", "cobblestones", "marble", "granite", "slate", "tile", "tiles", "tiled",
-            "tiling", "plaster", "stucco", "chitin", "bone", "bones", "shell", "shells", "pave", "paved", "paving",
-            "pavement", "ice", "icy", "lava", "velothi", "daed", "daedric", "daedra", "ruin", "ruins", "ruined" };
+            "marble", "granite", "slate", "tile", "tiles", "tiled", "tiling", "plaster", "stucco", "chitin", "bone",
+            "bones", "shell", "shells", "pave", "paved", "paving", "pavement", "ice", "icy", "lava", "velothi", "ruin",
+            "ruins", "ruined" };
         constexpr std::string_view stonePrefixes[] = { "daed", "cobble" };
 
         constexpr std::string_view woodExact[] = { "wood", "woods", "wooden", "woodwork", "ironwood", "driftwood",
             "hardwood", "firewood", "wd", "bark", "tree", "trees", "log", "logs", "plank", "planks", "board", "boards",
             "timber", "timbers", "branch", "branches", "root", "roots", "crate", "crates", "barrel", "barrels",
-            "basket", "baskets", "wicker", "mushroom", "mushrooms", "shroom", "shrooms", "fungus", "fungal", "fungi",
-            "table", "tables", "chair", "chairs", "stool", "stools", "bench", "benches", "bookshelf", "bookshelves",
-            "desk", "desks", "cabinet", "cabinets", "chest", "chests", "door", "doors", "bed", "beds", "bunkbed" };
+            "basket", "baskets", "wicker", "mushroom", "mushrooms", "shroom", "shrooms", "table", "tables", "chair",
+            "chairs", "stool", "stools", "bench", "benches", "bookshelf", "bookshelves", "desk", "desks", "cabinet",
+            "cabinets", "chest", "chests", "door", "doors", "bed", "beds", "bunkbed" };
         constexpr std::string_view woodPrefixes[] = { "fung" };
 
         constexpr std::string_view clothExact[] = { "straw", "thatch", "thatched", "hay", "fabric", "cloth", "textile",
@@ -60,12 +63,12 @@ namespace MWWorld
             "pillow", "pillows", "cushion", "cushions", "bedroll", "bedrolls", "blanket", "blankets", "linen", "wool",
             "woolen", "silk", "silken" };
 
-        constexpr std::string_view earthExact[] = { "flora", "moss", "mossy", "dirt", "mud", "muddy", "sand", "sandy",
-            "grass", "grassy", "soil", "ground", "kelp" };
-
-        // Generic furniture tag checked after cloth/earth so furn_de_rug_01 / furn_de_pillow_01
-        // still classify as cloth while untyped furn_* meshes classify as wood.
-        constexpr std::string_view furnitureFallbackExact[] = { "furn", "furniture" };
+        // Surface overlays (moss/ivy/vine/fern/kelp) and generic herb/berry/leaf words
+        // come after hard materials so mossy stone/metal stays stone/metal.
+        constexpr std::string_view earthExact[] = { "moss", "mossy", "ivy", "vine", "vines", "lichen", "fern", "ferns",
+            "kelp", "herb", "herbs", "flower", "flowers", "plant", "plants", "leaf", "leaves", "berry", "berries",
+            "fruit", "fruits", "weed", "weeds", "reed", "reeds", "dirt", "mud", "muddy", "sand", "sandy", "grass",
+            "grassy", "soil", "ground" };
 
         constexpr KeywordSet keywords[] = {
             { SurfaceMaterial::Metal, metalExact, metalPrefixes },
@@ -74,60 +77,49 @@ namespace MWWorld
             { SurfaceMaterial::Wood, woodExact, woodPrefixes },
             { SurfaceMaterial::Cloth, clothExact, {} },
             { SurfaceMaterial::Earth, earthExact, {} },
-            { SurfaceMaterial::Wood, furnitureFallbackExact, {} },
         };
 
-        std::string_view fileName(std::string_view name)
+        SurfaceMaterial byFileName(std::string_view file)
         {
-            // Only the file name: folders such as "textures/" or "meshes/x/" say nothing.
-            const std::size_t slash = name.find_last_of("/\\");
-            return slash == std::string_view::npos ? name : name.substr(slash + 1);
-        }
-
-        template <class Fn>
-        bool anyToken(std::string_view text, Fn&& predicate)
-        {
-            std::size_t i = 0;
-            const std::size_t n = text.size();
-            while (i < n)
+            if (file.empty())
+                return SurfaceMaterial::Unknown;
+            const bool isFloraSpecies = hasSurfaceToken(file, floraSpeciesExact);
+            const bool isContainerOrFurn = hasSurfaceToken(file, containerOrFurnishingExact);
+            for (const auto& set : keywords)
             {
-                while (i < n && !std::isalpha(static_cast<unsigned char>(text[i])))
-                    ++i;
-                const std::size_t start = i;
-                while (i < n && std::isalpha(static_cast<unsigned char>(text[i])))
-                    ++i;
-                if (i > start && predicate(text.substr(start, i - start)))
-                    return true;
+                if (set.material == SurfaceMaterial::Metal && isFloraSpecies && !isContainerOrFurn)
+                    continue;
+                if (hasSurfaceToken(file, set.exact, set.prefixes))
+                    return set.material;
             }
-            return false;
-        }
-
-        bool matchesTokenList(
-            std::string_view text, std::span<const std::string_view> exact, std::span<const std::string_view> prefixes)
-        {
-            return anyToken(text, [&](std::string_view token) {
-                for (const std::string_view word : exact)
-                    if (Misc::StringUtils::ciEqual(token, word))
-                        return true;
-                for (const std::string_view prefix : prefixes)
-                    if (token.size() >= prefix.size() && Misc::StringUtils::ciEqual(token.substr(0, prefix.size()), prefix))
-                        return true;
-                return false;
-            });
+            if (isFloraSpecies)
+                return SurfaceMaterial::Earth;
+            return SurfaceMaterial::Unknown;
         }
 
         SurfaceMaterial byName(std::string_view name)
         {
-            const std::string_view file = fileName(name);
-            if (file.empty())
-                return SurfaceMaterial::Unknown;
-            if (matchesTokenList(file, floraExact, {}))
-                return SurfaceMaterial::Earth;
-            for (const auto& set : keywords)
-                if (matchesTokenList(file, set.exact, set.prefixes))
-                    return set.material;
-            return SurfaceMaterial::Unknown;
+            return byFileName(surfaceFileName(name));
         }
+    }
+
+    bool hasSurfaceToken(std::string_view text, std::span<const std::string_view> exact,
+        std::span<const std::string_view> prefixes)
+    {
+        return anyAlphaToken(text, [&](std::string_view token) {
+            for (const std::string_view word : exact)
+                if (Misc::StringUtils::ciEqual(token, word))
+                    return true;
+            for (const std::string_view prefix : prefixes)
+                if (token.size() >= prefix.size() && Misc::StringUtils::ciEqual(token.substr(0, prefix.size()), prefix))
+                    return true;
+            return false;
+        });
+    }
+
+    bool hasMetalSurfaceToken(std::string_view path)
+    {
+        return hasSurfaceToken(surfaceFileName(path), metalExact, metalPrefixes);
     }
 
     std::string_view getSurfaceMaterialName(SurfaceMaterial material)
@@ -156,17 +148,17 @@ namespace MWWorld
 
     float propWaterDensity(std::string_view model, std::string_view recordId)
     {
-        const std::string_view modelFile = fileName(model);
-        const std::string_view recordFile = fileName(recordId);
-        // Check paper and flora/organic before metal so gilded books/scrolls and plants
-        // like gold_kanet or marigold never receive steel density.
-        if (matchesTokenList(modelFile, paperExact, {}) || matchesTokenList(recordFile, paperExact, {}))
+        const std::string_view modelFile = surfaceFileName(model);
+        const std::string_view recordFile = surfaceFileName(recordId);
+        const bool isContainerOrFurn = hasSurfaceToken(modelFile, containerOrFurnishingExact)
+            || hasSurfaceToken(recordFile, containerOrFurnishingExact);
+        // Check paper before metal for standalone books/scrolls so gilded books or
+        // gold scrolls float, without overriding metal/wood cases or furniture.
+        if (!isContainerOrFurn && (hasSurfaceToken(modelFile, paperExact) || hasSurfaceToken(recordFile, paperExact)))
             return 0.55f;
-        if (matchesTokenList(modelFile, floraExact, {}) || matchesTokenList(recordFile, floraExact, {}))
-            return 1.45f;
 
-        const auto mesh = byName(model);
-        const auto record = byName(recordId);
+        const auto mesh = byFileName(modelFile);
+        const auto record = byFileName(recordFile);
         if (mesh == SurfaceMaterial::Metal || record == SurfaceMaterial::Metal)
             return 7.8f;
         if (mesh == SurfaceMaterial::Cloth || record == SurfaceMaterial::Cloth)
@@ -177,10 +169,10 @@ namespace MWWorld
             "driftwood", "hardwood", "firewood", "wd", "plank", "planks", "board", "boards", "timber", "timbers",
             "crate", "crates", "barrel", "barrels", "basket", "baskets", "wicker", "cork", "table", "tables", "chair",
             "chairs", "stool", "stools", "bench", "benches", "bookshelf", "bookshelves", "desk", "desks", "cabinet",
-            "cabinets", "chest", "chests", "furn", "furniture" };
+            "cabinets", "chest", "chests" };
         if ((mesh == SurfaceMaterial::Wood || mesh == SurfaceMaterial::Unknown)
             && (record == SurfaceMaterial::Wood || record == SurfaceMaterial::Unknown)
-            && (matchesTokenList(modelFile, woodenWords, {}) || matchesTokenList(recordFile, woodenWords, {})))
+            && (hasSurfaceToken(modelFile, woodenWords) || hasSurfaceToken(recordFile, woodenWords)))
             return 0.65f;
         return 1.45f;
     }

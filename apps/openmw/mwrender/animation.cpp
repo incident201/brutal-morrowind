@@ -17,6 +17,7 @@
 #include <array>
 
 #include <osg/BlendFunc>
+#include <osg/Camera>
 #include <osgUtil/LineSegmentIntersector>
 #include <osgUtil/IntersectionVisitor>
 #include <osg/ComputeBoundsVisitor>
@@ -2479,6 +2480,50 @@ namespace MWRender
         return SceneUtil::computeLocalToWorldUnmasked(paths.front());
     }
 
+    std::optional<osg::Matrixf> Animation::tryGetBoneWorldMatrixReadOnly(std::string_view bone) const
+    {
+        if (!mNodeMapCreated)
+            return std::nullopt;
+        const auto found = mNodeMap.find(std::string(bone));
+        if (found == mNodeMap.end() || !found->second)
+            return std::nullopt;
+        std::array<const osg::Node*, 64> chain;
+        std::size_t depth = 0;
+        const osg::Node* cur = found->second.get();
+        while (cur)
+        {
+            if (const osg::Camera* camera = cur->asCamera())
+            {
+                if (camera->getReferenceFrame() != osg::Transform::RELATIVE_RF || camera->getNumParents() == 0)
+                    break;
+            }
+            if (depth >= chain.size())
+            {
+                const osg::NodePathList paths = found->second->getParentalNodePaths();
+                if (paths.empty())
+                    return std::nullopt;
+                return SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            }
+            chain[depth++] = cur;
+            const unsigned parents = cur->getNumParents();
+            if (parents == 0)
+                break;
+            if (parents > 1)
+            {
+                const osg::NodePathList paths = found->second->getParentalNodePaths();
+                if (paths.empty())
+                    return std::nullopt;
+                return SceneUtil::computeLocalToWorldUnmasked(paths.front());
+            }
+            cur = cur->getParent(0);
+        }
+        osg::Matrix matrix;
+        for (std::size_t i = depth; i > 0; --i)
+            if (const osg::Transform* transform = chain[i - 1]->asTransform())
+                transform->computeLocalToWorldMatrix(matrix, nullptr);
+        return osg::Matrixf(matrix);
+    }
+
     bool Animation::hasBoneController(std::string_view bone) const
     {
         const std::string lower = Misc::StringUtils::lowerCase(bone);
@@ -2971,9 +3016,8 @@ namespace MWRender
         // blend state so smooth animation transitions do not blend through a standing idle frame.
         mAnimBlendControllers.clear();
         mBoneAnimBlendControllers.clear();
+        mRagdollRecoveryControllers = std::move(recovery);
         resetActiveGroups();
-        for (const auto& [node,callback]:recovery) node->addUpdateCallback(callback);
-        mRagdollRecoveryControllers=std::move(recovery);
         setActive(mRequestedActive);
         if (mSkeleton)
             mSkeleton->markDirty();
@@ -4275,9 +4319,12 @@ namespace MWRender
                 mObjectRoot->removeCullCallback(mLightListCallback);
             if (mTransparencyUpdater)
                 mObjectRoot->removeCullCallback(mTransparencyUpdater);
+            if (mGlowUpdater)
+                mObjectRoot->removeUpdateCallback(mGlowUpdater);
             previousStateset = mObjectRoot->getStateSet();
             mObjectRoot->getParent(0)->removeChild(mObjectRoot);
         }
+        mGlowUpdater = nullptr;
         mObjectRoot = nullptr;
         mSkeleton = nullptr;
 
@@ -4414,7 +4461,7 @@ namespace MWRender
         {
             if (mCorpseBatcher && hasCorpseRegistration())
                 mCorpseBatcher->unbake(mPtr.mRef);
-            if (mGlowUpdater && mGlowUpdater->isDone())
+            if (mObjectRoot && mGlowUpdater && mGlowUpdater->isDone())
                 mObjectRoot->removeUpdateCallback(mGlowUpdater);
 
             if (mGlowUpdater && mGlowUpdater->isPermanentGlowUpdater())

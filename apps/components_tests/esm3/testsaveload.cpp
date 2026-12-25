@@ -1424,7 +1424,7 @@ namespace ESM
 
         TEST(Esm3SaveLoadBrutalHardeningTest, creatureStatsDamagedOptionalFieldsPreserveValidNeighbours)
         {
-            // Nonfinite values are omitted on save so clean reload reports zero discards.
+            // Nonfinite values are omitted on save (reporting save discards) so clean reload reports zero discards.
             {
                 CreatureStats input;
                 input.blank();
@@ -1438,7 +1438,11 @@ namespace ESM
                 writer.setFormatVersion(CurrentSaveGameFormatVersion);
                 writer.save(*stream);
                 writer.startRecord(fakeRecordId);
-                input.save(writer);
+                {
+                    SaveRecovery::Report saveReport;
+                    input.save(writer);
+                    EXPECT_EQ(saveReport.mDiscarded, 3u);
+                }
                 writer.endRecord(fakeRecordId);
 
                 ESMReader reader;
@@ -1653,6 +1657,255 @@ namespace ESM
                 EXPECT_EQ(reloaded.mBrutalDroppedGear[0].mItem, (FormId{ 55u, -1 }));
                 EXPECT_EQ(reloaded.mBrutalDroppedGear[0].mSlot, 18);
                 EXPECT_DOUBLE_EQ(reloaded.mBrutalDroppedGear[0].mDroppedAt, 123.5);
+            }
+        }
+
+        TEST(Esm3SaveLoadBrutalHardeningTest, creatureStatsSharedReadWriteBoundsAndCaps)
+        {
+            const auto roundTrip = [](const CreatureStats& src, CreatureStats& dst, unsigned& saveDiscards,
+                                       unsigned& loadDiscards, const char* tag) {
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                {
+                    SaveRecovery::Report report;
+                    src.save(writer);
+                    saveDiscards = report.mDiscarded;
+                }
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), tag);
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                dst.blank();
+                {
+                    SaveRecovery::Report report;
+                    dst.load(reader);
+                    loadDiscards = report.mDiscarded;
+                }
+            };
+
+            // 1. Default zero / inactive values must never trigger SaveRecovery::discard() on save or load.
+            {
+                CreatureStats blankStats;
+                blankStats.blank();
+                CreatureStats loaded;
+                unsigned saveDiscards = 99u;
+                unsigned loadDiscards = 99u;
+                roundTrip(blankStats, loaded, saveDiscards, loadDiscards, "creaturestats-default-zero");
+                EXPECT_EQ(saveDiscards, 0u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_FALSE(loaded.mWristWound.active());
+                EXPECT_EQ(loaded.mBrutalFleeUntil, 0.0);
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 0.f);
+                EXPECT_TRUE(loaded.mBrutalInstantRestores.empty());
+                EXPECT_TRUE(loaded.mBrutalDroppedGear.empty());
+            }
+
+            // 2. Clean round-trip of valid BWST, BSBM (including <= 1.f boundary), and BDRP.
+            {
+                CreatureStats input;
+                input.blank();
+                input.mBrutalFleeUntil = 1234.5;
+                input.mBrutalFortifyFatigueBonus = 25.f;
+                input.mWristWound.mStart = 100.0;
+                input.mWristWound.mDeadline = 106.5;
+                input.mWristWound.mPowered = true;
+                input.mWristWound.mMask = 2;
+                input.mWristWound.mHands = { 1.f, 2.f, 3.f, 0.f, 0.f, 0.f, 1.f, 4.f, 5.f, 6.f, 0.f, 0.f, 0.f, 1.f };
+                input.mBrutalInstantRestores.push_back({ 8.f, 0.25f });
+                input.mBrutalInstantRestores.push_back({ 14.f, 1.0f });
+                input.mBrutalDroppedGear.push_back({ FormId{ 101u, -1 }, 16, 40.0 });
+                input.mBrutalDroppedGear.push_back({ FormId{ 102u, -1 }, 17, 45.5 });
+
+                CreatureStats loaded;
+                unsigned saveDiscards = 99u;
+                unsigned loadDiscards = 99u;
+                roundTrip(input, loaded, saveDiscards, loadDiscards, "creaturestats-clean-roundtrip");
+                EXPECT_EQ(saveDiscards, 0u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_DOUBLE_EQ(loaded.mBrutalFleeUntil, 1234.5);
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 25.f);
+                EXPECT_TRUE(loaded.mWristWound.active());
+                EXPECT_DOUBLE_EQ(loaded.mWristWound.mStart, 100.0);
+                EXPECT_DOUBLE_EQ(loaded.mWristWound.mDeadline, 106.5);
+                EXPECT_TRUE(loaded.mWristWound.mPowered);
+                EXPECT_EQ(loaded.mWristWound.mMask, 2u);
+                EXPECT_EQ(loaded.mWristWound.mHands, input.mWristWound.mHands);
+                ASSERT_EQ(loaded.mBrutalInstantRestores.size(), 2u);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[0].mMagnitude, 8.f);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[0].mTimeLeft, 0.25f);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[1].mMagnitude, 14.f);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[1].mTimeLeft, 1.0f);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 2u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mItem, (FormId{ 101u, -1 }));
+                EXPECT_EQ(loaded.mBrutalDroppedGear[1].mItem, (FormId{ 102u, -1 }));
+            }
+
+            // 3. Save-side validation enforces shared BWST/BSBM/BDRP bounds & caps, reports discards on save,
+            // sanitizes non-finite BWST hands, and reloads with zero discards.
+            {
+                CreatureStats input;
+                input.blank();
+                input.mBrutalFleeUntil = -5.0; // invalid -> 1 discard
+                input.mBrutalFortifyFatigueBonus = -1.f; // invalid -> 1 discard
+                input.mWristWound.mStart = 1e13; // > sMaxSavedSimTime -> 1 discard
+                input.mWristWound.mDeadline = 1e13 + 5.0;
+                // 1 invalid (mTimeLeft > 1.f) + 66 valid (2 excess over cap of 64) -> 3 discards
+                input.mBrutalInstantRestores.push_back({ 10.f, 1.5f });
+                for (int i = 0; i < 66; ++i)
+                    input.mBrutalInstantRestores.push_back({ 5.f + static_cast<float>(i), 0.5f });
+                // 1 invalid slot + 10 valid (2 excess over cap of 8) -> 3 discards
+                input.mBrutalDroppedGear.push_back({ FormId{ 1u, -1 }, 19, 10.0 });
+                for (uint32_t i = 0; i < 10; ++i)
+                    input.mBrutalDroppedGear.push_back({ FormId{ 200u + i, -1 }, 16, 10.0 + static_cast<double>(i) });
+
+                CreatureStats loaded;
+                unsigned saveDiscards = 0u;
+                unsigned loadDiscards = 99u;
+                roundTrip(input, loaded, saveDiscards, loadDiscards, "creaturestats-save-caps");
+                EXPECT_EQ(saveDiscards, 9u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_EQ(loaded.mBrutalFleeUntil, 0.0);
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 0.f);
+                EXPECT_FALSE(loaded.mWristWound.active());
+                ASSERT_EQ(loaded.mBrutalInstantRestores.size(), 64u);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 8u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear.front().mItem, (FormId{ 200u, -1 }));
+                EXPECT_EQ(loaded.mBrutalDroppedGear.back().mItem, (FormId{ 207u, -1 }));
+
+                // Second save/reload after recovery is completely clean.
+                CreatureStats reloaded;
+                unsigned saveDiscards2 = 99u;
+                unsigned loadDiscards2 = 99u;
+                roundTrip(loaded, reloaded, saveDiscards2, loadDiscards2, "creaturestats-save-caps-resave");
+                EXPECT_EQ(saveDiscards2, 0u);
+                EXPECT_EQ(loadDiscards2, 0u);
+                EXPECT_EQ(reloaded.mBrutalInstantRestores.size(), 64u);
+                EXPECT_EQ(reloaded.mBrutalDroppedGear.size(), 8u);
+            }
+
+            // 4. Active valid BWST with non-finite mHands sanitizes mHands to {} on both save and load while keeping wound.
+            {
+                CreatureStats input;
+                input.blank();
+                input.mWristWound.mStart = 50.0;
+                input.mWristWound.mDeadline = 58.0;
+                input.mWristWound.mPowered = true;
+                input.mWristWound.mMask = 1;
+                input.mWristWound.mHands[3] = std::numeric_limits<float>::quiet_NaN();
+
+                CreatureStats loaded;
+                unsigned saveDiscards = 99u;
+                unsigned loadDiscards = 99u;
+                roundTrip(input, loaded, saveDiscards, loadDiscards, "creaturestats-bwst-nan-hands");
+                EXPECT_EQ(saveDiscards, 0u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_TRUE(loaded.mWristWound.active());
+                EXPECT_DOUBLE_EQ(loaded.mWristWound.mStart, 50.0);
+                EXPECT_DOUBLE_EQ(loaded.mWristWound.mDeadline, 58.0);
+                EXPECT_EQ(loaded.mWristWound.mMask, 1u);
+                EXPECT_EQ(loaded.mWristWound.mHands, (std::array<float, 14>{}));
+            }
+
+            // 5. Load-side damaged BWST (sim-clock > 1e12, duration > 11), BSBM (> 1.f & > 64 cap), and BDRP (> 8 cap)
+            // discard only damaged/excess entries, preserve valid neighbours, and round-trip cleanly afterward.
+            {
+                CreatureStats base;
+                base.blank();
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                base.save(writer);
+                // Damaged BWST: start/deadline exceed sMaxSavedSimTime (1e12)
+                writer.writeHNT("BWST", 1e13);
+                writer.writeHNT("BWDL", 1e13 + 4.0);
+                writer.writeHNT("BWPO", false);
+                writer.writeHNT("BWHN", std::array<float, 14>{});
+                writer.writeHNT("BWMK", static_cast<std::uint8_t>(3));
+                // Valid neighbour immediately after BWST
+                writer.writeHNT("BFFB", 18.f);
+                // 1 invalid BSBM (mTimeLeft > 1.f) + 66 valid BSBM (2 excess over 64 cap) -> 3 discards
+                writer.writeHNT("BSBM", 10.f);
+                writer.writeHNT("BSBT", 1.25f);
+                for (int i = 0; i < 66; ++i)
+                {
+                    writer.writeHNT("BSBM", 4.f + static_cast<float>(i));
+                    writer.writeHNT("BSBT", 0.25f);
+                }
+                // 1 invalid BDRP + 10 valid BDRP (2 excess over 8 cap) -> 3 discards
+                writer.writeFormId(FormId{ 9u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(19));
+                writer.writeHNT("BDTM", 10.0);
+                for (uint32_t i = 0; i < 10; ++i)
+                {
+                    writer.writeFormId(FormId{ 300u + i, -1 }, true, "BDRP");
+                    writer.writeHNT("BDSL", int32_t(16));
+                    writer.writeHNT("BDTM", 20.0 + static_cast<double>(i));
+                }
+                writer.writeHNT("EQIP", int32_t(999));
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), "creaturestats-load-caps-neighbours");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                CreatureStats loaded;
+                loaded.blank();
+                {
+                    SaveRecovery::Report report;
+                    loaded.load(reader);
+                    EXPECT_EQ(report.mDiscarded, 7u);
+                }
+                EXPECT_FALSE(loaded.mWristWound.active());
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 18.f);
+                ASSERT_EQ(loaded.mBrutalInstantRestores.size(), 64u);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 8u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear.front().mItem, (FormId{ 300u, -1 }));
+                EXPECT_EQ(loaded.mBrutalDroppedGear.back().mItem, (FormId{ 307u, -1 }));
+                int32_t sentinel = 0;
+                reader.getHNT(sentinel, "EQIP");
+                EXPECT_EQ(sentinel, 999);
+
+                // Second save and reload after recovery reports zero discards and preserves all recovered entries.
+                CreatureStats reloaded;
+                unsigned saveDiscards = 99u;
+                unsigned loadDiscards = 99u;
+                roundTrip(loaded, reloaded, saveDiscards, loadDiscards, "creaturestats-load-caps-resave");
+                EXPECT_EQ(saveDiscards, 0u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_FALSE(reloaded.mWristWound.active());
+                EXPECT_FLOAT_EQ(reloaded.mBrutalFortifyFatigueBonus, 18.f);
+                ASSERT_EQ(reloaded.mBrutalInstantRestores.size(), 64u);
+                ASSERT_EQ(reloaded.mBrutalDroppedGear.size(), 8u);
+                EXPECT_EQ(reloaded.mBrutalDroppedGear.front().mItem, (FormId{ 300u, -1 }));
+                EXPECT_EQ(reloaded.mBrutalDroppedGear.back().mItem, (FormId{ 307u, -1 }));
+            }
+
+            // 6. BWST duration > 11 on load is discarded while preserving valid neighbour; duration > 11 on save discards too.
+            {
+                CreatureStats input;
+                input.blank();
+                input.mWristWound.mStart = 10.0;
+                input.mWristWound.mDeadline = 25.0; // duration 15 > 11
+                input.mBrutalFortifyFatigueBonus = 7.f;
+
+                CreatureStats loaded;
+                unsigned saveDiscards = 0u;
+                unsigned loadDiscards = 99u;
+                roundTrip(input, loaded, saveDiscards, loadDiscards, "creaturestats-bwst-duration-save");
+                EXPECT_EQ(saveDiscards, 1u);
+                EXPECT_EQ(loadDiscards, 0u);
+                EXPECT_FALSE(loaded.mWristWound.active());
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 7.f);
             }
         }
 

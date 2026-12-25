@@ -180,12 +180,6 @@ namespace MWScript
 
             return false;
         }
-
-        std::unordered_map<const ScriptManager*, std::unordered_set<ESM::RefId>>& failedHealthAnalysisCache()
-        {
-            static std::unordered_map<const ScriptManager*, std::unordered_set<ESM::RefId>> cache;
-            return cache;
-        }
     }
 
     HealthThresholdAnalysis analyzeHealthThresholdProtection(const Interpreter::Program& program)
@@ -299,7 +293,6 @@ namespace MWScript
         installOpcodes(mInterpreter);
 
         mErrorHandler.setWarningsMode(warningsMode);
-        failedHealthAnalysisCache().erase(this);
     }
 
     bool ScriptManager::compile(const ESM::RefId& name)
@@ -341,8 +334,7 @@ namespace MWScript
 
             if (success)
             {
-                if (auto it = failedHealthAnalysisCache().find(this); it != failedHealthAnalysisCache().end())
-                    it->second.erase(name);
+                mFailedHealthAnalysis.erase(name);
                 mScripts.emplace(name, CompiledScript(mParser.getProgram(), mParser.getLocals()));
 
                 return true;
@@ -401,7 +393,7 @@ namespace MWScript
             script.second.mInactive.clear();
         }
 
-        failedHealthAnalysisCache().erase(this);
+        mFailedHealthAnalysis.clear();
         mGlobalScripts.clear();
     }
 
@@ -477,12 +469,11 @@ namespace MWScript
         auto iter = mScripts.find(name);
         if (iter == mScripts.end())
         {
-            auto& failed = failedHealthAnalysisCache()[this];
-            if (failed.contains(name))
+            if (mFailedHealthAnalysis.contains(name))
                 return false;
             if (!compile(name))
             {
-                failed.insert(name);
+                mFailedHealthAnalysis.insert(name);
                 return false;
             }
             iter = mScripts.find(name);

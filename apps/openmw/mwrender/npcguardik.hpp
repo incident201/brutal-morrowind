@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <osg/BoundingBox>
+#include <osg/Camera>
 #include <osg/FrameStamp>
 #include <osg/Geometry>
 #include <osg/NodeVisitor>
@@ -132,6 +133,8 @@ namespace MWRender::NpcGuardIk
                 for (float scale : sScales)
                     if (tryArc(scale, 0.f) || (maxRoll > 0.f && (tryArc(scale, maxRoll) || tryArc(scale, -maxRoll))))
                         break;
+                if (arc == 0.f)
+                    roll = 0.f;
             }
             // A moving shoulder can run out of room partway through the
             // stroke. Shed depth first and keep any smaller range for the
@@ -223,22 +226,69 @@ namespace MWRender::NpcGuardIk
         return !out.triangles.empty();
     }
 
-    inline std::optional<osg::Matrixd> nodeWorldD(osg::Node* node)
+    inline std::optional<osg::Matrixd> nodeWorldD(const osg::Node* node, bool skipSelf = false)
     {
         if (!node)
             return {};
-        const auto paths = node->getParentalNodePaths();
-        if (paths.empty())
-            return {};
-        return osg::computeLocalToWorld(paths.front());
+        const auto fallback = [&]() -> std::optional<osg::Matrixd> {
+            const auto paths = const_cast<osg::Node*>(node)->getParentalNodePaths();
+            if (paths.empty())
+                return {};
+            auto path = paths.front();
+            if (skipSelf && !path.empty())
+                path.pop_back();
+            return osg::computeLocalToWorld(path);
+        };
+        const osg::Node* cur = node;
+        if (skipSelf)
+        {
+            const unsigned parents = node->getNumParents();
+            if (parents == 0)
+                return osg::Matrixd();
+            if (parents > 1)
+                return fallback();
+            cur = node->getParent(0);
+        }
+        std::array<const osg::Node*, 64> stack;
+        std::size_t depth = 0;
+        while (cur)
+        {
+            if (const osg::Camera* camera = cur->asCamera())
+            {
+                if (camera->getReferenceFrame() != osg::Transform::RELATIVE_RF || camera->getNumParents() == 0)
+                    break;
+            }
+            if (depth >= stack.size())
+                return fallback();
+            stack[depth++] = cur;
+            const unsigned parents = cur->getNumParents();
+            if (parents == 0)
+                break;
+            if (parents > 1)
+                return fallback();
+            cur = cur->getParent(0);
+        }
+        osg::Matrixd matrix;
+        for (std::size_t i = depth; i > 0; --i)
+            if (const auto* transform = stack[i - 1]->asTransform())
+                transform->computeLocalToWorldMatrix(matrix, nullptr);
+        return matrix;
     }
 
-    inline std::optional<osg::Matrixf> nodeWorld(osg::Node* node)
+    inline std::optional<osg::Matrixf> nodeWorld(const osg::Node* node)
     {
         const auto world = nodeWorldD(node);
         if (!world)
             return {};
         return osg::Matrixf(*world);
+    }
+
+    inline osg::Matrixd metricToWorldD(const GripArm& arm)
+    {
+        if (arm.bones[0])
+            if (const auto parent = nodeWorldD(arm.bones[0], /*skipSelf=*/true))
+                return *parent;
+        return osg::Matrixd(arm.parent);
     }
 
     struct MeshTriangles
@@ -533,12 +583,10 @@ namespace MWRender::NpcGuardIk
             arm.source[joint] = bone->getMatrix();
             if (!joint)
             {
-                const auto paths = bone->getParentalNodePaths();
-                if (paths.empty())
+                const auto parent = nodeWorldD(bone, /*skipSelf=*/true);
+                if (!parent)
                     return false;
-                auto path = paths.front();
-                path.pop_back();
-                arm.parent = osg::computeLocalToWorld(path);
+                arm.parent = osg::Matrixf(*parent);
             }
             arm.world[joint] = arm.source[joint] * (joint ? arm.world[joint - 1] : arm.parent);
             ++joint;

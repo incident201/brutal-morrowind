@@ -80,6 +80,7 @@ namespace MWLua
         // actions and the world is in a consistent state.
         void applyDelayedActions() override;
         void beginPostLoadRecovery();
+        void clearPostLoadRecovery();
 
         // Available everywhere through the MWBase::LuaManager interface.
         // LuaManager queues these events and propagates to scripts on the next `update` call.
@@ -265,8 +266,7 @@ namespace MWLua
         bool mNewGameStarted = false;
         bool mReloadAllScriptsRequested = false;
         bool mRunningSynchronizedUpdates = false;
-        int mPostLoadRecoveryTicks = 0;
-        bool mPostLoadUpdateRan = false;
+        bool mPostLoadRecoveryActive = false;
         unsigned mPostLoadDiscarded = 0;
         unsigned mPostLoadScriptErrors = 0;
         LuaUtil::ScriptsConfiguration mConfiguration;

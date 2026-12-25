@@ -170,6 +170,7 @@ namespace MWRender
         void update(float dt, const osg::Vec3f& player, const std::string& worldspace, bool exterior, bool raining);
         void clear();
         void unloadSplats();
+        void invalidateStateCaches();
 
         static constexpr std::size_t MaxSaveBytes = 2000000;
         std::string save() const;

@@ -57,7 +57,7 @@ eventHandlers = {
     BrutalImpact = function(data)
         if data.kind=='blood' and not (settings.get('bloodEffects') or settings.get('bloodDecals'))
             or data.kind=='sparks' and not settings.get('sparkEffects') then return end
-        if not available() or (data.kind ~= 'blood' and data.kind ~= 'sparks') then return end
+        if type(world.spawnBrutalImpact) ~= 'function' or (data.kind ~= 'blood' and data.kind ~= 'sparks') then return end
         local actor, player = data.actor, world.players[1]
         if not actor or not actor:isValid() or not actor.enabled or not actor.cell
             or not player or not player.cell or not types.Actor.objectIsInstance(actor) then return end

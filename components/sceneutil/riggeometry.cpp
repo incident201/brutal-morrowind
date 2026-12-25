@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -235,17 +236,37 @@ namespace SceneUtil
         mFlatVertices.clear();
         mOverflowGroupIndices.clear();
         mUninfluencedVertices.clear();
+        mNumVertices = numVertices;
+        mMaxVertexIndex = 0;
+        mHasInfluencedVertices = false;
+
+        const std::size_t boneCount = mBones.size();
+        const std::size_t maxU16Bone = static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::max());
 
         std::vector<std::uint8_t> influenced(numVertices, 0);
         std::size_t totalVerts = 0;
         for (const auto& [influences, verts] : mInfluences)
         {
-            if (!influences.empty() && influences.size() <= 4)
+            if (verts.empty())
+                continue;
+            std::size_t validBoneCount = 0;
+            for (const auto& [bone, weight] : influences)
+                if (bone < boneCount)
+                    ++validBoneCount;
+            if (validBoneCount == 0)
+                continue;
+            if (validBoneCount <= 4)
                 totalVerts += verts.size();
-            if (!influences.empty() && numVertices > 0)
-                for (unsigned short v : verts)
-                    if (v < numVertices)
-                        influenced[v] = 1;
+            for (unsigned short v : verts)
+            {
+                if (!mHasInfluencedVertices || v > mMaxVertexIndex)
+                {
+                    mMaxVertexIndex = v;
+                    mHasInfluencedVertices = true;
+                }
+                if (v < numVertices)
+                    influenced[v] = 1;
+            }
         }
         for (std::size_t v = 0; v < numVertices; ++v)
             if (!influenced[v])
@@ -259,23 +280,31 @@ namespace SceneUtil
             const auto& [influences, verts] = mInfluences[gi];
             if (influences.empty() || verts.empty())
                 continue;
-            if (influences.size() <= 4)
+            FlatInfluenceGroup fg;
+            bool overflow = false;
+            for (const auto& [bone, weight] : influences)
             {
-                FlatInfluenceGroup fg;
-                fg.count = static_cast<std::uint8_t>(influences.size());
-                for (std::size_t k = 0; k < influences.size(); ++k)
+                if (bone >= boneCount)
+                    continue;
+                if (fg.count >= 4 || bone > maxU16Bone)
                 {
-                    fg.bones[k] = static_cast<std::uint16_t>(influences[k].first);
-                    fg.weights[k] = influences[k].second;
+                    overflow = true;
+                    break;
                 }
+                fg.bones[fg.count] = static_cast<std::uint16_t>(bone);
+                fg.weights[fg.count] = weight;
+                ++fg.count;
+            }
+            if (overflow)
+            {
+                mOverflowGroupIndices.push_back(gi);
+            }
+            else if (fg.count > 0)
+            {
                 fg.vertOffset = static_cast<std::uint32_t>(mFlatVertices.size());
                 fg.vertCount = static_cast<std::uint32_t>(verts.size());
                 mFlatVertices.insert(mFlatVertices.end(), verts.begin(), verts.end());
                 mFlatGroups.push_back(fg);
-            }
-            else
-            {
-                mOverflowGroupIndices.push_back(gi);
             }
         }
     }
@@ -1185,18 +1214,23 @@ namespace SceneUtil
 
         const osg::Vec3f* posSrcPtr = positionSrc->empty() ? nullptr : &(*positionSrc)[0];
         osg::Vec3f* posDstPtr = positionDst->empty() ? nullptr : &(*positionDst)[0];
+        const std::size_t vertCount = std::min(positionSrc->size(), positionDst->size());
         const bool validNormals = normalSrc && normalDst && !normalSrc->empty()
             && normalSrc->size() == positionSrc->size() && normalDst->size() == positionDst->size();
         const osg::Vec3f* normSrcPtr = validNormals ? &(*normalSrc)[0] : nullptr;
         osg::Vec3f* normDstPtr = validNormals ? &(*normalDst)[0] : nullptr;
-        const osg::Vec4f* tangSrcPtr = (tangentSrc && !tangentSrc->empty()) ? &(*tangentSrc)[0] : nullptr;
-        osg::Vec4f* tangDstPtr = (tangentDst && !tangentDst->empty()) ? &(*tangentDst)[0] : nullptr;
+        const bool validTangents = tangentSrc && tangentDst && !tangentSrc->empty()
+            && tangentSrc->size() == positionSrc->size() && tangentDst->size() == positionDst->size();
+        const osg::Vec4f* tangSrcPtr = validTangents ? &(*tangentSrc)[0] : nullptr;
+        osg::Vec4f* tangDstPtr = validTangents ? &(*tangentDst)[0] : nullptr;
 
         const bool affine = isAffineMatrix(mSkinTransform);
+        const bool verticesInRange = !mData->mHasInfluencedVertices || mData->mMaxVertexIndex < vertCount;
+        const bool bonesMatch = boneCount >= mData->mBones.size();
         const osg::Matrixf* boneMats = mBoneMatScratch.data();
 
         // Fast contiguous SIMD path for all groups with <= 4 bone weights.
-        if (affine && posSrcPtr && posDstPtr && !mData->mFlatGroups.empty())
+        if (affine && verticesInRange && bonesMatch && posSrcPtr && posDstPtr && !mData->mFlatGroups.empty())
         {
             const std::uint16_t* flatVerts = mData->mFlatVertices.data();
             for (const FlatInfluenceGroup& fg : mData->mFlatGroups)
@@ -1241,7 +1275,7 @@ namespace SceneUtil
                 osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
                 for (const auto& [index, weight] : influences)
                 {
-                    if (nodes[index] == nullptr)
+                    if (index >= boneCount || nodes[index] == nullptr)
                         continue;
                     blendMatrix4x3(resultMat, boneMats[index], weight);
                 }
@@ -1263,7 +1297,7 @@ namespace SceneUtil
                 osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
                 for (const auto& [index, weight] : influences)
                 {
-                    if (nodes[index] == nullptr)
+                    if (index >= boneCount || nodes[index] == nullptr)
                         continue;
                     blendMatrix4x3(resultMat, boneMats[index], weight);
                 }
@@ -1273,14 +1307,16 @@ namespace SceneUtil
                 d[11] = 0.f;
                 d[15] = 1.f;
                 resultMat *= mSkinTransform;
-                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
 
                 for (unsigned short vertex : vertices)
                 {
+                    if (vertex >= vertCount)
+                        continue;
+                    ++vertsSkinned;
                     (*positionDst)[vertex] = resultMat.preMult((*positionSrc)[vertex]);
                     if (validNormals)
                         (*normalDst)[vertex] = osg::Matrixf::transform3x3((*normalSrc)[vertex], resultMat);
-                    if (tangentDst)
+                    if (validTangents)
                     {
                         const osg::Vec4f& srcTangent = (*tangentSrc)[vertex];
                         osg::Vec3f transformedTangent = osg::Matrixf::transform3x3(
@@ -1370,9 +1406,11 @@ namespace SceneUtil
         }
 
         const bool affine = isAffineMatrix(targetSkinTransform);
+        const bool verticesInRange = !mData->mHasInfluencedVertices || mData->mMaxVertexIndex < expectedVerts;
+        const bool bonesMatch = boneCount >= mData->mBones.size();
         const osg::Matrixf* boneMats = mBoneMatScratch.data();
 
-        if (affine && !mData->mFlatGroups.empty())
+        if (affine && verticesInRange && bonesMatch && !mData->mFlatGroups.empty())
         {
             const std::uint16_t* flatVerts = mData->mFlatVertices.data();
             for (const FlatInfluenceGroup& fg : mData->mFlatGroups)
@@ -1425,7 +1463,7 @@ namespace SceneUtil
                 osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
                 for (const auto& [index, weight] : influences)
                 {
-                    if (nodes[index] == nullptr)
+                    if (index >= boneCount || nodes[index] == nullptr)
                         continue;
                     blendMatrix4x3(resultMat, boneMats[index], weight);
                 }
@@ -1456,7 +1494,7 @@ namespace SceneUtil
                 osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
                 for (const auto& [index, weight] : influences)
                 {
-                    if (nodes[index] == nullptr)
+                    if (index >= boneCount || nodes[index] == nullptr)
                         continue;
                     blendMatrix4x3(resultMat, boneMats[index], weight);
                 }
@@ -1467,9 +1505,11 @@ namespace SceneUtil
                 d[15] = 1.f;
                 resultMat *= targetSkinTransform;
                 const osg::Matrixf normMat = (useCofactorNormals && normDst) ? cofactor3x3Matrix(resultMat) : resultMat;
-                vertsSkinned += static_cast<std::uint32_t>(vertices.size());
                 for (unsigned short vertex : vertices)
                 {
+                    if (vertex >= expectedVerts)
+                        continue;
+                    ++vertsSkinned;
                     posDstPtr[vertex] = resultMat.preMult(posSrcPtr[vertex]);
                     if (normDst)
                         normDst[vertex] = osg::Matrixf::transform3x3(normSrcPtr[vertex], normMat);
@@ -1732,6 +1772,8 @@ namespace SceneUtil
     bool RigGeometry::refreshBatchEffectiveNodeMask()
     {
         osg::Node::NodeMask mask = getNodeMask();
+        bool hasCullCb = (getCullCallback() != nullptr);
+        std::size_t ssIdx = 0;
         if (mCachedSkinHasSkeletonIndex)
         {
             if (mCachedSkinSkeletonIndex + 1 > mCachedSkinPath.size())
@@ -1742,7 +1784,36 @@ namespace SceneUtil
                 if (!mCachedSkinPath[pi].lock(anc))
                     return false;
                 mask &= anc->getNodeMask();
+                if (anc->getCullCallback() != nullptr)
+                    hasCullCb = true;
+                if (const osg::StateSet* ss = anc->getStateSet())
+                {
+                    if (ssIdx >= mBatchAncestorStateSets.size() || mBatchAncestorStateSets[ssIdx].get() != ss
+                        || ss->requiresUpdateTraversal() || ss->requiresEventTraversal())
+                    {
+                        mCachedSkinValid = false;
+                        return false;
+                    }
+                    ++ssIdx;
+                }
             }
+        }
+        if (ssIdx != mBatchAncestorStateSets.size())
+        {
+            mCachedSkinValid = false;
+            return false;
+        }
+        if (hasCullCb != mBatchHasAncestorCullCallback)
+        {
+            mBatchHasAncestorCullCallback = hasCullCb;
+            mCachedSkinValid = false;
+            return false;
+        }
+        if (const osg::StateSet* ss = getStateSet();
+            ss && (ss->requiresUpdateTraversal() || ss->requiresEventTraversal()))
+        {
+            mCachedSkinValid = false;
+            return false;
         }
         mBatchEffectiveNodeMask = mask;
         return true;
@@ -1826,18 +1897,14 @@ namespace SceneUtil
         }
         if (!cacheValid)
             buildSkinTransformCache(path);
+        else if (!refreshBatchEffectiveNodeMask())
+        {
+            buildSkinTransformCache(path);
+            skel->bumpStructureVersion();
+        }
         mSkinTransform = evaluateCachedSkinTransform();
         mBatchLocalToSkeleton = evaluateRigToSkeletonMatrix();
         mBatchLocalToSkeletonIsIdentity = mBatchLocalToSkeleton.isIdentity();
-        // Keep effective mask fresh if a limb's NodeMask is toggled at runtime
-        // using the cached skeleton index instead of scanning NodePath every frame.
-        osg::Node::NodeMask mask = getNodeMask();
-        if (mCachedSkinHasSkeletonIndex && mCachedSkinSkeletonIndex + 1 < path.size())
-        {
-            for (std::size_t pi = mCachedSkinSkeletonIndex + 1; pi + 1 < path.size(); ++pi)
-                mask &= path[pi]->getNodeMask();
-        }
-        mBatchEffectiveNodeMask = mask;
 
         osg::BoundingBox box;
         const std::size_t boneCount = mData->mBones.size();
@@ -1975,14 +2042,22 @@ namespace SceneUtil
 
     void RigGeometry::setBoneInfo(std::vector<BoneInfo>&& bones)
     {
+        if (osg::ref_ptr<Skeleton> skel; mSkeleton.lock(skel))
+            skel->bumpStructureVersion();
         mSkinPoses.reset();
         mStreamedView.frameTag = mBatchedStreamFrame = 0;
         mLastSkinnedPoseVersion = 0;
         mLastBoundsPoseVersion = 0;
+        mSkeleton = nullptr;
+        mNodes.clear();
+        mBoneOverrideLookup.clear();
+        mCachedSkinValid = false;
         if (!mData)
             mData = std::make_shared<InfluenceData>();
 
         mData->mBones = std::move(bones);
+        if (!mData->mInfluences.empty())
+            mData->rebuildFlatInfluences(mData->mNumVertices);
     }
 
     void RigGeometry::setInfluences(const std::vector<BoneWeights>& influences)

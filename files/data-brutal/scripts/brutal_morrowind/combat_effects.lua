@@ -536,9 +536,14 @@ return {
     },
     engineHandlers = {
         onUpdate = function(dt)
+            local dismemberEnabled = settings.get('dismemberment')
+            local wantDismemberRestore = dismemberEnabled
+                and (restoreLimbs or restoreDecapitation or restoreBisection)
+            local wantBloodRestore = settings.get('bloodDecals') and restoreBloodDecals
+            local hasActiveCuts = dismemberEnabled
+                and (cutMask() ~= 0 or headDone or decapSelected or torsoSelected or limbMask ~= 0)
             if wasDeadIdle and not pendingLethalBlood and not corpseCutPending and corpseCutCooldown == 0
-                and not restoreBloodDecals and not restoreLimbs and not restoreDecapitation and not restoreBisection
-                and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0
+                and not wantBloodRestore and not wantDismemberRestore and not hasActiveCuts
                 and deadIdleWait > dt then
                 deadIdleWait = deadIdleWait - dt
                 return
@@ -554,15 +559,13 @@ return {
                 corpseCutPending = false
                 lethalCutWait = 0
                 deadIdleWait = 0
-                if not pendingLethalBlood and corpseCutCooldown == 0 and not restoreBloodDecals
+                if not pendingLethalBlood and corpseCutCooldown == 0 and not wantBloodRestore
                     and not requestAvailability and not cutState and not decapSelected and not torsoSelected
-                    and limbMask == 0 and confirmedLimbMask == 0 and not restoreLimbs
-                    and not restoreDecapitation and not restoreBisection then
+                    and limbMask == 0 and confirmedLimbMask == 0 and not wantDismemberRestore then
                     return
                 end
             elseif not pendingLethalBlood and not corpseCutPending and corpseCutCooldown == 0
-                and not restoreBloodDecals and not restoreLimbs and not restoreDecapitation and not restoreBisection
-                and cutMask() == 0 and not headDone and not decapSelected and not torsoSelected and limbMask == 0 then
+                and not wantBloodRestore and not wantDismemberRestore and not hasActiveCuts then
                 deadIdleWait = 1.5 + corpseStagger()
             end
             -- A lethal request can fail too. Stop polling every frame after the
@@ -580,7 +583,7 @@ return {
                 end
             end
             local cutPending = (decapSelected and not headDone) or (torsoSelected and not torsoDone)
-                or (limbMask ~= confirmedLimbMask) or restoreLimbs or restoreDecapitation or restoreBisection
+                or (limbMask ~= confirmedLimbMask) or wantDismemberRestore
             if dead then
                 if cutPending or corpseCutCooldown > 0 then
                     confirmCuts()
@@ -617,9 +620,9 @@ return {
                     headCutPoseWait = .25
                 end
             end
-            if restoreBloodDecals then
+            if wantBloodRestore then
                 bloodRestoreWait = math.max(0, bloodRestoreWait - dt)
-                if settings.get('bloodDecals') and bloodRestoreWait == 0 then
+                if bloodRestoreWait == 0 then
                     if bloodRestoreAttempts >= 5 then
                         restoreBloodDecals, bloodRestoreRequest, bloodRestoreAttempts = false, nil, 0
                     else
@@ -740,6 +743,7 @@ return {
             restoreBisection = torsoSelected and torsoDone
             restoreBloodDecals, bloodRestoreWait, bloodRestoreAttempts = bloodDecalData ~= '', 0, 0
             bloodRestoreRequest = nil
+            deadIdleWait = 0
         end,
     },
 }

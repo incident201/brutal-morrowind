@@ -906,7 +906,7 @@ namespace MWClass
             return std::max(0.f,
                 speed * (1.f - gmst.fEncumberedMoveEffect->mValue.getFloat() * normalizedEncumbrance));
         };
-        if (ptr == MWMechanics::getPlayer() && Settings::game().mKineticPlayerMovement)
+        if (ptr == MWMechanics::getPlayer() && MWMechanics::brutalKineticPlayerMovement())
         {
             if (world->isFlying(ptr))
                 return mageffects.getOrDefault(ESM::MagicEffect::Levitate).getMagnitude() > 0
@@ -962,7 +962,7 @@ namespace MWClass
         const float encumbranceTerm = gmst.fJumpEncumbranceBase->mValue.getFloat()
             + gmst.fJumpEncumbranceMultiplier->mValue.getFloat() * (1.0f - normalizedEncumbrance);
 
-        if (ptr == MWMechanics::getPlayer() && Settings::game().mKineticPlayerMovement)
+        if (ptr == MWMechanics::getPlayer() && MWMechanics::brutalKineticPlayerMovement())
         {
             // Keep the kinetic base jump; only the magical contribution uses
             // Morrowind's encumbrance, run and fatigue terms. No magic-only cap.

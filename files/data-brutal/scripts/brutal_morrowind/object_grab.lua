@@ -188,7 +188,12 @@ local function canAct(forPickup)
         return false
     end
     if I.BrutalSlide then
-        local phase = I.BrutalSlide.getPhase and I.BrutalSlide.getPhase() or I.BrutalSlide.status().phase
+        local phase
+        if type(I.BrutalSlide.getPhase) == 'function' then
+            phase = I.BrutalSlide.getPhase()
+        else
+            phase = I.BrutalSlide.status().phase
+        end
         if phase ~= 0 then return false end
     end
     if I.BrutalClinch then

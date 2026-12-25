@@ -327,7 +327,7 @@ namespace MWPhysics
         if (!mCasterColObj.IsInvalid() && mCasterColObj == targetId)
             return false;
 
-        if (mValidTargets.empty())
+        if (mValidTargets.empty() && mValidTargetRefs.empty())
             return true;
 
         return std::any_of(mValidTargets.begin(), mValidTargets.end(),

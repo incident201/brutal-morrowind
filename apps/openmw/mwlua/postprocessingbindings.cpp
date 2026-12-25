@@ -12,7 +12,9 @@
 #include "luamanagerimp.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <format>
+#include <optional>
 
 namespace
 {
@@ -54,14 +56,43 @@ namespace MWLua
             return std::format("Shader({}, {})", mShader->getName(), mShader->getFileName().value());
         }
 
-        enum QueuedAction
+        enum QueuedAction : std::uint64_t
         {
-            Action_None,
-            Action_Enable,
-            Action_Disable
+            Action_None = 0,
+            Action_Enable = 1,
+            Action_Disable = 2
         };
-        std::shared_ptr<std::atomic<QueuedAction>> mQueuedAction
-            = std::make_shared<std::atomic<QueuedAction>>(Action_None);
+        struct QueuedState
+        {
+            static constexpr std::uint64_t sActionMask = 0x3u;
+            static constexpr std::uint64_t sGenStep = 0x4u;
+            std::atomic<std::uint64_t> mPacked{ Action_None };
+
+            std::uint64_t queue(QueuedAction action)
+            {
+                std::uint64_t cur = mPacked.load(std::memory_order_relaxed);
+                while (true)
+                {
+                    const std::uint64_t nextGen = (cur & ~sActionMask) + sGenStep;
+                    const std::uint64_t next = nextGen | static_cast<std::uint64_t>(action);
+                    if (mPacked.compare_exchange_weak(cur, next, std::memory_order_acq_rel, std::memory_order_relaxed))
+                        return next;
+                }
+            }
+
+            void clearIfMatches(std::uint64_t expected)
+            {
+                const std::uint64_t cleared = (expected & ~sActionMask) | Action_None;
+                mPacked.compare_exchange_strong(
+                    expected, cleared, std::memory_order_acq_rel, std::memory_order_relaxed);
+            }
+
+            QueuedAction action() const
+            {
+                return static_cast<QueuedAction>(mPacked.load(std::memory_order_acquire) & sActionMask);
+            }
+        };
+        std::shared_ptr<QueuedState> mQueuedState = std::make_shared<QueuedState>();
     };
 
     template <class T>
@@ -123,25 +154,31 @@ namespace MWLua
                 if (optPos)
                     pos = optPos.value();
 
+                std::optional<std::uint64_t> token;
                 if (self.mShader && self.mShader->isValid())
-                    self.mQueuedAction->store(Shader::Action_Enable);
+                    token = self.mQueuedState->queue(Shader::Action_Enable);
 
-                context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction, pos] {
-                    queuedAction->store(Shader::Action_None);
-                    if (!technique)
-                        return;
+                context.mLuaManager->addAction(
+                    [technique = self.mShader, queuedState = self.mQueuedState, token, pos] {
+                        if (token)
+                            queuedState->clearIfMatches(*token);
+                        if (!technique)
+                            return;
 
-                    if (MWBase::Environment::get().getWorld()->getPostProcessor()->enableTechnique(technique, pos)
-                        == MWRender::PostProcessor::Status_Error)
-                        throw std::runtime_error(std::format("Failed enabling shader '{}'", technique->getName()));
-                });
+                        if (MWBase::Environment::get().getWorld()->getPostProcessor()->enableTechnique(technique, pos)
+                            == MWRender::PostProcessor::Status_Error)
+                            throw std::runtime_error(std::format("Failed enabling shader '{}'", technique->getName()));
+                    });
             };
 
             shader["disable"] = [context](Shader& self) {
-                self.mQueuedAction->store(Shader::Action_Disable);
+                std::optional<std::uint64_t> token;
+                if (self.mShader && self.mShader->isValid())
+                    token = self.mQueuedState->queue(Shader::Action_Disable);
 
-                context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction] {
-                    queuedAction->store(Shader::Action_None);
+                context.mLuaManager->addAction([technique = self.mShader, queuedState = self.mQueuedState, token] {
+                    if (token)
+                        queuedState->clearIfMatches(*token);
                     if (!technique)
                         return;
 
@@ -152,7 +189,7 @@ namespace MWLua
             };
 
             shader["isEnabled"] = [](const Shader& self) {
-                const Shader::QueuedAction queued = self.mQueuedAction->load();
+                const Shader::QueuedAction queued = self.mQueuedState->action();
                 if (queued == Shader::Action_Enable)
                     return true;
                 else if (queued == Shader::Action_Disable)

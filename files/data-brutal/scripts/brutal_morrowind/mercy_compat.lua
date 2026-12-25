@@ -445,9 +445,6 @@ local function probeRenamedMods()
     if anyKnownModContent or fallbackActive then
         return
     end
-    if I.NGardeFencer then
-        enforceNGardeStop()
-    end
     if needsFallbackTick() then
         fallbackActive = true
         fallbackLastTime = core.getSimulationTime()

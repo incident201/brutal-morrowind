@@ -76,6 +76,8 @@ void MWState::StateManager::cleanup(bool force)
 {
     mSaveAsNew = false;
     mPendingPostLoadRecovery.reset();
+    if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+        lua->clearPostLoadRecovery();
     if (mState != State_NoGame || force)
     {
         MWBase::Environment::get().getSoundManager()->clear();
@@ -676,16 +678,19 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         Recovery::seal(data);
         checkSave(data, "save buffer", true);
         const bool degraded = report.mScriptErrors || report.mDiscarded;
-        const bool redirect = mSaveAsNew || degraded || (slot && (slot->mProtected || !backUpSlot(*slot)));
+        const bool existingBackupFailed
+            = slot && !slot->mProtected && !mSaveAsNew && !degraded && !backUpSlot(*slot);
+        const bool redirect = mSaveAsNew || degraded || (slot && slot->mProtected) || existingBackupFailed;
         const bool redirectedExisting = (slot != nullptr) && redirect;
+        const std::filesystem::path damagedExistingPath
+            = existingBackupFailed ? slot->mPath : std::filesystem::path{};
         if (redirect)
-        {
-            if (slot && !slot->mProtected && !mSaveAsNew)
-                protectSlot(character, slot->mPath);
             slot = nullptr;
-        }
         const auto targetPath = slot ? slot->mPath : character->getNewSlotPath(profile);
         writeFileAtomically(targetPath, data);
+
+        if (existingBackupFailed)
+            protectSlot(character, damagedExistingPath);
 
         if (!slot)
             slot = character->createSlot(profile, targetPath);
@@ -696,6 +701,8 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         mLastSavegame = slot->mPath;
         mSaveAsNew = false;
         mPendingPostLoadRecovery.reset();
+        if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+            lua->clearPostLoadRecovery();
         if (redirect)
         {
             if (degraded)
@@ -995,6 +1002,8 @@ void MWState::StateManager::loadSlot(const Character* character, const std::file
         {
             mSaveAsNew = true;
             mPendingPostLoadRecovery.reset();
+            if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+                lua->clearPostLoadRecovery();
             protectSlot(character, filepath);
             window->messageBox(backup ? "#{OMWEngine:SaveBackupLoaded}" : "#{OMWEngine:SaveRecovered}");
         }
@@ -1098,7 +1107,11 @@ void MWState::StateManager::deleteGame(const MWState::Character* character, cons
 {
     const std::filesystem::path savePath = slot->mPath;
     if (mPendingPostLoadRecovery && mPendingPostLoadRecovery->mPath == savePath)
+    {
         mPendingPostLoadRecovery.reset();
+        if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+            lua->clearPostLoadRecovery();
+    }
     mCharacterManager.deleteSlot(slot, character);
     if (mLastSavegame == savePath)
     {
@@ -1184,12 +1197,16 @@ void MWState::StateManager::notifyPostLoadRecovery(unsigned discarded, unsigned 
         character = getCurrentCharacter();
     mSaveAsNew = true;
     protectSlot(character, pending.mPath);
+    if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+        lua->clearPostLoadRecovery();
     MWBase::Environment::get().getWindowManager()->messageBox("#{OMWEngine:SaveRecovered}");
 }
 
 void MWState::StateManager::finishPostLoadRecovery()
 {
     mPendingPostLoadRecovery.reset();
+    if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))
+        lua->clearPostLoadRecovery();
 }
 
 bool MWState::StateManager::confirmLoading(const std::vector<std::string_view>& missingFiles) const

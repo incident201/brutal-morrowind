@@ -80,6 +80,7 @@ namespace MWRender
         };
         std::array<Attachment, ESM::PRT_Count> mParts;
         osg::Vec3d mPreviousShift;
+        osg::NodePath mScratchPath;
 
         void updateParts(const NpcAnimation& player);
     };

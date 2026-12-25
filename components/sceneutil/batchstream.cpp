@@ -20,6 +20,16 @@ namespace SceneUtil
         constexpr std::size_t kMinShrinkBytes = 256 * 1024;
         constexpr std::size_t kMinShrinkIndices = kMinShrinkBytes / sizeof(std::uint32_t);
 
+        template <class T>
+        std::unique_ptr<T[]> allocUninitialized(std::size_t count)
+        {
+#if defined(__cpp_lib_smart_ptr_for_overwrite) && __cpp_lib_smart_ptr_for_overwrite >= 202002L
+            return std::make_unique_for_overwrite<T[]>(count);
+#else
+            return std::unique_ptr<T[]>(new T[count]);
+#endif
+        }
+
         // Lifetime follows OSG's context, independent of the number of drawables in a cell.
         class BatchBuffers final : public osg::GraphicsObjectManager
         {
@@ -84,7 +94,17 @@ namespace SceneUtil
                     if (reallocate)
                     {
                         // Clear any pre-existing GL error so we observe only our own allocation result.
-                        while (glGetError() != GL_NO_ERROR) {}
+                        // Bound the drain loop so a latched error (e.g. GL_CONTEXT_LOST) cannot hang DrawThread.
+                        int drains = 0;
+                        while (glGetError() != GL_NO_ERROR && ++drains < 16) {}
+                        if (drains >= 16 && glGetError() != GL_NO_ERROR)
+                        {
+                            capacity = 0;
+                            tag = 0;
+                            lowSinceTag = 0;
+                            lowWindowPeak = 0;
+                            return false;
+                        }
                         gl.glBufferData(target, static_cast<std::ptrdiff_t>(newCapacity), nullptr, GL_STREAM_DRAW_ARB);
                         if (glGetError() != GL_NO_ERROR)
                         {
@@ -184,18 +204,21 @@ namespace SceneUtil
             return {};
         }
         const std::uint64_t tag = mNext++;
-        auto adjustCapacity = [tag](auto& vec, std::size_t needed, std::size_t minShrinkCap,
-                                  std::uint64_t& lowSinceTag, std::size_t& windowPeak) {
-            constexpr std::size_t maxElems = std::numeric_limits<std::size_t>::max();
-            if (vec.size() < needed)
+        auto adjustCapacity = [tag]<class T>(std::unique_ptr<T[]>& buf, std::size_t& cap, std::size_t needed,
+                                  std::size_t minShrinkCap, std::uint64_t& lowSinceTag, std::size_t& windowPeak) {
+            constexpr std::size_t maxElems = std::numeric_limits<std::size_t>::max() / sizeof(T);
+            if (needed > maxElems)
+                return false;
+            if (cap < needed)
             {
-                const std::size_t doubled = vec.size() <= maxElems / 2 ? vec.size() * 2 : needed;
-                vec.resize(std::max(needed, doubled));
+                const std::size_t doubled = cap <= maxElems / 2 ? cap * 2 : maxElems;
+                const std::size_t newCap = std::max(needed, doubled);
+                buf = allocUninitialized<T>(newCap);
+                cap = newCap;
                 lowSinceTag = 0;
                 windowPeak = 0;
-                return;
+                return true;
             }
-            const std::size_t cap = vec.capacity();
             if (cap > minShrinkCap && needed < cap / 4)
             {
                 if (lowSinceTag == 0 || tag < lowSinceTag)
@@ -212,8 +235,8 @@ namespace SceneUtil
                             = std::max(minShrinkCap, windowPeak <= maxElems / 2 ? windowPeak * 2 : maxElems);
                         if (targetCap < cap)
                         {
-                            std::remove_reference_t<decltype(vec)> shrunk(targetCap);
-                            vec.swap(shrunk);
+                            buf = allocUninitialized<T>(targetCap);
+                            cap = targetCap;
                         }
                         lowSinceTag = 0;
                         windowPeak = 0;
@@ -225,13 +248,17 @@ namespace SceneUtil
                 lowSinceTag = 0;
                 windowPeak = 0;
             }
+            return true;
         };
-        adjustCapacity(slot->vertices, bytes, kMinShrinkBytes, slot->vertexLowSinceTag, slot->vertexWindowPeak);
-        adjustCapacity(slot->indices, indices, kMinShrinkIndices, slot->indexLowSinceTag, slot->indexWindowPeak);
+        if (!adjustCapacity(slot->vertices, slot->vertexCapacity, bytes, kMinShrinkBytes, slot->vertexLowSinceTag,
+                slot->vertexWindowPeak)
+            || !adjustCapacity(slot->indices, slot->indexCapacity, indices, kMinShrinkIndices, slot->indexLowSinceTag,
+                slot->indexWindowPeak))
+            return {};
         slot->usedBytes = bytes;
         slot->usedIndices = indices;
-        return { static_cast<unsigned int>(slot - mSlots.data()), tag, slot->vertices.data(),
-            indices ? slot->indices.data() : nullptr, true };
+        return { static_cast<unsigned int>(slot - mSlots.data()), tag, slot->vertices.get(),
+            indices ? slot->indices.get() : nullptr, true };
     }
 
     void BatchStream::commitFrame(const Reservation& res)
@@ -248,9 +275,9 @@ namespace SceneUtil
         if (index >= mSlots.size() || !guard.acquire(mSlots[index], tag))
             return nullptr;
         const auto& slot = mSlots[index];
-        if (offset > slot.usedBytes || bytes > slot.usedBytes - offset)
+        if (!slot.vertices || offset > slot.usedBytes || bytes > slot.usedBytes - offset)
             return nullptr;
-        return slot.vertices.data() + offset;
+        return slot.vertices.get() + offset;
     }
 
     GLuint BatchStream::ensureUploaded(
@@ -259,7 +286,7 @@ namespace SceneUtil
         if (index >= mSlots.size() || !guard.acquire(mSlots[index], tag))
             return 0;
         const auto& slot = mSlots[index];
-        if (!slot.usedBytes || (bindIndices && !slot.usedIndices))
+        if (!slot.usedBytes || !slot.vertices || (bindIndices && (!slot.usedIndices || !slot.indices)))
             return 0;
 
         auto* gl = state.get<osg::GLExtensions>();
@@ -279,14 +306,14 @@ namespace SceneUtil
                 Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after buffer creation failure";
             return 0;
         }
-        if (!buffers.vertices.upload(*gl, GL_ARRAY_BUFFER_ARB, tag, slot.vertices.data(), slot.usedBytes, 256 * 1024))
+        if (!buffers.vertices.upload(*gl, GL_ARRAY_BUFFER_ARB, tag, slot.vertices.get(), slot.usedBytes, 256 * 1024))
         {
             if (!mUploadFailed.exchange(true))
                 Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after vertex buffer allocation failure";
             return 0;
         }
         if (bindIndices
-            && !buffers.indices.upload(*gl, GL_ELEMENT_ARRAY_BUFFER_ARB, tag, slot.indices.data(),
+            && !buffers.indices.upload(*gl, GL_ELEMENT_ARRAY_BUFFER_ARB, tag, slot.indices.get(),
                 slot.usedIndices * sizeof(std::uint32_t), 128 * 1024))
         {
             if (!mUploadFailed.exchange(true))

@@ -53,7 +53,19 @@ namespace MWRender
     {
         if (!mLinesGeometry)
         {
-            stateSet = new osg::StateSet;
+            if (!stateSet)
+            {
+                stateSet = new osg::StateSet;
+                stateSet->setAttributeAndModes(
+                    new osg::PolygonMode(osg::PolygonMode::FRONT_AND_BACK, osg::PolygonMode::LINE),
+                    osg::StateAttribute::ON);
+                stateSet->setAttributeAndModes(new osg::PolygonOffset(
+                    SceneUtil::AutoDepth::isReversed() ? 1.0f : -1.0f,
+                    SceneUtil::AutoDepth::isReversed() ? 1.0f : -1.0f));
+                osg::ref_ptr<osg::Material> material = new osg::Material;
+                material->setColorMode(osg::Material::AMBIENT_AND_DIFFUSE);
+                stateSet->setAttribute(material);
+            }
             mLinesGeometry = new osg::Geometry;
             mTrisGeometry = new osg::Geometry;
             mLinesGeometry->setNodeMask(Mask_Debug);
@@ -81,14 +93,6 @@ namespace MWRender
             mParentNode->addChild(mLinesGeometry);
             mParentNode->addChild(mTrisGeometry);
 
-            stateSet->setAttributeAndModes(
-                new osg::PolygonMode(osg::PolygonMode::FRONT_AND_BACK, osg::PolygonMode::LINE),
-                osg::StateAttribute::ON);
-            stateSet->setAttributeAndModes(new osg::PolygonOffset(
-                SceneUtil::AutoDepth::isReversed() ? 1.0f : -1.0f, SceneUtil::AutoDepth::isReversed() ? 1.0f : -1.0f));
-            osg::ref_ptr<osg::Material> material = new osg::Material;
-            material->setColorMode(osg::Material::AMBIENT_AND_DIFFUSE);
-            stateSet->setAttribute(material);
             mLinesGeometry->setStateSet(stateSet);
             mTrisGeometry->setStateSet(stateSet);
             mShapesRoot = new osg::Group;
@@ -101,7 +105,7 @@ namespace MWRender
             MWBase::Environment::get().getResourceSystem()->getSceneManager()->recreateShaders(mTrisGeometry, "debug");
             MWBase::Environment::get().getResourceSystem()->getSceneManager()->recreateShaders(mShapesRoot, "debug");
 
-            // Create empty batch of triagnles
+            // Create empty batch of triangles
             Vertex emptyVertex{ JPH::Float3(0, 0, 0), JPH::Float3(1, 0, 0), JPH::Float2(0, 0), Color::sWhite };
             uint32_t emptyIndices[] = { 0, 0, 0 };
             mEmptyBatch = CreateTriangleBatch(&emptyVertex, 1, emptyIndices, 3);
@@ -110,6 +114,10 @@ namespace MWRender
 
     void JoltDebugDrawer::destroyGeometry()
     {
+        {
+            std::scoped_lock lock(mCollisionMutex);
+            mCollisionViews.clear();
+        }
         if (mLinesGeometry)
         {
             if (mParentNode)
@@ -120,6 +128,11 @@ namespace MWRender
             }
             if (mShapesRoot)
                 mShapesRoot->removeChildren(0, mShapesRoot->getNumChildren());
+            for (auto& transform : mTransformPool)
+                if (transform)
+                    transform->removeChildren(0, transform->getNumChildren());
+            mTransformPool.clear();
+            mActiveTransforms = 0;
             mLinesGeometry = nullptr;
             mLinesVertices = nullptr;
             mLinesColors = nullptr;
@@ -128,7 +141,6 @@ namespace MWRender
             mTrisVertices = nullptr;
             mTrisDrawArrays = nullptr;
             mShapesRoot = nullptr;
-            stateSet = nullptr;
             mEmptyBatch = Batch();
         }
     }
@@ -163,16 +175,21 @@ namespace MWRender
 
     void JoltDebugDrawer::step()
     {
-        if (mDebugOn)
+        if (mDebugOn.load(std::memory_order_acquire))
         {
             mLinesVertices->clear();
             mTrisVertices->clear();
             mLinesColors->clear();
-            mShapesRoot->removeChildren(0, mShapesRoot->getNumChildren());
+            mActiveTransforms = 0;
             mPhysicsSystem->DrawBodies(mBodyDrawSettings, static_cast<JPH::DebugRenderer*>(this));
             mPhysicsSystem->DrawConstraints(static_cast<JPH::DebugRenderer*>(this));
             mPhysicsSystem->DrawConstraintLimits(static_cast<JPH::DebugRenderer*>(this));
             mPhysicsSystem->DrawConstraintReferenceFrame(static_cast<JPH::DebugRenderer*>(this));
+            if (mShapesRoot->getNumChildren() > mActiveTransforms)
+            {
+                mShapesRoot->removeChildren(static_cast<unsigned int>(mActiveTransforms),
+                    mShapesRoot->getNumChildren() - static_cast<unsigned int>(mActiveTransforms));
+            }
             showCollisions();
             const auto toGLsizei = [](std::size_t value) {
                 constexpr auto maxCount = static_cast<std::size_t>(std::numeric_limits<GLsizei>::max());
@@ -191,10 +208,11 @@ namespace MWRender
     void JoltDebugDrawer::setDebugMode(int isOn)
     {
         const bool enabled = (isOn != 0);
-        mDebugOn.store(enabled, std::memory_order_relaxed);
-
         if (!enabled)
+        {
+            mDebugOn.store(false, std::memory_order_release);
             destroyGeometry();
+        }
         else
         {
             createGeometry();
@@ -205,6 +223,7 @@ namespace MWRender
                 JPH::DebugRenderer::Initialize();
                 mInitialized = true;
             }
+            mDebugOn.store(true, std::memory_order_release);
         }
     }
 
@@ -232,36 +251,34 @@ namespace MWRender
     JPH::DebugRenderer::Batch JoltDebugDrawer::CreateTriangleBatch(
         const JPH::DebugRenderer::Triangle* inTriangles, int inTriangleCount)
     {
-        if (inTriangles == nullptr || inTriangleCount == 0)
+        if (inTriangles == nullptr || inTriangleCount <= 0)
+            return mEmptyBatch;
+
+        // Each triangle has 3 vertices; compute in size_t to avoid signed int overflow.
+        const std::size_t triangleCount = static_cast<std::size_t>(inTriangleCount);
+        const std::size_t vertexCount = triangleCount * 3u;
+        if (vertexCount > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max()))
             return mEmptyBatch;
 
         // Create a new OSG geometry object
         BatchImpl* primitive = new BatchImpl();
         primitive->mGeometry = new osg::Geometry();
 
-        // Each triangle has 3 vertices
-        const int inVertexCount = inTriangleCount * 3;
-        const std::size_t vertexCount = static_cast<std::size_t>(inVertexCount);
-        const auto toUIntCount = [](std::size_t value) {
-            constexpr auto maxCount = static_cast<std::size_t>(std::numeric_limits<unsigned int>::max());
-            return static_cast<unsigned int>(std::min(value, maxCount));
-        };
-
         // Create a vertex array
-        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array(toUIntCount(vertexCount));
+        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array(static_cast<unsigned int>(vertexCount));
         osg::ref_ptr<osg::DrawElementsUInt> indices
-            = new osg::DrawElementsUInt(osg::PrimitiveSet::TRIANGLES, toUIntCount(vertexCount));
+            = new osg::DrawElementsUInt(osg::PrimitiveSet::TRIANGLES, static_cast<unsigned int>(vertexCount));
 
-        for (int i = 0; i < inTriangleCount; ++i)
+        for (std::size_t i = 0; i < triangleCount; ++i)
         {
             const JPH::DebugRenderer::Triangle& triangle = inTriangles[i];
-            for (int j = 0; j < 3; ++j) // Each triangle has 3 vertices
+            for (std::size_t j = 0; j < 3; ++j) // Each triangle has 3 vertices
             {
                 const JPH::DebugRenderer::Vertex& vertex = triangle.mV[j];
-                const std::size_t index = static_cast<std::size_t>(i * 3 + j);
+                const std::size_t index = i * 3u + j;
                 (*vertices)[index].set(static_cast<float>(vertex.mPosition.x), static_cast<float>(vertex.mPosition.y),
                     static_cast<float>(vertex.mPosition.z));
-                (*indices)[index] = static_cast<unsigned int>(i * 3 + j); // Direct mapping of vertex to index
+                (*indices)[index] = static_cast<unsigned int>(index); // Direct mapping of vertex to index
             }
         }
 
@@ -280,7 +297,7 @@ namespace MWRender
     JPH::DebugRenderer::Batch JoltDebugDrawer::CreateTriangleBatch(
         const JPH::DebugRenderer::Vertex* inVertices, int inVertexCount, const uint32_t* inIndices, int inIndexCount)
     {
-        if (inVertices == nullptr || inVertexCount == 0 || inIndices == nullptr || inIndexCount == 0)
+        if (inVertices == nullptr || inVertexCount <= 0 || inIndices == nullptr || inIndexCount <= 0)
             return mEmptyBatch;
         const auto toUIntCount = [](std::size_t value) {
             constexpr auto maxCount = static_cast<std::size_t>(std::numeric_limits<unsigned int>::max());
@@ -326,7 +343,14 @@ namespace MWRender
         JPH::DebugRenderer::ECullMode inCullMode, JPH::DebugRenderer::ECastShadow inCastShadow,
         JPH::DebugRenderer::EDrawMode inDrawMode)
     {
+        if (!inGeometry || !mShapesRoot)
+            return;
+
         Mat44 modelMatrix = inModelMatrix.ToMat44();
+        osg::Matrix mat = osg::Matrix::identity();
+        for (uint8_t x = 0; x < 4; x++)
+            for (uint8_t y = 0; y < 4; y++)
+                mat(x, y) = modelMatrix(y, x);
 
         // Draw all geometry LODs
         const Array<LOD>& geometryLods = inGeometry->mLODs;
@@ -334,17 +358,37 @@ namespace MWRender
         {
             // Handle for a batch of triangles
             BatchImpl* batchPtr = static_cast<BatchImpl*>(geometryLods[lod].mTriangleBatch.GetPtr());
-            osg::ref_ptr<osg::MatrixTransform> transformNode = new osg::MatrixTransform();
+            if (!batchPtr || !batchPtr->mGeometry)
+                continue;
 
-            // Set the transformation matrix for this instance
-            osg::Matrix mat = osg::Matrix::identity();
-            for (uint8_t x = 0; x < 4; x++)
-                for (uint8_t y = 0; y < 4; y++)
-                    mat(x, y) = modelMatrix(y, x);
+            osg::MatrixTransform* transformNode = nullptr;
+            if (mActiveTransforms < mTransformPool.size())
+            {
+                transformNode = mTransformPool[mActiveTransforms].get();
+            }
+            else
+            {
+                osg::ref_ptr<osg::MatrixTransform> created = new osg::MatrixTransform();
+                created->setDataVariance(osg::Object::DYNAMIC);
+                transformNode = created.get();
+                mTransformPool.push_back(std::move(created));
+            }
 
             transformNode->setMatrix(mat);
-            transformNode->addChild(batchPtr->mGeometry.get());
-            mShapesRoot->addChild(transformNode.get());
+            if (transformNode->getNumChildren() == 1)
+            {
+                if (transformNode->getChild(0) != batchPtr->mGeometry.get())
+                    transformNode->setChild(0, batchPtr->mGeometry.get());
+            }
+            else
+            {
+                transformNode->removeChildren(0, transformNode->getNumChildren());
+                transformNode->addChild(batchPtr->mGeometry.get());
+            }
+
+            if (mActiveTransforms >= mShapesRoot->getNumChildren())
+                mShapesRoot->addChild(transformNode);
+            ++mActiveTransforms;
         }
     }
 

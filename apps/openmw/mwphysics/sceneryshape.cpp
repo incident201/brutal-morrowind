@@ -1,5 +1,7 @@
 #include "sceneryshape.hpp"
 
+#include "../mwworld/surfacematerial.hpp"
+
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 
@@ -657,9 +659,14 @@ namespace MWPhysics
         {
             const float area = 2.f * (size.x() * size.y() + (size.x() + size.y()) * size.z());
             const float volume = size.x() * size.y() * size.z();
-            const bool metal = model.find("dwrv") != model.npos || model.find("ironbox") != model.npos
-                || model.find("daedric") != model.npos || model.ends_with("chest_small_01.nif")
-                || model.ends_with("tr_cont_dae_amulet.nif") || model.ends_with("contain_couldron10.nif");
+            static constexpr std::string_view sceneryMetalExact[]
+                = { "silv", "ironbox", "daedric", "daed", "dae", "couldron", "cauldron" };
+            const std::string_view file = MWWorld::surfaceFileName(model);
+            const bool metal = MWWorld::hasMetalSurfaceToken(file)
+                || MWWorld::hasSurfaceToken(file, sceneryMetalExact)
+                || model.ends_with("chest_small_01.nif")
+                || model.ends_with("tr_cont_dae_amulet.nif")
+                || model.ends_with("contain_couldron10.nif");
             if (metal)
                 return { area * .0024f, 2.8f };
             switch (type)

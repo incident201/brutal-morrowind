@@ -590,4 +590,267 @@ namespace
         EXPECT_FALSE(mBlood.isBloody({ 1, 0 }));
         EXPECT_TRUE(mBlood.isBloody({ 4104, 0 }));
     }
+
+    TEST(ActorBloodRecovery, legacyBmd1NanAnchorOnlySkipsDamagedEntryAndPreservesNeighbours)
+    {
+        using namespace MWRender::BloodRecords;
+        auto putF32 = [](std::string& out, float value) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            put(out, bits);
+        };
+        auto makeDecal = [&](std::string_view model, osg::Vec3f weights, osg::Vec2f uv) {
+            std::string bytes;
+            put(bytes, 0u); // part
+            put(bytes, 0u); // ordinal
+            put(bytes, 0u); // style
+            put(bytes, static_cast<std::uint32_t>(model.size()));
+            bytes += model;
+            bytes.append(8, '\0'); // fingerprint
+            put(bytes, 3u); // vertices
+            for (std::uint32_t i = 0; i < 3u; ++i)
+            {
+                put(bytes, 0u);
+                put(bytes, 1u);
+                put(bytes, 2u);
+                putF32(bytes, weights.x());
+                putF32(bytes, weights.y());
+                putF32(bytes, weights.z());
+                putF32(bytes, uv.x());
+                putF32(bytes, uv.y());
+            }
+            return bytes;
+        };
+
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const std::string validBefore = makeDecal("before", { 0.5f, 0.3f, 0.2f }, { 0.5f, 0.5f });
+        const std::string validAfter = makeDecal("after", { 0.25f, 0.25f, 0.5f }, { 0.5f, 0.5f });
+
+        std::string legacy = "BMD1";
+        put(legacy, 4u);
+        legacy += validBefore;
+        legacy += makeDecal("nan_weight", { nan, 0.5f, 0.5f }, { 0.5f, 0.5f });
+        legacy += makeDecal("inf_uv", { 0.5f, 0.3f, 0.2f }, { inf, 0.5f });
+        legacy += validAfter;
+
+        std::string expected = "BMD2";
+        append(expected, Decal, validBefore);
+        append(expected, Decal, validAfter);
+
+        ESM::SaveRecovery::Report report;
+        const std::string recovered = MWRender::mergeNpcBloodDecalData(legacy, {});
+        EXPECT_EQ(report.mDiscarded, 2u);
+        EXPECT_EQ(recovered, expected);
+
+        // Second merge/reload after recovery produces identical bytes with zero new discards.
+        EXPECT_EQ(MWRender::mergeNpcBloodDecalData(recovered, {}), expected);
+        EXPECT_EQ(report.mDiscarded, 2u);
+    }
+
+    TEST_F(BrutalBloodSaveTest, legacyBwb3NanAnchorOnlySkipsDamagedMarkAndPreservesNeighbours)
+    {
+        using namespace MWRender::BloodRecords;
+        auto putF32 = [](std::string& out, float value) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            put(out, bits);
+        };
+        auto putF64 = [](std::string& out, double value) {
+            std::uint64_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            put(out, static_cast<std::uint32_t>(bits));
+            put(out, static_cast<std::uint32_t>(bits >> 32));
+        };
+        auto putString = [](std::string& out, std::string_view text) {
+            put(out, static_cast<std::uint32_t>(text.size()));
+            out += text;
+        };
+        auto makeLegacyItem = [&](std::uint32_t refIndex, double hour, osg::Vec3f weights, osg::Vec2f uv) {
+            std::string payload;
+            put(payload, refIndex);
+            put(payload, 0u);
+            putF64(payload, 0.0); // wash
+            put(payload, 1u); // marks
+            put(payload, BrutalBlood::Style_Slash);
+            putString(payload, "meshes/w/test.nif");
+            put(payload, 0u); // ordinal
+            put(payload, 0u); // fingerprint lo
+            put(payload, 0u); // fingerprint hi
+            putF64(payload, hour);
+            put(payload, 3u); // vertices
+            for (std::uint32_t i = 0; i < 3u; ++i)
+            {
+                put(payload, 0u);
+                put(payload, 1u);
+                put(payload, 2u);
+                putF32(payload, weights.x());
+                putF32(payload, weights.y());
+                putF32(payload, weights.z());
+                putF32(payload, uv.x());
+                putF32(payload, uv.y());
+            }
+            return payload;
+        };
+
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+
+        std::string legacy = "BWB3";
+        put(legacy, 4u); // itemCount
+        legacy += makeLegacyItem(1u, 1.0, { 0.5f, 0.3f, 0.2f }, { 0.5f, 0.5f });
+        legacy += makeLegacyItem(2u, 2.0, { nan, 0.5f, 0.5f }, { 0.5f, 0.5f });
+        legacy += makeLegacyItem(3u, 3.0, { 0.5f, 0.3f, 0.2f }, { 0.5f, inf });
+        legacy += makeLegacyItem(4u, 4.0, { 0.25f, 0.25f, 0.5f }, { 0.5f, 0.5f });
+        put(legacy, 0u); // splats
+        put(legacy, 0u); // shoes
+        put(legacy, 0u); // pools
+
+        ESM::SaveRecovery::Report report;
+        ASSERT_TRUE(mBlood.load(legacy));
+        EXPECT_EQ(report.mDiscarded, 2u);
+        EXPECT_TRUE(mBlood.isBloody({ 1, 0 }));
+        EXPECT_FALSE(mBlood.isBloody({ 2, 0 }));
+        EXPECT_FALSE(mBlood.isBloody({ 3, 0 }));
+        EXPECT_TRUE(mBlood.isBloody({ 4, 0 }));
+
+        // Second save + reload must stay clean with zero further discards.
+        const std::string repaired = mBlood.save();
+        ASSERT_TRUE(mBlood.load(repaired));
+        EXPECT_EQ(report.mDiscarded, 2u);
+        EXPECT_EQ(mBlood.save(), repaired);
+    }
+
+    TEST_F(BrutalBloodSaveTest, rejectsExtremeSplatCoordsNegativeWashAndPreservesMultiMarkFrame)
+    {
+        using namespace MWRender::BloodRecords;
+        auto putF32 = [](std::string& out, float value) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            put(out, bits);
+        };
+        auto putF64 = [](std::string& out, double value) {
+            std::uint64_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            put(out, static_cast<std::uint32_t>(bits));
+            put(out, static_cast<std::uint32_t>(bits >> 32));
+        };
+        auto putString = [](std::string& out, std::string_view text) {
+            put(out, static_cast<std::uint32_t>(text.size()));
+            out += text;
+        };
+        auto makeSplatFrame = [&](osg::Vec3f pos, osg::Vec3f normal, osg::Vec3f tangent, double wash) {
+            std::string splat;
+            putString(splat, "sys::default");
+            put(splat, 1u);
+            putF32(splat, pos.x());
+            putF32(splat, pos.y());
+            putF32(splat, pos.z());
+            putF32(splat, normal.x());
+            putF32(splat, normal.y());
+            putF32(splat, normal.z());
+            putF32(splat, tangent.x());
+            putF32(splat, tangent.y());
+            putF32(splat, tangent.z());
+            putF32(splat, 24.f);
+            put(splat, BrutalBlood::Style_World);
+            putF64(splat, 1.0);
+            putF64(splat, wash);
+            put(splat, static_cast<std::uint32_t>(BrutalBlood::Mark::Spray));
+            putF32(splat, 24.f);
+            putF32(splat, 0.8f);
+            put(splat, 7u);
+            put(splat, 0u);
+            putF32(splat, 1.f);
+            return splat;
+        };
+        auto appendMarkBody = [&](std::string& payload, double hour, osg::Vec3f weights) {
+            put(payload, BrutalBlood::Style_Slash);
+            putString(payload, "meshes/w/test.nif");
+            put(payload, 0u);
+            put(payload, 0u);
+            put(payload, 0u);
+            putF64(payload, hour);
+            put(payload, 3u);
+            for (std::uint32_t i = 0; i < 3u; ++i)
+            {
+                put(payload, 0u);
+                put(payload, 1u);
+                put(payload, 2u);
+                putF32(payload, weights.x());
+                putF32(payload, weights.y());
+                putF32(payload, weights.z());
+                putF32(payload, 0.5f);
+                putF32(payload, 0.5f);
+            }
+        };
+
+        std::string clean = "BWB4";
+        append(clean, Splat, makeSplatFrame({ 100.f, 200.f, 300.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, 0.0));
+        append(clean, Splat, makeSplatFrame({ -100.f, -200.f, 50.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, 0.5));
+        {
+            std::string multi;
+            put(multi, 3u);
+            put(multi, 0u);
+            putF64(multi, 0.0);
+            put(multi, 2u);
+            appendMarkBody(multi, 1.0, { 0.5f, 0.3f, 0.2f });
+            appendMarkBody(multi, 3.0, { 0.25f, 0.25f, 0.5f });
+            append(clean, Weapon, multi);
+        }
+        ASSERT_TRUE(mBlood.load(clean));
+        const std::string expectedRepaired = mBlood.save();
+
+        std::string damaged = "BWB4";
+        append(damaged, Splat, makeSplatFrame({ 100.f, 200.f, 300.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, 0.0));
+        // Extreme finite position (would overflow splatBucket int cast)
+        append(damaged, Splat, makeSplatFrame({ 1e15f, 0.f, 0.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, 0.0));
+        // Extreme finite normal (length2 overflows to +inf)
+        append(damaged, Splat, makeSplatFrame({ 10.f, 10.f, 10.f }, { 1e30f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, 0.0));
+        // Negative splat wash
+        append(damaged, Splat, makeSplatFrame({ 10.f, 10.f, 10.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, -4.0));
+        append(damaged, Splat, makeSplatFrame({ -100.f, -200.f, 50.f }, { 0.f, 0.f, 1.f }, { 1.f, 0.f, 0.f }, 0.5));
+        // Negative weapon wash
+        {
+            std::string negWashWeapon;
+            put(negWashWeapon, 9u);
+            put(negWashWeapon, 0u);
+            putF64(negWashWeapon, -2.0);
+            put(negWashWeapon, 1u);
+            appendMarkBody(negWashWeapon, 1.0, { 0.5f, 0.3f, 0.2f });
+            append(damaged, Weapon, negWashWeapon);
+        }
+        // Multi-mark weapon frame with 1 bad middle mark: earlier & later valid marks must both survive!
+        {
+            std::string multi;
+            put(multi, 3u);
+            put(multi, 0u);
+            putF64(multi, 0.0);
+            put(multi, 3u);
+            appendMarkBody(multi, 1.0, { 0.5f, 0.3f, 0.2f });
+            appendMarkBody(multi, 2.0, { -0.5f, 0.75f, 0.75f }); // invalid barycentric weight
+            appendMarkBody(multi, 3.0, { 0.25f, 0.25f, 0.5f });
+            append(damaged, Weapon, multi);
+        }
+
+        ESM::SaveRecovery::Report report;
+        ASSERT_TRUE(mBlood.load(damaged));
+        EXPECT_EQ(report.mDiscarded, 5u);
+        EXPECT_FALSE(mBlood.isBloody({ 9, 0 }));
+        ASSERT_TRUE(mBlood.isBloody({ 3, 0 }));
+        ASSERT_EQ(mBlood.item({ 3, 0 })->marks.size(), 2u);
+        EXPECT_EQ(mBlood.item({ 3, 0 })->marks[0].hour, 1.0);
+        EXPECT_EQ(mBlood.item({ 3, 0 })->marks[1].hour, 3.0);
+
+        const std::string repaired = mBlood.save();
+        EXPECT_EQ(repaired, expectedRepaired);
+        ASSERT_TRUE(mBlood.load(repaired));
+        EXPECT_EQ(report.mDiscarded, 5u);
+
+        // Null ResourceSystem safety for woundStates() and invalidateStateCaches().
+        const auto& wounds = mBlood.woundStates();
+        for (const auto& st : wounds)
+            EXPECT_EQ(st, nullptr);
+        mBlood.invalidateStateCaches();
+    }
 }

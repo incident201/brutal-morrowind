@@ -359,7 +359,6 @@ namespace MWPhysics
                 return;
             mCalmTime[frag] = 0.f;
             mFragActiveAge[frag] = 0.f;
-            mActiveAge = 0.f;
             if (restoreLinearCast)
                 setFragmentMotionQuality(frag, JPH::EMotionQuality::LinearCast);
         }
@@ -367,10 +366,13 @@ namespace MWPhysics
         float calmMotorScale(unsigned frag) const
         {
             float scale = 1.f;
-            if (frag < mCalmTime.size() && mCalmTime[frag] > .35f)
-                scale = std::clamp(1.f - (mCalmTime[frag] - .35f) / .4f, 0.f, 1.f);
-            if (mActiveAge > 2.5f)
-                scale = std::min(scale, std::clamp(1.f - (mActiveAge - 2.5f) / 1.5f, 0.f, 1.f));
+            if (frag < mCalmTime.size())
+            {
+                if (mCalmTime[frag] > .35f)
+                    scale = std::clamp(1.f - (mCalmTime[frag] - .35f) / .4f, 0.f, 1.f);
+                if (mFragActiveAge[frag] > 2.5f)
+                    scale = std::min(scale, std::clamp(1.f - (mFragActiveAge[frag] - 2.5f) / 1.5f, 0.f, 1.f));
+            }
             return scale;
         }
 
@@ -467,14 +469,19 @@ namespace MWPhysics
                     link.joint->configure(config.enabled ? link.enhancedA : link.baselineA,
                         config.enabled ? link.enhancedB : link.baselineB, spans, world);
                 link.configureDrive(mCreature, world->GetGravity().Length());
-                if (config.enabled && link.joint->limitViolation(link.neutral) > float(1e-3))
+                if (config.enabled)
                 {
                     const float violation = link.joint->limitViolation(link.neutral);
-                    if (!RagdollEnhancement::validRotation(link.neutral))
-                        link.neutral = JPH::Quat::sIdentity();
-                    link.joint->clampToLimits(link.neutral);
-                    Log(Debug::Warning) << "Clamped ragdoll neutral target outside anatomical joint limits (violation="
-                                        << violation << " rad)";
+                    if (violation > float(1e-3))
+                    {
+                        if (!RagdollEnhancement::validRotation(link.neutral))
+                            link.neutral = JPH::Quat::sIdentity();
+                        else
+                            link.neutral = link.neutral.Normalized();
+                        link.joint->clampToLimits(link.neutral);
+                        Log(Debug::Warning) << "Clamped ragdoll neutral target outside anatomical joint limits (violation="
+                                            << violation << " rad)";
+                    }
                 }
                 mInitialAngularViolation = std::max(mInitialAngularViolation, link.joint->limitViolation(link.joint->relativeRotation()));
             }
@@ -549,6 +556,7 @@ namespace MWPhysics
             if (std::none_of(mBodies.begin(), mBodies.end(), [](const auto* body) { return body->IsActive(); }))
             {
                 mActiveAge = 0.f;
+                mFragActiveAge.fill(0.f);
                 mSleepingTime += dt;
                 if (mSleepingTime >= sSettlingTime)
                     mHasSettled = true;
@@ -1076,14 +1084,16 @@ namespace MWPhysics
 
         void collectCalmBodies(std::vector<JPH::Body*>& outSleep) const override
         {
-            // Preserve initial settling. Once the ragdoll has slept, a neighbour can wake it
-            // during Update before afterStep clears its calm timer. Give it a fresh active interval.
-            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime))
+            // Preserve initial settling. Once the ragdoll has slept, a neighbour can wake a
+            // fragment during Update before afterStep clears its calm timer. Gate per fragment
+            // on mFragActiveAge so waking one fragment never delays sibling fragment settling.
+            if (mSimulatedAge < sSettlingTime)
                 return;
             std::array<bool, 7> fragHasActive{};
             std::array<bool, 7> fragCalm{};
             for (unsigned f = 0; f < mCalmTime.size(); ++f)
-                fragCalm[f] = (mCalmTime[f] >= .75f && !mFootWoken[f]);
+                fragCalm[f] = (mCalmTime[f] >= .75f && !mFootWoken[f]
+                    && (!mHasSettled || mFragActiveAge[f] >= sSettlingTime));
             if (mWallPinned)
             {
                 const unsigned pinnedFrag = fragmentIndex(mWallPinPart);

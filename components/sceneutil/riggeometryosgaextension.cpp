@@ -124,12 +124,15 @@ namespace SceneUtil
             osg::ref_ptr<osg::VertexBufferObject> vbo(new osg::VertexBufferObject);
             vbo->setUsage(GL_DYNAMIC_DRAW_ARB);
 
-            osg::ref_ptr<osg::Array> vertexArray
-                = static_cast<osg::Array*>(from.getVertexArray()->clone(osg::CopyOp::DEEP_COPY_ALL));
-            if (vertexArray)
+            if (const osg::Array* vertices = from.getVertexArray())
             {
-                vertexArray->setVertexBufferObject(vbo);
-                to.setVertexArray(vertexArray);
+                osg::ref_ptr<osg::Array> vertexArray
+                    = static_cast<osg::Array*>(vertices->clone(osg::CopyOp::DEEP_COPY_ALL));
+                if (vertexArray)
+                {
+                    vertexArray->setVertexBufferObject(vbo);
+                    to.setVertexArray(vertexArray);
+                }
             }
 
             if (const osg::Array* normals = from.getNormalArray())
@@ -147,8 +150,11 @@ namespace SceneUtil
             {
                 osg::ref_ptr<osg::Array> tangentArray
                     = static_cast<osg::Array*>(tangents->clone(osg::CopyOp::DEEP_COPY_ALL));
-                tangentArray->setVertexBufferObject(vbo);
-                to.setTexCoordArray(7, tangentArray, osg::Array::BIND_PER_VERTEX);
+                if (tangentArray)
+                {
+                    tangentArray->setVertexBufferObject(vbo);
+                    to.setTexCoordArray(7, tangentArray, osg::Array::BIND_PER_VERTEX);
+                }
             }
         }
     }

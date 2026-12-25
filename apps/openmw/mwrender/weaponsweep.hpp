@@ -149,6 +149,7 @@ namespace MWRender
     struct WeaponSweepConfig
     {
         MWWorld::Ptr attacker;
+        unsigned mount = 0;
         bool isPlayer = false;
         bool firstPerson = false;
         bool checkWallBounce = false;

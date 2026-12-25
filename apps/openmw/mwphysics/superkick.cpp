@@ -56,13 +56,19 @@ namespace MWPhysics
     void PhysicsTaskScheduler::startSuperKick(std::uint64_t token, std::uint64_t kickId,
         const std::vector<JPH::Body*>& bodies, const osg::Vec3f& velocity, const JPH::Body* attacker)
     {
-        if (bodies.empty()) return;
-        forgetSuperKickObject(bodies.front());
+        std::vector<JPH::Body*> dynamicBodies;
+        dynamicBodies.reserve(bodies.size());
+        for (auto* body : bodies)
+            if (body && body->IsDynamic())
+                dynamicBodies.push_back(body);
+        if (dynamicBodies.empty())
+            return;
+        forgetSuperKickObject(dynamicBodies.front());
         auto& projectile = mSuperKicks[token];
         projectile.kickId = kickId;
-        projectile.bodies = bodies;
+        projectile.bodies = std::move(dynamicBodies);
         projectile.attacker = attacker;
-        projectile.initialCenter = superKickCenter(bodies).first;
+        projectile.initialCenter = superKickCenter(projectile.bodies).first;
         projectile.direction = JPH::Vec3(velocity.x(), velocity.y(), 0).NormalizedOr(JPH::Vec3::sAxisY());
         projectile.velocity = Misc::Convert::toJolt<JPH::Vec3>(velocity);
         if (attacker) projectile.hitActors.insert(attacker);
@@ -72,14 +78,12 @@ namespace MWPhysics
         const JPH::Vec3 spin = JPH::Vec3(0, 0, 1).Cross(projectile.direction) * float(3.6);
         const JPH::Vec3 chestCenter = projectile.initialCenter + JPH::Vec3(0, 0, 16);
         float totalMass = 0, weightedMass = 0;
-        std::vector<float> shares(bodies.size(), float(1));
-        for (std::size_t i = 0; i < bodies.size(); ++i)
+        std::vector<float> shares(projectile.bodies.size(), float(1));
+        for (std::size_t i = 0; i < projectile.bodies.size(); ++i)
         {
-            if (!bodies[i] || !bodies[i]->IsDynamic())
-                continue;
-            const float invM = inverseMass(*bodies[i]);
+            const float invM = inverseMass(*projectile.bodies[i]);
             const float m = invM > float(0) ? float(1) / invM : float(0);
-            const float dist = (centerOfMass(*bodies[i]) - chestCenter).Length();
+            const float dist = (centerOfMass(*projectile.bodies[i]) - chestCenter).Length();
             shares[i] = std::clamp(float(1) - float(0.009) * dist, float(0.50), float(1));
             totalMass += m;
             weightedMass += m * shares[i];
@@ -87,11 +91,9 @@ namespace MWPhysics
         const float norm = (totalMass > float(0) && weightedMass > float(0))
             ? (totalMass / weightedMass) : float(1);
         const bool spinFinite = SuperKick::finite(spin);
-        for (std::size_t i = 0; i < bodies.size(); ++i)
+        for (std::size_t i = 0; i < projectile.bodies.size(); ++i)
         {
-            auto* body = bodies[i];
-            if (!body || !body->IsDynamic())
-                continue;
+            auto* body = projectile.bodies[i];
             const auto linear = projectile.velocity * (shares[i] * norm)
                 + spin.Cross(centerOfMass(*body) - projectile.initialCenter);
             if (!SuperKick::finite(linear) || !spinFinite)

@@ -89,6 +89,13 @@ return {
     interfaceName='BrutalClinch',
     interface={version=3,isActive=function()
         return available and types.Actor._isSwordClinchActive(self)
+    end,isLosing=function()
+        if not available then return false end
+        if type(types.Actor._isSwordClinchLosing)=='function' then
+            return types.Actor._isSwordClinchLosing(self)
+        end
+        if not types.Actor._isSwordClinchActive(self) then return false end
+        return getState(self).phase=='lose'
     end,isBusy=function()
         if not available then return false end
         local s=getState(self)

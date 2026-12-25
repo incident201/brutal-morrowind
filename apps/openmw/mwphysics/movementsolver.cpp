@@ -117,12 +117,13 @@ namespace MWPhysics
         JPH::RVec3 rayOrigin = Misc::Convert::toJolt<JPH::RVec3>(position);
         JPH::RRayCast ray(rayOrigin, JPH::Vec3(0.0f, 0.0f, -maxHeight));
 
+        const MaskedBroadPhaseLayerFilter broadPhaseLayerFilter(Layers::WORLD | Layers::HEIGHTMAP, Layers::ACTOR);
         MaskedObjectLayerFilter objectLayerFilter(Layers::WORLD | Layers::HEIGHTMAP, Layers::ACTOR);
 
         // Cast ray and return closest hit.
         JPH::RayCastResult hit;
         const bool rayHit
-            = physicsSystem->GetNarrowPhaseQuery().CastRay(ray, hit, {}, objectLayerFilter);
+            = physicsSystem->GetNarrowPhaseQuery().CastRay(ray, hit, broadPhaseLayerFilter, objectLayerFilter);
         if (rayHit)
         {
             JPH::RVec3 hitPointWorld = ray.GetPointOnRay(hit.mFraction);

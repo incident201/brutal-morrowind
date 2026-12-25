@@ -108,6 +108,7 @@ namespace MWRender
             std::string partitionKey;
             std::string subBatchKey;
             osg::ref_ptr<const osg::StateSet> stateSet;
+            std::vector<osg::observer_ptr<const osg::Object>> sourceObjects;
             std::vector<osg::Vec3f> positions;
             std::vector<osg::Vec3f> normals;
             std::vector<osg::Vec4f> tangents;
@@ -194,10 +195,19 @@ namespace MWRender
             osg::observer_ptr<osg::Geometry> sourceGeom;
             osg::observer_ptr<osg::Group> directParent;
             osg::observer_ptr<SceneUtil::MorphGeometry> morphNode;
+            osg::observer_ptr<const osg::StateSet> stateSet;
+            osg::observer_ptr<const osg::StateSet> morphStateSet;
             TileKey cachedTile{};
             std::uint64_t cachedTileGen = 0;
             PartitionBucket* cachedPart = nullptr;
             std::uint32_t cachedProtoIdx = UINT32_MAX;
+        };
+
+        struct WatchedAncestor
+        {
+            osg::observer_ptr<osg::Node> node;
+            osg::observer_ptr<const osg::StateSet> stateSet;
+            bool isBone = false;
         };
 
         struct ActorEntry
@@ -210,7 +220,7 @@ namespace MWRender
             std::uint64_t structureVersion = 0;
             std::vector<ActorPiece> pieces;
             std::vector<HiddenNodeRecord> hiddenNodes;
-            std::vector<osg::observer_ptr<osg::Node>> watchedAncestors;
+            std::vector<WatchedAncestor> watchedAncestors;
             bool corpseBatched = false;
             bool hiddenActive = false;
             bool needsRecollect = false;

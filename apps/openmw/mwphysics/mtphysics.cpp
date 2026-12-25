@@ -197,8 +197,8 @@ namespace
                         const JPH::Vec3 angVel = body.GetAngularVelocity() + JPH::Vec3::sAxisZ().Cross(out) * 5.f;
                         if (!isFiniteJoltVec3(vel) || !isFiniteJoltVec3(angVel))
                             continue;
-                        body.SetLinearVelocity(vel);
-                        body.SetAngularVelocity(angVel);
+                        body.SetLinearVelocityClamped(vel);
+                        body.SetAngularVelocityClamped(angVel);
                         bodyLock.ReleaseLock();
                         bodies.ActivateBody(id);
                     }
@@ -295,8 +295,8 @@ namespace
                 const JPH::Vec3 angVel = body.GetAngularVelocity() + JPH::Vec3::sAxisZ().Cross(scatter) * spinRate;
                 if (!isFiniteJoltVec3(vel) || !isFiniteJoltVec3(angVel))
                     continue;
-                body.SetLinearVelocity(vel);
-                body.SetAngularVelocity(angVel);
+                body.SetLinearVelocityClamped(vel);
+                body.SetAngularVelocityClamped(angVel);
                 bodyLock.ReleaseLock();
                 bodies.ActivateBody(id);
             }
@@ -564,7 +564,8 @@ namespace
                             : nullptr;
                         const float mult
                             = playerStats ? playerStats->mBrutalSlideEntryMultiplier : K::SlideEntrySpeedMultiplier;
-                        const bool kinetic = Settings::game().mKineticPlayerMovement;
+                        const bool kinetic
+                            = Settings::game().mBrutalEnabled && Settings::game().mKineticPlayerMovement;
                         float sprint = K::SprintSpeed;
                         if (playerStats && kinetic)
                         {

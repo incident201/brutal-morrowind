@@ -286,6 +286,7 @@ namespace MWRender
 
             WeaponSweepConfig cfg;
             cfg.attacker = mPtr;
+            cfg.mount = mount;
             cfg.isPlayer = false;
             cfg.firstPerson = false;
             cfg.checkWallBounce = false;
@@ -346,6 +347,7 @@ namespace MWRender
             contact.pending = false;
             contact.samples = 0;
             mSwordWallStruck = false;
+            mWallStruckMount = 0;
             for (auto& weapon : mSweepWeapons)
                 weapon.recoilAge = -1.f;
         }
@@ -397,7 +399,6 @@ namespace MWRender
         };
         std::vector<CorrectedBone> checked;
         osg::Matrixf sourceGrip;
-        float checkedClamp = 0.f;
         const bool paired = hasPairedViewmodel();
         const bool polearm = hasPolearmViewmodel();
         const bool highJab = mViewmodelSet == BrutalViewmodel_Spear && mSwordWallContact.key == "bouncehigh";
@@ -486,45 +487,58 @@ namespace MWRender
         if (armCount == 2 && (auditArms || jab))
         {
             const auto* weaponNode = getWeaponNode();
-            if (weaponNode && !weaponNode->getParentalNodePaths().empty())
+            const auto weaponPaths = weaponNode ? weaponNode->getParentalNodePaths() : osg::NodePathList{};
+            const auto handPaths = arms[0].bones[2] ? arms[0].bones[2]->getParentalNodePaths() : osg::NodePathList{};
+            if (!weaponPaths.empty() && !handPaths.empty())
             {
-                const osg::Matrixf item = osg::computeLocalToWorld(weaponNode->getParentalNodePaths().front());
-                const osg::Matrixf currentHand = osg::computeLocalToWorld(arms[0].bones[2]->getParentalNodePaths().front());
-                const osg::Matrixf sourceItem = item * osg::Matrixf::inverse(currentHand) * arms[0].world[2];
-                sourceGrip = arms[1].world[2] * osg::Matrixf::inverse(sourceItem);
-                if (jab)
+                const osg::Matrixd itemD = osg::computeLocalToWorld(weaponPaths.front());
+                const osg::Matrixd currentHandD = osg::computeLocalToWorld(handPaths.front());
+                osg::Matrixd invCurrentHandD;
+                if (invCurrentHandD.invert(currentHandD))
                 {
-                    const auto& arm = arms[1].world;
-                    const float reach = (arm[1].getTrans() - arm[0].getTrans()).length()
-                        + (arm[2].getTrans() - arm[1].getTrans()).length() - .05f;
-                    const auto slide = guideSlide(arm[2].getTrans(), arm[0].getTrans(), reach, fitted,
-                        osg::Matrixf::transform3x3(osg::Y_AXIS, sourceItem * fitted));
-                    osg::Matrixf guide = fitted * osg::Matrixf::translate(slide);
-                    if (highJab)
+                    const osg::Matrixd sourceItemD = itemD * invCurrentHandD * osg::Matrixd(arms[0].world[2]);
+                    const osg::Matrixf sourceItem(sourceItemD);
+                    osg::Matrixd invSourceItemD;
+                    if (invSourceItemD.invert(sourceItemD))
+                        sourceGrip = osg::Matrixf(osg::Matrixd(arms[1].world[2]) * invSourceItemD);
+                    if (jab)
                     {
-                        // A tight fold may carry the shaft behind the left shoulder.
-                        // Let the free hand wait until the shaft returns in front.
-                        const float yaw = mPtr.getRefData().getPosition().rot[2];
-                        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
-                        const float depth = (arm[2].getTrans() * guide - arm[0].getTrans()) * forward;
-                        const float room = std::clamp(depth / 16.f, 0.f, 1.f);
-                        catchWeight *= room * room * (3.f - 2.f * room);
-                    }
-                    if (catchWeight < 1.f)
-                    {
-                        const auto wrist = arm[2].getTrans();
-                        osg::Quat turn;
-                        turn.slerp(catchWeight, osg::Quat(), guide.getRotate());
-                        guide = osg::Matrixf::translate(-wrist) * osg::Matrixf::rotate(turn)
-                            * osg::Matrixf::translate(wrist + (wrist * guide - wrist) * catchWeight);
-                    }
-                    const std::array<osg::Matrixf, 2> goals{ fitted, guide };
-                    std::array<GripArm, 2> guided;
-                    float clamp = 0.f;
-                    if (solveGripArms(getNodeMap(), fitted, sourceLocal, guided, clamp, limits, &goals) && clamp < .005f)
-                    {
-                        arms[1] = guided[1];
-                        sourceGrip = arm[2] * goals[1] * osg::Matrixf::inverse(sourceItem * fitted);
+                        const auto& arm = arms[1].world;
+                        const float reach = (arm[1].getTrans() - arm[0].getTrans()).length()
+                            + (arm[2].getTrans() - arm[1].getTrans()).length() - .05f;
+                        const auto slide = guideSlide(arm[2].getTrans(), arm[0].getTrans(), reach, fitted,
+                            osg::Matrixf::transform3x3(osg::Y_AXIS, sourceItem * fitted));
+                        osg::Matrixf guide = fitted * osg::Matrixf::translate(slide);
+                        if (highJab)
+                        {
+                            // A tight fold may carry the shaft behind the left shoulder.
+                            // Let the free hand wait until the shaft returns in front.
+                            const float yaw = mPtr.getRefData().getPosition().rot[2];
+                            const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+                            const float depth = (arm[2].getTrans() * guide - arm[0].getTrans()) * forward;
+                            const float room = std::clamp(depth / 16.f, 0.f, 1.f);
+                            catchWeight *= room * room * (3.f - 2.f * room);
+                        }
+                        if (catchWeight < 1.f)
+                        {
+                            const auto wrist = arm[2].getTrans();
+                            osg::Quat turn;
+                            turn.slerp(catchWeight, osg::Quat(), guide.getRotate());
+                            guide = osg::Matrixf::translate(-wrist) * osg::Matrixf::rotate(turn)
+                                * osg::Matrixf::translate(wrist + (wrist * guide - wrist) * catchWeight);
+                        }
+                        const std::array<osg::Matrixf, 2> goals{ fitted, guide };
+                        std::array<GripArm, 2> guided;
+                        float clamp = 0.f;
+                        if (solveGripArms(getNodeMap(), fitted, sourceLocal, guided, clamp, limits, &goals)
+                            && clamp < .005f)
+                        {
+                            arms[1] = guided[1];
+                            osg::Matrixd invFittedItemD;
+                            if (invFittedItemD.invert(sourceItemD * osg::Matrixd(fitted)))
+                                sourceGrip = osg::Matrixf(
+                                    osg::Matrixd(arm[2]) * osg::Matrixd(goals[1]) * invFittedItemD);
+                        }
                     }
                 }
             }
@@ -547,13 +561,20 @@ namespace MWRender
         {
             double anchorError = 0., lengthError = 0., callbackError = 0.;
             std::array<osg::Matrixf, 6> actual;
+            bool allPathsValid = true;
             for (unsigned i = 0; i < checked.size(); ++i)
             {
-                actual[i] = osg::computeLocalToWorld(checked[i].node->getParentalNodePaths().front());
+                const auto nodePaths = checked[i].node ? checked[i].node->getParentalNodePaths() : osg::NodePathList{};
+                if (nodePaths.empty())
+                {
+                    allPathsValid = false;
+                    continue;
+                }
+                actual[i] = osg::computeLocalToWorld(nodePaths.front());
                 if (i % 3 == 0)
                     anchorError = std::max(anchorError,
                         (actual[i].getTrans() - checked[i].sourceWorld.getTrans()).length());
-                else
+                else if (allPathsValid)
                     lengthError = std::max(lengthError, std::abs(
                         (actual[i].getTrans() - actual[i - 1].getTrans()).length()
                         - (checked[i].sourceWorld.getTrans() - checked[i - 1].sourceWorld.getTrans()).length()));
@@ -563,20 +584,28 @@ namespace MWRender
                         std::abs(local.ptr()[element] - checked[i].published.ptr()[element]));
             }
             float gripError = 0.f;
-            if (armCount == 2 && checked.size() == 6)
+            if (allPathsValid && armCount == 2 && checked.size() == 6)
             {
-                if (const auto* item = getWeaponNode(); item && !item->getParentalNodePaths().empty())
+                if (const auto* item = getWeaponNode())
                 {
-                    const osg::Matrixf itemWorld = osg::computeLocalToWorld(item->getParentalNodePaths().front());
-                    const osg::Matrixf actualGrip = actual[5] * osg::Matrixf::inverse(itemWorld);
-                    gripError = (actualGrip.getTrans() - sourceGrip.getTrans()).length();
+                    const auto itemPaths = item->getParentalNodePaths();
+                    if (!itemPaths.empty())
+                    {
+                        const osg::Matrixd itemWorldD = osg::computeLocalToWorld(itemPaths.front());
+                        osg::Matrixd invItemWorldD;
+                        if (invItemWorldD.invert(itemWorldD))
+                        {
+                            const osg::Matrixf actualGrip(osg::Matrixd(actual[5]) * invItemWorldD);
+                            gripError = (actualGrip.getTrans() - sourceGrip.getTrans()).length();
+                        }
+                    }
                 }
             }
             Log(Debug::Info) << (paired ? "Paired recoil audit: anchorError="
                                         : polearm ? "Polearm recoil audit: anchorError="
                                                   : "Single-arm recoil audit: anchorError=")
                              << anchorError << " lengthError=" << lengthError << " gripError=" << gripError
-                             << " reachClamp=" << checkedClamp << " callbackError=" << callbackError;
+                             << " callbackError=" << callbackError;
         }
         return true;
     }
@@ -669,6 +698,9 @@ namespace MWRender
         paths.front().pop_back();
         const auto parent = osg::computeLocalToWorld(paths.front());
         const osg::Matrixd toView = parent * camera->getViewMatrix();
+        osg::Matrixd invToView;
+        if (!invToView.invert(toView))
+            return;
         const auto rot = osg::Matrixd::rotate(osg::DegreesToRadians(-9. * grip.turn), osg::X_AXIS,
             osg::DegreesToRadians(14. * grip.turn), osg::Y_AXIS, 0., osg::Z_AXIS);
         auto arm = upper->second->getMatrix();
@@ -676,7 +708,7 @@ namespace MWRender
         mSpearSourcePose.emplace_back(upper->second.get(), arm);
         mSpearSourcePose.emplace_back(item->second.get(), weapon);
         const auto pivot = arm.getTrans();
-        arm = arm * toView * rot * osg::Matrixd::inverse(toView);
+        arm = arm * toView * rot * invToView;
         arm.setTrans(pivot);
         // The rear hand is seated 28 units behind the mount in spear_dm.py.
         // Leave at least 26 units of shaft in front of it on shorter models.
@@ -753,12 +785,14 @@ namespace MWRender
         else
             mSpearGrip = {};
         const std::array<osg::Node*, 2> nodes{ rightNode, leftNode };
-        const auto& struck = mSweepWeapons[mWallStruckMount];
-        if (mSwordWallStruck && struck.node.get() != nodes[mWallStruckMount])
+        if (mSwordWallStruck && mSweepWeapons[mWallStruckMount].node.get() != nodes[mWallStruckMount])
         {
             mSwordWallStruck = false;
             mWallStruckMount = 0;
+            mSwordWallCorrectionValid = false;
+            mSwordWallTailAge = -1.f;
         }
+        const auto& struck = mSweepWeapons[mWallStruckMount];
         if (!wallAllowed || sliding || struck.node.get() != nodes[mWallStruckMount])
         {
             // A replacement weapon/rig cannot inherit the outgoing model's recovery.
@@ -818,7 +852,11 @@ namespace MWRender
             // If mount 0 already completed a non-follow-through melee stroke (e.g. unarmed right fist),
             // don't waste a second full sweep on mount 1 on the same frame (M3).
             if (wasMelee && !mSweepRequest.meleeActive && !mSwordWallContact.armed && !mSwordWallCorrectionValid)
+            {
+                if (mount == 0)
+                    mSweepWeapons[1].history = false;
                 break;
+            }
         }
         return hit;
     }
@@ -915,7 +953,9 @@ namespace MWRender
 
         const osg::Matrixd viewD(camera->getViewMatrix());
         const osg::Matrixf view(viewD);
-        const osg::Matrixd cameraWorldD = osg::Matrixd::inverse(viewD);
+        osg::Matrixd cameraWorldD;
+        if (!cameraWorldD.invert(viewD))
+            cameraWorldD = osg::Matrixd(cameraWorld);
         const auto angleBetween = angleBetweenQuats;
 
         contact.currentBase = osg::Vec3f(0, weapon.mesh.base, 0) * matrix;
@@ -1107,7 +1147,9 @@ namespace MWRender
             const bool trackTurn = rush || ((halberd || jab) && !fresh);
             const osg::Quat lastFold = trackTurn
                 ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
-            const osg::Matrixd invCameraWorldD = osg::Matrixd::inverse(cameraWorldD);
+            osg::Matrixd invCameraWorldD;
+            if (!invCameraWorldD.invert(cameraWorldD))
+                invCameraWorldD = viewD;
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Vec3d pivotD(pivot);
                 const osg::Matrixf turn(osg::Matrixd::translate(-pivotD)
@@ -1186,12 +1228,13 @@ namespace MWRender
                 }
                 // A tiny improvement to the retreat envelope must not flip
                 // the broad side of a hammer through the other hand.
+                const float rateDt = std::max(duration, 1.f / 120.f);
                 float jump = (paired || jab)
-                    ? std::max(std::sqrt(travel2) - 720.f * duration, 0.f) : 0.f;
+                    ? std::max(std::sqrt(travel2) - 720.f * rateDt, 0.f) : 0.f;
                 if (trackTurn)
                 {
                     const float turnStep = angleBetween(lastFold, turn.getRotate());
-                    jump += 30.f * std::max(turnStep - osg::DegreesToRadians(600.f) * duration, 0.f);
+                    jump += 30.f * std::max(turnStep - osg::DegreesToRadians(600.f) * rateDt, 0.f);
                 }
                 const float shortage = std::max(required - safeBudget, 0.f);
                 const float withdrawalPenalty = paired
@@ -1427,6 +1470,7 @@ namespace MWRender
 
         WeaponSweepConfig sweepCfg;
         sweepCfg.attacker = mPtr;
+        sweepCfg.mount = mount;
         sweepCfg.isPlayer = true;
         sweepCfg.firstPerson = firstPersonVm;
         sweepCfg.checkWallBounce = allowWallOnThisFrame;

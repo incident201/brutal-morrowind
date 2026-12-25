@@ -117,6 +117,21 @@ namespace MWMechanics
         constexpr float DmPursuitInset = 12.f;
         constexpr float DmPursuitGain = 4.f;
 
+        float pursuitGap(const AiCombatStorage& storage);
+
+        float rollEliteAttackCooldown(const MWWorld::Ptr& actor, const ESM::Weapon* weapon, bool berserk,
+            float cadenceScale, Misc::Rng::Generator& prng)
+        {
+            const auto* wt = weapon ? getWeaponType(weapon->mData.mType) : nullptr;
+            const float skill = (wt && !wt->mSkill.empty()) ? actor.getClass().getSkill(actor, wt->mSkill) : 0.f;
+            const bool elite = skill >= 75.f;
+            return (berserk
+                ? (elite ? 0.65f : 0.85f) * Misc::Rng::rollClosedProbability(prng)
+                : (elite ? (0.95f + 0.80f * Misc::Rng::rollClosedProbability(prng))
+                         : (1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))))
+                * cadenceScale;
+        }
+
         float pursuitGap(const AiCombatStorage& storage)
         {
             const float gap = std::max(0.f, storage.mDmStrikeRange - DmPursuitInset);
@@ -1660,7 +1675,8 @@ namespace MWMechanics
             if (storage.mBrutalPickupItem.isSet())
             {
                 const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
+                if (storage.mBrutalPickupItem.isSet())
+            sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
             }
             clearDefence();
             stopMovementForBrutalAction(actor);
@@ -1709,7 +1725,7 @@ namespace MWMechanics
             return 3;
         }
 
-        if (actorStats.getDrawState() != DrawState::Spell
+        if (!luaControls.mBrutalExternalAiBlockNative && actorStats.getDrawState() != DrawState::Spell
             && updateBrutalPickup(actor, target, characterController, storage, duration, /*externalAI*/ true))
         {
             clearDefence();
@@ -1916,9 +1932,20 @@ namespace MWMechanics
             const float arc = current != 0.f ? SpreadStopArc : SpreadStartArc;
             float push = 0.f;
             bool crowded = false;
-            for (const MWWorld::Ptr& ally : MWBase::Environment::get().getMechanicsManager()->getActorsFighting(target))
+            thread_local std::vector<MWWorld::Ptr> nearby;
+            nearby.clear();
+            struct ClearNearby
             {
-                if (ally == actor || ally == target || ally.getClass().getCreatureStats(ally).isDead())
+                std::vector<MWWorld::Ptr>& vec;
+                ~ClearNearby() { vec.clear(); }
+            } clearNearby{ nearby };
+            MWBase::Environment::get().getMechanicsManager()->getActorsInRange(targetPos, SpreadRadius, nearby);
+            for (const MWWorld::Ptr& ally : nearby)
+            {
+                if (ally == actor || ally == target)
+                    continue;
+                const auto& allyStats = ally.getClass().getCreatureStats(ally);
+                if (allyStats.isDead() || !allyStats.getAiSequence().isInCombat(target))
                     continue;
                 const osg::Vec3f allyPos = ally.getRefData().getPosition().asVec3();
                 const osg::Vec2f theirs(allyPos.x() - targetPos.x(), allyPos.y() - targetPos.y());
@@ -2159,7 +2186,8 @@ namespace MWMechanics
                                 << std::sqrt(bestDist2);
         }
 
-        sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
+        if (storage.mBrutalPickupItem.isSet())
+            sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
 
         storage.mBrutalPickupTime += duration;
         if (storage.mBrutalPickupTime > BrutalPostCombatPickupGiveUp)
@@ -2277,7 +2305,8 @@ namespace MWMechanics
         {
             if (characterController.isBrutalPickingUp())
             {
-                sBrutalPickupClaims[storage.mBrutalPickupItem] = { self, now + 1.0 };
+                if (storage.mBrutalPickupItem.isSet())
+                    sBrutalPickupClaims[storage.mBrutalPickupItem] = { self, now + 1.0 };
                 stopMovementForBrutalAction(actor);
                 stats.setAttackingOrSpell(false);
                 return true;
@@ -2312,8 +2341,12 @@ namespace MWMechanics
 
         bool armed = false;
         bool shieldOwned = false;
-        ESM::RefNum curRight;
-        ESM::RefNum curLeft;
+        ESM::RefId curRightId;
+        int curRightCount = 0;
+        ESM::RefId curLeftId;
+        int curLeftCount = 0;
+        ESM::RefId curAmmoId;
+        int curAmmoCount = 0;
         bool rightHealthy = false;
         bool leftHealthy = false;
         if (actor.getClass().hasInventoryStore(actor))
@@ -2322,25 +2355,35 @@ namespace MWMechanics
             const auto r = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (r != inv.end())
             {
-                curRight = r->getCellRef().getRefNum();
+                curRightId = r->getCellRef().getRefId();
+                curRightCount = r->getCellRef().getCount();
                 rightHealthy = !r->getClass().hasItemHealth(*r) || r->getClass().getItemHealth(*r) > 0;
             }
             const auto l = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (l != inv.end())
             {
-                curLeft = l->getCellRef().getRefNum();
+                curLeftId = l->getCellRef().getRefId();
+                curLeftCount = l->getCellRef().getCount();
                 leftHealthy = !l->getClass().hasItemHealth(*l) || l->getClass().getItemHealth(*l) > 0;
             }
+            const auto a = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
+            if (a != inv.end())
+            {
+                curAmmoId = a->getCellRef().getRefId();
+                curAmmoCount = a->getCellRef().getCount();
+            }
         }
-        const ESM::RefNum targetRef = target.getCellRef().getRefNum();
         storage.mBrutalPickupGearScan -= duration;
-        const bool gearCacheValid = !storage.mBrutalPickupItem.isSet()
-            && storage.mBrutalPickupGearScan > 0.f
-            && curRight == storage.mBrutalPickupCachedRight
-            && curLeft == storage.mBrutalPickupCachedLeft
+        const bool gearCacheValid = storage.mBrutalPickupGearScan > 0.f
+            && curRightId == storage.mBrutalPickupCachedRightId
+            && curRightCount == storage.mBrutalPickupCachedRightCount
+            && curLeftId == storage.mBrutalPickupCachedLeftId
+            && curLeftCount == storage.mBrutalPickupCachedLeftCount
+            && curAmmoId == storage.mBrutalPickupCachedAmmoId
+            && curAmmoCount == storage.mBrutalPickupCachedAmmoCount
             && rightHealthy == storage.mBrutalPickupCachedRightHealthy
             && leftHealthy == storage.mBrutalPickupCachedLeftHealthy
-            && targetRef == storage.mBrutalPickupCachedTarget;
+            && storage.mBrutalPickupCachedTarget.ptrOrEmpty() == target;
         if (gearCacheValid)
         {
             armed = storage.mBrutalPickupCachedArmed;
@@ -2352,11 +2395,15 @@ namespace MWMechanics
             shieldOwned = armed && hasShield(actor);
             storage.mBrutalPickupCachedArmed = armed;
             storage.mBrutalPickupCachedHasShield = shieldOwned;
-            storage.mBrutalPickupCachedRight = curRight;
-            storage.mBrutalPickupCachedLeft = curLeft;
+            storage.mBrutalPickupCachedRightId = curRightId;
+            storage.mBrutalPickupCachedRightCount = curRightCount;
+            storage.mBrutalPickupCachedLeftId = curLeftId;
+            storage.mBrutalPickupCachedLeftCount = curLeftCount;
+            storage.mBrutalPickupCachedAmmoId = curAmmoId;
+            storage.mBrutalPickupCachedAmmoCount = curAmmoCount;
             storage.mBrutalPickupCachedRightHealthy = rightHealthy;
             storage.mBrutalPickupCachedLeftHealthy = leftHealthy;
-            storage.mBrutalPickupCachedTarget = targetRef;
+            storage.mBrutalPickupCachedTarget = MWWorld::SafePtr(target);
             storage.mBrutalPickupGearScan = AI_REACTION_TIME;
         }
 
@@ -2451,7 +2498,8 @@ namespace MWMechanics
                                 << item.getCellRef().getRefId() << " at "
                                 << (storage.mBrutalPickupLastPos - actor.getRefData().getPosition().asVec3()).length();
         }
-        sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
+        if (storage.mBrutalPickupItem.isSet())
+            sBrutalPickupClaims[storage.mBrutalPickupItem] = { actor.getCellRef().getRefNum(), now + 1.0 };
 
         storage.mBrutalPickupTime += duration;
         if (storage.mBrutalPickupTime > (wantShield ? BrutalPickupShieldGiveUp : BrutalPickupWeaponGiveUp))
@@ -3293,15 +3341,14 @@ namespace MWMechanics
             mDmHaveTargetPosition = false;
             mDmBackstepCooldown = 0.f;
         }
-        const ESM::RefNum pressureTargetRef = target.getCellRef().getRefNum();
-        if (fullMelee && mDmPressureTarget != pressureTargetRef)
+        if (fullMelee && mDmPressureTarget.ptrOrEmpty() != target)
         {
-            if (mDmPressureTarget.isSet())
+            if (mDmPressureTarget.id().isSet() || !target.getCellRef().getRefNum().isSet())
             {
                 stats.mBrutalNpcCombat = {};
                 stats.mBrutalBlockedByTarget = 0;
             }
-            mDmPressureTarget = pressureTargetRef;
+            mDmPressureTarget = MWWorld::SafePtr(target);
             mDmRecoveryAttack = false;
         }
         const float distToBounds = getDistanceToBounds(actor, target);
@@ -4456,15 +4503,8 @@ namespace MWMechanics
                         }
                         const float cadenceScale
                             = (target == getPlayer()) ? BrutalDifficulty::aiAttackCadenceScale() : 1.f;
-                        const auto* wt = weapon ? getWeaponType(weapon->mData.mType) : nullptr;
-                        const float skill = (wt && !wt->mSkill.empty())
-                            ? actor.getClass().getSkill(actor, wt->mSkill) : 0.f;
-                        const bool elite = skill >= 75.f;
-                        mAttackCooldown = (mDmBerserk
-                            ? (elite ? 0.65f : 0.85f) * Misc::Rng::rollClosedProbability(prng)
-                            : (elite ? (0.95f + 0.80f * Misc::Rng::rollClosedProbability(prng))
-                                     : (1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))))
-                            * cadenceScale;
+                        mAttackCooldown
+                            = rollEliteAttackCooldown(actor, weapon, mDmBerserk, cadenceScale, prng);
                         return;
                     }
                 }
@@ -4588,15 +4628,8 @@ namespace MWMechanics
                     }
                     else
                     {
-                        const auto* wt = weapon ? getWeaponType(weapon->mData.mType) : nullptr;
-                        const float skill = (wt && !wt->mSkill.empty())
-                            ? actor.getClass().getSkill(actor, wt->mSkill) : 0.f;
-                        const bool elite = skill >= 75.f;
-                        mAttackCooldown = (mDmBerserk
-                            ? (elite ? 0.65f : 0.85f) * Misc::Rng::rollClosedProbability(prng)
-                            : (elite ? (0.95f + 0.80f * Misc::Rng::rollClosedProbability(prng))
-                                     : (1.35f + 1.15f * Misc::Rng::rollClosedProbability(prng))))
-                            * cadenceScale;
+                        mAttackCooldown
+                            = rollEliteAttackCooldown(actor, weapon, mDmBerserk, cadenceScale, prng);
                     }
                 }
             }

@@ -285,6 +285,66 @@ namespace MWMechanics
                 return result;
             }
         };
+
+        struct GrabPlan
+        {
+            float turn = 0.f;
+            float contact = 0.f;
+            float release = 0.f;
+        };
+
+        std::optional<GrabPlan> planGrabReach(
+            const MWRender::Animation& animation, const ThrowSpace& space, float yaw)
+        {
+            const float start = animation.getTextKeyTime("brutal_npc_grab: start");
+            const float contact = animation.getTextKeyTime("brutal_npc_grab: grab contact") - start;
+            const float release = animation.getTextKeyTime("brutal_npc_grab: grab release") - start;
+            const auto turn = space.chooseTurn(yaw);
+            if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
+                return std::nullopt;
+            return GrabPlan{ *turn, contact, release };
+        }
+    }
+
+    bool Actors::validGrabActor(const MWWorld::Ptr& ptr) const
+    {
+        if (ptr.isEmpty() || ptr.getRefData().getCustomData() == nullptr)
+            return false;
+        const auto it = mIndex.find(ptr.mRef);
+        return it != mIndex.end() && !it->second->isInvalid();
+    }
+
+    Actor* Actors::findValidGrabActor(const MWWorld::Ptr& ptr)
+    {
+        if (ptr.isEmpty() || ptr.getRefData().getCustomData() == nullptr)
+            return nullptr;
+        const auto it = mIndex.find(ptr.mRef);
+        return (it != mIndex.end() && !it->second->isInvalid()) ? &*it->second : nullptr;
+    }
+
+    void Actors::beginPlayerGrabReach(const MWWorld::Ptr& player, const MWWorld::Ptr& npc, CharacterController& ctrl,
+        const osg::Vec3f& attackerStart, float yaw, float turn, float contact, float release, double now,
+        float speed, float stepDistance, float stepSpeed, bool counterGrab, bool forced)
+    {
+        auto& g = mPlayerGrab.emplace();
+        g.player = player;
+        g.attacker = npc;
+        g.attackerStart = attackerStart;
+        g.approachYaw = yaw;
+        g.turn = turn;
+        g.contact = contact;
+        g.release = release;
+        g.elapsed = 0.f;
+        g.stepDistance = stepDistance;
+        g.stepSpeed = stepSpeed;
+        g.holding = false;
+        g.counterGrab = counterGrab;
+        g.forced = forced;
+
+        player.getClass().getCreatureStats(player).mBrutalStamina.mGrabAttempted = true;
+        mNextGrabCheck = now + BrutalGrab::Cooldown;
+        npc.getClass().getCreatureStats(npc).mBrutalGrab = Phase::Reach;
+        ctrl.playPairedAnimation(grabGroup, speed);
     }
 
     void Actors::updatePlayerGrab(float duration)
@@ -296,9 +356,9 @@ namespace MWMechanics
             return;
 
         const auto player = getPlayer();
-        const auto playerIt = mIndex.find(player.mRef);
+        Actor* playerActor = findValidGrabActor(player);
         if (!game.mBrutalEnabled || !game.mBrutalRagdoll || !game.mDarkMessiahNpcCombat
-            || game.mBrutalClassicNpcAnimations || !game.mUseAdditionalAnimSources || playerIt == mIndex.end()
+            || game.mBrutalClassicNpcAnimations || !game.mUseAdditionalAnimSources || !playerActor
             || mSwordClinch || world->getGodModeState()
             || !MWBase::Environment::get().getMechanicsManager()->isAIActive())
         {
@@ -306,11 +366,10 @@ namespace MWMechanics
             return;
         }
         auto& stats = player.getClass().getCreatureStats(player);
-        auto& pc = playerIt->second->getCharacterController();
+        auto& pc = playerActor->getCharacterController();
         const auto& health = stats.getHealth();
         const bool held = mPlayerGrab && mPlayerGrab->holding;
-        const bool reaching = mPlayerGrab && !held && !mPlayerGrab->attacker.isEmpty()
-            && mIndex.find(mPlayerGrab->attacker.mRef) != mIndex.end()
+        const bool reaching = mPlayerGrab && !held && validGrabActor(mPlayerGrab->attacker)
             && mPlayerGrab->attacker.getClass().getCreatureStats(mPlayerGrab->attacker).mBrutalGrab == Phase::Reach;
         const bool counterGrab = mPlayerGrab && (mPlayerGrab->counterGrab || mPlayerGrab->forced);
         if ((!held && !counterGrab
@@ -388,13 +447,13 @@ namespace MWMechanics
 
         auto& g = *mPlayerGrab;
         const auto npc = g.attacker;
-        const auto it = mIndex.find(npc.mRef);
-        if (it == mIndex.end() || player != g.player || (held && (pos - g.playerStart).length2() > 48.f * 48.f))
+        Actor* npcActor = findValidGrabActor(npc);
+        if (!npcActor || player != g.player || (held && (pos - g.playerStart).length2() > 48.f * 48.f))
         {
             finishPlayerGrab();
             return;
         }
-        auto& ctrl = it->second->getCharacterController();
+        auto& ctrl = npcActor->getCharacterController();
         auto& attackerStats = npc.getClass().getCreatureStats(npc);
         auto* animation = world->getAnimation(npc);
         const auto space = spaceFor(npc);
@@ -412,26 +471,14 @@ namespace MWMechanics
                 return;
             if (forward(player.getRefData().getPosition().rot[2]) * delta > distance * .20f)
                 return;
-            const float start = animation->getTextKeyTime("brutal_npc_grab: start");
-            const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
-            const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
             const float yaw = yawOf(delta);
-            const auto turn = space.chooseTurn(yaw);
-            if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
+            const auto plan = animation ? planGrabReach(*animation, space, yaw) : std::nullopt;
+            if (!plan)
             {
                 finishPlayerGrab();
                 return;
             }
-            g.elapsed = 0.f;
-            g.attackerStart = space.base;
-            g.approachYaw = yaw;
-            g.turn = *turn;
-            g.contact = contact;
-            g.release = release;
-            stats.mBrutalStamina.mGrabAttempted = true;
-            mNextGrabCheck = now + BrutalGrab::Cooldown;
-            attackerStats.mBrutalGrab = Phase::Reach;
-            ctrl.playPairedAnimation(grabGroup);
+            beginPlayerGrabReach(player, npc, ctrl, space.base, yaw, plan->turn, plan->contact, plan->release, now);
             return;
         }
         const float maxDrift = 64.f + g.stepDistance;
@@ -569,13 +616,13 @@ namespace MWMechanics
             || npc.isEmpty() || player.isEmpty() || npc == player)
             return false;
 
-        const auto playerIt = mIndex.find(player.mRef);
-        const auto npcIt = mIndex.find(npc.mRef);
-        if (playerIt == mIndex.end() || npcIt == mIndex.end())
+        Actor* playerActor = findValidGrabActor(player);
+        Actor* npcActor = findValidGrabActor(npc);
+        if (!playerActor || !npcActor)
             return false;
 
-        auto& pc = playerIt->second->getCharacterController();
-        auto& ctrl = npcIt->second->getCharacterController();
+        auto& pc = playerActor->getCharacterController();
+        auto& ctrl = npcActor->getCharacterController();
         if (!ready(player, pc) || world->isFlying(player) || world->isSwimming(player) || !world->isOnGround(player))
             return false;
 
@@ -635,11 +682,8 @@ namespace MWMechanics
         const ThrowSpace space{ *world->getRayCasting(), player, { player, npc },
             planBase, grabRadius, grabHalfHeight, grabArm };
 
-        const float start = animation->getTextKeyTime("brutal_npc_grab: start");
-        const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
-        const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
-        const auto turn = space.chooseTurn(yaw);
-        if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
+        const auto plan = planGrabReach(*animation, space, yaw);
+        if (!plan)
             return false;
 
         if (interruptDodge)
@@ -654,26 +698,11 @@ namespace MWMechanics
 
         world->rotateObject(npc, { 0.f, 0.f, yaw });
 
-        const float grabSpeed = contact > 0.34f ? std::clamp(contact / 0.34f, 1.f, 1.50f) : 1.f;
-        const float reachTime = contact / grabSpeed;
-        auto& g = mPlayerGrab.emplace();
-        g.player = player;
-        g.attacker = npc;
-        g.attackerStart = npcBase;
-        g.approachYaw = yaw;
-        g.turn = *turn;
-        g.contact = contact;
-        g.release = release;
-        g.elapsed = 0.f;
-        g.stepDistance = stepDist;
-        g.stepSpeed = stepDist > 1.f ? std::min(stepDist / std::max(reachTime * 0.85f, 0.12f), 260.f) : 0.f;
-        g.holding = false;
-        g.counterGrab = true;
-
-        player.getClass().getCreatureStats(player).mBrutalStamina.mGrabAttempted = true;
-        mNextGrabCheck = now + BrutalGrab::Cooldown;
-        attackerStats.mBrutalGrab = Phase::Reach;
-        ctrl.playPairedAnimation(grabGroup, grabSpeed);
+        const float grabSpeed = plan->contact > 0.34f ? std::clamp(plan->contact / 0.34f, 1.f, 1.50f) : 1.f;
+        const float reachTime = plan->contact / grabSpeed;
+        const float stepSpeed = stepDist > 1.f ? std::min(stepDist / std::max(reachTime * 0.85f, 0.12f), 260.f) : 0.f;
+        beginPlayerGrabReach(player, npc, ctrl, npcBase, yaw, plan->turn, plan->contact, plan->release, now,
+            grabSpeed, stepDist, stepSpeed, true, false);
         return true;
     }
 
@@ -703,16 +732,16 @@ namespace MWMechanics
             return false;
         }
 
-        const auto playerIt = mIndex.find(player.mRef);
-        const auto npcIt = mIndex.find(npc.mRef);
-        if (playerIt == mIndex.end() || npcIt == mIndex.end())
+        Actor* playerActor = findValidGrabActor(player);
+        Actor* npcActor = findValidGrabActor(npc);
+        if (!playerActor || !npcActor)
         {
             reason = "actor is not active";
             return false;
         }
 
-        auto& pc = playerIt->second->getCharacterController();
-        auto& ctrl = npcIt->second->getCharacterController();
+        auto& pc = playerActor->getCharacterController();
+        auto& ctrl = npcActor->getCharacterController();
         if (!ready(player, pc) || world->isFlying(player) || world->isSwimming(player) || !world->isOnGround(player))
         {
             reason = "player is not standing on ground or is busy in a paired animation";
@@ -774,12 +803,9 @@ namespace MWMechanics
             return false;
         }
 
-        const float start = animation->getTextKeyTime("brutal_npc_grab: start");
-        const float contact = animation->getTextKeyTime("brutal_npc_grab: grab contact") - start;
-        const float release = animation->getTextKeyTime("brutal_npc_grab: grab release") - start;
         const float yaw = yawOf(delta);
-        const auto turn = space.chooseTurn(yaw);
-        if (!turn || start < 0.f || contact <= 0.f || release <= contact + .55f)
+        const auto plan = planGrabReach(*animation, space, yaw);
+        if (!plan)
         {
             reason = "not enough clear space around actor to lift and throw player";
             return false;
@@ -801,23 +827,8 @@ namespace MWMechanics
         cancelPlayerAttackForKick(player);
 
         const double now = world->getTimeManager()->getSimulationTime();
-        auto& g = mPlayerGrab.emplace();
-        g.player = player;
-        g.attacker = npc;
-        g.attackerStart = space.base;
-        g.approachYaw = yaw;
-        g.turn = *turn;
-        g.contact = contact;
-        g.release = release;
-        g.elapsed = 0.f;
-        g.holding = false;
-        g.counterGrab = true;
-        g.forced = true;
-
-        player.getClass().getCreatureStats(player).mBrutalStamina.mGrabAttempted = true;
-        mNextGrabCheck = now + BrutalGrab::Cooldown;
-        attackerStats.mBrutalGrab = Phase::Reach;
-        ctrl.playPairedAnimation(grabGroup);
+        beginPlayerGrabReach(player, npc, ctrl, space.base, yaw, plan->turn, plan->contact, plan->release, now,
+            1.f, 0.f, 0.f, true, true);
         return true;
     }
 
@@ -827,8 +838,7 @@ namespace MWMechanics
             return;
         // Give a released body only enough separation to clear the hand.
         const auto& npc = mPlayerGrab->attacker;
-        const auto it = npc.isEmpty() ? mIndex.end() : mIndex.find(npc.mRef);
-        if (it == mIndex.end() || it->second->isInvalid())
+        if (!validGrabActor(npc))
         {
             finishPlayerGrab(std::nullopt);
             return;
@@ -842,19 +852,17 @@ namespace MWMechanics
             return;
         const auto g = *std::exchange(mPlayerGrab, std::nullopt);
         auto world = MWBase::Environment::get().getWorld();
-        const auto npc = g.attacker.isEmpty() ? mIndex.end() : mIndex.find(g.attacker.mRef);
-        const bool attackerValid = npc != mIndex.end() && !npc->second->isInvalid()
-            && g.attacker.getRefData().getCustomData() != nullptr;
+        Actor* attackerActor = findValidGrabActor(g.attacker);
+        const bool attackerValid = attackerActor != nullptr;
         if (attackerValid)
         {
             auto& stats = g.attacker.getClass().getCreatureStats(g.attacker);
             stats.mBrutalGrab = Phase::None;
             stats.mBrutalGrabVelocity = {};
-            npc->second->getCharacterController().finishPairedAnimation(launch && launch->z() > 0.f && !stats.isDead());
+            attackerActor->getCharacterController().finishPairedAnimation(launch && launch->z() > 0.f && !stats.isDead());
         }
-        const auto player = g.player.isEmpty() ? mIndex.end() : mIndex.find(g.player.mRef);
-        if (!g.holding || player == mIndex.end() || player->second->isInvalid()
-            || g.player.getRefData().getCustomData() == nullptr)
+        Actor* playerActor = findValidGrabActor(g.player);
+        if (!g.holding || !playerActor)
             return;
         const double now = world->getTimeManager()->getSimulationTime();
         mNextGrabCheck = std::max(mNextGrabCheck, now + BrutalGrab::Cooldown);
@@ -862,7 +870,7 @@ namespace MWMechanics
         stats.mBrutalStamina.mGrabAttempted = true;
         stats.mBrutalGrab = Phase::None;
         stats.mBrutalGrabber = {};
-        auto& ctrl = player->second->getCharacterController();
+        auto& ctrl = playerActor->getCharacterController();
         ctrl.finishPairedAnimation(false);
         if (stats.isDead() || (launch && attackerValid && world->throwPlayer(g.attacker, *launch)))
             return;

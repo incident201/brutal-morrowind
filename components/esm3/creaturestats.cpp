@@ -17,6 +17,9 @@ namespace ESM
         constexpr int32_t sMaxInventorySlots = 19;
         constexpr double sMaxSavedSimTime = 1e12;
         constexpr float sMaxFortifyFatigueBonus = 1e7f;
+        constexpr double sMaxWristWoundDuration = 11.0;
+        constexpr std::size_t sMaxInstantRestores = 64;
+        constexpr std::size_t sMaxDroppedGear = 8;
 
         bool validFleeUntil(double value)
         {
@@ -26,6 +29,29 @@ namespace ESM
         bool validFortifyFatigueBonus(float value)
         {
             return std::isfinite(value) && value >= 0.f && value <= sMaxFortifyFatigueBonus;
+        }
+
+        bool validWristWound(const WristWound& wound)
+        {
+            const double duration = wound.mDeadline - wound.mStart;
+            return wound.active()
+                && std::isfinite(wound.mStart) && wound.mStart >= 0.0 && wound.mStart <= sMaxSavedSimTime
+                && std::isfinite(wound.mDeadline) && wound.mDeadline > 0.0 && wound.mDeadline <= sMaxSavedSimTime
+                && std::isfinite(duration) && duration > 0.0 && duration <= sMaxWristWoundDuration;
+        }
+
+        std::array<float, 14> sanitizeWristHands(const std::array<float, 14>& hands)
+        {
+            // Zero is the normal pre-physics pose. Keep the wound and its deadline.
+            if (std::any_of(hands.begin(), hands.end(), [](float value) { return !std::isfinite(value); }))
+                return {};
+            return hands;
+        }
+
+        bool validInstantRestore(const InstantRestore& restore)
+        {
+            return std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
+                && std::isfinite(restore.mTimeLeft) && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f;
         }
 
         bool validDroppedGear(const CreatureStats::DroppedGear& entry)
@@ -250,19 +276,14 @@ namespace ESM
                     esm.getHNT(wound.mDeadline, "BWDL");
                     esm.getHNT(wound.mPowered, "BWPO");
                     esm.getHNT(wound.mHands, "BWHN");
-                    // Zero is the normal pre-physics pose. Keep the wound and its deadline.
-                    if (std::any_of(wound.mHands.begin(), wound.mHands.end(),
-                            [](float value) { return !std::isfinite(value); }))
-                        wound.mHands = {};
+                    wound.mHands = sanitizeWristHands(wound.mHands);
                     wound.mMask = 3;
                     esm.getHNOT(wound.mMask, "BWMK");
                     if ((wound.mMask & 3u) == 0)
                         wound.mMask = 3;
                 }))
             {
-                const double duration = wound.mDeadline - wound.mStart;
-                if (std::isfinite(wound.mStart) && std::isfinite(wound.mDeadline) && duration > 0 && duration <= 11
-                    && wound.active())
+                if (validWristWound(wound))
                     mWristWound = wound;
                 else
                     SaveRecovery::discard("Invalid wrist wound timer");
@@ -294,9 +315,7 @@ namespace ESM
                 InstantRestore restore;
                 esm.getHNT("BSBM", restore.mMagnitude);
                 esm.getHNT(restore.mTimeLeft, "BSBT");
-                if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
-                    && std::isfinite(restore.mTimeLeft) && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f
-                    && mBrutalInstantRestores.size() < 64)
+                if (validInstantRestore(restore) && mBrutalInstantRestores.size() < sMaxInstantRestores)
                     mBrutalInstantRestores.push_back(restore);
                 else
                     SaveRecovery::discard("Invalid or excessive instant restore timer");
@@ -313,7 +332,7 @@ namespace ESM
                 esm.getHNT(entry.mDroppedAt, "BDTM");
                 if (!esm.applyContentFileMapping(entry.mItem))
                     return;
-                if (validDroppedGear(entry) && mBrutalDroppedGear.size() < 8)
+                if (validDroppedGear(entry) && mBrutalDroppedGear.size() < sMaxDroppedGear)
                 {
                     mBrutalDroppedGear.push_back(entry);
                 }
@@ -432,35 +451,57 @@ namespace ESM
         }
         if (mMissingACDT)
             esm.writeHNT("NOAC", mMissingACDT);
-        if (validFleeUntil(mBrutalFleeUntil) && mBrutalFleeUntil > 0.0)
-            esm.writeHNT("BFLE", mBrutalFleeUntil);
+        if (validFleeUntil(mBrutalFleeUntil))
+        {
+            if (mBrutalFleeUntil > 0.0)
+                esm.writeHNT("BFLE", mBrutalFleeUntil);
+        }
+        else if (mBrutalFleeUntil != 0.0)
+            SaveRecovery::discard("Invalid brutal flee timer on save");
         // Pre-fix saves may contain an erroneous masked-root ragdoll displacement.
         if (mDead)
             esm.writeHNT("BCPS", true);
-        if (mWristWound.active())
+        if (validWristWound(mWristWound))
         {
+            const auto hands = sanitizeWristHands(mWristWound.mHands);
             esm.writeHNT("BWST", mWristWound.mStart);
             esm.writeHNT("BWDL", mWristWound.mDeadline);
             esm.writeHNT("BWPO", mWristWound.mPowered);
-            esm.writeHNT("BWHN", mWristWound.mHands);
+            esm.writeHNT("BWHN", hands);
             esm.writeHNT("BWMK", static_cast<std::uint8_t>(mWristWound.resolvedMask()));
         }
-        if (validFortifyFatigueBonus(mBrutalFortifyFatigueBonus) && mBrutalFortifyFatigueBonus > 0.f)
-            esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
+        else if (mWristWound.active() || !std::isfinite(mWristWound.mStart) || !std::isfinite(mWristWound.mDeadline))
+            SaveRecovery::discard("Invalid wrist wound timer on save");
+        if (validFortifyFatigueBonus(mBrutalFortifyFatigueBonus))
+        {
+            if (mBrutalFortifyFatigueBonus > 0.f)
+                esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
+        }
+        else if (mBrutalFortifyFatigueBonus != 0.f)
+            SaveRecovery::discard("Invalid brutal fortify fatigue bonus on save");
         if (mBrutalStaminaExhausted)
             esm.writeHNT("BSXE", mBrutalStaminaExhausted);
+        std::size_t writtenRestores = 0;
         for (const auto& restore : mBrutalInstantRestores)
         {
-            if (!std::isfinite(restore.mMagnitude) || !(restore.mMagnitude > 0.f)
-                || !std::isfinite(restore.mTimeLeft) || !(restore.mTimeLeft > 0.f))
+            if (!validInstantRestore(restore) || writtenRestores >= sMaxInstantRestores)
+            {
+                SaveRecovery::discard("Invalid or excessive instant restore timer on save");
                 continue;
+            }
+            ++writtenRestores;
             esm.writeHNT("BSBM", restore.mMagnitude);
             esm.writeHNT("BSBT", restore.mTimeLeft);
         }
+        std::size_t writtenDroppedGear = 0;
         for (const auto& entry : mBrutalDroppedGear)
         {
-            if (!validDroppedGear(entry))
+            if (!validDroppedGear(entry) || writtenDroppedGear >= sMaxDroppedGear)
+            {
+                SaveRecovery::discard("Invalid or excessive dropped gear entry on save");
                 continue;
+            }
+            ++writtenDroppedGear;
             esm.writeFormId(entry.mItem, true, "BDRP");
             esm.writeHNT("BDSL", entry.mSlot);
             esm.writeHNT("BDTM", entry.mDroppedAt);

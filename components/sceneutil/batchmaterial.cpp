@@ -79,6 +79,12 @@ namespace SceneUtil
                 appendArray(2, *ia);
             else if (const auto* ua = uni->getUIntArray())
                 appendArray(3, *ua);
+            else if (const auto* da = uni->getDoubleArray())
+                appendArray(4, *da);
+            else if (const auto* i64 = uni->getInt64Array())
+                appendArray(5, *i64);
+            else if (const auto* u64 = uni->getUInt64Array())
+                appendArray(6, *u64);
             else
                 return {};
             return key;
@@ -735,7 +741,8 @@ namespace SceneUtil
             for (const auto& name : mPartition.varyingUniformNames)
             {
                 const auto* source = state.getUniform(name);
-                auto value = source ? internImmutableUniform(source) : getKnownDefaultUniform(name);
+                // Null means "inherit from active ancestor / default uniform" in BatchDrawState.
+                auto value = source ? internImmutableUniform(source) : osg::ref_ptr<const osg::Uniform>{};
                 appendBytes(key, value.get());
                 material.uniforms.push_back(std::move(value));
             }

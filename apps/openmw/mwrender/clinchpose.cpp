@@ -204,20 +204,20 @@ namespace MWRender
         if (auto* skeleton = mBackstabVictimSkeleton.get())
             skeleton->bumpPoseVersion();
         mBackstabVictimSkeleton = nullptr;
-        for (const auto& [node, source] : mHeldGripSourcePose)
+        for (const auto& [node, source] : mHeldGripSourcePose | std::views::reverse)
             if (node.valid())
                 node->setMatrix(source);
         mHeldGripSourcePose.clear();
-        for (const auto& [node, source] : mSwordWallSourcePose)
+        for (const auto& [node, source] : mSwordWallSourcePose | std::views::reverse)
             if (node.valid())
                 node->setMatrix(source);
         mSwordWallSourcePose.clear();
         // Recoil is fitted on top of the close spear grip.
-        for (const auto& [node, source] : mSpearSourcePose)
+        for (const auto& [node, source] : mSpearSourcePose | std::views::reverse)
             if (node.valid())
                 node->setMatrix(source);
         mSpearSourcePose.clear();
-        for (const auto& [node, source] : mClinchSourcePose)
+        for (const auto& [node, source] : mClinchSourcePose | std::views::reverse)
             if (node.valid())
                 node->setMatrix(source);
         mClinchSourcePose.clear();
@@ -627,14 +627,23 @@ namespace MWRender
                 osg::Matrixf attachedClavicle = *clavicleWorld;
                 attachedClavicle.setTrans(
                     clavicleWorld->getTrans() * (1.f - shoulderWeight) + bodyClavicle->getTrans() * shoulderWeight);
-                const osg::Matrixf parent = osg::Matrixf::inverse(clavicle->getMatrix()) * *clavicleWorld;
+                osg::Matrixd invClavicleLocalD;
+                if (!invClavicleLocalD.invert(osg::Matrixd(clavicle->getMatrix())))
+                    continue;
+                const osg::Matrixd parentD = invClavicleLocalD * osg::Matrixd(*clavicleWorld);
+                const osg::Matrixd attachedClavicleD(attachedClavicle);
+                const osg::Matrixd attachedUpperD(attachedUpper);
+                osg::Matrixd invParentD, invAttachedClavicleD, invAttachedUpperD;
+                if (!invParentD.invert(parentD) || !invAttachedClavicleD.invert(attachedClavicleD)
+                    || !invAttachedUpperD.invert(attachedUpperD))
+                    continue;
                 for (auto* bone : { clavicle, upper, fore })
                     if (std::ranges::none_of(
                             mClinchSourcePose, [bone](const auto& entry) { return entry.first.get() == bone; }))
                         mClinchSourcePose.emplace_back(bone, bone->getMatrix());
-                clavicle->setMatrix(attachedClavicle * osg::Matrixf::inverse(parent));
-                upper->setMatrix(attachedUpper * osg::Matrixf::inverse(attachedClavicle));
-                fore->setMatrix(*foreWorld * osg::Matrixf::inverse(attachedUpper));
+                clavicle->setMatrix(osg::Matrixf(attachedClavicleD * invParentD));
+                upper->setMatrix(osg::Matrixf(attachedUpperD * invAttachedClavicleD));
+                fore->setMatrix(osg::Matrixf(osg::Matrixd(*foreWorld) * invAttachedUpperD));
             }
         }
         if (mSkeleton)

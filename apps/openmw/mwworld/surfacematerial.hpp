@@ -1,6 +1,8 @@
 #ifndef OPENMW_MWWORLD_SURFACEMATERIAL_H
 #define OPENMW_MWWORLD_SURFACEMATERIAL_H
 
+#include <cctype>
+#include <span>
 #include <string_view>
 
 namespace MWWorld
@@ -17,6 +19,38 @@ namespace MWWorld
         Metal,
         Ceramic,
     };
+
+    /// Return the filename component after the last '/' or '\\'.
+    inline std::string_view surfaceFileName(std::string_view path)
+    {
+        const std::size_t slash = path.find_last_of("/\\");
+        return slash == std::string_view::npos ? path : path.substr(slash + 1);
+    }
+
+    /// Visit each contiguous ASCII alphabetic token in text until predicate returns true.
+    template <class Fn>
+    bool anyAlphaToken(std::string_view text, Fn&& predicate)
+    {
+        std::size_t i = 0;
+        const std::size_t n = text.size();
+        while (i < n)
+        {
+            while (i < n && !std::isalpha(static_cast<unsigned char>(text[i])))
+                ++i;
+            const std::size_t start = i;
+            while (i < n && std::isalpha(static_cast<unsigned char>(text[i])))
+                ++i;
+            if (i > start && predicate(text.substr(start, i - start)))
+                return true;
+        }
+        return false;
+    }
+
+    bool hasSurfaceToken(std::string_view text, std::span<const std::string_view> exact,
+        std::span<const std::string_view> prefixes = {});
+
+    /// Return true when path's filename contains an explicit metal material token.
+    bool hasMetalSurfaceToken(std::string_view path);
 
     std::string_view getSurfaceMaterialName(SurfaceMaterial material);
 

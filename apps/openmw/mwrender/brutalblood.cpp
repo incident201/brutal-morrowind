@@ -65,8 +65,13 @@ namespace MWRender
         BucketKey splatBucket(const osg::Node* node)
         {
             const auto origin = static_cast<const osg::MatrixTransform*>(node)->getMatrix().getTrans();
-            return { int(std::floor(origin.x() / 1024)), int(std::floor(origin.y() / 1024)),
-                int(std::floor(origin.z() / 1024)) };
+            const auto bucketCoord = [](float v) -> int {
+                if (!std::isfinite(v))
+                    return 0;
+                const double scaled = std::floor(static_cast<double>(v) / 1024.0);
+                return static_cast<int>(std::clamp(scaled, -1e6, 1e6));
+            };
+            return { bucketCoord(origin.x()), bucketCoord(origin.y()), bucketCoord(origin.z()) };
         }
 
         template <class Callback>
@@ -121,6 +126,38 @@ namespace MWRender
         using Mark = BrutalBlood::Mark;
 
         enum SoleStyle : unsigned { BareFoot, Shoe, ArmouredBoot };
+
+        bool validSplat(const BrutalBlood::Splat& s)
+        {
+            constexpr float MaxCoord = 1e8f;
+            const auto validCoord = [](const osg::Vec3f& v) {
+                return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z())
+                    && std::abs(v.x()) < MaxCoord && std::abs(v.y()) < MaxCoord && std::abs(v.z()) < MaxCoord;
+            };
+            const auto validAxis = [](const osg::Vec3f& v) {
+                if (!std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z())
+                    || std::abs(v.x()) > 4.f || std::abs(v.y()) > 4.f || std::abs(v.z()) > 4.f)
+                    return false;
+                const float len2 = v.length2();
+                return std::isfinite(len2) && len2 >= .5f && len2 <= 4.f;
+            };
+            if (s.worldspace.size() > MaxBloodString)
+                return false;
+            if (!validCoord(s.position) || !validAxis(s.normal) || !validAxis(s.tangent))
+                return false;
+            if (!(s.width > 0.f && s.width < 1000.f) || !(s.height > 0.f && s.height < 1000.f))
+                return false;
+            if (!(s.opacity >= 0.f && s.opacity <= 1.f))
+                return false;
+            if (!std::isfinite(s.hour) || !std::isfinite(s.wash) || s.wash < 0.)
+                return false;
+            if (s.mark == Mark::Imported
+                && (s.style < BrutalBlood::Style_World || s.style >= BrutalBlood::Style_Count))
+                return false;
+            if (s.mark == Mark::Footprint && s.style > ArmouredBoot)
+                return false;
+            return true;
+        }
 
         std::string texturePath(unsigned style)
         {
@@ -185,6 +222,12 @@ namespace MWRender
                 if (!std::isfinite(f))
                     throw std::runtime_error("Nonfinite blood record");
                 return f;
+            }
+            bool tryF32(float& out)
+            {
+                const auto n = u32();
+                std::memcpy(&out, &n, 4);
+                return std::isfinite(out);
             }
             double f64()
             {
@@ -670,6 +713,8 @@ namespace MWRender
     osg::ref_ptr<osg::StateSet> BrutalBlood::createState(
         osg::Image* image, float fade, float dry, DecalSurface surface)
     {
+        if (!mResourceSystem || !mResourceSystem->getSceneManager() || !image)
+            return nullptr;
         // Same look as the wounds on bodies: Dark Messiah's DecalModulate,
         // multiplying the already lit surface around a neutral grey.
         const auto texture = decalTexture(*mResourceSystem, image);
@@ -705,6 +750,8 @@ namespace MWRender
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(state, false);
         mResourceSystem->getSceneManager()->recreateShaders(geometry, "blooddecal");
         osg::ref_ptr<osg::StateSet> result = geometry->getStateSet();
+        if (!result)
+            return nullptr;
         if (auto* program = result->getAttribute(osg::StateAttribute::PROGRAM))
             result->setAttributeAndModes(program, flags);
         if (auto* compile = mResourceSystem->getSceneManager()->getIncrementalCompileOperation())
@@ -870,11 +917,16 @@ namespace MWRender
         {
             constexpr std::array<std::string_view, 4> styles{ "slash", "small", "big", "tiny" };
             auto& states = mWoundStates.emplace();
-            for (std::size_t i = 0; i < styles.size(); ++i)
+            if (mResourceSystem && mResourceSystem->getVFS() && mResourceSystem->getImageManager())
             {
-                const VFS::Path::Normalized path(std::string("textures/brutal_dm/model_blood_") + std::string(styles[i]) + ".png");
-                if (mResourceSystem->getVFS()->exists(path))
-                    states[i] = createState(mResourceSystem->getImageManager()->getImage(path), 0.f, 0.f, DecalSurface::Wound);
+                for (std::size_t i = 0; i < styles.size(); ++i)
+                {
+                    const VFS::Path::Normalized path(
+                        std::string("textures/brutal_dm/model_blood_") + std::string(styles[i]) + ".png");
+                    if (mResourceSystem->getVFS()->exists(path))
+                        states[i] = createState(
+                            mResourceSystem->getImageManager()->getImage(path), 0.f, 0.f, DecalSurface::Wound);
+                }
             }
         }
         return *mWoundStates;
@@ -1751,6 +1803,40 @@ namespace MWRender
         mLastHour = -1;
     }
 
+    void BrutalBlood::invalidateStateCaches()
+    {
+        unloadSplats();
+        auto& drops = mDeferredDrops[mDeferredDropSlot];
+        for (auto& [key, stateSet] : mStates)
+            if (stateSet)
+                drops.emplace_back(std::move(stateSet));
+        mStates.clear();
+        for (auto& [key, stateSet] : mProceduralLooks)
+            if (stateSet)
+                drops.emplace_back(std::move(stateSet));
+        mProceduralLooks.clear();
+        if (mProceduralState)
+        {
+            drops.emplace_back(std::move(mProceduralState));
+            mProceduralState = nullptr;
+        }
+        if (mCutRimState)
+        {
+            drops.emplace_back(std::move(mCutRimState));
+            mCutRimState = nullptr;
+        }
+        if (mWoundStates)
+        {
+            for (auto& stateSet : *mWoundStates)
+                if (stateSet)
+                    drops.emplace_back(std::move(stateSet));
+            mWoundStates.reset();
+        }
+        for (auto& [key, blood] : mItems)
+            blood.revision = nextRevision();
+        mNextScan = 0.f;
+    }
+
     void BrutalBlood::updatePoolGrowth(const Splat& splat, double hour)
     {
         if (splat.mark != Mark::Pool)
@@ -1941,7 +2027,7 @@ namespace MWRender
         // Reserve the encoded world sections before selecting variable-size weapon marks.
         for (const auto& s : mSplats)
         {
-            if (s.worldspace.size() > MaxBloodString)
+            if (!validSplat(s))
                 continue;
             Writer world;
             world.string(s.worldspace);
@@ -2028,7 +2114,7 @@ namespace MWRender
                 Writer out;
                 out.u32(key.mIndex);
                 out.u32(std::uint32_t(key.mContentFile));
-                out.f64(blood.wash);
+                out.f64(std::isfinite(blood.wash) && blood.wash > 0. ? blood.wash : 0.);
                 out.u32(1);
                 out.u32(m.style);
                 out.string(m.model);
@@ -2108,11 +2194,7 @@ namespace MWRender
                 s.mark = Mark(mark);
             }
             const auto group = budgetGroup(s.mark);
-            if (markCounts[unsigned(group)] >= markLimit(group) || !(s.width > 0.f && s.width < 1000.f)
-                || !(s.height > 0.f && s.height < 1000.f) || s.opacity < 0.f || s.opacity > 1.f
-                || s.normal.length2() < .5f || s.tangent.length2() < .5f
-                || (s.mark == Mark::Imported && (s.style < Style_World || s.style >= Style_Count))
-                || (s.mark == Mark::Footprint && s.style > ArmouredBoot))
+            if (markCounts[unsigned(group)] >= markLimit(group) || !validSplat(s))
             {
                 ESM::SaveRecovery::discard("Invalid blood splat");
                 return;
@@ -2122,7 +2204,7 @@ namespace MWRender
             splats.push_back(std::move(s));
         };
 
-        auto decodeShoes = [&](Reader& in) {
+        auto decodeShoes = [&](Reader& in, bool requireExactSize) {
             const auto id = readRef(in);
             std::array<Sole, 2> soles{};
             for (auto& sole : soles)
@@ -2131,11 +2213,16 @@ namespace MWRender
                 sole.driesAt = mRealTime + std::clamp(in.f32(), 0.f, SoleDrySeconds);
                 sole.stainedHour = in.f64();
             }
+            if (requireExactSize && in.p != in.data.size())
+            {
+                ESM::SaveRecovery::discard("Invalid blood sole record");
+                return;
+            }
             if (id.isSet() && (shoes.size() < MaxShoeOwners || shoes.contains(id)))
                 shoes.emplace(id, soles);
         };
 
-        auto decodePool = [&](Reader& in, bool hasCutOutlets) {
+        auto decodePool = [&](Reader& in, bool hasCutOutlets, bool requireExactSize) {
             const auto id = readRef(in);
             PoolSource source;
             source.bone = in.string();
@@ -2143,7 +2230,7 @@ namespace MWRender
             source.width = in.f32();
             const float remaining = in.f32();
             const auto outlet = hasCutOutlets ? in.u32() : std::uint32_t(BloodPoolOutlet::Impact);
-            if (!(source.width > 0.f && source.width <= 200.f)
+            if ((requireExactSize && in.p != in.data.size()) || !(source.width > 0.f && source.width <= 200.f)
                 || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
             {
                 ESM::SaveRecovery::discard("Invalid pool source");
@@ -2173,13 +2260,14 @@ namespace MWRender
                             ItemBlood blood;
                             blood.wash = in.f64();
                             const auto marks = in.u32();
-                            if (marks > MaxWeaponMarks)
+                            if (blood.wash < 0. || marks > MaxWeaponMarks)
                             {
                                 ESM::SaveRecovery::discard("Invalid weapon blood mark");
                                 return;
                             }
                             std::vector<WeaponMark> parsedMarks;
                             std::size_t pendingBytes = 0;
+                            bool truncated = false;
                             for (unsigned j = 0; j < marks; ++j)
                             {
                                 WeaponMark m;
@@ -2190,15 +2278,24 @@ namespace MWRender
                                 m.fingerprint |= std::uint64_t(in.u32()) << 32;
                                 m.hour = in.f64();
                                 const auto size = in.u32();
-                                if (m.style >= Style_Count || m.ordinal > 4096 || !size || size % 3
-                                    || size > MaxWeaponMarkVertices || size > (payload.size() - in.p) / AnchorBytes)
+                                if (size > (payload.size() - in.p) / AnchorBytes)
                                 {
                                     ESM::SaveRecovery::discard("Invalid weapon blood mark");
-                                    return;
+                                    truncated = true;
+                                    break;
                                 }
                                 const std::size_t bytes = std::size_t(size) * AnchorBytes;
+                                if (m.style >= Style_Count || m.ordinal > 4096 || !size || size % 3
+                                    || size > MaxWeaponMarkVertices)
+                                {
+                                    in.p += bytes;
+                                    ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                    continue;
+                                }
+                                const std::size_t anchorsStart = in.p;
                                 auto anchors = std::make_shared<WeaponAnchors>();
                                 anchors->reserve(size);
+                                bool validAnchors = true;
                                 for (unsigned k = 0; k < size; ++k)
                                 {
                                     SceneUtil::SurfaceDecals::Anchor a;
@@ -2206,21 +2303,30 @@ namespace MWRender
                                     {
                                         index = in.u32();
                                         if (index > 65535)
-                                        {
-                                            ESM::SaveRecovery::discard("Invalid weapon blood mark");
-                                            return;
-                                        }
+                                            validAnchors = false;
                                     }
-                                    for (unsigned w = 0; w < 3; ++w)
-                                        a.weights[w] = in.f32();
-                                    const float u = in.f32(), v = in.f32();
+                                    float u = 0.f, v = 0.f;
+                                    if (validAnchors)
+                                    {
+                                        for (unsigned w = 0; w < 3; ++w)
+                                            if (!in.tryF32(a.weights[w]))
+                                                validAnchors = false;
+                                        if (validAnchors && (!in.tryF32(u) || !in.tryF32(v)))
+                                            validAnchors = false;
+                                    }
+                                    if (!validAnchors)
+                                    {
+                                        in.p = anchorsStart + bytes;
+                                        break;
+                                    }
                                     a.uv = { u, v };
                                     anchors->push_back(a);
                                 }
-                                if (!SceneUtil::SurfaceDecals::validateAnchors(*anchors, MaxWeaponMarkVertices))
+                                if (!validAnchors
+                                    || !SceneUtil::SurfaceDecals::validateAnchors(*anchors, MaxWeaponMarkVertices))
                                 {
                                     ESM::SaveRecovery::discard("Invalid weapon blood mark");
-                                    return;
+                                    continue;
                                 }
                                 if (key.isSet() && pendingBytes + bytes <= remainingGeometry
                                     && (items.size() < MaxSavedItems || items.contains(key)))
@@ -2230,7 +2336,7 @@ namespace MWRender
                                     parsedMarks.push_back(std::move(m));
                                 }
                             }
-                            if (in.p != payload.size())
+                            if (!truncated && in.p != payload.size())
                             {
                                 ESM::SaveRecovery::discard("Invalid weapon blood mark");
                                 return;
@@ -2259,48 +2365,11 @@ namespace MWRender
                             break;
                         }
                         case BloodRecords::Shoes:
-                        {
-                            const auto id = readRef(in);
-                            std::array<Sole, 2> soles{};
-                            for (auto& sole : soles)
-                            {
-                                sole.blood = std::clamp(in.f32(), 0.f, 1.f);
-                                sole.driesAt = mRealTime + std::clamp(in.f32(), 0.f, SoleDrySeconds);
-                                sole.stainedHour = in.f64();
-                            }
-                            if (in.p != payload.size())
-                            {
-                                ESM::SaveRecovery::discard("Invalid blood sole record");
-                                return;
-                            }
-                            if (id.isSet() && (shoes.size() < MaxShoeOwners || shoes.contains(id)))
-                                shoes.emplace(id, soles);
+                            decodeShoes(in, true);
                             break;
-                        }
                         case BloodRecords::Pool:
-                        {
-                            const auto id = readRef(in);
-                            PoolSource source;
-                            source.bone = in.string();
-                            source.offset = in.vec();
-                            source.width = in.f32();
-                            const float remaining = in.f32();
-                            const auto outlet = in.u32();
-                            if (in.p != payload.size() || !(source.width > 0.f && source.width <= 200.f)
-                                || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
-                            {
-                                ESM::SaveRecovery::discard("Invalid pool source");
-                                return;
-                            }
-                            const float lifetime = outlet == std::uint32_t(BloodPoolOutlet::Impact)
-                                ? PoolSourceSeconds
-                                : CutPoolSourceSeconds;
-                            source.expires = mRealTime + std::clamp(remaining, 0.f, lifetime);
-                            const auto key = std::make_pair(id, BloodPoolOutlet(outlet));
-                            if (id.isSet() && (sources.size() < MaxPools || sources.contains(key)))
-                                sources.emplace(key, std::move(source));
+                            decodePool(in, true, true);
                             break;
-                        }
                         default:
                             ESM::SaveRecovery::discard("Damaged blood mark");
                             break;
@@ -2342,6 +2411,11 @@ namespace MWRender
                 const auto key = readRef(in);
                 ItemBlood blood;
                 blood.wash = in.f64();
+                if (blood.wash < 0.)
+                {
+                    ESM::SaveRecovery::discard("Invalid weapon blood wash");
+                    blood.wash = 0.;
+                }
                 const auto marks = in.u32();
                 if (marks > MaxWeaponMarks)
                     return false;
@@ -2382,14 +2456,20 @@ namespace MWRender
                             if (index > 65535)
                                 validAnchors = false;
                         }
+                        float u = 0.f, v = 0.f;
+                        if (validAnchors)
+                        {
+                            for (unsigned w = 0; w < 3; ++w)
+                                if (!in.tryF32(a.weights[w]))
+                                    validAnchors = false;
+                            if (validAnchors && (!in.tryF32(u) || !in.tryF32(v)))
+                                validAnchors = false;
+                        }
                         if (!validAnchors)
                         {
                             in.p = anchorsStart + bytes;
                             break;
                         }
-                        for (unsigned w = 0; w < 3; ++w)
-                            a.weights[w] = in.f32();
-                        const float u = in.f32(), v = in.f32();
                         a.uv = { u, v };
                         anchors->push_back(a);
                     }
@@ -2422,12 +2502,12 @@ namespace MWRender
                 if (shoeCount > MaxShoeOwners)
                     return false;
                 for (unsigned i = 0; i < shoeCount; ++i)
-                    decodeShoes(in);
+                    decodeShoes(in, false);
                 const auto sourceCount = in.u32();
                 if (sourceCount > MaxPools)
                     return false;
                 for (unsigned i = 0; i < sourceCount; ++i)
-                    decodePool(in, hasCutOutlets);
+                    decodePool(in, hasCutOutlets, false);
             }
             if (in.p != data.size())
                 return false;

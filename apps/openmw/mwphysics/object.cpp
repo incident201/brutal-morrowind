@@ -140,6 +140,9 @@ namespace MWPhysics
         mPhysicsBody = nullptr;
         mDynamicShape = nullptr;
         mDynamicMass = 0.f;
+        mMassPropertiesDirty = false;
+        mSheet = false;
+        mSheetNormal = JPH::Vec3::sAxisZ();
         mDynamicTransformReady = false;
         createStatic();
     }

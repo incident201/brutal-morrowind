@@ -32,13 +32,20 @@ namespace
 
     void trianglesToJPHMeshShape(JPH::MeshShapeSettings& mesh, const std::vector<unsigned short>& triangles)
     {
-        for (std::size_t i = 0; i < triangles.size(); i += 3)
-            mesh.mIndexedTriangles.push_back(JPH::IndexedTriangle(
-                uint32_t(triangles[i + 0]), uint32_t(triangles[i + 1]), uint32_t(triangles[i + 2])));
+        const std::size_t vertexCount = mesh.mTriangleVertices.size();
+        for (std::size_t i = 0; i + 2 < triangles.size(); i += 3)
+        {
+            const uint32_t a = triangles[i + 0];
+            const uint32_t b = triangles[i + 1];
+            const uint32_t c = triangles[i + 2];
+            if (a < vertexCount && b < vertexCount && c < vertexCount)
+                mesh.mIndexedTriangles.push_back(JPH::IndexedTriangle(a, b, c));
+        }
     }
 
     void stripsToJPHMeshShape(JPH::MeshShapeSettings& mesh, const std::vector<std::vector<unsigned short>>& strips)
     {
+        const std::size_t vertexCount = mesh.mTriangleVertices.size();
         for (const auto& strip : strips)
         {
             if (strip.size() < 3)
@@ -53,6 +60,8 @@ namespace
                 b = c;
                 c = strip[i];
                 if (a == b || b == c || a == c)
+                    continue;
+                if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
                     continue;
                 if (i % 2 == 0)
                     mesh.mIndexedTriangles.push_back(JPH::IndexedTriangle(a, b, c));

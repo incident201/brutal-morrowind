@@ -2,10 +2,11 @@
 #define OPENMW_MWWORLD_PROJECTILEMANAGER_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <osg/PositionAttitudeTransform>
@@ -85,7 +86,8 @@ namespace MWWorld
 
         void processHits();
 
-        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> getActiveProjectileBoxes(float dt) const;
+        /// Appends padded AABBs of active physical projectiles to \a out.
+        void getActiveProjectileBoxes(float dt, std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& out) const;
 
         /// Removes all current projectiles. Should be called when switching to a new worldspace.
         void clear();
@@ -173,10 +175,12 @@ namespace MWWorld
         std::vector<MagicBoltState> mMagicBolts;
         std::vector<ProjectileState> mProjectiles;
         std::vector<Ptr> mShieldActorScratch;
-        std::vector<Ptr> mShieldActorsScratch;
-        std::unordered_set<const LiveCellRefBase*> mShieldActorsDedup;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> mShieldBoxScratch;
+        mutable std::map<std::string, std::pair<float, float>, std::less<>> mMissileYBoundsCache;
         std::optional<MWPhysics::ProjectileShield> collectActorProjectileShield(const Ptr& actor) const;
         std::vector<MWPhysics::ProjectileShield> collectProjectileShields(const osg::Vec3f& nearby, float radius) const;
+        std::pair<float, float> missileYBounds(VFS::Path::NormalizedView model) const;
+        float missileTip(VFS::Path::NormalizedView model, bool backward) const;
 
         /// Place a missile as a world item with its tip \a depth past \a tip along \a direction.
         MWWorld::Ptr placeMissile(const ESM::RefId& id, const osg::Vec3f& tip, const osg::Vec3f& direction,

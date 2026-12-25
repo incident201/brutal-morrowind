@@ -321,6 +321,7 @@ namespace MWPhysics
         Resource::PhysicsShapeManager* getShapeManager();
 
         void optimize();
+        void clear();
         void enableWater(float height);
         void setWaterHeight(float height);
         void disableWater();
@@ -544,7 +545,8 @@ namespace MWPhysics
         using RayCastingInterface::castRay;
         /// Fast BVH raycast against non-held ragdoll bodies (used by Focus picking).
         RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer,
-            std::span<const MWWorld::Ptr> ignoreList = {}) const;
+            std::span<const MWWorld::Ptr> ignoreList = {}, unsigned int requiredNodeMask = ~0u,
+            bool requirePickOnlyHidden = false) const;
 
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff,

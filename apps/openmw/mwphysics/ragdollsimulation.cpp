@@ -883,24 +883,27 @@ namespace MWPhysics
         if (bodies.empty())
             return;
         float reach = sStepSizeDown;
+        constexpr float maxPlausibleSavedBottomGap = 512.f;
         if (savedBottom && std::isfinite(*savedBottom))
         {
             // The final compound hulls follow the restored animation. A
             // bind-pose estimate can leave a whole link below a thin mesh.
-            // Start the support sweep on the authored side of that mesh.
+            // Start the support sweep on the authored side of that mesh, but
+            // discard implausible gaps instead of teleporting corrupt saves skyward.
             float bottom = std::numeric_limits<float>::max();
             for (const auto* body : bodies)
                 bottom = std::min(bottom, shapeBottom(*body->GetShape(), body->GetCenterOfMassTransform()));
-            if (std::isfinite(bottom))
+            if (std::isfinite(bottom) && std::abs(*savedBottom - bottom) <= maxPlausibleSavedBottomGap)
             {
-                const float toAnchor = std::clamp(*savedBottom - bottom, -4096.f, 4096.f);
+                const float toAnchor = *savedBottom - bottom;
                 const float straddle = straddledFloorLift(mWorld, constraints);
                 const float lift = std::clamp(
-                    std::max(toAnchor, std::isfinite(straddle) ? straddle : 0.f), -4096.f, 4096.f);
+                    std::max(toAnchor, std::isfinite(straddle) ? straddle : 0.f),
+                    -maxPlausibleSavedBottomGap, maxPlausibleSavedBottomGap);
                 // A shortened limb may now be far above its former support.
                 // Sweep to the saved level, stopping at any intervening floor.
                 if (toAnchor < 0.f)
-                    reach = std::min(reach - toAnchor, 4096.f);
+                    reach = std::min(reach - toAnchor, maxPlausibleSavedBottomGap + sStepSizeDown);
                 if (lift > mWorld.GetPhysicsSettings().mSpeculativeContactDistance)
                     for (auto* body : bodies)
                         mWorld.GetBodyInterfaceNoLock().SetPosition(body->GetID(),
@@ -1046,6 +1049,7 @@ namespace MWPhysics
             expectedPartLinear[i] = bodies[i]->GetLinearVelocity();
         struct PartSnapshot
         {
+            std::size_t index;
             JPH::Body* body;
             JPH::RMat44 transform;
             JPH::Vec3 linear, angular;
@@ -1063,7 +1067,7 @@ namespace MWPhysics
                 state.center += centerOfMass(*body) * mass;
                 state.linear += body->GetLinearVelocity() * mass;
                 if (before)
-                    retained.push_back({ body, body->GetCenterOfMassTransform(), body->GetLinearVelocity(),
+                    retained.push_back({ i, body, body->GetCenterOfMassTransform(), body->GetLinearVelocity(),
                         body->GetAngularVelocity() });
             }
             if (state.mass > 0)
@@ -1275,7 +1279,8 @@ namespace MWPhysics
             result.retainedTransformError = std::max(result.retainedTransformError,
                 transformError(part.body->GetCenterOfMassTransform(), part.transform));
             result.retainedLinearVelocityError = std::max(result.retainedLinearVelocityError,
-                ((result.launched ? cutVelocity : part.linear) - part.body->GetLinearVelocity()).Length());
+                ((result.launched ? expectedPartLinear[part.index] : part.linear)
+                    - part.body->GetLinearVelocity()).Length());
             result.retainedAngularVelocityError = std::max(result.retainedAngularVelocityError,
                 (part.angular - part.body->GetAngularVelocity()).Length());
         }
@@ -1488,6 +1493,8 @@ namespace MWPhysics
         const JPH::Vec3& cutVelocity, const std::optional<std::vector<JPH::RMat44>>& desiredPose)
     {
         RagdollLimbDetachSnapshot result;
+        if (split.after.size() != bodies.size())
+            return result;
         result.poseRestored = desiredPose.has_value() && !bodies.empty() && desiredPose->size() == bodies.size();
         if (result.poseRestored)
             for (std::size_t i = 0; i < bodies.size(); ++i)

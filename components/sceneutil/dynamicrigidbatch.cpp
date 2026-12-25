@@ -48,13 +48,15 @@ namespace SceneUtil
 
     DynamicRigidBatchDrawable::FrameSlot* DynamicRigidBatchDrawable::acquireWriteSlot(std::uint64_t frameTag)
     {
+        if (frameTag == 0)
+            return nullptr;
         return reserveBatchSlot(mFrames, frameTag, mLatestFrameTag.load(std::memory_order_relaxed));
     }
 
     void DynamicRigidBatchDrawable::commitWriteSlot(FrameSlot* slot, std::uint64_t frameTag,
         const std::shared_ptr<const Snapshot>& snapshot, const osg::BoundingBoxf& totalBounds)
     {
-        if (!slot)
+        if (!slot || frameTag == 0)
             return;
         if (slot->snapshot.get() != snapshot.get())
             slot->snapshot = snapshot;
@@ -71,6 +73,11 @@ namespace SceneUtil
         if (!slot)
         {
             mLatestFrameTag.store(0, std::memory_order_release);
+            if (mPaddedBounds.valid())
+            {
+                mPaddedBounds.init();
+                dirtyBound();
+            }
             return;
         }
         slot->snapshot.reset();

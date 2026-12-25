@@ -87,6 +87,8 @@ namespace MWRender
         JPH::PhysicsSystem* mPhysicsSystem;
         std::vector<CollisionView> mCollisionViews;
         osg::ref_ptr<osg::Group> mShapesRoot;
+        std::vector<osg::ref_ptr<osg::MatrixTransform>> mTransformPool;
+        std::size_t mActiveTransforms = 0;
 
         void createGeometry();
         void destroyGeometry();

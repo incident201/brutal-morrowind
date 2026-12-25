@@ -3759,7 +3759,13 @@ namespace MWRender
                 prewarmKey.append(mPartModels[p]);
                 prewarmKey.push_back('|');
             }
+            static const Resource::ResourceSystem* sWarmedDecapSystem = nullptr;
             static std::unordered_set<std::string> sWarmedDecapSignatures;
+            if (sWarmedDecapSystem != mResourceSystem)
+            {
+                sWarmedDecapSignatures.clear();
+                sWarmedDecapSystem = mResourceSystem;
+            }
             if (!sWarmedDecapSignatures.contains(prewarmKey))
             {
                 // Compile the actual split exterior/cap layouts and material paths during
@@ -4645,17 +4651,21 @@ namespace MWRender
                                     = horizDir * std::cos(targetElev) + osg::Vec3f(0.f, 0.f, std::sin(targetElev));
                                 osg::Quat lowerRot;
                                 lowerRot.makeRotate(curDir, wantDir);
-                                const osg::Matrixf worldAdjust = osg::Matrixf::translate(-hip)
-                                    * osg::Matrixf::rotate(lowerRot) * osg::Matrixf::translate(hip);
-                                const osg::Matrixf newLocal
-                                    = (*thighWorld) * worldAdjust * osg::Matrixf::inverse(parentWorld);
-                                mBackstabSourcePose.emplace_back(thighNode, thighNode->getMatrix());
-                                thighNode->setMatrix(newLocal);
-                                if (mBodyAwarenessAnimation->mSkeleton && mBodyAwarenessAnimation->mObjectRoot)
+                                const osg::Matrixd worldAdjustD = osg::Matrixd::translate(-osg::Vec3d(hip))
+                                    * osg::Matrixd::rotate(lowerRot) * osg::Matrixd::translate(osg::Vec3d(hip));
+                                osg::Matrixd invParentWorldD;
+                                if (invParentWorldD.invert(osg::Matrixd(parentWorld)))
                                 {
-                                    mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
-                                    NpcGuardIk::refreshBoundsAfterPose(
-                                        mBodyAwarenessAnimation->mObjectRoot.get(), visitor);
+                                    const osg::Matrixf newLocal(
+                                        osg::Matrixd(*thighWorld) * worldAdjustD * invParentWorldD);
+                                    mBackstabSourcePose.emplace_back(thighNode, thighNode->getMatrix());
+                                    thighNode->setMatrix(newLocal);
+                                    if (mBodyAwarenessAnimation->mSkeleton && mBodyAwarenessAnimation->mObjectRoot)
+                                    {
+                                        mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
+                                        NpcGuardIk::refreshBoundsAfterPose(
+                                            mBodyAwarenessAnimation->mObjectRoot.get(), visitor);
+                                    }
                                 }
                             }
                         }
@@ -8570,7 +8580,8 @@ namespace MWRender
                 const float draw = maxAttack > pullStart
                     ? std::clamp((time - pullStart) / (maxAttack - pullStart), .06f, 1.f)
                     : 1.f;
-                const float hold = std::clamp((release - time) / std::max(.01f, release - stroke), 0.f, 1.f);
+                const float hold
+                    = release > stroke ? std::clamp((release - time) / std::max(.01f, release - stroke), 0.f, 1.f) : 1.f;
                 const float newWeight = draw * hold;
                 if (std::abs(newWeight - geom->getMorphTarget(1).getWeight()) > 1e-4f)
                 {
@@ -8869,11 +8880,14 @@ namespace MWRender
                     if (side.normalize() < 1e-4f)
                         side = osg::X_AXIS;
                     const osg::Vec3f up = side ^ forward;
-                    const osg::Matrixf world = osg::Matrixf(side.x(), side.y(), side.z(), 0.f, forward.x(),
-                                                   forward.y(), forward.z(), 0.f, up.x(), up.y(), up.z(), 0.f, 0.f,
-                                                   0.f, 0.f, 1.f)
-                        * osg::Matrixf::translate(nock - forward * mNockedArrowBack);
-                    mNockedArrow->setMatrix(world * osg::Matrixf::inverse(osg::computeLocalToWorld(paths.front())));
+                    const osg::Matrixd worldD = osg::Matrixd(side.x(), side.y(), side.z(), 0.0, forward.x(),
+                                                    forward.y(), forward.z(), 0.0, up.x(), up.y(), up.z(), 0.0, 0.0,
+                                                    0.0, 0.0, 1.0)
+                        * osg::Matrixd::translate(
+                            osg::Vec3d(nock) - osg::Vec3d(forward) * static_cast<double>(mNockedArrowBack));
+                    osg::Matrixd invParentD;
+                    if (invParentD.invert(osg::computeLocalToWorld(paths.front())))
+                        mNockedArrow->setMatrix(osg::Matrixf(worldD * invParentD));
                 }
             }
         }
@@ -8890,6 +8904,8 @@ namespace MWRender
             if (arrow->getNumParents() > 0)
             {
                 osg::Group* bone = arrow->getParent(0);
+                if (bone == mNockedArrow.get())
+                    return;
                 if (!mNockedArrow)
                 {
                     mNockedArrow = new osg::MatrixTransform;
@@ -8900,7 +8916,8 @@ namespace MWRender
                 if (mNockedArrow->getNumParents() == 0)
                     bone->addChild(mNockedArrow);
                 bone->removeChild(arrow);
-                mNockedArrow->addChild(arrow);
+                if (!mNockedArrow->containsNode(arrow))
+                    mNockedArrow->addChild(arrow);
                 mNockedArrow->setNodeMask(~0u);
                 if (mSkeleton)
                     mSkeleton->bumpStructureVersion();
@@ -8917,8 +8934,8 @@ namespace MWRender
         if (ammo != inv.end() && !ammo->getClass().getEnchantment(*ammo).empty())
         {
             if (mAmmunition)
-                SceneUtil::addEnchantedGlow(
-                    mAmmunition->getNode(), mResourceSystem, ammo->getClass().getEnchantmentColor(*ammo));
+                registerEquipmentGlow(SceneUtil::addEnchantedGlow(
+                    mAmmunition->getNode(), mResourceSystem, ammo->getClass().getEnchantmentColor(*ammo)));
         }
 
         updateQuiver();

@@ -205,7 +205,7 @@ namespace MWRender
         if (&skin == this)
             return;
         const auto* vertices = dynamic_cast<const osg::Vec3Array*>(skin.getVertexArray());
-        if (!vertices || contour.empty() || radius < .01f)
+        if (!vertices || contour.empty() || !(radius >= .01f))
             return;
         const float width = std::clamp(.39f * radius, .58f, 3.1f);
         const float repeats = std::clamp(std::round(radius / 5.f), 1.f, 6.f);

@@ -635,17 +635,21 @@ namespace MWInput
                 const auto& inventory = player.getClass().getInventoryStore(player);
                 const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
                 const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                const auto type = right != inventory.end() && right->getType() == ESM::Weapon::sRecordId
-                    ? right->get<ESM::Weapon>()->mBase->mData.mType : ESM::RefId{};
+                const auto type = right == inventory.end()
+                    ? ESM::WeaponType::HandToHand
+                    : (right->getType() == ESM::Weapon::sRecordId
+                        ? right->get<ESM::Weapon>()->mBase->mData.mType
+                        : ESM::WeaponType::PickProbe);
+                const bool readyToBlock = MWBase::Environment::get().getMechanicsManager()->isReadyToBlock(player);
                 const bool shield = left != inventory.end() && left->getType() == ESM::Armor::sRecordId
-                    && !(MWMechanics::getWeaponType(type)->mFlags & ESM::WeaponType::TwoHanded);
+                    && !(MWMechanics::getWeaponType(type)->mFlags & ESM::WeaponType::TwoHanded)
+                    && readyToBlock;
                 const bool parryWeapon = type == ESM::WeaponType::ShortBladeOneHand || type == ESM::WeaponType::LongBladeOneHand
                     || type == ESM::WeaponType::BluntOneHand || type == ESM::WeaponType::AxeOneHand
                     || (MWMechanics::brutalDmFirstPerson()
-                        && (MWMechanics::brutalStaffWeapon(type)
-                            || (MWMechanics::brutalPairedWeapon(type)
-                                && MWBase::Environment::get().getMechanicsManager()->isReadyToBlock(player))));
+                        && (MWMechanics::brutalStaffWeapon(type) || MWMechanics::brutalPairedWeapon(type)));
                 if (stats.getDrawState() == MWMechanics::DrawState::Weapon && !stats.isDead() && !stats.isParalyzed()
+                    && readyToBlock
                     && ((shield && Settings::game().mPlayerActiveShieldBlock)
                         || (!shield && parryWeapon && Settings::game().mDarkMessiahSwordParry)))
                 {

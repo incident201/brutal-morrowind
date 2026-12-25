@@ -116,10 +116,10 @@ namespace MWMechanics
         signed char mDeathAnimation = -1;
 
         bool mTeleported = false;
-        void resetBrutalCombatState();
 
     public:
         CreatureStats();
+        void resetBrutalCombatState();
 
         struct PowerStrike
         {
@@ -222,9 +222,7 @@ namespace MWMechanics
                 || mBrutalGroundFinisherVictim;
         }
         bool mBrutalClinchActive = false;
-        bool mBrutalClinchInterrupted = false;
         bool mBrutalClinchApplyingLossDamage = false; // Scoped native hit; never exposed to Lua.
-        std::string mBrutalClinchInterruptReason;
         bool mBrutalClinchReleaseUse = false;
         float mBrutalClinchBlendOut = 0.f;
         MWWorld::SafePtr mBrutalClinchOpponent;

@@ -471,7 +471,7 @@ namespace MWPhysics
             return new JPH::OffsetCenterOfMassShape(shape, -shape->GetCenterOfMass());
         }
 
-        JPH::ShapeSettings::ShapeResult makeSurfaceHull(JPH::Array<JPH::Vec3>&& points)
+        void dedupHullPoints(JPH::Array<JPH::Vec3>& points)
         {
             // Clipped triangles and skin seams can repeat a position many times.
             // Keep the first occurrence in mesh order, without welding nearby
@@ -486,14 +486,74 @@ namespace MWPhysics
                         points[count++] = point;
                 points.resize(count);
             }
+        }
+
+        JPH::ShapeSettings::ShapeResult createConvexHull(
+            JPH::Array<JPH::Vec3>&& points, float maxConvexRadius, float hullTolerance = .08f)
+        {
+            dedupHullPoints(points);
             JPH::ConvexHullShapeSettings settings;
-            settings.mMaxConvexRadius = .15f;
+            settings.mMaxConvexRadius = maxConvexRadius;
             // Jolt's default 1e-3f hull tolerance is tuned for meters (1 mm).
             // At ~70 Morrowind units/meter, 0.08u (~1.1 mm, well below mMaxConvexRadius)
             // avoids splitting curved extremities into hundreds of micro-facets.
-            settings.mHullTolerance = .08f;
+            settings.mHullTolerance = hullTolerance;
             settings.mPoints = std::move(points);
             return settings.Create();
+        }
+
+        float meanAbsScale(const osg::Matrixf& m)
+        {
+            const osg::Vec3f s = m.getScale();
+            return (std::abs(s.x()) + std::abs(s.y()) + std::abs(s.z())) / 3.f;
+        }
+
+        osg::Matrixf makeBodyMatrix(const JPH::Quat& rotation, const osg::Vec3f& center)
+        {
+            return osg::Matrixf::rotate(Misc::Convert::toOsg(rotation)) * osg::Matrixf::translate(center);
+        }
+
+        osg::Matrixf makeRenderFromBody(const osg::Matrixf& bone, const JPH::Quat& rotation, const osg::Vec3f& center)
+        {
+            return bone * osg::Matrixf::inverse(makeBodyMatrix(rotation, center));
+        }
+
+        void computeLowTripKick(const osg::Vec3f& kick, const JPH::Vec3& lever, float totalMass,
+            JPH::Vec3& outTrip, JPH::Vec3& outSpin, osg::Vec3f& outImpulse)
+        {
+            // A sliding kick at the shins: the whole body is thrown forward,
+            // faster than the decelerating slide, so it stays ahead of the low
+            // camera and lands in front of the player. The feet are swept a
+            // little faster than the torso, tipping the airborne body onto its
+            // back; a small side roll varies the landing.
+            constexpr float comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f; // rad/s
+            const JPH::Vec3 kickVelocity = Misc::Convert::toJolt<JPH::Vec3>(kick);
+            JPH::Vec3 along(kickVelocity.GetX(), kickVelocity.GetY(), 0);
+            const float speed = along.Length();
+            outSpin = JPH::Vec3::sZero();
+            if (speed > 1.f)
+            {
+                along /= speed;
+                const JPH::Vec3 axis = lever.Cross(along);
+                const float arm = axis.Length(); // contact height below the centre of mass
+                if (arm > 5.f)
+                {
+                    const float pitch = std::min(maxTripSpin, speed * sweep / arm);
+                    const JPH::Vec3 side = JPH::Vec3(0, 0, 1).Cross(along);
+                    float offset = lever.Dot(side);
+                    static std::atomic<unsigned> alternate{ 0 };
+                    if (std::abs(offset) < 1.f)
+                        offset = (alternate++ & 1) ? 1.f : -1.f;
+                    outSpin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
+                }
+                outTrip = along * (speed * comGain) + JPH::Vec3(0, 0, kickVelocity.GetZ());
+            }
+            outImpulse = Misc::Convert::toOsg(outTrip) * totalMass;
+        }
+
+        JPH::ShapeSettings::ShapeResult makeSurfaceHull(JPH::Array<JPH::Vec3>&& points)
+        {
+            return createConvexHull(std::move(points), .15f, .08f);
         }
 
         JPH::ShapeRefC makeDetachedShape(const std::vector<osg::Vec3f>& vertices, const osg::Matrixf& renderFromBody)
@@ -533,19 +593,7 @@ namespace MWPhysics
                 }
                 if (points.size() < 4)
                     continue;
-                if (points.size() >= 192)
-                {
-                    JPH::UnorderedSet<JPH::Vec3> seen;
-                    seen.reserve(points.size());
-                    std::size_t count = 0;
-                    for (const auto& point : points)
-                        if (seen.insert(point).second)
-                            points[count++] = point;
-                    points.resize(count);
-                }
-                JPH::ConvexHullShapeSettings settings(points, .12f);
-                settings.mHullTolerance = .08f;
-                auto convex = settings.Create();
+                auto convex = createConvexHull(std::move(points), .12f, .08f);
                 if (convex.HasError() || convex.Get()->GetInnerRadius() <= 0.f || convex.Get()->GetVolume() <= 0.f)
                     continue;
                 single = convex.Get();
@@ -1395,36 +1443,7 @@ namespace MWPhysics
                     (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(Misc::Convert::toJolt<JPH::Vec3>(mImpulse)));
             JPH::Vec3 trip = lead;
             if (kickProfile == KickProfile::LowTrip)
-            {
-                // A sliding kick at the shins: the whole body is thrown forward,
-                // faster than the decelerating slide, so it stays ahead of the low
-                // camera and lands in front of the player. The feet are swept a
-                // little faster than the torso, tipping the airborne body onto its
-                // back; a small side roll varies the landing.
-                constexpr float comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f; // rad/s
-                const JPH::Vec3 kickVelocity = Misc::Convert::toJolt<JPH::Vec3>(kick);
-                JPH::Vec3 along(kickVelocity.GetX(), kickVelocity.GetY(), 0);
-                const float speed = along.Length();
-                spin = JPH::Vec3::sZero();
-                if (speed > 1.f)
-                {
-                    along /= speed;
-                    const JPH::Vec3 axis = (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(along);
-                    const float arm = axis.Length(); // contact height below the centre of mass
-                    if (arm > 5.f)
-                    {
-                        const float pitch = std::min(maxTripSpin, speed * sweep / arm);
-                        const JPH::Vec3 side = JPH::Vec3(0, 0, 1).Cross(along);
-                        float offset = (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Dot(side);
-                        static std::atomic<unsigned> alternate{ 0 };
-                        if (std::abs(offset) < 1.f)
-                            offset = (alternate++ & 1) ? 1.f : -1.f;
-                        spin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
-                    }
-                    trip = along * (speed * comGain) + JPH::Vec3(0, 0, kickVelocity.GetZ());
-                }
-                mImpulse = Misc::Convert::toOsg(trip) * totalMass;
-            }
+                computeLowTripKick(kick, Misc::Convert::toJolt<JPH::Vec3>(*contact) - com, totalMass, trip, spin, mImpulse);
             constexpr float maxSpin = 4.f; // rad/s
             if (spin.Length() > maxSpin)
                 spin *= maxSpin / spin.Length();
@@ -1466,11 +1485,22 @@ namespace MWPhysics
             hierarchy.mSkeleton->AddJoint(part->mBone.c_str(), part->mParent);
         setupController(hierarchy);
         addToWorld(placement, std::nullopt, startAsleep);
-        if (placement == RagdollStart::Active)
+        struct RollbackGuard
         {
-            try { configureEnhancement(); }
-            catch (...) { mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get()); mRegistered = false; throw; }
-        }
+            Ragdoll* self;
+            bool committed = false;
+            ~RollbackGuard()
+            {
+                if (!committed && self->mRegistered)
+                {
+                    self->mTaskScheduler->removeRagdollBodies(
+                        self->mBodies, self->mConstraints, self->mController.get());
+                    self->mRegistered = false;
+                }
+            }
+        } rollback{ this };
+        if (placement == RagdollStart::Active)
+            configureEnhancement();
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0)
         {
             // Compatibility start/ledge paths already own their velocity change.
@@ -1487,6 +1517,7 @@ namespace MWPhysics
             mHasHeadPart = true;
         }
         recordInitialPose(bones);
+        rollback.committed = true;
     }
 
     std::optional<std::size_t> Ragdoll::cutPart(unsigned bit) const
@@ -1670,19 +1701,23 @@ namespace MWPhysics
         const bool isBipedRig = rig.mArchetype == CreatureArchetype::Biped;
         const bool isQuadrupedRig = rig.mArchetype == CreatureArchetype::Quadruped;
 
-        // Identify canonical 11 humanoid skeleton indices on upright bipedal creatures
-        // so humanoid limbs get anatomical shoulder/elbow/hip/knee profiles while any extra
-        // appendages (tails, wings, ponytails) and all non-biped creatures use universal
-        // bind-pose geometry-derived joints.
-        enum class HumanoidRole { None, Pelvis, Spine, Head, LUpperArm, LForearm, RUpperArm, RForearm, LThigh, LCalf, RThigh, RCalf };
+        // Read canonical humanoid roles persisted by buildRuntimeCreatureRig (falling back
+        // to bone-name matching only if a synthetic rig did not populate mHumanoidRole).
+        using HumanoidRole = CreatureHumanoidRole;
         std::vector<HumanoidRole> partRoles(rig.mParts.size(), HumanoidRole::None);
+        bool hasPersistedRoles = false;
+        for (std::size_t idx = 0; idx < rig.mParts.size(); ++idx)
+        {
+            partRoles[idx] = rig.mParts[idx].mHumanoidRole;
+            hasPersistedRoles |= (partRoles[idx] != HumanoidRole::None);
+        }
         auto findRole = [&](HumanoidRole role) -> std::optional<std::size_t> {
             for (std::size_t idx = 0; idx < partRoles.size(); ++idx)
                 if (partRoles[idx] == role)
                     return idx;
             return std::nullopt;
         };
-        if (isBipedRig && realThighs >= 2)
+        if (!hasPersistedRoles && isBipedRig && realThighs >= 2)
         {
             for (std::size_t idx = 0; idx < rig.mParts.size(); ++idx)
             {
@@ -1764,6 +1799,7 @@ namespace MWPhysics
             JPH::ShapeRefC mShape;
             float mSize;
             bool mScattered = false;
+            bool mUsedPosedHulls = false;
         };
         std::vector<PartBuild> builds(rig.mParts.size());
         const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(actor);
@@ -1774,14 +1810,14 @@ namespace MWPhysics
             const auto& def = rig.mParts[partIdx];
             auto& build = builds[partIdx];
             const osg::Matrixf& bone = boneAt(def);
-            const osg::Vec3f scale = bone.getScale();
-            const float size = (std::abs(scale.x()) + std::abs(scale.y()) + std::abs(scale.z())) / 3.f;
+            const float size = meanAbsScale(bone);
             if (!std::isfinite(size) || size <= 1e-3f)
                 throw std::runtime_error("Invalid creature bone scale: " + def.mBone);
             build.mSize = size;
 
             auto localCenter = def.mCenter;
             const auto posedHulls = def.fitAnimatedHulls(build.mPose, localCenter);
+            build.mUsedPosedHulls = !posedHulls.empty();
             // Ordinary limb flexion leaves the torso near its pivot.
             // A disassembled death mesh can move it by more than its
             // entire length, invalidating the upright anatomical frame.
@@ -1795,12 +1831,10 @@ namespace MWPhysics
             if (axisWorld.normalize() < 1e-6f)
                 axisWorld = osg::Vec3f(0, 0, 1);
 
-            build.mBodyWorld = JPH::RMat44::sRotationTranslation(
-                JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld)),
-                Misc::Convert::toJolt<JPH::RVec3>(center));
-            const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(build.mBodyWorld.GetQuaternion()))
-                * osg::Matrixf::translate(Misc::Convert::toOsg(build.mBodyWorld.GetTranslation()));
-            build.mRenderFromBody = bone * osg::Matrixf::inverse(bodyMatrix);
+            const JPH::Quat bodyRot = JPH::Quat::sFromTo(
+                JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld));
+            build.mBodyWorld = JPH::RMat44::sRotationTranslation(bodyRot, Misc::Convert::toJolt<JPH::RVec3>(center));
+            build.mRenderFromBody = makeRenderFromBody(bone, bodyRot, center);
 
             // Keep each fitted convex piece. Concave creature parts then
             // participate in sweeps, contacts and buoyancy with the same shape.
@@ -1825,7 +1859,7 @@ namespace MWPhysics
             part->mRenderFromBody = build.mRenderFromBody;
             part->mShape = std::move(build.mShape);
             const float size = build.mSize;
-            const float mass = std::max(0.25f, def.mMass * std::pow(size, 2.25f));
+            const float mass = std::max(0.25f, def.mMass * std::pow(size, sCreatureMassScaleExponent));
             part->mRelativeDensity = density;
             makeBody(*part, build.mBodyWorld, mass);
             // Give long chains and wide wings a larger solver budget only
@@ -1997,6 +2031,27 @@ namespace MWPhysics
             }
             if (!cachedAnatomy)
             {
+                const auto rigidBindTransform = [](const osg::Matrixf& transform, const CreatureRigPart& def,
+                    float relScale, JPH::Quat& outRot, JPH::Vec3& outPos) -> bool {
+                    osg::Vec3f t, sc;
+                    osg::Quat r, so;
+                    transform.decompose(t, r, sc, so);
+                    const JPH::Quat q = Misc::Convert::toJolt(r).Normalized();
+                    const JPH::Vec3 p = Misc::Convert::toJolt<JPH::Vec3>(t);
+                    if (RagdollEnhancement::validRotation(q) && RagdollEnhancement::finite(p))
+                    {
+                        outRot = q;
+                        outPos = p;
+                        return true;
+                    }
+                    const osg::Vec3f center = (def.mCenter * def.mBindWorld) * relScale;
+                    osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, def.mBindWorld);
+                    if (axisWorld.normalize() < 1e-6f)
+                        axisWorld = osg::Vec3f(0, 0, 1);
+                    outRot = JPH::Quat::sFromTo(JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld));
+                    outPos = Misc::Convert::toJolt<JPH::Vec3>(center);
+                    return false;
+                };
                 if (canCacheAnatomy)
                 {
                     // Build bind-pose collision exclusions from unscaled template shapes
@@ -2010,19 +2065,34 @@ namespace MWPhysics
                     for (std::size_t i = 0; i < rig.mParts.size(); ++i)
                     {
                         const auto& def = rig.mParts[i];
-                        const osg::Vec3f center = def.mCenter * def.mBindWorld;
-                        osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, def.mBindWorld);
-                        if (axisWorld.normalize() < 1e-6f)
-                            axisWorld = osg::Vec3f(0, 0, 1);
-                        const JPH::Quat bindRot = JPH::Quat::sFromTo(
-                            JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld));
-                        const JPH::Vec3 bindPos = Misc::Convert::toJolt<JPH::Vec3>(center);
-                        const osg::Matrixf bodyMatrix = osg::Matrixf::rotate(Misc::Convert::toOsg(bindRot))
-                            * osg::Matrixf::translate(center);
-                        const osg::Matrixf renderFromBody = def.mBindWorld * osg::Matrixf::inverse(bodyMatrix);
-                        JPH::ShapeRefC shape = makeCreatureShape(def.mHulls, renderFromBody);
+                        const osg::Vec3f boneS = boneAt(def).getScale();
+                        const osg::Vec3f bindS = def.mBindWorld.getScale();
+                        const bool reuseLiveShape = i < builds.size() && !builds[i].mUsedPosedHulls
+                            && mParts[i]->mShape && (boneS - bindS).length2() < 1e-6f;
+                        JPH::Quat bindRot;
+                        JPH::Vec3 bindPos;
+                        JPH::ShapeRefC shape;
+                        if (reuseLiveShape)
+                        {
+                            const osg::Matrixf transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * def.mBindWorld;
+                            if (rigidBindTransform(transform, def, 1.f, bindRot, bindPos))
+                                shape = mParts[i]->mShape;
+                        }
                         if (!shape)
-                            shape = new JPH::CapsuleShape(std::max(def.mHalfLength, .05f), std::max(def.mRadius, 1.5f));
+                        {
+                            const osg::Vec3f center = def.mCenter * def.mBindWorld;
+                            osg::Vec3f axisWorld = osg::Matrixf::transform3x3(def.mAxis, def.mBindWorld);
+                            if (axisWorld.normalize() < 1e-6f)
+                                axisWorld = osg::Vec3f(0, 0, 1);
+                            bindRot = JPH::Quat::sFromTo(
+                                JPH::Vec3(0, 1, 0), Misc::Convert::toJolt<JPH::Vec3>(axisWorld));
+                            bindPos = Misc::Convert::toJolt<JPH::Vec3>(center);
+                            const osg::Matrixf renderFromBody = makeRenderFromBody(def.mBindWorld, bindRot, center);
+                            shape = makeCreatureShape(def.mHulls, renderFromBody);
+                            if (!shape)
+                                shape = new JPH::CapsuleShape(
+                                    std::max(def.mHalfLength, .05f), std::max(def.mRadius, 1.5f));
+                        }
                         anatomySettings.mParts[i].SetShape(shape.GetPtr());
                         anatomySettings.mParts[i].mPosition = JPH::RVec3(bindPos);
                         anatomySettings.mParts[i].mRotation = bindRot;
@@ -2047,12 +2117,15 @@ namespace MWPhysics
                     for (std::size_t i = 0; i < mParts.size(); ++i)
                     {
                         const float s = i < builds.size() ? builds[i].mSize : 1.f;
-                        const auto scaledBind = rig.mParts[i].mBindWorld * osg::Matrixf::scale(s, s, s);
+                        const float bindScale = meanAbsScale(rig.mParts[i].mBindWorld);
+                        const float relScale = bindScale > 1e-6f ? s / bindScale : 1.f;
+                        const auto scaledBind = rig.mParts[i].mBindWorld
+                            * osg::Matrixf::scale(relScale, relScale, relScale);
                         const auto transform = osg::Matrixf::inverse(mParts[i]->mRenderFromBody) * scaledBind;
-                        const auto axis = [&](unsigned j) {
-                            return JPH::Vec4(transform(j, 0), transform(j, 1), transform(j, 2), transform(j, 3));
-                        };
-                        bind.emplace_back(axis(0), axis(1), axis(2), axis(3));
+                        JPH::Quat bindRot;
+                        JPH::Vec3 bindPos;
+                        rigidBindTransform(transform, rig.mParts[i], relScale, bindRot, bindPos);
+                        bind.push_back(JPH::Mat44::sRotationTranslation(bindRot, bindPos));
                     }
                     settings.DisableParentChildCollisions(bind.data());
                     cachedAnatomy = const_cast<JPH::GroupFilterTable*>(static_cast<const JPH::GroupFilterTable*>(
@@ -2275,28 +2348,7 @@ namespace MWPhysics
                 const JPH::Vec3 lever = contactPoint - com;
                 if (kickProfile == KickProfile::LowTrip)
                 {
-                    constexpr float comGain = 1.3f, sweep = .35f, maxTripSpin = 3.5f;
-                    const JPH::Vec3 kickVelocity = Misc::Convert::toJolt<JPH::Vec3>(kick);
-                    JPH::Vec3 along(kickVelocity.GetX(), kickVelocity.GetY(), 0);
-                    const float speed = along.Length();
-                    if (speed > 1.f)
-                    {
-                        along /= speed;
-                        const JPH::Vec3 axis = lever.Cross(along);
-                        const float arm = axis.Length();
-                        if (arm > 5.f)
-                        {
-                            const float pitch = std::min(maxTripSpin, speed * sweep / arm);
-                            const JPH::Vec3 side = JPH::Vec3(0, 0, 1).Cross(along);
-                            float offset = lever.Dot(side);
-                            static std::atomic<unsigned> alternate{ 0 };
-                            if (std::abs(offset) < 1.f)
-                                offset = (alternate++ & 1) ? 1.f : -1.f;
-                            spin = axis / arm * pitch + along * (offset > 0 ? .4f : -.4f) * pitch;
-                        }
-                        trip = along * (speed * comGain) + JPH::Vec3(0, 0, kickVelocity.GetZ());
-                    }
-                    mImpulse = Misc::Convert::toOsg(trip) * totalMass;
+                    computeLowTripKick(kick, lever, totalMass, trip, spin, mImpulse);
                 }
                 else
                 {
@@ -2590,19 +2642,38 @@ namespace MWPhysics
         }
         setupController(settings);
         addToWorld(placement, savedBottom, startAsleep);
+        struct RollbackGuard
+        {
+            Ragdoll* self;
+            bool committed = false;
+            ~RollbackGuard()
+            {
+                if (committed)
+                    return;
+                if (!self->mLooseMeshes.empty())
+                {
+                    std::vector<JPH::Body*> looseBodies;
+                    looseBodies.reserve(self->mLooseMeshes.size());
+                    for (const auto& prop : self->mLooseMeshes)
+                        if (prop && prop->mBody)
+                            looseBodies.push_back(prop->mBody);
+                    if (!looseBodies.empty())
+                        self->mTaskScheduler->removeRagdollBodies(looseBodies, {}, nullptr);
+                    self->mLooseMeshes.clear();
+                }
+                if (self->mRegistered)
+                {
+                    self->mTaskScheduler->removeRagdollBodies(
+                        self->mBodies, self->mConstraints, self->mController.get());
+                    self->mRegistered = false;
+                }
+            }
+        } rollback{ this };
         // A live impact needs drives immediately. On load PhysicsSystem
         // configures the controller after rebuilding the last tail joint,
         // so the self-collision filter sees the actual restored contacts.
         if (placement == RagdollStart::Active)
-        {
-            try { configureEnhancement(); }
-            catch (...)
-            {
-                mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
-                mRegistered = false;
-                throw;
-            }
-        }
+            configureEnhancement();
         if (!rig.mLooseMeshes.empty())
             dropLooseMeshes(placement);
         if (Settings::game().mRagdollEnhancement && kick.length2() > 0.f)
@@ -2622,6 +2693,7 @@ namespace MWPhysics
             mHasHeadPart = true;
         }
         recordInitialPose(bones);
+        rollback.committed = true;
     }
 
     void Ragdoll::dropLooseMeshes(RagdollStart placement)
@@ -4755,10 +4827,6 @@ namespace MWPhysics
             return false;
         releaseWallPin(false);
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
-        mPublishedSleep = false;
-        mWallPinPart = part;
-        mWallPinDir = pinDir;
-        mWallPinNormal = wallNormal;
         WallPinCarryParams params;
         params.part = part;
         params.targetWallPos = Misc::Convert::toJolt<JPH::RVec3>(wallPos);
@@ -4767,7 +4835,13 @@ namespace MWPhysics
         params.partClearance = std::clamp(partClearance, 5.f, 16.f);
         params.carrySpeed = carrySpeed;
         params.maxTime = maxTime;
-        return mController->startWallPinCarry(params);
+        if (!mController->startWallPinCarry(params))
+            return false;
+        mPublishedSleep = false;
+        mWallPinPart = part;
+        mWallPinDir = pinDir;
+        mWallPinNormal = wallNormal;
+        return true;
     }
 
     WallPinCarryStatus Ragdoll::pollWallPinCarry(
@@ -4924,6 +4998,7 @@ namespace MWPhysics
             mWallPinConstraint = nullptr;
         }
         mWallPinned = false;
+        mWallPinPart = 0;
         if (mController)
         {
             if (wakeAndNudge && wasPinned)

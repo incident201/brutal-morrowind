@@ -6,7 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <memory>
 
 #include <osg/GL>
 
@@ -135,8 +135,10 @@ namespace SceneUtil
         }
         struct Slot : BatchSlot
         {
-            std::vector<std::uint8_t> vertices;
-            std::vector<std::uint32_t> indices;
+            std::unique_ptr<std::uint8_t[]> vertices;
+            std::size_t vertexCapacity = 0;
+            std::unique_ptr<std::uint32_t[]> indices;
+            std::size_t indexCapacity = 0;
             std::size_t usedBytes = 0;
             std::size_t usedIndices = 0;
             std::uint64_t vertexLowSinceTag = 0;

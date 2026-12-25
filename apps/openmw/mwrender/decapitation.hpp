@@ -461,15 +461,28 @@ namespace MWRender
             osg::Matrixd toLocal, initialInverse;
             unsigned traversal = ~0u;
 
-            osg::Geometry* sample(unsigned frame)
+            osg::ref_ptr<osg::Geometry> sample(unsigned frame, osg::Matrixd* outToLocal = nullptr)
             {
-                if (frame != CutSurface::sQuery && traversal == frame) return sampled;
-                traversal = frame;
-                sampled = nullptr;
-                if (!bones || !rig) return nullptr;
+                const bool isQuery = frame == CutSurface::sQuery;
+                if (!isQuery && traversal == frame)
+                {
+                    if (outToLocal)
+                        *outToLocal = toLocal;
+                    return sampled;
+                }
+                if (!isQuery)
+                {
+                    traversal = frame;
+                    sampled = nullptr;
+                }
+                if (!bones || !rig)
+                    return nullptr;
                 const auto anchor = bones(neckBone);
-                if (!anchor) return nullptr;
-                toLocal = osg::Matrixd::inverse(*anchor);
+                if (!anchor)
+                    return nullptr;
+                osg::Matrixd localToLocal;
+                if (!localToLocal.invert(osg::Matrixd(*anchor)))
+                    return nullptr;
                 osg::NodePath path;
                 std::vector<osg::ref_ptr<osg::Node>> keepAlive;
                 path.reserve(sourcePath.size());
@@ -477,7 +490,8 @@ namespace MWRender
                 for (const auto& weak : sourcePath)
                 {
                     osg::ref_ptr<osg::Node> node;
-                    if (!weak.lock(node)) return nullptr;
+                    if (!weak.lock(node))
+                        return nullptr;
                     path.push_back(node.get());
                     keepAlive.push_back(std::move(node));
                 }
@@ -486,8 +500,15 @@ namespace MWRender
                         return std::optional<osg::Matrixf>(found->second * *anchor);
                     return bones(name);
                 };
-                sampled = rig->snapshotWorldGeometry(path, posed, false, true);
-                return sampled;
+                osg::ref_ptr<osg::Geometry> result = rig->snapshotWorldGeometry(path, posed, false, true);
+                if (outToLocal)
+                    *outToLocal = localToLocal;
+                if (!isQuery)
+                {
+                    toLocal = localToLocal;
+                    sampled = result;
+                }
+                return result;
             }
         };
         class ArticulatedSurface final : public CutSurface
@@ -527,7 +548,8 @@ namespace MWRender
                 if (!source || !source->rig || !source->bones || !buffer)
                     return false;
                 std::lock_guard sourceLock(source->mutex);
-                if (const auto* sampled = source->sample(frame))
+                osg::Matrixd localToLocal;
+                if (const auto sampled = source->sample(frame, &localToLocal))
                 {
                     const auto* p = dynamic_cast<const osg::Vec3Array*>(sampled->getVertexArray());
                     const auto* n = dynamic_cast<const osg::Vec3Array*>(sampled->getNormalArray());
@@ -544,10 +566,10 @@ namespace MWRender
                         const auto& vertex = vertices[i];
                         if (vertex.fixed || !validIndices(p->size(), vertex))
                             continue;
-                        (*outP)[i] = interpolate(*p, vertex) * source->toLocal;
+                        (*outP)[i] = interpolate(*p, vertex) * localToLocal;
                         if (hasOutN)
                         {
-                            (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), source->toLocal);
+                            (*outN)[i] = osg::Matrixd::transform3x3(interpolate(*n, vertex), localToLocal);
                             (*outN)[i].normalize();
                         }
                         if (hasOutT)
@@ -556,7 +578,7 @@ namespace MWRender
                             for (unsigned j = 0; j < 3; ++j)
                                 tangent += (*t)[vertex.indices[j]] * vertex.weights[j];
                             auto xyz = osg::Matrixd::transform3x3(
-                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), source->toLocal);
+                                osg::Vec3f(tangent.x(), tangent.y(), tangent.z()), localToLocal);
                             xyz.normalize();
                             (*outT)[i] = osg::Vec4f(xyz, tangent.w());
                         }

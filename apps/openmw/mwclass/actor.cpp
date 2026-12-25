@@ -413,7 +413,7 @@ namespace MWClass
     {
         const MWMechanics::Movement& movementSettings = ptr.getClass().getMovementSettings(ptr);
         const bool kineticPlayer = movementSettings.mIsStrafing && ptr == MWMechanics::getPlayer()
-            && Settings::game().mKineticPlayerMovement;
+            && MWMechanics::brutalKineticPlayerMovement();
         return movementSettings.getSpeed(getMaxSpeed(ptr), kineticPlayer);
     }
 

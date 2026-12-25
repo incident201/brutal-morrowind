@@ -66,6 +66,7 @@ namespace MWRender
         void removeFromScene() override;
         void restoreTransientPose() override;
         virtual void restoreGuardPoses() {}
+        void restoreGuardAndHitPoses();
         void applyHitPose();
         void addHitImpulse(const osg::Vec3f& point, const osg::Vec3f& direction, int part, float force,
             const std::optional<osg::Vec3f>& heavySource);

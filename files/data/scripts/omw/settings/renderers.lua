@@ -108,7 +108,9 @@ return function(registerRenderer)
             argument = applyDefaults(argument, defaultArgument)
             local lastInput = nil
             local text = tostring(value)
-            if argument.precision then
+            if type(argument.precision) == 'number' and argument.precision >= 0
+                and argument.precision < math.huge
+                and math.floor(argument.precision) == argument.precision and type(value) == 'number' then
                 text = string.format('%.' .. argument.precision .. 'f', value)
                 if argument.precision > 0 then
                     text = text:gsub('0+$', ''):gsub('%.$', '')

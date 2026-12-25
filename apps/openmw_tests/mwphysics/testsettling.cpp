@@ -119,6 +119,62 @@ namespace
         EXPECT_EQ(classifySurface("tx_wood_log_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
     }
 
+    TEST(SurfaceMaterial, MossyHardSurfacesAndFurnitureContainersPreserveMaterialAndDensity)
+    {
+        using MWWorld::SurfaceMaterial;
+        using MWWorld::classifySurface;
+        using MWWorld::hasMetalSurfaceToken;
+        using MWWorld::propWaterDensity;
+
+        // Hard materials beat surface overlays (moss/ivy/vine).
+        EXPECT_EQ(classifySurface("tx_stone_moss_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+        EXPECT_EQ(classifySurface("tx_dwrv_moss.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Metal);
+        EXPECT_EQ(classifySurface("", "in_velothi_ivy_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+        EXPECT_EQ(classifySurface("tx_wood_moss_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_moss_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Earth);
+
+        // Metal/furniture containers are not downgraded to paper or flora density.
+        EXPECT_GT(propWaterDensity("dwrv_scroll_case_01.nif", ""), 5.f);
+        EXPECT_GT(propWaterDensity("furn_book_case_01.nif", ""), 1.f);
+        EXPECT_GT(propWaterDensity("a_bk_iron_cuirass.nif", "bk_iron_01"), 5.f);
+        EXPECT_LT(propWaterDensity("contain_barrel_herb_01.nif", "barrel_01_herbs"), 1.f);
+        EXPECT_LT(propWaterDensity("contain_crate_saltrice_01.nif", ""), 1.f);
+        EXPECT_LT(propWaterDensity("com_sack_01_saltrice.nif", ""), 1.f);
+
+        // Plant species still beat metal color words.
+        EXPECT_EQ(classifySurface("", "flora_gold_kanet_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Earth);
+        EXPECT_GT(propWaterDensity("flora_gold_kanet_01.nif", "ingred_gold_kanet_01"), 1.f);
+        EXPECT_LT(propWaterDensity("flora_gold_kanet_01.nif", "ingred_gold_kanet_01"), 2.f);
+
+        // Generic furn_* tokens without wood furniture words no longer default to Wood.
+        EXPECT_EQ(classifySurface("", "furn_brazier_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "furn_lantern_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+        EXPECT_EQ(classifySurface("", "furn_stone_hearth_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+        EXPECT_GT(propWaterDensity("furn_brazier_01.nif", ""), 1.f);
+
+        // Shared metal token helper recognizes dwemer/silver/iron without matching ironwood.
+        EXPECT_TRUE(hasMetalSurfaceToken("tr/m/tr_dwemer_chest_01.nif"));
+        EXPECT_TRUE(hasMetalSurfaceToken("m/misc_silver_urn.nif"));
+        EXPECT_FALSE(hasMetalSurfaceToken("m/ironwood_01.nif"));
+    }
+
+    TEST(SuperKick, TransferGuardsNonFiniteVelocitiesAndClamps)
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const float huge = std::numeric_limits<float>::max();
+
+        EXPECT_EQ(MWPhysics::SuperKick::transfer(JPH::Vec3(nan, 100.f, 0.f)), JPH::Vec3::sZero());
+        EXPECT_EQ(MWPhysics::SuperKick::transfer(JPH::Vec3(inf, 0.f, 0.f)), JPH::Vec3::sZero());
+        EXPECT_EQ(MWPhysics::SuperKick::transfer(JPH::Vec3(-inf, 50.f, 0.f)), JPH::Vec3::sZero());
+        EXPECT_EQ(MWPhysics::SuperKick::transfer(JPH::Vec3(huge, huge, huge)), JPH::Vec3::sZero());
+
+        const JPH::Vec3 moderate = MWPhysics::SuperKick::transfer(JPH::Vec3(100.f, 0.f, 0.f));
+        EXPECT_NEAR(moderate.GetX(), 100.f * MWPhysics::SuperKick::MomentumShare, 1e-3f);
+        const JPH::Vec3 clamped = MWPhysics::SuperKick::transfer(JPH::Vec3(10000.f, 0.f, 0.f));
+        EXPECT_NEAR(clamped.Length(), MWPhysics::SuperKick::MaximumTransferSpeed, 1e-3f);
+    }
+
     TEST(NavigatorStub, AddDoorObjectIsANoOp)
     {
         DetourNavigator::NavigatorStub stub;
@@ -4036,5 +4092,77 @@ namespace
 
         events.forget(mWorld, *c);
         EXPECT_EQ(events.countExclusions(*a), 0);
+    }
+
+    TEST_F(JoltWorld, ContactEventsExpiresWhenInactiveBodyMovesWithDontActivate)
+    {
+        auto* a = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::PROP);
+        auto* c = add(new JPH::SphereShape(4), RVec3(2, 0, 20), ObjectLayers::ACTOR);
+        auto& iface = mWorld.GetBodyInterfaceNoLock();
+        iface.DeactivateBody(a->GetID());
+        iface.DeactivateBody(c->GetID());
+
+        ContactEvents events;
+        events.exclude(mWorld, *a, *c, 0.05f);
+        events.expireExclusions(mWorld, 0.10f);
+        ASSERT_EQ(events.countExclusions(*a), 1);
+
+        // Moving the inactive kinematic actor away with DontActivate must re-check and expire.
+        iface.SetPosition(c->GetID(), RVec3(50, 0, 20), JPH::EActivation::DontActivate);
+        ASSERT_FALSE(a->IsActive());
+        ASSERT_FALSE(c->IsActive());
+        events.expireExclusions(mWorld, 0.05f);
+        EXPECT_EQ(events.countExclusions(*a), 0);
+    }
+
+    TEST_F(JoltWorld, SavedBottomDiscardsImplausibleGap)
+    {
+        JPH::BodyCreationSettings settings(
+            new JPH::SphereShape(4), RVec3(0, 0, 20), Quat::sIdentity(), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
+        configureDynamicBody(settings, 1.f);
+        auto* corruptBody = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(corruptBody);
+
+        // Bogus finite savedBottom (>512u gap) must be discarded rather than lifting 4096u skyward.
+        mScheduler.addRagdollBodies(
+            { corruptBody }, {}, nullptr, Vec3(0, 0, 20), RagdollStart::Saved, 1e9f, true);
+        EXPECT_NEAR(static_cast<float>(corruptBody->GetPosition().GetZ()), 20.f, 0.5f);
+        mScheduler.removeRagdollBodies({ corruptBody }, {}, nullptr);
+
+        auto* validBody = mScheduler.createPhysicsBody(settings);
+        mBodies.push_back(validBody);
+        // Plausible savedBottom (bottom=16 -> savedBottom=30, +14u lift) is still applied.
+        mScheduler.addRagdollBodies(
+            { validBody }, {}, nullptr, Vec3(0, 0, 20), RagdollStart::Saved, 30.f, true);
+        EXPECT_NEAR(static_cast<float>(validBody->GetPosition().GetZ()), 34.f, 0.5f);
+        mScheduler.removeRagdollBodies({ validBody }, {}, nullptr);
+    }
+
+    TEST_F(JoltWorld, PerFragmentResetCalmDoesNotDelaySiblingFragmentSettling)
+    {
+        auto* torso = add(new JPH::SphereShape(4), RVec3(0, 0, 20), ObjectLayers::RAGDOLL);
+        auto* head = add(new JPH::SphereShape(4), RVec3(30, 0, 20), ObjectLayers::RAGDOLL);
+        RagdollController rig;
+        rig.mWorld = &mWorld;
+        rig.mBodies = { torso, head };
+        rig.mPartFragment = { 0u, 1u };
+        rig.mHasSettled = true;
+        rig.mSimulatedAge = 6.f;
+        rig.mActiveAge = 3.f;
+        rig.mFragActiveAge[0] = 3.f;
+        rig.mFragActiveAge[1] = 3.f;
+        rig.mCalmTime[0] = 1.f;
+        rig.mCalmTime[1] = 1.f;
+
+        // Waking fragment 1 must not reset ragdoll-wide mActiveAge or fragment 0's settling age.
+        rig.resetCalm(1);
+        EXPECT_FLOAT_EQ(rig.mActiveAge, 3.f);
+        EXPECT_FLOAT_EQ(rig.mFragActiveAge[0], 3.f);
+        EXPECT_FLOAT_EQ(rig.mFragActiveAge[1], 0.f);
+
+        std::vector<JPH::Body*> calm;
+        rig.collectCalmBodies(calm);
+        ASSERT_EQ(calm.size(), 1u);
+        EXPECT_EQ(calm[0], torso);
     }
 }

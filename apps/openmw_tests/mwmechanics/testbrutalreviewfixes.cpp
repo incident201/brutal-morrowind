@@ -28,10 +28,16 @@
 #include <cstdint>
 #include <type_traits>
 
+#include <apps/openmw/mwbase/environment.hpp>
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
 #include <apps/openmw/mwmechanics/combat.hpp>
 #include <apps/openmw/mwmechanics/creaturestats.hpp>
 #include <apps/openmw/mwmechanics/npcapproach.hpp>
+#include <apps/openmw/mwmechanics/wristcontact.hpp>
+#include <apps/openmw/mwworld/esmstore.hpp>
+#include <array>
+#include <span>
+#include <utility>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <apps/openmw/mwphysics/projectile.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
@@ -48,6 +54,12 @@
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/shadowcullcapture.hpp>
 #include <components/sceneutil/util.hpp>
+
+namespace MWMechanics
+{
+    float integrateLethalMagicTimeline(float startHp, float maxHp, float windowSeconds,
+        std::span<const std::pair<float, float>> rates, std::span<const std::pair<float, float>> steps);
+}
 
 namespace
 {
@@ -700,5 +712,125 @@ namespace
         EXPECT_EQ(MWMechanics::getLastCombatAttackId(), 0u);
         EXPECT_EQ(MWMechanics::nextCombatAttackId(), 1u);
         MWMechanics::resetCombatAttackId();
+    }
+
+    TEST(BrutalWristContact, TwoHandedRayDistance2MatchesExactSegmentClosestApproach)
+    {
+        using MWMechanics::WristContact::Zone;
+        using MWMechanics::WristContact::closestSegmentPair;
+
+        // Single-hand sphere (a == b) clamps ray projection to [0, reach].
+        {
+            const Zone single{ { 1.f, 5.f, 0.f }, { 1.f, 5.f, 0.f }, 1u };
+            EXPECT_NEAR(single.rayDistance2({ 0.f, 1.f, 0.f }, 10.f), 1.f, 1e-5f);
+            EXPECT_NEAR(single.rayDistance2({ 0.f, 1.f, 0.f }, 2.f), 1.f + 9.f, 1e-5f);
+            const Zone behind{ { 1.f, -3.f, 0.f }, { 1.f, -3.f, 0.f }, 1u };
+            EXPECT_NEAR(behind.rayDistance2({ 0.f, 1.f, 0.f }, 10.f), 10.f, 1e-5f);
+        }
+
+        // Two-handed segment spanning behind and in front of eye (depth < 0 on infinite line):
+        // rayDistance2 must match exact closestSegmentPair on [0, reach * dir].
+        {
+            const Zone span{ { 1.f, -10.f, 0.f }, { 2.f, 1.f, 0.f }, 3u };
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            const float expected = closestSegmentPair({}, dir * 50.f, span.a, span.b).distance2;
+            EXPECT_NEAR(span.rayDistance2(dir, 50.f), expected, 1e-5f);
+            // Infinite reach (as used by Sweep::select) must stay finite and match.
+            const float infResult = span.rayDistance2(dir, std::numeric_limits<float>::max());
+            EXPECT_TRUE(std::isfinite(infResult));
+            EXPECT_NEAR(infResult, expected, 1e-5f);
+        }
+
+        // Skew 3D segment where closest point to ray lies beyond finite reach.
+        {
+            const Zone farSeg{ { 0.f, 20.f, 1.f }, { 2.f, 30.f, -1.f }, 3u };
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            const float reach = 10.f;
+            const float expected = closestSegmentPair({}, dir * reach, farSeg.a, farSeg.b).distance2;
+            EXPECT_NEAR(farSeg.rayDistance2(dir, reach), expected, 1e-4f);
+            // With unlimited reach, closest point lies at s = 0.25 -> p = (0.5, 22.5, 0.5) -> dist2 = 0.5.
+            const float infResult = farSeg.rayDistance2(dir, std::numeric_limits<float>::max());
+            EXPECT_TRUE(std::isfinite(infResult));
+            EXPECT_NEAR(infResult, 0.5f, 1e-4f);
+        }
+    }
+
+    TEST(BrutalCreatureStatsReset, ResetBrutalCombatStateClearsRecoilInterruptAndDeferredDeathVoice)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+
+        MWMechanics::CreatureStats stats;
+        stats.mBrutalParried = true;
+        stats.mBrutalGuardBreakRecoil = true;
+        stats.mBrutalInterruptMelee = true;
+        stats.mBrutalDeferredDeathVoiceTicks = 4;
+        stats.mBrutalClinchActive = true;
+        stats.mBrutalClinchPhase = 2;
+
+        stats.resetBrutalCombatState();
+
+        EXPECT_FALSE(stats.mBrutalParried);
+        EXPECT_FALSE(stats.mBrutalGuardBreakRecoil);
+        EXPECT_FALSE(stats.mBrutalInterruptMelee);
+        EXPECT_EQ(stats.mBrutalDeferredDeathVoiceTicks, 0);
+        EXPECT_FALSE(stats.mBrutalClinchActive);
+        EXPECT_EQ(stats.mBrutalClinchPhase, 0);
+    }
+
+    TEST(BrutalLethalMagicTimeline, IntegratesRatesStepsAndClampingAccurately)
+    {
+        using Entry = std::pair<float, float>;
+
+        // Simple lethal DoT: 11 HP at -5 HP/s drops below 1.0 at t = (11 - 1) / 5 = 2.0s.
+        {
+            const std::array<Entry, 1> rates{ Entry{ -5.f, 3.f } };
+            const float death = MWMechanics::integrateLethalMagicTimeline(11.f, 50.f, 3.f, rates, {});
+            EXPECT_NEAR(death, 2.f, 1e-4f);
+        }
+
+        // Non-lethal DoT: 11 HP at -5 HP/s for only 1.5s ends at 3.5 HP >= 1.0 -> -1.f.
+        {
+            const std::array<Entry, 1> rates{ Entry{ -5.f, 1.5f } };
+            EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(11.f, 50.f, 3.f, rates, {}), 0.f);
+        }
+
+        // Competing RestoreHealth keeps actor alive during its duration, then remaining DoT kills:
+        // t in [0, 1]: net = -10 + 10 = 0 -> HP stays 6.
+        // t in [1, 3]: net = -10 -> drops below 1.0 at t = 1 + (6 - 1) / 10 = 1.5s.
+        {
+            const std::array<Entry, 2> rates{ Entry{ -10.f, 3.f }, Entry{ 10.f, 1.f } };
+            const float death = MWMechanics::integrateLethalMagicTimeline(6.f, 50.f, 3.f, rates, {});
+            EXPECT_NEAR(death, 1.5f, 1e-4f);
+        }
+
+        // DrainHealth step restore at t = 1.0s rescues actor and clamps at maxHp:
+        // t in [0, 1]: 10 - 8*1 = 2 HP (alive).
+        // at t = 1.0: +100 DrainHealth expiry, clamped to maxHp = 20.
+        // t in [1, 3]: 20 - 8*2 = 4 HP >= 1.0 -> non-lethal!
+        {
+            const std::array<Entry, 1> rates{ Entry{ -8.f, 3.f } };
+            const std::array<Entry, 1> steps{ Entry{ 1.f, 100.f } };
+            EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(10.f, 20.f, 3.f, rates, steps), 0.f);
+        }
+
+        // Same DrainHealth expiry at t = 1.0s, but faster DoT kills AFTER the clamped restore:
+        // t in [0, 1]: 10 - 8*1 = 2 HP; at t = 1.0: clamped to maxHp = 11.
+        // t in [1, 3]: -8 HP/s -> drops below 1.0 at t = 1 + (11 - 1) / 8 = 2.25s.
+        {
+            const std::array<Entry, 1> rates{ Entry{ -8.f, 3.f } };
+            const std::array<Entry, 1> steps{ Entry{ 1.f, 100.f } };
+            const float death = MWMechanics::integrateLethalMagicTimeline(10.f, 11.f, 3.f, rates, steps);
+            EXPECT_NEAR(death, 2.25f, 1e-4f);
+        }
+
+        // Edge cases: non-positive window or already-dead startHp.
+        {
+            const std::array<Entry, 1> rates{ Entry{ -10.f, 3.f } };
+            EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(5.f, 50.f, 0.f, rates, {}), 0.f);
+            EXPECT_LT(MWMechanics::integrateLethalMagicTimeline(0.f, 50.f, 3.f, rates, {}), 0.f);
+            EXPECT_FLOAT_EQ(MWMechanics::integrateLethalMagicTimeline(0.5f, 50.f, 3.f, rates, {}), 0.f);
+        }
     }
 }

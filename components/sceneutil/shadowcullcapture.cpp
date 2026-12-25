@@ -11,6 +11,17 @@
 
 namespace SceneUtil
 {
+    namespace
+    {
+        void resetDiscardedStage(osgUtil::RenderStage& stage)
+        {
+            stage.reset();
+            stage.setCamera(nullptr);
+            stage.setInitialViewMatrix(nullptr);
+            stage.setViewport(nullptr);
+        }
+    }
+
     void ShadowCullCapture::begin(const osg::Polytope& unionOfShadowMapVolumes)
     {
         mUnionOfShadowMapVolumes = unionOfShadowMapVolumes;
@@ -22,10 +33,7 @@ namespace SceneUtil
     void ShadowCullCapture::end()
     {
         mSharedLeaves.clear();
-        mDiscardedStage->reset();
-        mDiscardedStage->setCamera(nullptr);
-        mDiscardedStage->setInitialViewMatrix(nullptr);
-        mDiscardedStage->setViewport(nullptr);
+        resetDiscardedStage(*mDiscardedStage);
         // Release strong references held by pool leaves no longer in flight on the draw thread.
         // Captured StateGraphs live under the main CullVisitor's root StateGraph, whose reset()
         // runs prune() before clean() on the next frame — keeping StateGraph nodes warm while
@@ -50,7 +58,7 @@ namespace SceneUtil
         if (!mHasPooledRefs && mSharedLeaves.get().empty())
             return;
         mSharedLeaves.clear();
-        mDiscardedStage->reset();
+        resetDiscardedStage(*mDiscardedStage);
         bool anyInFlight = false;
         for (auto& leaf : mRenderLeafPool)
         {
@@ -92,31 +100,57 @@ namespace SceneUtil
         if (shadowsBin == nullptr)
             return false;
 
-        // Avoid polluting shadow map 0's calculated near/far planes with drawables from other cascades.
-        const osg::CullSettings::ComputeNearFarMode savedNearFarMode = cv.getComputeNearFarMode();
-        cv.setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
+        bool collected = false;
+        {
+            // Avoid polluting shadow map 0's calculated near/far planes with drawables from other cascades.
+            struct CaptureGuard
+            {
+                osgUtil::CullVisitor& cv;
+                osgUtil::RenderStage& discardedStage;
+                ShadowsBin* shadowsBin;
+                osg::Polytope savedProjectionFrustum;
+                osg::CullSettings::ComputeNearFarMode savedNearFarMode;
+                bool pushedCullingSet = false;
+                bool switchedBin = false;
+                bool pushedStateSet = false;
 
-        osg::Polytope savedProjectionFrustum = cv.getProjectionCullingStack().back().getFrustum();
-        cv.getProjectionCullingStack().back().setFrustum(mUnionOfShadowMapVolumes);
-        cv.pushCullingSet();
-        mDiscardedStage->reset();
-        osgUtil::RenderStage* shadowMapStage = cv.getCurrentRenderStage();
-        mDiscardedStage->setCamera(shadowMapStage->getCamera());
-        mDiscardedStage->setViewport(shadowMapStage->getViewport());
-        mDiscardedStage->setInitialViewMatrix(shadowMapStage->getInitialViewMatrix());
-        cv.setCurrentRenderBin(mDiscardedStage.get());
-        cv.pushStateSet(mCaptureRoot.get());
-        osgUtil::StateGraph* captured = cv.getCurrentStateGraph();
+                ~CaptureGuard()
+                {
+                    if (pushedStateSet)
+                        cv.popStateSet();
+                    if (switchedBin)
+                        cv.setCurrentRenderBin(shadowsBin);
+                    if (pushedCullingSet)
+                        cv.popCullingSet();
+                    cv.getProjectionCullingStack().back().setFrustum(savedProjectionFrustum);
+                    cv.setComputeNearFarMode(savedNearFarMode);
+                    resetDiscardedStage(discardedStage);
+                }
+            };
 
-        shadowCastingScene.osg::Group::traverse(cv);
+            CaptureGuard guard{ cv, *mDiscardedStage, shadowsBin,
+                cv.getProjectionCullingStack().back().getFrustum(), cv.getComputeNearFarMode() };
+            cv.setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
+            cv.getProjectionCullingStack().back().setFrustum(mUnionOfShadowMapVolumes);
+            cv.pushCullingSet();
+            guard.pushedCullingSet = true;
 
-        const bool collected = shadowsBin->collectLeaves(*captured, mSharedLeaves);
+            resetDiscardedStage(*mDiscardedStage);
+            osgUtil::RenderStage* shadowMapStage = cv.getCurrentRenderStage();
+            mDiscardedStage->setCamera(shadowMapStage->getCamera());
+            mDiscardedStage->setViewport(shadowMapStage->getViewport());
+            mDiscardedStage->setInitialViewMatrix(shadowMapStage->getInitialViewMatrix());
+            cv.setCurrentRenderBin(mDiscardedStage.get());
+            guard.switchedBin = true;
 
-        cv.popStateSet();
-        cv.setCurrentRenderBin(shadowsBin);
-        cv.popCullingSet();
-        cv.getProjectionCullingStack().back().setFrustum(savedProjectionFrustum);
-        cv.setComputeNearFarMode(savedNearFarMode);
+            cv.pushStateSet(mCaptureRoot.get());
+            guard.pushedStateSet = true;
+            osgUtil::StateGraph* captured = cv.getCurrentStateGraph();
+
+            shadowCastingScene.osg::Group::traverse(cv);
+
+            collected = shadowsBin->collectLeaves(*captured, mSharedLeaves);
+        }
 
         computeBoundsInLightView();
         return collected;

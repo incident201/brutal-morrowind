@@ -73,6 +73,8 @@ namespace MWRender
         std::map<int, osg::Vec3f> mCustomBloodColors;
         bool mBrutalPrewarmAttempted = false;
         double mBrutalPrewarmMilliseconds = 0;
+        bool mDmBloodAvailable = false;
+        bool mDmSparksAvailable = false;
         bool mBrutalCompileQueued[kBrutalTemplateCount] = {};
         bool mBrutalWarmDrawAttempted = false;
         std::unique_ptr<ClippedRenderPrewarm> mBrutalWarmDraw;

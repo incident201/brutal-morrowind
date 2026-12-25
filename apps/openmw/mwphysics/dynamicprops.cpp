@@ -4,6 +4,7 @@
 #include "joltfilters.hpp"
 #include "joltlisteners.hpp"
 #include "object.hpp"
+#include "ragdollenhancement.hpp"
 #include "scenery.hpp"
 
 #include "../mwmechanics/combat.hpp"
@@ -857,15 +858,38 @@ namespace MWPhysics
     {
         if (mHeldState.body == body || std::any_of(mHeldState.fragment.begin(), mHeldState.fragment.end(),
                 [body](const auto& part) { return part.body == body; }))
-            mHeldState = {};
+        {
+            auto held = std::exchange(mHeldState, {});
+            for (const auto& part : held.fragment)
+            {
+                if (!part.body || part.body == body || !part.body->IsInBroadPhase())
+                    continue;
+                const auto id = part.body->GetID();
+                bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::DontActivate);
+                bodies().SetObjectLayer(id, ObjectLayers::withoutHeld(part.body->GetObjectLayer()));
+            }
+            for (auto* joint : held.joints)
+            {
+                if (&joint->parent() == body || &joint->child() == body)
+                    continue;
+                joint->constraint()->ResetWarmStart();
+                joint->constraint()->SetEnabled(true);
+            }
+        }
         if (mHeldState.owner == body)
             mHeldState.owner = nullptr;
         mContacts->forget(mWorld, *body);
+        for (auto& f : mFlyingObjects)
+            if (f.owner == body)
+                f.owner = nullptr;
         std::erase_if(mFlyingObjects, [body](const auto& f) {
-            return f.body == body || f.owner == body || std::find(f.parts.begin(), f.parts.end(), body) != f.parts.end();
+            return f.body == body || std::find(f.parts.begin(), f.parts.end(), body) != f.parts.end();
         });
+        for (auto& hit : mFlyingHits)
+            if (hit.owner == body)
+                hit.owner = nullptr;
         std::erase_if(mFlyingHits, [body](const auto& hit) {
-            return hit.item == body || hit.actor == body || hit.owner == body;
+            return hit.item == body || hit.actor == body;
         });
         std::erase_if(mDynamicImpacts, [body](const auto& impact) { return impact.item == body; });
         mSettlingMissiles.erase(body);

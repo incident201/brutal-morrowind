@@ -212,8 +212,6 @@ namespace MWMechanics
             const auto* animation = world->getAnimation(actor);
             if (session.phase == 0 && !it->second->getCharacterController().canSwordClinch())
                 return invalid("entry_interrupted");
-            if (stats.mBrutalClinchInterrupted)
-                return invalid(stats.mBrutalClinchInterruptReason.empty() ? "interrupted" : stats.mBrutalClinchInterruptReason);
             if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getFatigue().getCurrent() < 0.f
                 || !animation || animation->isRagdollPose() || !world->isActorCollisionEnabled(actor))
                 return invalid("actor_incapacitated");
@@ -224,9 +222,7 @@ namespace MWMechanics
             if (clinchSword(actor, actor == session.player)
                 != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
                 return invalid("equipment_changed");
-            if (geometry
-                && (!world->isOnGround(actor) || world->isSwimming(actor) || world->isFlying(actor)
-                    || !clinchGround(actor.getRefData().getPosition().asVec3())))
+            if (geometry && (!world->isOnGround(actor) || world->isSwimming(actor) || world->isFlying(actor)))
                 return invalid("ground_changed");
         }
         if (!session.player.getClass().getCreatureStats(session.player).mBrutalClinchEnabled)
@@ -235,7 +231,7 @@ namespace MWMechanics
             return true;
         const osg::Vec3f playerPos = session.player.getRefData().getPosition().asVec3();
         const osg::Vec3f opponentPos = session.opponent.getRefData().getPosition().asVec3();
-        if (std::abs(playerPos.z() - opponentPos.z()) > 26.f
+        if (std::abs(playerPos.z() - opponentPos.z()) > 32.f
             || (playerPos - session.playerOrigin).length2() > 28.f * 28.f
             || (opponentPos - playerPos).length2() > 195.f * 195.f)
             return invalid("displaced");
@@ -281,14 +277,23 @@ namespace MWMechanics
             return;
         const auto& session = *mSwordClinch;
         float length = session.duration;
-        if (session.phase >= 3)
-            length = clipLength(session.player, session.phase == 3 ? "brutal_clinch_win" : "brutal_clinch_lose");
+        if (session.phase >= 3 && !session.player.isEmpty() && session.player.getRefData().getCustomData())
+        {
+            const auto playerIt = mIndex.find(session.player.mRef);
+            if (playerIt != mIndex.end() && !playerIt->second->isInvalid())
+                length = clipLength(session.player, session.phase == 3 ? "brutal_clinch_win" : "brutal_clinch_lose");
+        }
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
         {
+            if (actor.isEmpty() || !actor.getRefData().getCustomData())
+                continue;
             auto& stats = actor.getClass().getCreatureStats(actor);
             stats.mBrutalClinchActive = true;
             stats.mBrutalClinchId = session.id;
-            stats.mBrutalClinchOpponent = MWWorld::SafePtr(actor == session.player ? session.opponent : session.player);
+            const MWWorld::Ptr& other = actor == session.player ? session.opponent : session.player;
+            stats.mBrutalClinchOpponent = (!other.isEmpty() && other.getRefData().getCustomData())
+                ? MWWorld::SafePtr(other)
+                : MWWorld::SafePtr();
             stats.mBrutalClinchPhase = session.phase;
             stats.mBrutalClinchClicks = session.clicks;
             stats.mBrutalClinchTarget = session.requiredClicks;
@@ -330,26 +335,25 @@ namespace MWMechanics
         {
             if (actor.isEmpty() || !actor.getRefData().getCustomData())
                 continue;
-            const auto it = mIndex.find(actor.mRef);
-            if (it == mIndex.end() || it->second->isInvalid())
-                continue;
             auto& stats = actor.getClass().getCreatureStats(actor);
             stats.mBrutalClinchActive = false;
-            stats.mBrutalClinchInterrupted = false;
-            stats.mBrutalClinchInterruptReason.clear();
             stats.mBrutalClinchOpponent = {};
             stats.mBrutalClinchPhase = 0;
             stats.mBrutalClinchRemaining = stats.mBrutalClinchElapsed = 0.f;
             stats.mBrutalClinchVelocity = {};
             if (actor == session.player)
                 stats.mBrutalClinchReleaseUse = emitEvents && mSwordClinchUseHeld;
-            it->second->getCharacterController().finishPairedAnimation(
-                preserveRecovery && actor == session.opponent && session.phase == 3);
             auto& movement = actor.getClass().getMovementSettings(actor);
             std::fill(std::begin(movement.mPosition), std::end(movement.mPosition), 0.f);
             std::fill(std::begin(movement.mRotation), std::end(movement.mRotation), 0.f);
-            if (emitEvents)
-                MWBase::Environment::get().getWorld()->queueMovement(actor, {});
+            const auto it = mIndex.find(actor.mRef);
+            if (it != mIndex.end() && !it->second->isInvalid())
+            {
+                it->second->getCharacterController().finishPairedAnimation(
+                    preserveRecovery && actor == session.opponent && session.phase == 3);
+                if (emitEvents)
+                    MWBase::Environment::get().getWorld()->queueMovement(actor, {});
+            }
         }
         if (emitEvents && session.phase == 0 && !session.opponent.isEmpty()
             && session.opponent.getRefData().getCustomData())
@@ -373,7 +377,8 @@ namespace MWMechanics
         if (!mSwordClinch)
             return;
         std::string reason;
-        if (!validSwordClinch(false, &reason))
+        const bool checkGeometry = mSwordClinch->phase == 2;
+        if (!validSwordClinch(checkGeometry, &reason))
         {
             finishSwordClinch(reason);
             return;

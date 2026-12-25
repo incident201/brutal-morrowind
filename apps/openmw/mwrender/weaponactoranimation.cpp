@@ -34,6 +34,7 @@ namespace
             , mAmount(amount)
             , mPommel(pommel)
         {
+            setTraversalMask(~(MWRender::Mask_UpdateVisitor | MWRender::Mask_Effect | MWRender::Mask_ParticleSystem));
         }
 
         void apply(osg::Geometry& geometry) override
@@ -134,14 +135,14 @@ namespace MWRender
                         WeaponTriangleCollector()
                             : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                         {
-                            setTraversalMask(~(Mask_UpdateVisitor | Mask_Effect | Mask_ParticleSystem));
+                            setTraversalMask(~(MWRender::Mask_UpdateVisitor | MWRender::Mask_Effect | MWRender::Mask_ParticleSystem));
                         }
                         void apply(osg::Transform& node) override
                         {
                             const osg::Matrixf prev = matrix;
-                            osg::Matrixd local;
-                            node.computeLocalToWorldMatrix(local, this);
-                            matrix = osg::Matrixf(local) * matrix;
+                            osg::Matrixd next(matrix);
+                            node.computeLocalToWorldMatrix(next, this);
+                            matrix = osg::Matrixf(next);
                             traverse(node);
                             matrix = prev;
                         }

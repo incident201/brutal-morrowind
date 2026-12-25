@@ -119,9 +119,16 @@ namespace MWPhysics::SuperKick
 
     inline JPH::Vec3 transfer(const JPH::Vec3& velocity)
     {
+        if (!finite(velocity))
+            return JPH::Vec3::sZero();
         JPH::Vec3 result = velocity * MomentumShare;
+        if (!finite(result))
+            return JPH::Vec3::sZero();
         const float speed = result.Length();
-        if (speed > MaximumTransferSpeed) result *= MaximumTransferSpeed / speed;
+        if (!std::isfinite(speed))
+            return JPH::Vec3::sZero();
+        if (speed > MaximumTransferSpeed)
+            result *= MaximumTransferSpeed / speed;
         return result;
     }
 }

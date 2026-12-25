@@ -212,6 +212,10 @@ namespace MWPhysics
             const JPH::Body* b;
             float minimumTime;
             bool checkedWhileAsleep = false;
+            JPH::RVec3 checkedPosA = JPH::RVec3::sZero();
+            JPH::Quat checkedRotA = JPH::Quat::sIdentity();
+            JPH::RVec3 checkedPosB = JPH::RVec3::sZero();
+            JPH::Quat checkedRotB = JPH::Quat::sIdentity();
         };
 
         // Read-only during Update. The simulation filter is installed only

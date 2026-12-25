@@ -35,6 +35,7 @@ namespace MWMechanics
         using namespace MWPhysics::Layers;
         constexpr int Solid = WORLD | HEIGHTMAP | DOOR | DYNAMIC_WORLD;
         constexpr float Arrival = 19.f;
+        constexpr int MaxCoverQueries = 56;
 
         MWBase::World& world()
         {
@@ -217,10 +218,9 @@ namespace MWMechanics
                 const auto pos = position(actor);
                 float best = 240.f;
                 int queries = 0;
-                constexpr int maxQueries = 16;
                 for (const auto& shield : mShields)
                 {
-                    if (queries >= maxQueries)
+                    if (queries >= MaxCoverQueries)
                         break;
                     const float along = forward * (shield - pos);
                     const float lateral = side * (shield - pos);
@@ -228,14 +228,14 @@ namespace MWMechanics
                         continue;
                     for (float offset : { -82.f, 82.f, -115.f, 115.f })
                     {
-                        if (queries >= maxQueries)
+                        if (queries >= MaxCoverQueries)
                             break;
                         auto point = shield - forward * 108.f + side * offset;
                         const float travel = (point - pos).length();
                         if (travel < 48.f || travel >= best || !available(point, now))
                             continue;
-                        ++queries;
-                        if (!stepTo(actor, pos, point) || !ArcherTactics::clearShot(actor, enemy, point, .9f))
+                        if (!stepTo(actor, pos, point, &queries) || queries >= MaxCoverQueries
+                            || !clearShotInternal(actor, enemy, point, .9f, {}, &queries))
                             continue;
                         best = travel;
                         destination = point;
@@ -305,11 +305,15 @@ namespace MWMechanics
                 const float distance = delta.normalize();
                 if (distance < 55.f)
                     return false;
+                int queries = 0;
                 for (float fraction : { 1.f, .68f, .4f })
                 {
+                    if (queries >= MaxCoverQueries)
+                        break;
                     auto point = pos + delta * (std::min(distance, 215.f) * fraction);
-                    if ((point - pos).length() < 42.f || !available(point, now) || !stepTo(actor, pos, point)
-                        || !ArcherTactics::clearShot(actor, enemy, point, .9f))
+                    if ((point - pos).length() < 42.f || !available(point, now)
+                        || !stepTo(actor, pos, point, &queries) || queries >= MaxCoverQueries
+                        || !clearShotInternal(actor, enemy, point, .9f, {}, &queries))
                         continue;
                     self.mDestination = point;
                     return true;
@@ -596,13 +600,18 @@ namespace MWMechanics
                 const bool repeated = mNextRetreat > 0. && now - mNextRetreat < 2.;
                 mNextRetreat = now + 2.35;
                 float best = -1.e6f;
+                int queries = 0;
                 for (float angle : { -.78f, .78f, 0.f, -1.55f, 1.55f })
                 {
+                    if (queries >= MaxCoverQueries)
+                        break;
                     auto point = pos + (side * std::sin(angle) - forward * std::cos(angle)) * 138.f;
-                    if ((point - enemy).length() < distance + 36.f || !stepTo(actor, pos, point))
+                    if ((point - enemy).length() < distance + 36.f || !stepTo(actor, pos, point, &queries))
                         continue;
+                    const bool hasClearShot = queries < MaxCoverQueries
+                        && clearShotInternal(actor, target, point, .8f, {}, &queries);
                     const float score = (point - enemy).length() + 55.f * std::abs(std::sin(angle))
-                        + (clearShot(actor, target, point, .8f) ? 120.f : 0.f);
+                        + (hasClearShot ? 120.f : 0.f);
                     if (score > best)
                     {
                         best = score;
@@ -623,7 +632,6 @@ namespace MWMechanics
             {
                 mNextCover = now + 1.15;
                 float best = -1.e6f;
-                constexpr int MaxCoverQueries = 56;
                 int queries = 0;
                 bool negBlocked = false;
                 bool posBlocked = false;

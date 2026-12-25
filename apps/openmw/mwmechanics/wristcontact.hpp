@@ -117,22 +117,13 @@ namespace MWMechanics::WristContact
         }
 
         // Closest approach of a finite, unit-direction fan ray to the zone axis.
-        // Project the grip onto the plane perpendicular to the ray. If the
-        // closest pair lies beyond the blade, test against the blade tip.
         float rayDistance2(const osg::Vec3f& direction, float reach) const
         {
             if (a == b)
                 return (a - direction * std::clamp(a * direction, 0.f, reach)).length2();
-            const auto start = a ^ direction;
-            const auto delta = (b ^ direction) - start;
-            const float length2 = delta.length2();
-            const float t = length2 > 1e-6f ? std::clamp(-(start * delta) / length2, 0.f, 1.f) : 0.f;
-            const float depth = (a + (b - a) * t) * direction;
-            if (depth < 0.f)
-                return distance2({});
-            if (depth > reach)
-                return distance2(direction * reach);
-            return (start + delta * t).length2();
+            const float maxExtent = std::max({ 0.f, a * direction, b * direction });
+            const float finiteReach = std::min(reach, maxExtent);
+            return closestSegmentPair({}, direction * finiteReach, a, b).distance2;
         }
     };
 

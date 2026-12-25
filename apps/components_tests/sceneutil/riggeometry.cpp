@@ -11,6 +11,7 @@
 #include <osg/StateSet>
 #include <osg/Texture2D>
 #include <osgUtil/CullVisitor>
+#include <osgUtil/UpdateVisitor>
 
 namespace
 {
@@ -434,7 +435,7 @@ namespace
         };
 
         auto runFrame = [&](unsigned int n) {
-            osg::NodeVisitor update(osg::NodeVisitor::UPDATE_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+            osgUtil::UpdateVisitor update;
             update.setTraversalNumber(n);
             skeleton->accept(update);
             SceneUtil::RigGeometry::flushParallelSkinning(n);
@@ -497,7 +498,7 @@ namespace
         skeleton->addChild(hiddenChild);
 
         auto runFrame = [&](unsigned int n) {
-            osg::NodeVisitor update(osg::NodeVisitor::UPDATE_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+            osgUtil::UpdateVisitor update;
             update.setTraversalNumber(n);
             skeleton->accept(update);
             SceneUtil::RigGeometry::flushParallelSkinning(n);
@@ -517,6 +518,219 @@ namespace
         EXPECT_NE(std::find(frame3.begin(), frame3.end(), hiddenChild.get()), frame3.end());
     }
 
+    TEST_F(RigGeometryTest, UpdateFastPathInvalidatesWhenZeroMaskChildBecomesVisible)
+    {
+        for (const auto& p : { osg::Vec3(0, 1, 0), osg::Vec3(0, 0, 1) })
+        {
+            positions->push_back(p);
+            normals->push_back(osg::Vec3(0, 1, 0));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        source->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        osg::ref_ptr<osg::StateSet> mat = new osg::StateSet;
+        mat->setTextureAttribute(0, new osg::Texture2D);
+        source->setStateSet(mat);
+        rig->setSourceGeometry(source);
+        rig->setInfluences({ { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } } });
+
+        struct CountingCallback final : osg::NodeCallback
+        {
+            int count = 0;
+            void operator()(osg::Node* node, osg::NodeVisitor* nv) override
+            {
+                ++count;
+                traverse(node, nv);
+            }
+        };
+        osg::ref_ptr<CountingCallback> cb = new CountingCallback;
+        osg::ref_ptr<osg::Group> hiddenGroup = new osg::Group;
+        hiddenGroup->setUpdateCallback(cb);
+        hiddenGroup->setNodeMask(0u);
+        skeleton->addChild(hiddenGroup);
+
+        auto runFrame = [&](unsigned int n) {
+            osgUtil::UpdateVisitor update;
+            update.setTraversalNumber(n);
+            skeleton->accept(update);
+            SceneUtil::RigGeometry::flushParallelSkinning(n);
+            osg::ref_ptr<BatchCullVisitor> cull = new BatchCullVisitor;
+            cull->setTraversalNumber(n);
+            skeleton->accept(*cull);
+        };
+
+        // Frame 1 warms cull; frame 2 builds DynamicSkinBatch; frame 3 caches UpdateProbe fast-path.
+        runFrame(1);
+        runFrame(2);
+        runFrame(3);
+        EXPECT_EQ(cb->count, 0);
+
+        // Unhide without bumping cullCacheVersion: UpdateProbe's updateZeroMaskNodes must invalidate immediately.
+        hiddenGroup->setNodeMask(~0u);
+        runFrame(4);
+        EXPECT_EQ(cb->count, 1);
+    }
+
+    TEST_F(RigGeometryTest, MultiParentRigGeometryExcludedFromDynamicSkinBatch)
+    {
+        for (const auto& p : { osg::Vec3(0, 1, 0), osg::Vec3(0, 0, 1) })
+        {
+            positions->push_back(p);
+            normals->push_back(osg::Vec3(0, 1, 0));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        source->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        osg::ref_ptr<osg::StateSet> mat = new osg::StateSet;
+        mat->setTextureAttribute(0, new osg::Texture2D);
+        source->setStateSet(mat);
+        rig->setSourceGeometry(source);
+        rig->setInfluences({ { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } } });
+
+        // Attach the same RigGeometry under a second parent beneath the same Skeleton.
+        osg::ref_ptr<osg::MatrixTransform> secondParent = new osg::MatrixTransform;
+        secondParent->setName("skin_copy");
+        secondParent->addChild(rig);
+        skeleton->addChild(secondParent);
+
+        auto runFrame = [&](unsigned int n) {
+            osgUtil::UpdateVisitor update;
+            update.setTraversalNumber(n);
+            skeleton->accept(update);
+            SceneUtil::RigGeometry::flushParallelSkinning(n);
+            osg::ref_ptr<BatchCullVisitor> cull = new BatchCullVisitor;
+            cull->setTraversalNumber(n);
+            skeleton->accept(*cull);
+            return cull->drawables;
+        };
+
+        runFrame(1);
+        const auto drawables = runFrame(2);
+        const bool hasBatchedDrawable = std::any_of(drawables.begin(), drawables.end(),
+            [](osg::Drawable* d) { return dynamic_cast<SceneUtil::DynamicSkinDrawable*>(d) != nullptr; });
+        EXPECT_FALSE(hasBatchedDrawable);
+        EXPECT_GE(drawables.size(), 2u);
+    }
+
+    TEST_F(RigGeometryTest, CullFastPathCachesDistinctTraversalMasksAndPreservesBounds)
+    {
+        for (const auto& p : { osg::Vec3(0, 1, 0), osg::Vec3(0, 0, 1) })
+        {
+            positions->push_back(p);
+            normals->push_back(osg::Vec3(0, 1, 0));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        source->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        osg::ref_ptr<osg::StateSet> mat = new osg::StateSet;
+        mat->setTextureAttribute(0, new osg::Texture2D);
+        source->setStateSet(mat);
+        rig->setSourceGeometry(source);
+        rig->setInfluences({ { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } } });
+
+        constexpr osg::Node::NodeMask kEffectBit = 1u << 2;
+        osg::ref_ptr<osg::MatrixTransform> effectXform = new osg::MatrixTransform(osg::Matrix::translate(100, 0, 0));
+        effectXform->setNodeMask(kEffectBit);
+        osg::ref_ptr<osg::Geometry> effectGeom = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> effectVerts = new osg::Vec3Array;
+        effectVerts->push_back(osg::Vec3(0, 0, 0));
+        effectVerts->push_back(osg::Vec3(1, 0, 0));
+        effectVerts->push_back(osg::Vec3(0, 1, 0));
+        effectGeom->setVertexArray(effectVerts);
+        effectGeom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        effectGeom->setNodeMask(kEffectBit);
+        effectXform->addChild(effectGeom);
+        skeleton->addChild(effectXform);
+
+        auto updateAndFlush = [&](unsigned int n) {
+            osg::NodeVisitor update(osg::NodeVisitor::UPDATE_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+            update.setTraversalNumber(n);
+            skeleton->accept(update);
+            SceneUtil::RigGeometry::flushParallelSkinning(n);
+        };
+        auto cullWithMask = [&](unsigned int n, osg::Node::NodeMask mask) {
+            osg::ref_ptr<BatchCullVisitor> cull = new BatchCullVisitor;
+            cull->setTraversalNumber(n);
+            cull->setTraversalMask(mask);
+            skeleton->accept(*cull);
+            return cull->drawables;
+        };
+
+        updateAndFlush(1);
+        cullWithMask(1, ~0u);
+
+        updateAndFlush(2);
+        const auto mainPass = cullWithMask(2, ~0u);
+        const auto shadowPass = cullWithMask(2, ~kEffectBit);
+        const auto mainPassRepeat = cullWithMask(2, ~0u);
+
+        const auto contains = [](const std::vector<osg::Drawable*>& list, const osg::Drawable* target) {
+            return std::find(list.begin(), list.end(), target) != list.end();
+        };
+        const auto hasBatched = [](const std::vector<osg::Drawable*>& list) {
+            return std::any_of(list.begin(), list.end(),
+                [](osg::Drawable* d) { return dynamic_cast<SceneUtil::DynamicSkinDrawable*>(d) != nullptr; });
+        };
+
+        EXPECT_TRUE(hasBatched(mainPass));
+        EXPECT_TRUE(contains(mainPass, effectGeom.get()));
+        EXPECT_TRUE(hasBatched(shadowPass));
+        EXPECT_FALSE(contains(shadowPass, effectGeom.get()));
+        EXPECT_TRUE(hasBatched(mainPassRepeat));
+        EXPECT_TRUE(contains(mainPassRepeat, effectGeom.get()));
+
+        // Bounding sphere computed after secondary camera pass must still encompass the excluded effect node.
+        skeleton->dirtyBound();
+        const osg::BoundingSphere bs = skeleton->computeBound();
+        EXPECT_TRUE(bs.valid());
+        EXPECT_TRUE(bs.contains(osg::Vec3(100, 0, 0)));
+    }
+
+    TEST_F(RigGeometryTest, SkinningIgnoresOutOfRangeBoneAndVertexIndices)
+    {
+        for (const auto& p : { osg::Vec3(0, 1, 0), osg::Vec3(0, 0, 1) })
+        {
+            positions->push_back(p);
+            normals->push_back(osg::Vec3(0, 1, 0));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        source->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        rig->setSourceGeometry(source);
+        bone->setMatrix(osg::Matrix::translate(5, 0, 0));
+
+        // Out-of-range bone index 99 mixed with valid bone 0.
+        rig->setInfluences({ { { 99, 1.f } }, { { 0, 1.f } }, { { 99, 0.5f }, { 0, 1.f } } });
+        auto* drawn1 = frame(1);
+        ASSERT_NE(drawn1, nullptr);
+        const auto* verts1 = dynamic_cast<const osg::Vec3Array*>(drawn1->getVertexArray());
+        ASSERT_NE(verts1, nullptr);
+        ASSERT_EQ(verts1->size(), 3u);
+        EXPECT_FLOAT_EQ((*verts1)[1].x(), 5.f);
+        EXPECT_FLOAT_EQ((*verts1)[2].x(), 5.f);
+
+        // Shrinking mBones via setBoneInfo after setInfluences must rebuild flat influences safely.
+        SceneUtil::RigGeometry::BoneInfo bone0;
+        bone0.mName = "bone";
+        bone0.mInvBindMatrix.makeIdentity();
+        bone0.mBoundSphere = osg::BoundingSphere(osg::Vec3(), 2);
+        SceneUtil::RigGeometry::BoneInfo bone1 = bone0;
+        bone1.mName = "extra";
+        rig->setBoneInfo({ bone0, bone1 });
+        rig->setInfluences({ { { 1, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } } });
+        rig->setBoneInfo({ bone0 });
+        auto* drawn2 = frame(2);
+        ASSERT_NE(drawn2, nullptr);
+        const auto* verts2 = dynamic_cast<const osg::Vec3Array*>(drawn2->getVertexArray());
+        ASSERT_NE(verts2, nullptr);
+        EXPECT_FLOAT_EQ((*verts2)[1].x(), 5.f);
+
+        // Out-of-range vertex indices (more influence entries than source vertices) must not read/write OOB.
+        rig->setInfluences({ { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } }, { { 0, 1.f } } });
+        auto* drawn3 = frame(3);
+        ASSERT_NE(drawn3, nullptr);
+        const auto* verts3 = dynamic_cast<const osg::Vec3Array*>(drawn3->getVertexArray());
+        ASSERT_NE(verts3, nullptr);
+        ASSERT_EQ(verts3->size(), 3u);
+        EXPECT_FLOAT_EQ((*verts3)[0].x(), 6.f);
+    }
+
     TEST(SkinBatchDrawablesTest, DynamicSkinDrawableGuardsFrameZeroAndWorldEmptyClearsRefs)
     {
         auto snap = std::make_shared<SceneUtil::DynamicSkinDrawable::Snapshot>();
@@ -531,6 +745,7 @@ namespace
         EXPECT_EQ(binding->frameTag.load(std::memory_order_acquire), 1u);
 
         osg::ref_ptr<SceneUtil::WorldSkinDrawable> world = new SceneUtil::WorldSkinDrawable;
+        EXPECT_EQ(world->acquireWriteSlot(0), nullptr);
         auto* slot = world->acquireWriteSlot(1);
         ASSERT_NE(slot, nullptr);
         slot->materials.emplace_back();

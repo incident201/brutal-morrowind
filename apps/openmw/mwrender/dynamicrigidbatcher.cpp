@@ -245,6 +245,47 @@ namespace MWRender
             return true;
         }
 
+        // O(1) steady-state check: pointer change triggers full BatchStateUtil::hasDynamicCallbacks
+        // via re-collection, while OSG's requiresUpdateTraversal/requiresEventTraversal flags
+        // catch in-place callbacks attached to StateSet, StateAttribute, Uniform, or Texture.
+        bool stateSetChangedOrDynamic(
+            const osg::StateSet* ss, const osg::observer_ptr<const osg::StateSet>& cached) noexcept
+        {
+            if (ss != cached.get())
+                return true;
+            if (!ss)
+                return false;
+            return ss->requiresUpdateTraversal() || ss->requiresEventTraversal();
+        }
+
+        bool hasDynamicDrawableCallbacks(const osg::Drawable& drawable, bool allowUpdateCallback = false) noexcept
+        {
+            return (!allowUpdateCallback && drawable.getUpdateCallback() != nullptr)
+                || drawable.getEventCallback() != nullptr || drawable.getCullCallback() != nullptr
+                || drawable.getDrawCallback() != nullptr;
+        }
+
+        void collectProtoSourceObjects(const osg::Geometry& geom, std::vector<const osg::Object*>& out)
+        {
+            out.clear();
+            auto push = [&](const osg::Object* obj) {
+                if (obj)
+                    out.push_back(obj);
+            };
+            push(geom.getVertexArray());
+            push(geom.getNormalArray());
+            push(geom.getColorArray());
+            const unsigned int numTex = geom.getNumTexCoordArrays();
+            for (unsigned int u = 0; u < 4; ++u)
+                if (numTex > u)
+                    push(geom.getTexCoordArray(u));
+            if (numTex > 7)
+                push(geom.getTexCoordArray(7));
+            const unsigned int numPrims = geom.getNumPrimitiveSets();
+            for (unsigned int pi = 0; pi < numPrims; ++pi)
+                push(geom.getPrimitiveSet(pi));
+        }
+
         // Collects eligible static opaque osg::Geometry leaves under a prop's baseNode.
         struct PropCollector : public osg::NodeVisitor
         {
@@ -649,7 +690,7 @@ namespace MWRender
         osg::Matrixd computeNodeToWorld(const osg::Node* leaf, const osg::Group* stopRoot)
         {
             // Collect ancestor Transforms (typically 1-2 nodes: PositionAttitudeTransform baseNode)
-            // without heap allocation.
+            // without heap allocation, falling back to heap storage for chains deeper than 16.
             const osg::Transform* stack[16];
             int count = 0;
             const osg::Node* cur = leaf;
@@ -661,6 +702,19 @@ namespace MWRender
             }
             osg::Matrixd mat;
             mat.makeIdentity();
+            if (cur && cur != stopRoot)
+            {
+                std::vector<const osg::Transform*> overflow(stack, stack + count);
+                while (cur && cur != stopRoot)
+                {
+                    if (const auto* xf = cur->asTransform())
+                        overflow.push_back(xf);
+                    cur = cur->getNumParents() > 0 ? cur->getParent(0) : nullptr;
+                }
+                for (auto it = overflow.rbegin(); it != overflow.rend(); ++it)
+                    (*it)->computeLocalToWorldMatrix(mat, nullptr);
+                return mat;
+            }
             for (int i = count - 1; i >= 0; --i)
                 stack[i]->computeLocalToWorldMatrix(mat, nullptr);
             return mat;
@@ -722,7 +776,7 @@ namespace MWRender
                         continue; // Never clobber an externally hidden node (NodeMask == 0).
                     }
                     rec.savedMask = cur;
-                    rec.appliedMask = Mask_ObjectPickOnly | (cur & Mask_UpdateVisitor);
+                    rec.appliedMask = applyPickOnlyMask(cur, Mask_ObjectPickOnly);
                     node->setNodeMask(rec.appliedMask);
                 }
             }
@@ -762,7 +816,7 @@ namespace MWRender
                         continue; // Never clobber an externally hidden node (NodeMask == 0).
                     }
                     rec.savedMask = cur;
-                    rec.appliedMask = Mask_ActorPickOnly | (cur & Mask_UpdateVisitor);
+                    rec.appliedMask = applyPickOnlyMask(cur, Mask_ActorPickOnly);
                     node->setNodeMask(rec.appliedMask);
                 }
             }
@@ -824,10 +878,24 @@ namespace MWRender
         appendBytes(protoKey, static_cast<std::uint32_t>(subKey.size()));
         protoKey.append(subKey);
 
+        std::vector<const osg::Object*> sourcePtrs;
+        sourcePtrs.reserve(8 + numPrims);
+        collectProtoSourceObjects(geom, sourcePtrs);
+
         if (auto it = mProtoCache.find(protoKey); it != mProtoCache.end())
         {
             if (auto cached = it->second.lock())
-                return cached;
+            {
+                bool valid = cached->sourceObjects.size() == sourcePtrs.size();
+                for (std::size_t i = 0; valid && i < sourcePtrs.size(); ++i)
+                {
+                    osg::ref_ptr<const osg::Object> locked;
+                    valid = cached->sourceObjects[i].lock(locked) && locked.get() == sourcePtrs[i];
+                }
+                if (valid)
+                    return cached;
+            }
+            mProtoCache.erase(it);
         }
 
         auto proto = std::make_shared<ProtoGeometry>();
@@ -838,6 +906,9 @@ namespace MWRender
         proto->partitionKey = partKey;
         proto->subBatchKey = subKey;
         proto->stateSet = effectiveSS;
+        proto->sourceObjects.reserve(sourcePtrs.size());
+        for (const osg::Object* obj : sourcePtrs)
+            proto->sourceObjects.emplace_back(obj);
         proto->uvMask = uvMask;
 
         proto->positions.resize(n);
@@ -1104,19 +1175,28 @@ namespace MWRender
             if (!hideTarget)
                 continue;
 
-            entry.pieces.push_back(ActorPiece{ std::move(bp.proto), rp.bone, rp.geom, rp.directParent, rp.morphNode });
+            entry.pieces.push_back(ActorPiece{ std::move(bp.proto), rp.bone, rp.geom, rp.directParent, rp.morphNode,
+                rp.geom ? rp.geom->getStateSet() : nullptr, rp.morphNode ? rp.morphNode->getStateSet() : nullptr });
             if (hiddenAdded.emplace(hideTarget, true).second)
                 entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
 
             // Record each unique ancestor between directParent and skel once per actor
-            // so gatherActors() catches runtime setNodeMask(0) without per-piece parent walks.
+            // so gatherActors() catches runtime mask/StateSet/callback mutations without per-piece walks.
             osg::Node* cur = rp.directParent;
             for (int depth = 0; cur && cur != skel && depth < 32; ++depth)
             {
                 if (!ancestorSeen.insert(cur).second)
                     break;
-                if (!hiddenAdded.contains(cur))
-                    entry.watchedAncestors.emplace_back(cur);
+                bool isBone = false;
+                if (auto* xf = cur->asTransform())
+                {
+                    if (auto* mt = xf->asMatrixTransform(); mt && !mt->getName().empty())
+                    {
+                        if (SceneUtil::Bone* b = skel->getBone(mt->getName()); b && b->mNode.get() == mt)
+                            isBone = true;
+                    }
+                }
+                entry.watchedAncestors.push_back(WatchedAncestor{ cur, cur->getStateSet(), isBone });
                 cur = cur->getNumParents() == 1 ? cur->getParent(0) : nullptr;
             }
         }
@@ -1317,7 +1397,29 @@ namespace MWRender
         outPart = &part;
 
         if (auto it = part.protoIndexByKey.find(proto->protoKey); it != part.protoIndexByKey.end())
-            return it->second;
+        {
+            const std::uint32_t existingIdx = it->second;
+            const auto& existing = part.protos[existingIdx];
+            if (existing.get() == proto.get())
+                return existingIdx;
+            // Guard against pointer-ABA reuse: validate that the existing prototype's source
+            // arrays/primitive sets are still alive and identical; otherwise replace the slot.
+            bool alive = existing && existing->sourceObjects.size() == proto->sourceObjects.size();
+            for (std::size_t i = 0; alive && i < existing->sourceObjects.size(); ++i)
+            {
+                osg::ref_ptr<const osg::Object> a, b;
+                alive = existing->sourceObjects[i].lock(a) && proto->sourceObjects[i].lock(b) && a.get() == b.get();
+            }
+            if (alive)
+                return existingIdx;
+            const std::size_t oldVerts = existing ? existing->positions.size() : 0;
+            if (part.totalVertices - oldVerts + proto->positions.size() > kMaxVertsPerPartition)
+                return UINT32_MAX;
+            part.totalVertices = part.totalVertices - oldVerts + proto->positions.size();
+            part.protos[existingIdx] = proto;
+            part.snapshotDirty = true;
+            return existingIdx;
+        }
 
         if (part.totalVertices + proto->positions.size() > kMaxVertsPerPartition)
             return UINT32_MAX;
@@ -1576,24 +1678,14 @@ namespace MWRender
             if (!entry.pieces.empty() || entry.needsRecollect)
             {
                 osg::Group* objRoot = anim->getObjectRoot();
-                // O(1) steady-state check: pointer change triggers full BatchStateUtil::hasDynamicCallbacks
-                // via collectPropEntry(), while OSG's requiresUpdateTraversal/requiresEventTraversal flags
-                // catch in-place callbacks attached to StateSet, StateAttribute, Uniform, or Texture.
-                auto stateSetChangedOrDynamic = [](const osg::StateSet* ss,
-                                                    const osg::observer_ptr<const osg::StateSet>& cached) -> bool {
-                    if (ss != cached.get())
-                        return true;
-                    if (!ss)
-                        return false;
-                    return ss->requiresUpdateTraversal() || ss->requiresEventTraversal();
-                };
                 bool dirty = entry.needsRecollect || stateSetChangedOrDynamic(base->getStateSet(), entry.baseStateSet);
                 if (!dirty)
                 {
                     for (const HiddenNodeRecord& rec : entry.hiddenNodes)
                     {
                         auto* n = rec.node.get();
-                        if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0)
+                        if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0
+                            || (entry.hiddenActive && rec.appliedMask != 0 && n->getNodeMask() != rec.appliedMask))
                         {
                             dirty = true;
                             break;
@@ -1630,8 +1722,7 @@ namespace MWRender
                         if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
                             || isRigidBloodSurface(geom)
                             || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet)
-                            || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
-                            || geom->getDrawCallback()
+                            || hasDynamicDrawableCallbacks(*geom)
                             || (parent
                                 && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
                                                                : !parent->containsNode(geom))))
@@ -1770,7 +1861,8 @@ namespace MWRender
                 for (const HiddenNodeRecord& rec : entry.hiddenNodes)
                 {
                     auto n = rec.node.get();
-                    if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0)
+                    if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0
+                        || (entry.hiddenActive && rec.appliedMask != 0 && n->getNodeMask() != rec.appliedMask))
                     {
                         dirty = true;
                         break;
@@ -1779,10 +1871,13 @@ namespace MWRender
             }
             if (!dirty)
             {
-                for (const auto& anc : entry.watchedAncestors)
+                for (const WatchedAncestor& anc : entry.watchedAncestors)
                 {
-                    auto* n = anc.get();
-                    if (!n || n->getNodeMask() == 0)
+                    auto* n = anc.node.get();
+                    if (!n || n->getNodeMask() == 0
+                        || stateSetChangedOrDynamic(n->getStateSet(), anc.stateSet)
+                        || n->getCullCallback() || n->getEventCallback()
+                        || (!anc.isBone && n->getUpdateCallback()))
                     {
                         dirty = true;
                         break;
@@ -1795,7 +1890,12 @@ namespace MWRender
                 {
                     if (auto morph = piece.morphNode.get())
                     {
-                        if (morph->getNumParents() == 0 || morph->getNodeMask() == 0)
+                        auto* geom = piece.sourceGeom.get();
+                        if (morph->getNumParents() == 0 || morph->getNodeMask() == 0
+                            || hasDynamicDrawableCallbacks(*morph, /*allowUpdateCallback=*/true)
+                            || stateSetChangedOrDynamic(morph->getStateSet(), piece.morphStateSet)
+                            || !geom || morph->getSourceGeometry().get() != geom
+                            || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet))
                         {
                             dirty = true;
                             break;
@@ -1811,6 +1911,9 @@ namespace MWRender
                         auto geom = piece.sourceGeom.get();
                         auto parent = piece.directParent.get();
                         if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
+                            || isRigidBloodSurface(geom)
+                            || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet)
+                            || hasDynamicDrawableCallbacks(*geom)
                             || (parent
                                 && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
                                                                : !parent->containsNode(geom))))

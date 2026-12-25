@@ -613,13 +613,15 @@ namespace MWSound
             ALint queued;
             alGetSourcei(mSource, AL_BUFFERS_QUEUED, &queued);
             ALint inqueue = mBufferSize / mFrameSize * queued - offset;
-            t = (mDecodedSampleOffset - inqueue) / static_cast<float>(mSampleRate);
+            const double samples
+                = std::max(0.0, static_cast<double>(mDecodedSampleOffset) - static_cast<double>(inqueue));
+            t = static_cast<float>(samples / static_cast<double>(mSampleRate));
         }
         else
         {
             /* Underrun, or not started yet. The decoder offset is where we'll play
              * next. */
-            t = mDecodedSampleOffset / static_cast<float>(mSampleRate);
+            t = static_cast<float>(static_cast<double>(mDecodedSampleOffset) / static_cast<double>(mSampleRate));
         }
 
         getALError();

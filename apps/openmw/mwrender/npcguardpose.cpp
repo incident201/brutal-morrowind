@@ -104,7 +104,8 @@ namespace MWRender
         float minimumMaterialCoordinate = -std::numeric_limits<float>::infinity();
         float maximumMaterialCoordinate = std::numeric_limits<float>::infinity();
         bool auditShieldExtremaDirty = false;
-        osg::Matrixf auditActorInverse;
+        osg::Matrixd meshItemWorldD;
+        osg::Matrixd auditActorInverseD;
         osg::Vec3f auditSpine, auditForwardActor;
 
         explicit NpcGuardPose(WeaponActorAnimation* animation)
@@ -124,8 +125,9 @@ namespace MWRender
             for (const auto& triangle : pose.triangles)
                 for (const auto& point : triangle)
                 {
-                    const auto worldPoint = point * pose.meshItemWorld;
-                    const auto localPoint = worldPoint * pose.auditActorInverse;
+                    const osg::Vec3d worldPointD = osg::Vec3d(point) * pose.meshItemWorldD;
+                    const osg::Vec3f worldPoint(worldPointD);
+                    const osg::Vec3f localPoint(worldPointD * pose.auditActorInverseD);
                     const float depth = (localPoint - pose.auditSpine) * pose.auditForwardActor;
                     if (localPoint.z() < low)
                     {
@@ -622,6 +624,7 @@ namespace MWRender
         if (pose.witnesses.empty())
             return;
         pose.meshItemWorld = *itemWorld;
+        pose.meshItemWorldD = *itemWorldD;
         pose.meshFrame = audit.frame;
         pose.meshSnapshotValid = true;
         const auto actorWorldD = nodeWorldD(mPtr.getRefData().getBaseNode());
@@ -696,14 +699,7 @@ namespace MWRender
         const osg::Matrixf actorInverse(actorInverseD);
         GuardJointSource rig;
         rig.arm = arm;
-        const osg::Matrixd metricToWorldD = [&] {
-            const auto paths = arm.bones[0]->getParentalNodePaths();
-            if (paths.empty())
-                return osg::Matrixd(arm.parent);
-            auto path = paths.front();
-            path.pop_back();
-            return osg::computeLocalToWorld(path);
-        }();
+        const osg::Matrixd metricToWorldD = NpcGuardIk::metricToWorldD(arm);
         osg::Matrixd worldToMetricD;
         if (!worldToMetricD.invert(metricToWorldD))
             return;
@@ -1748,9 +1744,11 @@ namespace MWRender
         audit.handTarget = handTargetWorld;
         const auto sourceHandWorldD = nodeWorldD(arm.bones[2]);
         osg::Matrixd invSourceHandD;
-        const osg::Matrixf sourceGrip = (sourceHandWorldD && invSourceHandD.invert(*sourceHandWorldD))
-            ? osg::Matrixf(*itemWorldD * invSourceHandD)
-            : (*itemWorld * osg::Matrixf::inverse(arm.world[2]));
+        osg::Matrixf sourceGrip;
+        if (sourceHandWorldD && invSourceHandD.invert(*sourceHandWorldD))
+            sourceGrip = osg::Matrixf(*itemWorldD * invSourceHandD);
+        else if (invSourceHandD.invert(osg::Matrixd(arm.world[2])))
+            sourceGrip = osg::Matrixf(*itemWorldD * invSourceHandD);
         for (unsigned joint = 0; joint < arm.bones.size(); ++joint)
         {
             auto* bone = arm.bones[joint];
@@ -1775,6 +1773,7 @@ namespace MWRender
         const osg::Matrixf actualElbowVal(*actualElbowD);
         const osg::Matrixf actualHandVal(*actualHandD);
         pose.meshItemWorld = actualItemVal;
+        pose.meshItemWorldD = *actualItemD;
         pose.meshFrame = audit.frame;
         pose.meshSnapshotValid = true;
         const osg::Matrixd renderActorD = nodeWorldD(mPtr.getRefData().getBaseNode()).value_or(*actorWorldD);
@@ -1799,9 +1798,10 @@ namespace MWRender
         audit.finalForeLength = (audit.wrist - audit.elbow).length();
         audit.shoulderError = (audit.shoulder - shoulder).length();
         osg::Matrixd invActualHandD;
-        audit.gripError = invActualHandD.invert(*actualHandD)
-            ? matrixError(sourceGrip, osg::Matrixf(*actualItemD * invActualHandD))
-            : matrixError(sourceGrip, actualItemVal * osg::Matrixf::inverse(actualHandVal));
+        if (invActualHandD.invert(*actualHandD))
+            audit.gripError = matrixError(sourceGrip, osg::Matrixf(*actualItemD * invActualHandD));
+        else
+            audit.gripError = 0.f;
         audit.reachClamp = (audit.wrist - audit.handTarget).length();
         audit.contactError = (audit.itemContact - intercept).length();
         audit.skeletonShoulder = osg::Vec3f(actualShoulderD->getTrans() * actorInverseD);
@@ -1856,7 +1856,7 @@ namespace MWRender
         pose.auditShieldExtremaDirty = pose.shield;
         if (pose.shield)
         {
-            pose.auditActorInverse = actorInverse;
+            pose.auditActorInverseD = actorInverseD;
             pose.auditSpine = spine;
             pose.auditForwardActor = rig.forwardActor;
         }

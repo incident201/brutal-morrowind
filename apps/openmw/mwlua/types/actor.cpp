@@ -10,11 +10,11 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <components/esm3/loadweap.hpp>
 
 #include <components/detournavigator/agentbounds.hpp>
 #include <components/lua/luastate.hpp>
-#include <components/lua/serialization.hpp>
 #include <components/misc/finitevalues.hpp>
 #include <components/misc/rng.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
@@ -248,6 +248,191 @@ namespace MWLua
             std::mutex mMutex;
             std::array<bool, static_cast<std::size_t>(BrutalOption::Count)> mRequested{};
             std::array<bool, static_cast<std::size_t>(BrutalOption::Count)> mHasRequested{};
+        };
+
+        struct HitReceiptAttack
+        {
+            std::optional<ObjectId> mAttacker;
+            std::optional<ObjectId> mWeapon;
+            std::optional<std::string> mSourceType;
+            std::optional<bool> mSuccessful;
+            std::optional<double> mStrength;
+            std::optional<double> mBrutalAttackId;
+            std::optional<double> mBrutalStrokeId;
+            std::optional<bool> mBrutalGroundFinisher;
+            std::optional<bool> mBrutalPowered;
+            std::optional<bool> mBrutalPoweredResisted;
+            std::optional<bool> mBrutalBlocked;
+            std::optional<std::string> mBrutalAttackType;
+            std::optional<bool> mBrutalWeak;
+            std::optional<bool> mBrutalCharged;
+            std::optional<bool> mBrutalFast;
+            std::optional<bool> mBrutalRushStrike;
+            std::optional<bool> mBrutalFallStrike;
+            std::optional<std::string> mBrutalRangedZone;
+            std::optional<double> mBrutalPreDifficultyDamage;
+            std::optional<bool> mBrutalKick;
+            std::variant<std::monostate, bool, std::string> mBrutalBash;
+            std::optional<bool> mBrutalShieldRush;
+            std::optional<bool> mBrutalHeadHit;
+            std::optional<bool> mBrutalWaistHit;
+            std::optional<bool> mBrutalWaistAllowed;
+            std::optional<bool> mBrutalSlideAttack;
+            std::optional<bool> mBrutalLegHit;
+            std::optional<bool> mBrutalLegsAllowed;
+            std::optional<bool> mBrutalArmHit;
+            std::optional<double> mBrutalClosestArm;
+            std::optional<double> mBrutalAnimalContact;
+            std::optional<osg::Vec3f> mBrutalImpactDirection;
+            std::optional<osg::Vec3f> mBrutalAimDirection;
+
+            static HitReceiptAttack fromTable(const sol::table& options)
+            {
+                auto getBool = [&](const char* key) -> std::optional<bool> {
+                    sol::object obj = options.get<sol::object>(key);
+                    if (obj.get_type() == sol::type::boolean)
+                        return obj.as<bool>();
+                    return std::nullopt;
+                };
+                auto getNumber = [&](const char* key) -> std::optional<double> {
+                    sol::object obj = options.get<sol::object>(key);
+                    if (obj.get_type() == sol::type::number)
+                        return obj.as<double>();
+                    return std::nullopt;
+                };
+                auto getString = [&](const char* key) -> std::optional<std::string> {
+                    sol::object obj = options.get<sol::object>(key);
+                    if (obj.get_type() == sol::type::string)
+                        return obj.as<std::string>();
+                    return std::nullopt;
+                };
+                auto getObjectId = [&](const char* key) -> std::optional<ObjectId> {
+                    if (auto obj = options.get<sol::optional<Object>>(key))
+                        return obj->id();
+                    return std::nullopt;
+                };
+                auto getVec3 = [&](const char* key) -> std::optional<osg::Vec3f> {
+                    if (auto v = options.get<sol::optional<osg::Vec3f>>(key))
+                        return *v;
+                    return std::nullopt;
+                };
+
+                HitReceiptAttack res;
+                res.mAttacker = getObjectId("attacker");
+                res.mWeapon = getObjectId("weapon");
+                res.mSourceType = getString("sourceType");
+                res.mSuccessful = getBool("successful");
+                res.mStrength = getNumber("strength");
+                res.mBrutalAttackId = getNumber("brutalAttackId");
+                res.mBrutalStrokeId = getNumber("brutalStrokeId");
+                res.mBrutalGroundFinisher = getBool("brutalGroundFinisher");
+                res.mBrutalPowered = getBool("brutalPowered");
+                res.mBrutalPoweredResisted = getBool("brutalPoweredResisted");
+                res.mBrutalBlocked = getBool("brutalBlocked");
+                res.mBrutalAttackType = getString("brutalAttackType");
+                res.mBrutalWeak = getBool("brutalWeak");
+                res.mBrutalCharged = getBool("brutalCharged");
+                res.mBrutalFast = getBool("brutalFast");
+                res.mBrutalRushStrike = getBool("brutalRushStrike");
+                res.mBrutalFallStrike = getBool("brutalFallStrike");
+                res.mBrutalRangedZone = getString("brutalRangedZone");
+                res.mBrutalPreDifficultyDamage = getNumber("brutalPreDifficultyDamage");
+                res.mBrutalKick = getBool("brutalKick");
+                {
+                    sol::object bash = options.get<sol::object>("brutalBash");
+                    if (bash.get_type() == sol::type::boolean)
+                        res.mBrutalBash = bash.as<bool>();
+                    else if (bash.get_type() == sol::type::string)
+                        res.mBrutalBash = bash.as<std::string>();
+                }
+                res.mBrutalShieldRush = getBool("brutalShieldRush");
+                res.mBrutalHeadHit = getBool("brutalHeadHit");
+                res.mBrutalWaistHit = getBool("brutalWaistHit");
+                res.mBrutalWaistAllowed = getBool("brutalWaistAllowed");
+                res.mBrutalSlideAttack = getBool("brutalSlideAttack");
+                res.mBrutalLegHit = getBool("brutalLegHit");
+                res.mBrutalLegsAllowed = getBool("brutalLegsAllowed");
+                res.mBrutalArmHit = getBool("brutalArmHit");
+                res.mBrutalClosestArm = getNumber("brutalClosestArm");
+                res.mBrutalAnimalContact = getNumber("brutalAnimalContact");
+                res.mBrutalImpactDirection = getVec3("brutalImpactDirection");
+                res.mBrutalAimDirection = getVec3("brutalAimDirection");
+                return res;
+            }
+
+            sol::table toTable(LuaUtil::LuaView& view) const
+            {
+                sol::table attack = view.newTable();
+                if (mAttacker)
+                    attack["attacker"] = LObject(*mAttacker);
+                if (mWeapon)
+                    attack["weapon"] = LObject(*mWeapon);
+                if (mSourceType)
+                    attack["sourceType"] = *mSourceType;
+                if (mSuccessful)
+                    attack["successful"] = *mSuccessful;
+                if (mStrength)
+                    attack["strength"] = *mStrength;
+                if (mBrutalAttackId)
+                    attack["brutalAttackId"] = *mBrutalAttackId;
+                if (mBrutalStrokeId)
+                    attack["brutalStrokeId"] = *mBrutalStrokeId;
+                if (mBrutalGroundFinisher)
+                    attack["brutalGroundFinisher"] = *mBrutalGroundFinisher;
+                if (mBrutalPowered)
+                    attack["brutalPowered"] = *mBrutalPowered;
+                if (mBrutalPoweredResisted)
+                    attack["brutalPoweredResisted"] = *mBrutalPoweredResisted;
+                if (mBrutalBlocked)
+                    attack["brutalBlocked"] = *mBrutalBlocked;
+                if (mBrutalAttackType)
+                    attack["brutalAttackType"] = *mBrutalAttackType;
+                if (mBrutalWeak)
+                    attack["brutalWeak"] = *mBrutalWeak;
+                if (mBrutalCharged)
+                    attack["brutalCharged"] = *mBrutalCharged;
+                if (mBrutalFast)
+                    attack["brutalFast"] = *mBrutalFast;
+                if (mBrutalRushStrike)
+                    attack["brutalRushStrike"] = *mBrutalRushStrike;
+                if (mBrutalFallStrike)
+                    attack["brutalFallStrike"] = *mBrutalFallStrike;
+                if (mBrutalRangedZone)
+                    attack["brutalRangedZone"] = *mBrutalRangedZone;
+                if (mBrutalPreDifficultyDamage)
+                    attack["brutalPreDifficultyDamage"] = *mBrutalPreDifficultyDamage;
+                if (mBrutalKick)
+                    attack["brutalKick"] = *mBrutalKick;
+                if (const auto* b = std::get_if<bool>(&mBrutalBash))
+                    attack["brutalBash"] = *b;
+                else if (const auto* s = std::get_if<std::string>(&mBrutalBash))
+                    attack["brutalBash"] = *s;
+                if (mBrutalShieldRush)
+                    attack["brutalShieldRush"] = *mBrutalShieldRush;
+                if (mBrutalHeadHit)
+                    attack["brutalHeadHit"] = *mBrutalHeadHit;
+                if (mBrutalWaistHit)
+                    attack["brutalWaistHit"] = *mBrutalWaistHit;
+                if (mBrutalWaistAllowed)
+                    attack["brutalWaistAllowed"] = *mBrutalWaistAllowed;
+                if (mBrutalSlideAttack)
+                    attack["brutalSlideAttack"] = *mBrutalSlideAttack;
+                if (mBrutalLegHit)
+                    attack["brutalLegHit"] = *mBrutalLegHit;
+                if (mBrutalLegsAllowed)
+                    attack["brutalLegsAllowed"] = *mBrutalLegsAllowed;
+                if (mBrutalArmHit)
+                    attack["brutalArmHit"] = *mBrutalArmHit;
+                if (mBrutalClosestArm)
+                    attack["brutalClosestArm"] = *mBrutalClosestArm;
+                if (mBrutalAnimalContact)
+                    attack["brutalAnimalContact"] = *mBrutalAnimalContact;
+                if (mBrutalImpactDirection)
+                    attack["brutalImpactDirection"] = *mBrutalImpactDirection;
+                if (mBrutalAimDirection)
+                    attack["brutalAimDirection"] = *mBrutalAimDirection;
+                return attack;
+            }
         };
     }
 
@@ -885,7 +1070,45 @@ namespace MWLua
                             return on(id);
                     }
                 };
-                if (hadRequested && unchanged && readLiveBrutalOption(opt) == effectiveFor(opt))
+                const auto matchesEffective = [&](BrutalOption id) -> bool {
+                    const bool target = effectiveFor(id);
+                    return readLiveBrutalOption(id) == target
+                        && kBrutalOptionDescriptors[static_cast<std::size_t>(id)].readRaw(g) == target;
+                };
+                const auto allAffectedMatch = [&]() -> bool {
+                    if (!matchesEffective(opt))
+                        return false;
+                    switch (opt)
+                    {
+                        case BrutalOption::Enabled:
+                            for (std::size_t i = 0; i < kBrutalOptionDescriptors.size(); ++i)
+                            {
+                                const auto id = static_cast<BrutalOption>(i);
+                                if (id != BrutalOption::Enabled && !matchesEffective(id))
+                                    return false;
+                            }
+                            return true;
+                        case BrutalOption::FirstPersonBody:
+                            return matchesEffective(BrutalOption::FirstPersonIdleHands);
+                        case BrutalOption::Ragdoll:
+                            return matchesEffective(BrutalOption::Dismemberment)
+                                && matchesEffective(BrutalOption::RagdollEnhancements)
+                                && matchesEffective(BrutalOption::KickAlwaysRagdoll)
+                                && matchesEffective(BrutalOption::NpcStandup);
+                        case BrutalOption::ClassicNpcAnimations:
+                            return matchesEffective(BrutalOption::NpcStandup);
+                        case BrutalOption::Stamina:
+                            return matchesEffective(BrutalOption::StaminaRegen)
+                                && matchesEffective(BrutalOption::StaminaCombat)
+                                && matchesEffective(BrutalOption::StaminaSprint)
+                                && matchesEffective(BrutalOption::StaminaVanillaMovement);
+                        case BrutalOption::CombatSounds:
+                            return matchesEffective(BrutalOption::HeroVoice);
+                        default:
+                            return true;
+                    }
+                };
+                if (hadRequested && unchanged && allAffectedMatch())
                     return;
 
                 const bool oldDual = MWMechanics::brutalDualWield();
@@ -1133,6 +1356,8 @@ namespace MWLua
                     g.mFirstPersonFullBody.set(false); // Body awareness and arms have independent owners.
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 const auto player = MWMechanics::getPlayer();
+                if (player.isEmpty())
+                    return;
                 const auto mechanics = MWBase::Environment::get().getMechanicsManager();
                 auto& stats = player.getClass().getCreatureStats(player);
                 if (!g.mBrutalClinch || g.mBrutalClassicFirstPerson || !g.mDarkMessiahSwordParry)
@@ -1233,8 +1458,11 @@ namespace MWLua
                                            bool props, bool ragdolls) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("armBrutalShieldBash requires player SELF");
+            const MWWorld::Ptr shieldPtr = shield.ptrOrEmpty();
+            if (shieldPtr.isEmpty())
+                return;
             MWWorld::Player::ShieldBash bash;
-            bash.mShield = shield.ptr().getCellRef().getRefId();
+            bash.mShield = shieldPtr.getCellRef().getRefId();
             bash.mPushSpeed = std::isfinite(speed) ? std::clamp(speed, 1.f, 1000.f) : 300.f;
             bash.mDynamicProps = props;
             bash.mRagdolls = ragdolls;
@@ -1431,8 +1659,14 @@ namespace MWLua
                 "ConfigureSwordClinch");
         };
         actor["_isSwordClinchActive"] = [](const SelfObject& object) {
-            const auto& ptr = object.ptr();
-            return ptr.getClass().isActor() && ptr.getClass().getCreatureStats(ptr).mBrutalClinchActive;
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            return !ptr.isEmpty() && ptr.getClass().isActor()
+                && ptr.getClass().getCreatureStats(ptr).mBrutalClinchActive;
+        };
+        actor["_isSwordClinchLosing"] = [](const SelfObject& object) {
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            return !ptr.isEmpty() && ptr.getClass().isActor()
+                && ptr.getClass().getCreatureStats(ptr).mBrutalClinchPhase == 4;
         };
         actor["getSwordClinchState"] = [lua = context.mLua](const Object& object) {
             const auto& ptr = object.ptr();
@@ -1618,7 +1852,8 @@ namespace MWLua
                 throw std::runtime_error("getKineticSlide requires an actor");
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
             sol::table result(context.mLua->unsafeState(), sol::create);
-            if (ptr == MWMechanics::getPlayer() && Settings::game().mKineticPlayerMovement)
+            if (ptr == MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
+                && Settings::game().mKineticPlayerMovement)
             {
                 const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
                 result["sprintSpeed"] = MWPhysics::PlayerKinetics::sprintMotion(speed).mSpeed;
@@ -1635,7 +1870,7 @@ namespace MWLua
             return result;
         };
         const auto cutMask = [](const Object& object) -> unsigned {
-            const auto& ptr = object.ptr();
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
             if (ptr.isEmpty() || !ptr.getClass().isActor())
                 return 0;
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
@@ -1644,39 +1879,59 @@ namespace MWLua
         actor["getBrutalCutMask"] = cutMask;
         actor["canBrutalDismember"] = [cutMask](const Object& object) { return cutMask(object) != 0; };
         actor["isHeadSevered"] = [](const Object& object) {
-            const auto& ptr=object.ptr();
-            if(!ptr.getClass().isActor())return false;
-            const auto* animation=dynamic_cast<const MWRender::ActorAnimation*>(
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return false;
+            const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation && animation->isHeadSevered();
         };
         actor["getCutState"] = [](const Object& object) {
-            return MWBase::Environment::get().getWorld()->getNpcCutState(object.ptr());
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return std::string();
+            return MWBase::Environment::get().getWorld()->getNpcCutState(ptr);
         };
         actor["getHeadCutPoseData"] = [](const Object& object) {
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return std::string();
             const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
-                MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
+                MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation ? animation->getHeadCutPoseData() : std::string();
         };
         actor["getTorsoSeveredPoseData"] = [](const Object& object) {
-            const auto& ptr = object.ptr();
-            return ptr.getClass().isActor()
-                ? MWBase::Environment::get().getWorld()->getNpcBisectionPoseData(ptr) : std::string();
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return std::string();
+            return MWBase::Environment::get().getWorld()->getNpcBisectionPoseData(ptr);
         };
         actor["getSeveredLimbsMask"] = [](const Object& object) {
-            return MWBase::Environment::get().getWorld()->getNpcRagdollStatus(object.ptr()).mLimbsMask;
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return 0u;
+            return MWBase::Environment::get().getWorld()->getNpcRagdollStatus(ptr).mLimbsMask;
         };
         actor["getLimbSeveringPoseData"] = [](const Object& object) {
-            return MWBase::Environment::get().getWorld()->getNpcLimbSeveringPoseData(object.ptr());
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return std::pair<std::string, std::string>{};
+            return MWBase::Environment::get().getWorld()->getNpcLimbSeveringPoseData(ptr);
         };
         actor["MAX_RAGDOLL_POSE_BYTES"] = MWPhysics::Ragdoll::MaxPoseBytes;
         actor["getRagdollPoseData"] = [](const Object& object) {
-            return MWBase::Environment::get().getWorld()->getNpcRagdollPoseData(object.ptr());
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return std::string();
+            return MWBase::Environment::get().getWorld()->getNpcRagdollPoseData(ptr);
         };
         actor["getWallPinData"] = [lua = context.mLua](const Object& object) -> sol::object {
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return sol::nil;
             MWWorld::Ptr weapon, surface;
             const std::string data
-                = MWBase::Environment::get().getWorld()->getNpcWallPinData(object.ptr(), weapon, surface);
+                = MWBase::Environment::get().getWorld()->getNpcWallPinData(ptr, weapon, surface);
             if (data.empty() || weapon.isEmpty())
                 return sol::nil;
             sol::table result(lua->unsafeState(), sol::create);
@@ -1691,8 +1946,9 @@ namespace MWLua
             return result;
         };
         actor["isTorsoSevered"] = [](const Object& object) {
-            const auto& ptr = object.ptr();
-            if (!ptr.getClass().isActor()) return false;
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return false;
             const auto* animation = dynamic_cast<const MWRender::ActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
             return animation && animation->isTorsoSevered();
@@ -2487,23 +2743,9 @@ namespace MWLua
                 || (kind == "chop" && armHit && (closestArm == 4 || closestArm == 8))
                 || (werewolfAttacker && (headHit || waistHit || (legHit && legsAllowed)
                         || (armHit && (closestArm == 4 || closestArm == 8))));
-            LuaUtil::BinaryData receiptAttack;
+            std::optional<HitReceiptAttack> receiptAttack;
             if (attackId != 0 && physical)
-            {
-                // Save the input to the receipt along with its result. A quicksave can
-                // apply this action before the resulting Lua event has been delivered.
-                sol::table attack = context.sol().create_table();
-                for (const char* field : { "attacker", "weapon", "sourceType", "successful", "strength", "brutalAttackId",
-                         "brutalStrokeId",
-                         "brutalGroundFinisher", "brutalPowered", "brutalPoweredResisted", "brutalBlocked",
-                         "brutalAttackType", "brutalWeak", "brutalCharged", "brutalFast", "brutalRushStrike",
-                         "brutalFallStrike", "brutalRangedZone", "brutalPreDifficultyDamage", "brutalKick",
-                         "brutalBash", "brutalShieldRush", "brutalHeadHit", "brutalWaistHit", "brutalWaistAllowed",
-                         "brutalSlideAttack", "brutalLegHit", "brutalLegsAllowed", "brutalArmHit", "brutalClosestArm",
-                         "brutalAnimalContact", "brutalImpactDirection", "brutalAimDirection" })
-                    attack[field] = options.get<sol::object>(field);
-                receiptAttack = LuaUtil::serialize(attack, context.mSerializer);
-            }
+                receiptAttack = HitReceiptAttack::fromTable(options);
             context.mLuaManager->addAction(
                 [self = Object(self), damages = std::move(damageCpp),
                     attacker = options.get<sol::optional<Object>>("attacker"), weaponId,
@@ -2530,7 +2772,7 @@ namespace MWLua
                         || options.get<sol::optional<std::string>>("brutalBash").has_value(),
                     physical,
                     receiptAttack = std::move(receiptAttack),
-                    serializer = context.mSerializer, lua = context.mLua, manager = context.mLuaManager] {
+                    lua = context.mLua, manager = context.mLuaManager] {
                     MWWorld::Ptr attackerPtr;
                     if (attacker)
                         attackerPtr = attacker->ptrOrEmpty();
@@ -2826,8 +3068,8 @@ namespace MWLua
                             receipt["actualHealthDamage"] = healthDamage;
                             receipt["healthBefore"] = healthBefore;
                             receipt["maximumHealth"] = maximumHealth;
-                            if (!receiptAttack.empty())
-                                receipt["attack"] = LuaUtil::deserialize(view.sol(), receiptAttack, serializer);
+                            if (receiptAttack)
+                                receipt["attack"] = receiptAttack->toTable(view);
                             manager->sendLocalEvent(target, "BrutalHitApplied", receipt);
                         });
                 },
@@ -2854,7 +3096,9 @@ namespace MWLua
         };
 
         actor["isHeldByNpc"] = [](const Object& object) {
-            const MWWorld::Ptr ptr = object.ptr();
+            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+            if (ptr.isEmpty() || !ptr.getClass().isActor())
+                return false;
             return ptr.getClass().getCreatureStats(ptr).isHeldByNpc();
         };
         actor["getKnockedDown"] = [](const Object& object) {

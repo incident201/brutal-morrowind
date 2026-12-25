@@ -24,6 +24,10 @@ fragment main {
     omw_In vec2 omw_TexCoord;
     void main() {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
+        if (brutalAlpha <= 0.0) {
+            omw_FragColor = scene;
+            return;
+        }
         vec2 tile = vec2(mod(float(brutalFrame), 5.0), float(brutalFrame / 5));
         // Sample within each tile, so bilinear filtering cannot bleed neighbours.
         // OpenMW's ImageManager normalizes PNGs to TOP_LEFT; this fullscreen

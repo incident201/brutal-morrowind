@@ -40,32 +40,44 @@ namespace Resource
         std::vector<std::array<unsigned int, 3>> mTriangles;
     };
 
-    bool appendIndexedTriangles(
+    enum class IndexedTriangleResult
+    {
+        Appended,
+        Rejected,
+        Fallback,
+    };
+
+    IndexedTriangleResult appendIndexedTriangles(
         const osg::Geometry& geometry, const osg::Matrixf& matrix, JPH::MeshShapeSettings& triangleMesh)
     {
-        const osg::Vec3Array* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
-        if (vertices == nullptr || vertices->empty())
-            return false;
+        const osg::Array* vertexArray = geometry.getVertexArray();
+        if (vertexArray == nullptr)
+            return IndexedTriangleResult::Rejected;
+        const osg::Vec3Array* vertices = dynamic_cast<const osg::Vec3Array*>(vertexArray);
+        if (vertices == nullptr)
+            return IndexedTriangleResult::Fallback;
+        if (vertices->empty())
+            return IndexedTriangleResult::Rejected;
 
         osg::TriangleIndexFunctor<CollectTriangleIndices> indexFunctor;
         geometry.accept(indexFunctor);
         const auto& triangles = indexFunctor.getTriangles();
         if (triangles.empty())
-            return false;
+            return IndexedTriangleResult::Rejected;
 
         const std::size_t vertexCount = vertices->size();
         const std::size_t baseVertex = triangleMesh.mTriangleVertices.size();
         if (baseVertex > std::numeric_limits<std::uint32_t>::max())
-            return false;
+            return IndexedTriangleResult::Rejected;
         if (vertexCount > std::numeric_limits<std::uint32_t>::max() - baseVertex)
-            return false;
+            return IndexedTriangleResult::Rejected;
 
         std::size_t validCount = 0;
         for (const std::array<unsigned int, 3>& triangle : triangles)
             if (triangle[0] < vertexCount && triangle[1] < vertexCount && triangle[2] < vertexCount)
                 ++validCount;
         if (validCount == 0)
-            return false;
+            return IndexedTriangleResult::Rejected;
 
         triangleMesh.mTriangleVertices.reserve(baseVertex + vertexCount);
         for (const osg::Vec3& vertex : *vertices)
@@ -78,7 +90,7 @@ namespace Resource
                 triangleMesh.mIndexedTriangles.emplace_back(
                     indexBase + triangle[0], indexBase + triangle[1], indexBase + triangle[2]);
 
-        return true;
+        return IndexedTriangleResult::Appended;
     }
 
     struct GetTriangleFunctor
@@ -98,7 +110,10 @@ namespace Resource
             (void)temp;
             if (mTriMesh)
             {
-                const std::uint32_t sizeC = static_cast<std::uint32_t>(mTriMesh->mTriangleVertices.size());
+                const std::size_t currentSize = mTriMesh->mTriangleVertices.size();
+                if (currentSize > std::numeric_limits<std::uint32_t>::max() - 3u)
+                    return;
+                const std::uint32_t sizeC = static_cast<std::uint32_t>(currentSize);
                 mTriMesh->mTriangleVertices.push_back(Misc::Convert::toJolt<JPH::Float3>(mMatrix.preMult(v1)));
                 mTriMesh->mTriangleVertices.push_back(Misc::Convert::toJolt<JPH::Float3>(mMatrix.preMult(v2)));
                 mTriMesh->mTriangleVertices.push_back(Misc::Convert::toJolt<JPH::Float3>(mMatrix.preMult(v3)));
@@ -132,7 +147,7 @@ namespace Resource
             osg::Matrixf worldMat = osg::computeLocalToWorld(getNodePath());
 
             if (const osg::Geometry* geometry = drawable.asGeometry())
-                if (appendIndexedTriangles(*geometry, worldMat, *mTriangleMesh))
+                if (appendIndexedTriangles(*geometry, worldMat, *mTriangleMesh) != IndexedTriangleResult::Fallback)
                     return;
 
             osg::TriangleFunctor<GetTriangleFunctor> functor;
