@@ -26,15 +26,18 @@ end
 -- The player character's own voice: grunts on adrenaline strikes, throws and jumps.
 -- Dark Messiah's hero is male; a female character uses the imported female grunts.
 local HERO_VOICE={critical_voice=true,object_throw_voice=true}
-local function voiceCategory(category)
-    if not HERO_VOICE[category] or types.NPC.record(self).isMale then return category end
-    return pickFile(category..'_female') and category..'_female' or category
+local function pickVoiceCue(category)
+    if HERO_VOICE[category] and not types.NPC.record(self).isMale then
+        local femaleCategory = category .. '_female'
+        local femaleFile = pickFile(femaleCategory)
+        if femaleFile then return femaleCategory, femaleFile end
+    end
+    return category, pickFile(category)
 end
 local function cue(category, volume, pitch)
     if not settings.get('combatSounds') then return end
     if HERO_VOICE[category] and not settings.get('heroVoice') then return end
-    local source = voiceCategory(category)
-    local file = pickFile(source)
+    local source, file = pickVoiceCue(category)
     if file then
         ambient.playSoundFile(file, {volume = volume, pitch=pitch or 1, scale = false})
         played[category]=(played[category] or 0)+1

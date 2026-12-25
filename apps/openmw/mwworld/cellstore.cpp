@@ -366,12 +366,15 @@ namespace
                     // Repair only that extreme signature, never ordinary
                     // corpse movement, living actors or disposed references.
                     const auto original = existing->mRef.getPosition();
-                    const auto offset = state.mPosition.asVec3() - original.asVec3();
+                    const auto saved = state.mPosition.asVec3();
+                    const auto offset = saved - original.asVec3();
                     repairCorpse = !state.mCreatureStats.mHasSavedCorpsePosition
                         && record->mNpdtType == ESM::NPC::NPC_DEFAULT && record->mNpdt.mHealth == 0
                         && state.mHasCustomState && state.mCreatureStats.mDead && state.mEnabled
                         && state.mRef.mCount > 0 && !existing->mData.isDeletedByContentFile()
-                        && std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f;
+                        && std::isfinite(original.asVec3().length2())
+                        && (!std::isfinite(saved.length2())
+                            || (std::abs(offset.z()) > 8192.f && offset.length2() > 8192.f * 8192.f));
                     if (repairCorpse)
                     {
                         state.mPosition = original;

@@ -1,5 +1,6 @@
 #include "spellcasting.hpp"
 
+#include <algorithm>
 #include <utility>
 
 #include <components/esm3/loadench.hpp>
@@ -264,6 +265,9 @@ namespace MWMechanics
                 {
                     if (!targetIsDeadActor)
                     {
+                        if (params.getActiveSpellId().empty())
+                            params.setActiveSpellId(MWBase::Environment::get().getESMStore()->generateId());
+                        const ESM::RefId addedActiveSpellId = params.getActiveSpellId();
                         target.getClass().getCreatureStats(target).getActiveSpells().addSpell(params);
 
                         const bool weaponPrimary = mDeferLethalToWeaponHit && !exploded && target == mTarget;
@@ -290,37 +294,64 @@ namespace MWMechanics
                                 // The active copy has already passed reflection,
                                 // absorption, resistance and weakness processing.
                                 // ENAM magnitudes above are only source metadata.
-                                for (const auto& active : targetStats.getActiveSpells())
+                                const auto accumulateEffects
+                                    = [&](const ActiveSpells::ActiveSpellParams& active, bool filterByNewIndices) {
+                                          for (const auto& effect : active.getEffects())
+                                          {
+                                              if (filterByNewIndices
+                                                  && std::none_of(params.getEffects().begin(), params.getEffects().end(),
+                                                      [&](const auto& added) {
+                                                          return added.mEffectIndex == effect.mEffectIndex;
+                                                      }))
+                                                  continue;
+                                              if (!isHealthDamageMagicEffect(effect.mEffectId)
+                                                  || !(effect.mFlags & ESM::ActiveEffect::Flag_Applied)
+                                                  || (effect.mFlags & ESM::ActiveEffect::Flag_Invalid))
+                                                  continue;
+                                              const float magnitude = std::max(
+                                                  0.f, 0.5f * (effect.mMinMagnitude + effect.mMaxMagnitude));
+                                              if (magnitude <= 0.f)
+                                                  continue;
+                                              const float duration = effect.mDuration == 0.f
+                                                  ? 1.f
+                                                  : std::clamp(effect.mTimeLeft, 0.f, sBrutalLethalMagicWindow);
+                                              if (duration <= 0.f)
+                                                  continue;
+                                              expectedWindowDamage += magnitude * duration;
+                                              explosiveElement = explosiveElement
+                                                  || effect.mEffectId == ESM::MagicEffect::FireDamage
+                                                  || effect.mEffectId == ESM::MagicEffect::ShockDamage;
+                                              hasNonPoison
+                                                  = hasNonPoison || effect.mEffectId != ESM::MagicEffect::Poison;
+                                              for (const auto& enam : effects.mList)
+                                                  if (std::cmp_equal(enam.mIndex, effect.mEffectIndex)
+                                                      && enam.mData.mRange == range && enam.mData.mArea > 0)
+                                                  {
+                                                      hasArea = true;
+                                                      maxAreaFeet = std::max(maxAreaFeet, enam.mData.mArea);
+                                                  }
+                                          }
+                                      };
+
+                                auto& activeSpells = targetStats.getActiveSpells();
+                                if (const auto addedIt = activeSpells.getActiveSpellById(addedActiveSpellId);
+                                    addedIt != activeSpells.end())
                                 {
-                                    if (active.getSourceSpellId() != params.getSourceSpellId()
-                                        || active.getCaster() != params.getCaster() || active.getItem() != params.getItem())
-                                        continue;
-                                    for (const auto& effect : active.getEffects())
+                                    accumulateEffects(*addedIt, false);
+                                }
+                                else if (!params.hasFlag(ESM::ActiveSpells::Flag_Stackable))
+                                {
+                                    // Non-stackable spells whose disjoint effect indices merged into an existing
+                                    // entry retain that entry's ActiveSpellId; inspect only the newly merged indices.
+                                    for (const auto& active : activeSpells)
                                     {
-                                        if (!isHealthDamageMagicEffect(effect.mEffectId)
-                                            || !(effect.mFlags & ESM::ActiveEffect::Flag_Applied)
-                                            || (effect.mFlags & ESM::ActiveEffect::Flag_Invalid))
-                                            continue;
-                                        const float magnitude = std::max(0.f,
-                                            0.5f * (effect.mMinMagnitude + effect.mMaxMagnitude));
-                                        if (magnitude <= 0.f)
-                                            continue;
-                                        const float duration = effect.mDuration == 0.f ? 1.f
-                                            : std::clamp(effect.mTimeLeft, 0.f, sBrutalLethalMagicWindow);
-                                        if (duration <= 0.f)
-                                            continue;
-                                        expectedWindowDamage += magnitude * duration;
-                                        explosiveElement = explosiveElement
-                                            || effect.mEffectId == ESM::MagicEffect::FireDamage
-                                            || effect.mEffectId == ESM::MagicEffect::ShockDamage;
-                                        hasNonPoison = hasNonPoison || effect.mEffectId != ESM::MagicEffect::Poison;
-                                        for (const auto& enam : effects.mList)
-                                            if (std::cmp_equal(enam.mIndex, effect.mEffectIndex) && enam.mData.mRange == range
-                                                && enam.mData.mArea > 0)
-                                            {
-                                                hasArea = true;
-                                                maxAreaFeet = std::max(maxAreaFeet, enam.mData.mArea);
-                                            }
+                                        if (active.getSourceSpellId() == params.getSourceSpellId()
+                                            && active.getCaster() == params.getCaster()
+                                            && active.getItem() == params.getItem())
+                                        {
+                                            accumulateEffects(active, true);
+                                            break;
+                                        }
                                     }
                                 }
 

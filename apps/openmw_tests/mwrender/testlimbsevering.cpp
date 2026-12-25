@@ -1,9 +1,11 @@
 #include "apps/openmw/mwphysics/creaturerig.hpp"
 #include "apps/openmw/mwrender/cutislands.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
+#include <cmath>
 #include <components/esm3/loadarmo.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <gtest/gtest.h>
+#include <limits>
 
 namespace
 {
@@ -1031,5 +1033,71 @@ namespace
         // Entire frill stays on Head (region 16), never chopped onto the stump!
         for (std::size_t i = 6; i < 12; ++i)
             EXPECT_EQ(regions[i], 16u) << "frill vertex " << i;
+    }
+
+    TEST(LimbSeveringPlacement, PlaceCutsGuardsShortVectorMissingLegsAndZeroLength)
+    {
+        auto makeLegCut = [](unsigned bit, float x, float length) {
+            MWRender::LimbSeveringGeometry::Cut cut;
+            cut.bit = bit;
+            cut.parentWorld = osg::Matrixf::translate(x, 0.f, 40.f);
+            cut.childWorld = osg::Matrixf::translate(x, 0.f, 20.f);
+            cut.normal = osg::Vec3f(0.f, 0.f, -1.f);
+            cut.distance = 4.f;
+            cut.length = length;
+            return cut;
+        };
+
+        // Fewer than 2 cuts with both leg bits fresh must fail cleanly instead of indexing OOB.
+        std::vector<MWRender::LimbSeveringGeometry::Cut> shortCuts{ makeLegCut(1u, -6.f, 20.f) };
+        EXPECT_FALSE(MWRender::LimbSeveringGeometry::placeCuts(shortCuts, 3u, 1u, 1.f, 0.f, 1.f, false));
+
+        // Missing right-leg bit must fail cleanly.
+        std::vector<MWRender::LimbSeveringGeometry::Cut> nonLegCuts{
+            makeLegCut(4u, -10.f, 20.f),
+            makeLegCut(8u, 10.f, 20.f),
+        };
+        EXPECT_FALSE(MWRender::LimbSeveringGeometry::placeCuts(nonLegCuts, 3u, 1u, 1.f, 0.f, 1.f, false));
+
+        // Zero length must be rejected before dividing distance / length.
+        std::vector<MWRender::LimbSeveringGeometry::Cut> zeroLength{
+            makeLegCut(2u, 6.f, 20.f),
+            makeLegCut(1u, -6.f, 0.f),
+        };
+        EXPECT_FALSE(MWRender::LimbSeveringGeometry::placeCuts(zeroLength, 3u, 1u, 1.f, 0.f, 1.f, false));
+
+        // Out-of-order legs with valid lengths must succeed and produce finite unit normals.
+        std::vector<MWRender::LimbSeveringGeometry::Cut> reversed{
+            makeLegCut(2u, 6.f, 20.f),
+            makeLegCut(1u, -6.f, 20.f),
+        };
+        EXPECT_TRUE(MWRender::LimbSeveringGeometry::placeCuts(reversed, 3u, 7u, 1.f, 0.f, 1.f, false));
+        for (const auto& cut : reversed)
+        {
+            EXPECT_TRUE(std::isfinite(cut.distance));
+            EXPECT_NEAR(cut.normal.length(), 1.f, 1e-3f);
+        }
+    }
+
+    TEST(CutContourLimits, CloseOpenCutChainsCapsOpenEndsAndCountSeamTearEdgesIgnoresNonFinite)
+    {
+        // More than maxOpenEnds (128) disconnected open segments must be rejected cleanly.
+        std::vector<MWRender::CutSegment> manyChains;
+        manyChains.reserve(100);
+        for (int i = 0; i < 100; ++i)
+        {
+            const float x = float(i) * 2.f;
+            manyChains.emplace_back(osg::Vec3f(x, 0.f, 0.f), osg::Vec3f(x, 1.f, 0.f));
+        }
+        EXPECT_FALSE(MWRender::closeOpenCutChains(manyChains, 10.f));
+
+        // Non-finite vertices in countSeamTearEdges must be skipped safely without UB.
+        osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
+        positions->push_back(osg::Vec3f(std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f));
+        positions->push_back(osg::Vec3f(1.f, 0.f, 0.f));
+        positions->push_back(osg::Vec3f(0.f, 1.f, 0.f));
+        const std::vector<std::array<unsigned, 3>> triangles{ { 0, 1, 2 } };
+        const std::vector<int> actions{ -1 };
+        EXPECT_EQ(MWRender::countSeamTearEdges(*positions, triangles, actions, osg::Vec3f(), osg::Vec3f(0, 0, 1)), 0u);
     }
 }

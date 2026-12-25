@@ -139,6 +139,8 @@ namespace MWRender
 
     osg::Geometry* CutSurface::drawBuffer(unsigned frame)
     {
+        if (frame == sQuery)
+            return pickBuffer();
         if (mLastBufferIndex < mDraw.size() && mDraw[mLastBufferIndex])
         {
             if (mLastTraversal == frame || isPoseUnchanged(frame))
@@ -292,6 +294,8 @@ namespace MWRender
 
     bool CutRim::isPoseUnchanged(unsigned frame) const
     {
+        if (frame == sQuery)
+            return false;
         if (mPatches.empty())
             return true;
         for (const auto& patch : mPatches)
@@ -322,7 +326,8 @@ namespace MWRender
         auto* output = static_cast<osg::Vec3Array*>(buffer->getVertexArray());
         auto it = output->begin();
         std::vector<std::uint64_t> nextRevisions;
-        nextRevisions.reserve(mPatches.size());
+        if (frame != sQuery)
+            nextRevisions.reserve(mPatches.size());
         for (const auto& patch : mPatches)
         {
             const osg::Geometry* mesh = patch.skin;
@@ -331,7 +336,7 @@ namespace MWRender
             if (auto* surface = dynamic_cast<CutSurface*>(patch.skin.get()))
             {
                 lock = std::unique_lock(surface->mMutex);
-                mesh = surface->drawBuffer(frame);
+                mesh = frame == sQuery ? surface->pickBuffer() : surface->drawBuffer(frame);
                 nextRev = surface->mPoseRevision;
             }
             else if (mesh && mesh->getVertexArray())
@@ -341,10 +346,12 @@ namespace MWRender
             const auto& points = *static_cast<const osg::Vec3Array*>(mesh->getVertexArray());
             for (unsigned corner : patch.corners)
                 *it++ = points[corner];
-            nextRevisions.push_back(nextRev);
+            if (frame != sQuery)
+                nextRevisions.push_back(nextRev);
         }
-        for (std::size_t i = 0; i < mPatches.size(); ++i)
-            mPatches[i].lastPoseRevision = nextRevisions[i];
+        if (frame != sQuery)
+            for (std::size_t i = 0; i < mPatches.size(); ++i)
+                mPatches[i].lastPoseRevision = nextRevisions[i];
         output->dirty();
         return true;
     }

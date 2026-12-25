@@ -1048,7 +1048,7 @@ namespace
             osg::Callback* updateCb = bone->getUpdateCallback();
             while (updateCb)
             {
-                if (dynamic_cast<MWRender::BoneAnimBlendController*>(updateCb))
+                if (dynamic_cast<MWRender::BoneAnimBlendControllerWrapper*>(updateCb))
                 {
                     osg::ref_ptr<osg::Callback> nextCb = updateCb->getNestedCallback();
                     bone->removeUpdateCallback(updateCb);
@@ -3445,7 +3445,7 @@ namespace MWRender
     std::optional<osg::Vec3f> Animation::getAttackView() const
     {
         const auto it = mStates.find(getActiveGroup(BoneGroup_RightArm));
-        if (it == mStates.end() || !it->second.mSource->mAttackView)
+        if (it == mStates.end() || !it->second.mSource || !it->second.mSource->mAttackView)
             return std::nullopt;
         const auto sample = it->second.mSource->mAttackView->sampleTransformation(it->second.getTime());
         if (!sample.mRotation)

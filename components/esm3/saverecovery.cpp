@@ -216,8 +216,103 @@ namespace ESM::SaveRecovery
                 crc32(crc, reinterpret_cast<const Bytef*>(part.data()), narrow(part.size())));
         }
 
-        // Read only the flat string/number/bool fields emitted by our three
-        // visual scripts (Lua serialization v0). Stop at an unfamiliar type.
+        bool skipLuaValue(std::string_view& fields, unsigned depth)
+        {
+            if (fields.empty() || depth > 32)
+                return false;
+            const auto type = static_cast<unsigned char>(fields.front());
+            fields.remove_prefix(1);
+            if (type & 0x80u)
+            {
+                const std::size_t total = static_cast<std::size_t>((type & 7u) + 1u)
+                    + static_cast<std::size_t>((type >> 3u) & 15u);
+                if (total > fields.size())
+                    return false;
+                fields.remove_prefix(total);
+                return true;
+            }
+            if (type & 0x40u)
+            {
+                if (fields.size() < 4)
+                    return false;
+                const std::size_t typeNameSize = static_cast<std::size_t>((type & 63u) + 1u);
+                const std::size_t dataSize = pop(fields);
+                if (typeNameSize > fields.size() || dataSize > fields.size() - typeNameSize)
+                    return false;
+                fields.remove_prefix(typeNameSize + dataSize);
+                return true;
+            }
+            if (type & 0x20u)
+            {
+                const std::size_t size = type & 0x1fu;
+                if (size > fields.size())
+                    return false;
+                fields.remove_prefix(size);
+                return true;
+            }
+            switch (type)
+            {
+                case 0x00: // NUMBER
+                    if (fields.size() < 8)
+                        return false;
+                    fields.remove_prefix(8);
+                    return true;
+                case 0x01: // LONG_STRING
+                {
+                    if (fields.size() < 4)
+                        return false;
+                    const std::size_t size = pop(fields);
+                    if (size > fields.size())
+                        return false;
+                    fields.remove_prefix(size);
+                    return true;
+                }
+                case 0x02: // BOOLEAN
+                    if (fields.size() < 1)
+                        return false;
+                    fields.remove_prefix(1);
+                    return true;
+                case 0x03: // TABLE_START
+                    if (depth >= 32)
+                        return false;
+                    while (!fields.empty() && static_cast<unsigned char>(fields.front()) != 0x04u)
+                    {
+                        if (!skipLuaValue(fields, depth + 1) || !skipLuaValue(fields, depth + 1))
+                            return false;
+                    }
+                    if (fields.empty())
+                        return false;
+                    fields.remove_prefix(1); // TABLE_END (0x04)
+                    return true;
+                case 0x10: // VEC2
+                case 0x15: // COLOR
+                    if (fields.size() < 16)
+                        return false;
+                    fields.remove_prefix(16);
+                    return true;
+                case 0x11: // VEC3
+                    if (fields.size() < 24)
+                        return false;
+                    fields.remove_prefix(24);
+                    return true;
+                case 0x13: // TRANSFORM_Q
+                case 0x14: // VEC4
+                    if (fields.size() < 32)
+                        return false;
+                    fields.remove_prefix(32);
+                    return true;
+                case 0x12: // TRANSFORM_M
+                    if (fields.size() < 128)
+                        return false;
+                    fields.remove_prefix(128);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // Parse Lua serialization v0 tables emitted by our three visual scripts,
+        // skipping nested tables and standard/custom values with bounded depth.
         // Never search a binary string for a key or a magic number.
         void indexVisual(std::string& dir, std::string_view sub)
         {
@@ -226,17 +321,29 @@ namespace ESM::SaveRecovery
             if (fields.starts_with(std::string_view("\0\3", 2)))
             {
                 fields.remove_prefix(2);
-                while (fields.size() >= 2 && fields.front() >= 0x20 && fields.front() < 0x40)
+                while (!fields.empty() && static_cast<unsigned char>(fields.front()) != 0x04u)
                 {
-                    const auto n = static_cast<std::size_t>(fields.front() - 0x20);
-                    if (fields.size() < n + 2)
-                        break;
-                    const auto key = fields.substr(1, n);
-                    fields.remove_prefix(n + 1);
-                    const auto type = fields.front();
-                    fields.remove_prefix(1);
-                    if (type == 1 && fields.size() >= 4)
+                    std::string_view key;
+                    const auto keyTag = static_cast<unsigned char>(fields.front());
+                    if ((keyTag & 0xe0u) == 0x20u)
                     {
+                        const std::size_t n = keyTag & 0x1fu;
+                        if (fields.size() < n + 1)
+                            break;
+                        key = fields.substr(1, n);
+                        fields.remove_prefix(n + 1);
+                    }
+                    else if (!skipLuaValue(fields, 1))
+                        break;
+
+                    if (fields.empty())
+                        break;
+                    const auto valueTag = static_cast<unsigned char>(fields.front());
+                    if (valueTag == 0x01u && !key.empty())
+                    {
+                        fields.remove_prefix(1);
+                        if (fields.size() < 4)
+                            break;
                         const auto size = pop(fields);
                         if (size > fields.size())
                             break;
@@ -246,16 +353,8 @@ namespace ESM::SaveRecovery
                             blobs.push_back({ blood ? Blood : Pose, narrow(sub.size() - fields.size()), size });
                         fields.remove_prefix(size);
                     }
-                    else
-                    {
-                        std::size_t size = type == 0      ? 8
-                            : type == 2                   ? 1
-                            : type >= 0x20 && type < 0x40 ? type - 0x20
-                                                          : fields.size() + 1;
-                        if (size > fields.size())
-                            break;
-                        fields.remove_prefix(size);
-                    }
+                    else if (!skipLuaValue(fields, 1))
+                        break;
                 }
             }
             append(dir, narrow(blobs.size()));

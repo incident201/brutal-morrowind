@@ -3,6 +3,8 @@
 
 #include "animation.hpp"
 
+#include <osg/observer_ptr>
+
 #include <array>
 #include <vector>
 
@@ -18,8 +20,8 @@ namespace MWRender
 
         struct Copy
         {
-            const Bone* mSource;
-            Bone* mTarget;
+            osg::observer_ptr<const Bone> mSource;
+            osg::observer_ptr<Bone> mTarget;
         };
 
         struct Arm

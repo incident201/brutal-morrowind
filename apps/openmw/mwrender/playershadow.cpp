@@ -82,12 +82,19 @@ namespace MWRender
     bool PlayerShadowPose::bind(
         const Animation::NodeMap& body, const Animation::NodeMap& arms, const Animation::NodeMap& shadow)
     {
+        mBody.clear();
+        mArms = {};
+        auto fail = [&]() {
+            mBody.clear();
+            mArms = {};
+            return false;
+        };
         const auto find = [](const Animation::NodeMap& map, std::string_view name) -> Bone* {
             const auto it = map.find(name);
             return it == map.end() ? nullptr : it->second.get();
         };
         if (!find(body, "Bip01 Pelvis") || !find(shadow, "Bip01 Pelvis"))
-            return false;
+            return fail();
         for (const auto& [name, node] : body)
         {
             if (!Misc::StringUtils::ciStartsWith(name, "Bip01"))
@@ -101,7 +108,7 @@ namespace MWRender
                 if (const Bone* finger = find(arms, name))
                     source = finger;
             if (source == dest)
-                return false;
+                return fail();
             mBody.push_back({ source, dest });
         }
 
@@ -111,35 +118,56 @@ namespace MWRender
             auto joint = [&](std::string_view name) { return Copy{ find(arms, name), find(shadow, name) }; };
             Arm& arm = mArms[i];
             arm = { joint(prefix + "UpperArm"), joint(prefix + "Forearm"), joint(prefix + "Hand") };
-            for (const auto& [src, dst] : { arm.mUpper, arm.mForearm, arm.mHand })
+            for (const auto& copy : { arm.mUpper, arm.mForearm, arm.mHand })
+            {
+                const Bone* src = copy.mSource.get();
+                Bone* dst = copy.mTarget.get();
                 if (!src || !dst || src == dst || !dst->getNumParents() || !find(body, dst->getName()))
-                    return false;
-            if (!arm.mForearm.mSource->getNumParents() || !arm.mHand.mSource->getNumParents()
-                || arm.mForearm.mSource->getParent(0) != arm.mUpper.mSource
-                || arm.mHand.mSource->getParent(0) != arm.mForearm.mSource
-                || arm.mForearm.mTarget->getParent(0) != arm.mUpper.mTarget
-                || arm.mHand.mTarget->getParent(0) != arm.mForearm.mTarget)
-                return false;
+                    return fail();
+            }
+            const Bone* upperSrc = arm.mUpper.mSource.get();
+            const Bone* forearmSrc = arm.mForearm.mSource.get();
+            const Bone* handSrc = arm.mHand.mSource.get();
+            Bone* upperDst = arm.mUpper.mTarget.get();
+            Bone* forearmDst = arm.mForearm.mTarget.get();
+            Bone* handDst = arm.mHand.mTarget.get();
+            if (!forearmSrc->getNumParents() || !handSrc->getNumParents()
+                || forearmSrc->getParent(0) != upperSrc
+                || handSrc->getParent(0) != forearmSrc
+                || forearmDst->getParent(0) != upperDst
+                || handDst->getParent(0) != forearmDst)
+                return fail();
         }
         return true;
     }
 
     void PlayerShadowPose::apply(const osg::Group& parent, const NpcAnimation& player, NpcAnimation& shadow) const
     {
-        for (const auto& [source, target] : mBody)
-            target->setMatrix(source->getMatrix());
+        for (const auto& copy : mBody)
+        {
+            osg::ref_ptr<const Bone> source;
+            osg::ref_ptr<Bone> target;
+            if (copy.mSource.lock(source) && copy.mTarget.lock(target))
+                target->setMatrix(source->getMatrix());
+        }
 
         std::array<osg::Vec3d, 2> wristShift{};
         for (std::size_t i = 0; i < mArms.size(); ++i)
         {
             const auto& [upper, forearm, hand] = mArms[i];
-            const auto clavicle = toPlayer(upper.mTarget->getParent(0), parent);
-            const auto shoulder = upper.mTarget->getMatrix().getTrans() * clavicle;
-            const auto elbowOffset = forearm.mTarget->getMatrix().getTrans();
-            const auto wristOffset = hand.mTarget->getMatrix().getTrans();
-            const auto upperPose = toPlayer(upper.mSource, parent);
-            const auto forearmPose = forearm.mSource->getMatrix() * upperPose;
-            const auto handPose = hand.mSource->getMatrix() * forearmPose;
+            osg::ref_ptr<const Bone> upperSrc, forearmSrc, handSrc;
+            osg::ref_ptr<Bone> upperDst, forearmDst, handDst;
+            if (!upper.mSource.lock(upperSrc) || !forearm.mSource.lock(forearmSrc) || !hand.mSource.lock(handSrc)
+                || !upper.mTarget.lock(upperDst) || !forearm.mTarget.lock(forearmDst) || !hand.mTarget.lock(handDst)
+                || !upperDst->getNumParents())
+                continue;
+            const auto clavicle = toPlayer(upperDst->getParent(0), parent);
+            const auto shoulder = upperDst->getMatrix().getTrans() * clavicle;
+            const auto elbowOffset = forearmDst->getMatrix().getTrans();
+            const auto wristOffset = handDst->getMatrix().getTrans();
+            const auto upperPose = toPlayer(upperSrc.get(), parent);
+            const auto forearmPose = forearmSrc->getMatrix() * upperPose;
+            const auto handPose = handSrc->getMatrix() * forearmPose;
             const auto goal = handPose.getTrans();
             osg::Vec3d axis = goal - shoulder;
             const double distance = axis.normalize();
@@ -166,9 +194,9 @@ namespace MWRender
             const auto forearmWorld = fitSegment(forearmPose, wristOffset, elbow, wrist);
             auto handWorld = osg::Matrix::orthoNormal(handPose);
             handWorld.setTrans(wrist);
-            upper.mTarget->setMatrix(upperWorld * osg::Matrix::inverse(clavicle));
-            forearm.mTarget->setMatrix(forearmWorld * osg::Matrix::inverse(upperWorld));
-            hand.mTarget->setMatrix(handWorld * osg::Matrix::inverse(forearmWorld));
+            upperDst->setMatrix(upperWorld * osg::Matrix::inverse(clavicle));
+            forearmDst->setMatrix(forearmWorld * osg::Matrix::inverse(upperWorld));
+            handDst->setMatrix(handWorld * osg::Matrix::inverse(forearmWorld));
         }
         copyEquipment(player, shadow, ESM::PRT_Weapon, parent, wristShift);
         copyEquipment(player, shadow, ESM::PRT_Shield, parent, wristShift);

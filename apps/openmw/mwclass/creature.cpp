@@ -286,6 +286,9 @@ namespace MWClass
             return;
         }
 
+        if (!followThroughWeapon && !(sweepInfo && sweepInfo->mFromWeaponSweep))
+            ++stats.mBrutalMeleeStrokeId;
+
         MWMechanics::applyFatigueLoss(ptr, weapon, attackStrength);
 
         if (victim.isEmpty() || MWMechanics::isPairedHitProtected(victim))
@@ -497,17 +500,18 @@ namespace MWClass
                 const float hurtFraction = Settings::game().mNpcHurtHealthFraction;
                 if (humanoid && hurtFraction > 0.f)
                 {
-                    if (hasHealthDamage && healthDamage >= hurtFraction * stats.getHealth().getModified())
+                    if (hasHealthDamage && healthDamage > 0.f
+                        && healthDamage >= hurtFraction * stats.getHealth().getModified())
                         stats.setHitRecovery(true);
                 }
-                else
+                else if (hasHealthDamage && healthDamage > 0.f)
                 {
                     const float agility = stats.getAttribute(ESM::Attribute::Agility).getModified();
                     const float agilityTerm = agility * getGmst().fKnockDownMult->mValue.getFloat();
                     const float knockdownTerm = agility * getGmst().iKnockDownOddsMult->mValue.getInteger() * .01f
                         + getGmst().iKnockDownOddsBase->mValue.getInteger();
                     auto& prng = MWBase::Environment::get().getWorld()->getPrng();
-                    if (hasHealthDamage && agilityTerm <= healthDamage && knockdownTerm <= Misc::Rng::roll0to99(prng))
+                    if (agilityTerm <= healthDamage && knockdownTerm <= Misc::Rng::roll0to99(prng))
                         stats.setKnockedDown(true);
                     else
                         stats.setHitRecovery(true);

@@ -410,6 +410,14 @@ namespace MWMechanics
             std::vector<MWWorld::Ptr> mHitRagdolls;
         };
         ActiveMeleeStroke mActiveStroke;
+        struct ScopedStrokeFlags;
+        ActiveMeleeStroke makeMeleeStroke(
+            std::string group, int attackType, float strength, float windUp, bool offhand = false);
+        ActiveMeleeStroke makeNpcActionMeleeStroke(
+            float strength, float extraPush, bool secondStroke, float windowStart, bool hitKeySeen = false);
+        void resetTransientBrutalCombatState(bool resetButton = false);
+        void resetBrutalGuardAndPairedState();
+        void reattachCrossbowBoltIfReloading() const;
         float mBrutalGuardHeld{ 0.f };
         bool mBrutalChargedHold = false;
         bool mBrutalGuardCharge = false;

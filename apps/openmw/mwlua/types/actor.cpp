@@ -6,6 +6,10 @@
 
 #include <array>
 #include <cmath>
+#include <mutex>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 #include <components/esm3/loadweap.hpp>
 
 #include <components/detournavigator/agentbounds.hpp>
@@ -50,6 +54,202 @@ namespace MWLua
     using EquipmentItem = std::variant<std::string, ObjectId>;
     using Equipment = std::map<int, EquipmentItem>;
     static constexpr int sAnySlot = -1;
+
+    namespace
+    {
+        enum class BrutalOption : std::size_t
+        {
+            Enabled,
+            DualWield,
+            AdrenalineHud,
+            ClassicFirstPerson,
+            ClassicNpcAnimations,
+            FirstPersonBody,
+            FirstPersonIdleHands,
+            Dismemberment,
+            NpcCombatTweaks,
+            GuaranteedHits,
+            Ragdoll,
+            PlayerDeathScene,
+            DamageFlash,
+            LowHealthVignette,
+            GroundFinisher,
+            Backstab,
+            RagdollEnhancements,
+            NpcStandup,
+            RagdollSoftStops,
+            RagdollNeutralPose,
+            RagdollLimbResponse,
+            RagdollSelfCollision,
+            DynamicProps,
+            EquipmentPhysics,
+            CompanionWeaponDrop,
+            MeleeGeometry,
+            MeleeSweepDebug,
+            ImpactEffects,
+            BloodDecals,
+            WeaponBlood,
+            WorldBlood,
+            KineticMovement,
+            ActiveBlocking,
+            SwordParry,
+            ComboAttacks,
+            NpcStagger,
+            HitPose,
+            HitRecovery,
+            WoundedNpcs,
+            NpcFlee,
+            NpcWeaponPickup,
+            Stamina,
+            StaminaRegen,
+            StaminaCombat,
+            StaminaSprint,
+            StaminaVanillaMovement,
+            WallBounce,
+            ControlsEnabled,
+            Slide,
+            Clinch,
+            FastAttacks,
+            CombatSounds,
+            HeroVoice,
+            DeathVoiceInterrupt,
+            BloodEffects,
+            SparkEffects,
+            KickAlwaysRagdoll,
+            SwapSideAttacks,
+            ObjectGrab,
+            Count
+        };
+
+        struct BrutalOptionDescriptor
+        {
+            BrutalOption id;
+            std::string_view name;
+            bool (*readRaw)(const Settings::GameCategory&);
+        };
+
+        constexpr std::array<BrutalOptionDescriptor, static_cast<std::size_t>(BrutalOption::Count)>
+            kBrutalOptionDescriptors = { {
+                { BrutalOption::Enabled, "enabled", [](const Settings::GameCategory& g) -> bool { return g.mBrutalEnabled; } },
+                { BrutalOption::DualWield, "dualWield", [](const Settings::GameCategory&) -> bool { return MWMechanics::sBrutalDualWield; } },
+                { BrutalOption::AdrenalineHud, "adrenalineHud", [](const Settings::GameCategory& g) -> bool { return g.mBrutalAdrenalineHud; } },
+                { BrutalOption::ClassicFirstPerson, "classicFirstPerson", [](const Settings::GameCategory& g) -> bool { return g.mBrutalClassicFirstPerson; } },
+                { BrutalOption::ClassicNpcAnimations, "classicNpcAnimations", [](const Settings::GameCategory& g) -> bool { return g.mBrutalClassicNpcAnimations; } },
+                { BrutalOption::FirstPersonBody, "firstPersonBody", [](const Settings::GameCategory& g) -> bool { return g.mBrutalFirstPersonBody; } },
+                { BrutalOption::FirstPersonIdleHands, "firstPersonIdleHands", [](const Settings::GameCategory& g) -> bool { return g.mBrutalFirstPersonIdleHands; } },
+                { BrutalOption::Dismemberment, "dismemberment", [](const Settings::GameCategory& g) -> bool { return g.mBrutalDismemberment; } },
+                { BrutalOption::NpcCombatTweaks, "npcCombatTweaks", [](const Settings::GameCategory& g) -> bool { return g.mDarkMessiahNpcCombat; } },
+                { BrutalOption::GuaranteedHits, "guaranteedHits", [](const Settings::GameCategory& g) -> bool { return g.mMeleeContactAlwaysHits; } },
+                { BrutalOption::Ragdoll, "ragdoll", [](const Settings::GameCategory& g) -> bool { return g.mBrutalRagdoll; } },
+                { BrutalOption::PlayerDeathScene, "playerDeathScene", [](const Settings::GameCategory& g) -> bool { return g.mBrutalPlayerDeathScene; } },
+                { BrutalOption::DamageFlash, "damageFlash", [](const Settings::GameCategory& g) -> bool { return g.mBrutalDamageFlash; } },
+                { BrutalOption::LowHealthVignette, "lowHealthVignette", [](const Settings::GameCategory& g) -> bool { return g.mBrutalLowHealthVignette; } },
+                { BrutalOption::GroundFinisher, "groundFinisher", [](const Settings::GameCategory& g) -> bool { return g.mBrutalGroundFinisher; } },
+                { BrutalOption::Backstab, "backstab", [](const Settings::GameCategory& g) -> bool { return g.mBrutalBackstab; } },
+                { BrutalOption::RagdollEnhancements, "ragdollEnhancements", [](const Settings::GameCategory& g) -> bool { return g.mRagdollEnhancement; } },
+                { BrutalOption::NpcStandup, "npcStandup", [](const Settings::GameCategory& g) -> bool { return g.mDarkMessiahStandUp; } },
+                { BrutalOption::RagdollSoftStops, "ragdollSoftStops", [](const Settings::GameCategory& g) -> bool { return g.mRagdollSoftStops; } },
+                { BrutalOption::RagdollNeutralPose, "ragdollNeutralPose", [](const Settings::GameCategory& g) -> bool { return g.mRagdollNeutralPose; } },
+                { BrutalOption::RagdollLimbResponse, "ragdollLimbResponse", [](const Settings::GameCategory& g) -> bool { return g.mRagdollLimbResponse; } },
+                { BrutalOption::RagdollSelfCollision, "ragdollSelfCollision", [](const Settings::GameCategory& g) -> bool { return g.mRagdollSelfCollision; } },
+                { BrutalOption::DynamicProps, "dynamicProps", [](const Settings::GameCategory& g) -> bool { return g.mBrutalDynamicProps; } },
+                { BrutalOption::EquipmentPhysics, "equipmentPhysics", [](const Settings::GameCategory& g) -> bool { return g.mBrutalEquipmentPhysics; } },
+                { BrutalOption::CompanionWeaponDrop, "companionWeaponDrop", [](const Settings::GameCategory& g) -> bool { return g.mBrutalCompanionWeaponDrop; } },
+                { BrutalOption::MeleeGeometry, "meleeGeometry", [](const Settings::GameCategory& g) -> bool { return g.mBrutalMeleeGeometry; } },
+                { BrutalOption::MeleeSweepDebug, "meleeSweepDebug", [](const Settings::GameCategory& g) -> bool { return g.mBrutalMeleeSweepDebug; } },
+                { BrutalOption::ImpactEffects, "impactEffects", [](const Settings::GameCategory& g) -> bool { return g.mBrutalImpactEffects; } },
+                { BrutalOption::BloodDecals, "bloodDecals", [](const Settings::GameCategory& g) -> bool { return g.mNpcBloodDecals; } },
+                { BrutalOption::WeaponBlood, "weaponBlood", [](const Settings::GameCategory& g) -> bool { return g.mBrutalWeaponBlood; } },
+                { BrutalOption::WorldBlood, "worldBlood", [](const Settings::GameCategory& g) -> bool { return g.mBrutalWorldBlood; } },
+                { BrutalOption::KineticMovement, "kineticMovement", [](const Settings::GameCategory& g) -> bool { return g.mKineticPlayerMovement; } },
+                { BrutalOption::ActiveBlocking, "activeBlocking", [](const Settings::GameCategory& g) -> bool { return g.mPlayerActiveShieldBlock; } },
+                { BrutalOption::SwordParry, "swordParry", [](const Settings::GameCategory& g) -> bool { return g.mDarkMessiahSwordParry; } },
+                { BrutalOption::ComboAttacks, "comboAttacks", [](const Settings::GameCategory& g) -> bool { return g.mDarkMessiahComboAttacks; } },
+                { BrutalOption::NpcStagger, "npcStagger", [](const Settings::GameCategory& g) -> bool { return g.mNpcHurtHealthFraction > 0.f; } },
+                { BrutalOption::HitPose, "hitPose", [](const Settings::GameCategory& g) -> bool { return g.mBrutalHitPose; } },
+                { BrutalOption::HitRecovery, "hitRecovery", [](const Settings::GameCategory& g) -> bool { return !g.mPlayerHitRecovery; } },
+                { BrutalOption::WoundedNpcs, "woundedNpcs", [](const Settings::GameCategory& g) -> bool { return g.mBrutalWoundedNpcs; } },
+                { BrutalOption::NpcFlee, "npcFlee", [](const Settings::GameCategory& g) -> bool { return g.mBrutalNpcFlee; } },
+                { BrutalOption::NpcWeaponPickup, "npcWeaponPickup", [](const Settings::GameCategory& g) -> bool { return g.mBrutalNpcWeaponPickup; } },
+                { BrutalOption::Stamina, "stamina", [](const Settings::GameCategory& g) -> bool { return g.mBrutalStamina; } },
+                { BrutalOption::StaminaRegen, "staminaRegen", [](const Settings::GameCategory& g) -> bool { return g.mBrutalStaminaRegen; } },
+                { BrutalOption::StaminaCombat, "staminaCombat", [](const Settings::GameCategory& g) -> bool { return g.mBrutalStaminaCombat; } },
+                { BrutalOption::StaminaSprint, "staminaSprint", [](const Settings::GameCategory& g) -> bool { return g.mBrutalStaminaSprint; } },
+                { BrutalOption::StaminaVanillaMovement, "staminaVanillaMovement", [](const Settings::GameCategory& g) -> bool { return g.mBrutalStaminaVanillaMovement; } },
+                { BrutalOption::WallBounce, "wallBounce", [](const Settings::GameCategory& g) -> bool { return g.mBrutalWallBounce; } },
+                { BrutalOption::ControlsEnabled, "controlsEnabled", [](const Settings::GameCategory& g) -> bool { return g.mBrutalControlsEnabled; } },
+                { BrutalOption::Slide, "slide", [](const Settings::GameCategory& g) -> bool { return g.mBrutalSlide; } },
+                { BrutalOption::Clinch, "clinch", [](const Settings::GameCategory& g) -> bool { return g.mBrutalClinch; } },
+                { BrutalOption::FastAttacks, "fastAttacks", [](const Settings::GameCategory& g) -> bool { return g.mBrutalFastAttacks; } },
+                { BrutalOption::CombatSounds, "combatSounds", [](const Settings::GameCategory& g) -> bool { return g.mBrutalCombatSounds; } },
+                { BrutalOption::HeroVoice, "heroVoice", [](const Settings::GameCategory& g) -> bool { return g.mBrutalHeroVoice; } },
+                { BrutalOption::DeathVoiceInterrupt, "deathVoiceInterrupt", [](const Settings::GameCategory& g) -> bool { return g.mBrutalDeathVoiceInterrupt; } },
+                { BrutalOption::BloodEffects, "bloodEffects", [](const Settings::GameCategory& g) -> bool { return g.mBrutalBloodEffects; } },
+                { BrutalOption::SparkEffects, "sparkEffects", [](const Settings::GameCategory& g) -> bool { return g.mBrutalSparkEffects; } },
+                { BrutalOption::KickAlwaysRagdoll, "kickAlwaysRagdoll", [](const Settings::GameCategory& g) -> bool { return g.mBrutalKickAlwaysRagdoll; } },
+                { BrutalOption::SwapSideAttacks, "swapSideAttacks", [](const Settings::GameCategory& g) -> bool { return g.mBrutalSwapSideAttacks; } },
+                { BrutalOption::ObjectGrab, "objectGrab", [](const Settings::GameCategory& g) -> bool { return g.mBrutalObjectGrab; } },
+            } };
+
+        std::optional<BrutalOption> findBrutalOption(std::string_view name)
+        {
+            if (name == "physicalProjectiles")
+                name = "dynamicProps";
+            static const std::unordered_map<std::string_view, BrutalOption> lookup = [] {
+                std::unordered_map<std::string_view, BrutalOption> map;
+                map.reserve(kBrutalOptionDescriptors.size());
+                for (const auto& desc : kBrutalOptionDescriptors)
+                    map.emplace(desc.name, desc.id);
+                return map;
+            }();
+            const auto it = lookup.find(name);
+            return it == lookup.end() ? std::nullopt : std::optional<BrutalOption>(it->second);
+        }
+
+        bool readLiveBrutalOption(BrutalOption opt)
+        {
+            const auto& g = Settings::game();
+            if (opt == BrutalOption::Enabled)
+                return g.mBrutalEnabled;
+            if (!g.mBrutalEnabled)
+                return opt == BrutalOption::ClassicFirstPerson || opt == BrutalOption::ClassicNpcAnimations
+                    || opt == BrutalOption::StaminaVanillaMovement;
+            switch (opt)
+            {
+                case BrutalOption::DualWield:
+                    return MWMechanics::brutalDualWield();
+                case BrutalOption::FirstPersonIdleHands:
+                    return g.mBrutalFirstPersonBody && g.mBrutalFirstPersonIdleHands;
+                case BrutalOption::KickAlwaysRagdoll:
+                    return g.mBrutalRagdoll && g.mBrutalKickAlwaysRagdoll;
+                case BrutalOption::Dismemberment:
+                    return g.mBrutalRagdoll && g.mBrutalDismemberment;
+                case BrutalOption::StaminaRegen:
+                    return g.mBrutalStamina && g.mBrutalStaminaRegen;
+                case BrutalOption::StaminaCombat:
+                    return g.mBrutalStamina && g.mBrutalStaminaCombat;
+                case BrutalOption::StaminaSprint:
+                    return g.mBrutalStamina && g.mBrutalStaminaSprint;
+                case BrutalOption::StaminaVanillaMovement:
+                    return !g.mBrutalStamina || g.mBrutalStaminaVanillaMovement;
+                default:
+                    return kBrutalOptionDescriptors[static_cast<std::size_t>(opt)].readRaw(g);
+            }
+        }
+
+        struct BrutalOptionsState
+        {
+            std::mutex mMutex;
+            std::array<bool, static_cast<std::size_t>(BrutalOption::Count)> mRequested{};
+
+            BrutalOptionsState()
+            {
+                const auto& g = Settings::game();
+                for (std::size_t i = 0; i < kBrutalOptionDescriptors.size(); ++i)
+                    mRequested[i] = kBrutalOptionDescriptors[i].readRaw(g);
+            }
+        };
+    }
 
     // Keep the aim ray distinct from the authored lateral travel of a blade.
     static osg::Vec3f strikeDirection(const MWWorld::Ptr& attacker, const osg::Vec3f& point,
@@ -540,45 +740,9 @@ namespace MWLua
             return count;
         };
 
-        // Keep requested values separately: a master toggle must not erase component preferences.
-        // The permanent Lua section remains authoritative across loads.
-        static std::map<std::string, bool> brutalOptions;
-        const auto initialiseOptions = [] {
-            if (!brutalOptions.empty()) return;
-            const auto& g = Settings::game();
-            brutalOptions = {
-                {"enabled", g.mBrutalEnabled}, {"dualWield", MWMechanics::sBrutalDualWield}, {"adrenalineHud", g.mBrutalAdrenalineHud}, {"classicFirstPerson", g.mBrutalClassicFirstPerson},
-                {"classicNpcAnimations", g.mBrutalClassicNpcAnimations}, {"firstPersonBody", g.mBrutalFirstPersonBody},
-                {"firstPersonIdleHands", g.mBrutalFirstPersonIdleHands},
-                {"dismemberment", g.mBrutalDismemberment}, {"npcCombatTweaks", g.mDarkMessiahNpcCombat},
-                {"guaranteedHits", g.mMeleeContactAlwaysHits}, {"ragdoll", g.mBrutalRagdoll},
-                {"playerDeathScene", g.mBrutalPlayerDeathScene}, {"damageFlash", g.mBrutalDamageFlash},
-                {"lowHealthVignette", g.mBrutalLowHealthVignette},
-                {"groundFinisher", g.mBrutalGroundFinisher}, {"backstab", g.mBrutalBackstab},
-                {"ragdollEnhancements", g.mRagdollEnhancement}, {"npcStandup", g.mDarkMessiahStandUp},
-                {"ragdollSoftStops", g.mRagdollSoftStops}, {"ragdollNeutralPose", g.mRagdollNeutralPose},
-                {"ragdollLimbResponse", g.mRagdollLimbResponse}, {"ragdollSelfCollision", g.mRagdollSelfCollision}, {"dynamicProps", g.mBrutalDynamicProps},
-                {"equipmentPhysics", g.mBrutalEquipmentPhysics}, {"companionWeaponDrop", g.mBrutalCompanionWeaponDrop},
-                {"meleeGeometry", g.mBrutalMeleeGeometry},
-                {"meleeSweepDebug", g.mBrutalMeleeSweepDebug},
-                {"impactEffects", g.mBrutalImpactEffects}, {"bloodDecals", g.mNpcBloodDecals},
-                {"weaponBlood", g.mBrutalWeaponBlood}, {"worldBlood", g.mBrutalWorldBlood},
-                {"kineticMovement", g.mKineticPlayerMovement}, {"activeBlocking", g.mPlayerActiveShieldBlock},
-                {"swordParry", g.mDarkMessiahSwordParry}, {"comboAttacks", g.mDarkMessiahComboAttacks},
-                {"npcStagger", g.mNpcHurtHealthFraction > 0.f}, {"hitPose", g.mBrutalHitPose}, {"hitRecovery", !g.mPlayerHitRecovery},
-                {"woundedNpcs", g.mBrutalWoundedNpcs}, {"npcFlee", g.mBrutalNpcFlee},
-                {"npcWeaponPickup", g.mBrutalNpcWeaponPickup},
-                {"stamina", g.mBrutalStamina}, {"staminaRegen", g.mBrutalStaminaRegen},
-                {"staminaCombat", g.mBrutalStaminaCombat}, {"staminaSprint", g.mBrutalStaminaSprint},
-                {"staminaVanillaMovement", g.mBrutalStaminaVanillaMovement}, {"wallBounce", g.mBrutalWallBounce},
-                {"controlsEnabled", g.mBrutalControlsEnabled}, {"slide", g.mBrutalSlide}, {"clinch", g.mBrutalClinch}, {"fastAttacks", g.mBrutalFastAttacks},
-                {"combatSounds", g.mBrutalCombatSounds}, {"heroVoice", g.mBrutalHeroVoice},
-                {"deathVoiceInterrupt", g.mBrutalDeathVoiceInterrupt}, {"bloodEffects", g.mBrutalBloodEffects},
-                {"sparkEffects", g.mBrutalSparkEffects}, {"kickAlwaysRagdoll", g.mBrutalKickAlwaysRagdoll},
-                {"swapSideAttacks", g.mBrutalSwapSideAttacks},
-                {"objectGrab", g.mBrutalObjectGrab}
-            };
-        };
+        // Keep requested values per Lua state so a master toggle does not erase component preferences,
+        // while staying in sync with live Settings::game() across loads without a process-static cache.
+        const auto brutalOptionsState = std::make_shared<BrutalOptionsState>();
         actor["setBrutalRagdollWeaponDrop"] = [context](const SelfObject& self, float chance) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("Brutal options require player SELF");
@@ -604,37 +768,67 @@ namespace MWLua
             const auto& g = Settings::game();
             return (g.mBrutalEnabled && g.mBrutalStamina) ? g.mBrutalStaminaJump.get() : 2;
         };
-        actor["getBrutalOption"] = [initialiseOptions](std::string name) -> bool {
-            initialiseOptions();
-            if (name == "physicalProjectiles")
-                name = "dynamicProps";
-            if (!brutalOptions.contains(name)) throw std::runtime_error("Unknown Brutal option: " + name);
-            if (name == "enabled") return brutalOptions.at(name);
-            if (!brutalOptions.at("enabled"))
-                return name == "classicFirstPerson" || name == "classicNpcAnimations" || name == "staminaVanillaMovement";
-            if (name == "firstPersonIdleHands")
-                return brutalOptions.at("firstPersonBody") && brutalOptions.at(name);
-            if (name == "kickAlwaysRagdoll" || name == "dismemberment")
-                return brutalOptions.at("ragdoll") && brutalOptions.at(name);
-            if (name == "staminaRegen" || name == "staminaCombat" || name == "staminaSprint")
-                return brutalOptions.at("stamina") && brutalOptions.at(name);
-            if (name == "staminaVanillaMovement")
-                return !brutalOptions.at("stamina") || brutalOptions.at(name);
-            return brutalOptions.at(name);
+        actor["getBrutalOption"] = [](std::string name) -> bool {
+            const auto opt = findBrutalOption(name);
+            if (!opt)
+                throw std::runtime_error("Unknown Brutal option: " + name);
+            return readLiveBrutalOption(*opt);
         };
-        actor["setBrutalOption"] = [context, initialiseOptions](const SelfObject& self, std::string name, bool value) {
+        actor["setBrutalOption"] = [context, brutalOptionsState](const SelfObject& self, std::string name, bool value) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("Brutal options require player SELF");
-            if (name == "physicalProjectiles")
-                name = "dynamicProps";
-            context.mLuaManager->addAction([name=std::move(name), value, initialiseOptions] {
-                initialiseOptions();
-                if (!brutalOptions.contains(name)) throw std::runtime_error("Unknown Brutal option: " + name);
-                if (brutalOptions.at(name) == value) return;
-                brutalOptions[name] = value;
+            const auto opt = findBrutalOption(name);
+            if (!opt)
+                throw std::runtime_error("Unknown Brutal option: " + name);
+            context.mLuaManager->addAction([opt = *opt, value, brutalOptionsState] {
+                bool unchanged = false;
+                std::array<bool, static_cast<std::size_t>(BrutalOption::Count)> req;
+                {
+                    std::scoped_lock lock(brutalOptionsState->mMutex);
+                    const auto idx = static_cast<std::size_t>(opt);
+                    unchanged = (brutalOptionsState->mRequested[idx] == value);
+                    brutalOptionsState->mRequested[idx] = value;
+                    req = brutalOptionsState->mRequested;
+                }
+                const auto getReq = [&req](BrutalOption id) { return req[static_cast<std::size_t>(id)]; };
+                const bool enabled = getReq(BrutalOption::Enabled);
+                const auto on = [enabled, &getReq](BrutalOption id) { return enabled && getReq(id); };
+                const bool expectedLive = [&]() {
+                    if (opt == BrutalOption::Enabled)
+                        return enabled;
+                    if (!enabled)
+                        return opt == BrutalOption::ClassicFirstPerson || opt == BrutalOption::ClassicNpcAnimations
+                            || opt == BrutalOption::StaminaVanillaMovement;
+                    switch (opt)
+                    {
+                        case BrutalOption::FirstPersonIdleHands:
+                            return on(BrutalOption::FirstPersonBody) && on(BrutalOption::FirstPersonIdleHands);
+                        case BrutalOption::KickAlwaysRagdoll:
+                            return on(BrutalOption::Ragdoll) && on(BrutalOption::KickAlwaysRagdoll);
+                        case BrutalOption::Dismemberment:
+                            return on(BrutalOption::Ragdoll) && on(BrutalOption::Dismemberment);
+                        case BrutalOption::RagdollEnhancements:
+                            return on(BrutalOption::Ragdoll) && on(BrutalOption::RagdollEnhancements);
+                        case BrutalOption::NpcStandup:
+                            return on(BrutalOption::NpcStandup) && on(BrutalOption::Ragdoll)
+                                && !(!enabled || getReq(BrutalOption::ClassicNpcAnimations));
+                        case BrutalOption::StaminaRegen:
+                            return on(BrutalOption::Stamina) && on(BrutalOption::StaminaRegen);
+                        case BrutalOption::StaminaCombat:
+                            return on(BrutalOption::Stamina) && on(BrutalOption::StaminaCombat);
+                        case BrutalOption::StaminaSprint:
+                            return on(BrutalOption::Stamina) && on(BrutalOption::StaminaSprint);
+                        case BrutalOption::StaminaVanillaMovement:
+                            return !on(BrutalOption::Stamina) || on(BrutalOption::StaminaVanillaMovement);
+                        case BrutalOption::HeroVoice:
+                            return on(BrutalOption::HeroVoice) && on(BrutalOption::CombatSounds);
+                        default:
+                            return on(opt);
+                    }
+                }();
+                if (unchanged && readLiveBrutalOption(opt) == expectedLive)
+                    return;
                 auto& g = Settings::game();
-                const bool enabled = brutalOptions.at("enabled");
-                const auto on = [enabled](const char* key) { return enabled && brutalOptions.at(key); };
                 const bool oldDual = MWMechanics::brutalDualWield();
                 const bool oldClassic = g.mBrutalClassicFirstPerson;
                 const bool oldBody = g.mBrutalFirstPersonBody;
@@ -646,68 +840,68 @@ namespace MWLua
                 const bool oldMovement = g.mKineticPlayerMovement;
                 const bool oldSlide = g.mBrutalSlide;
                 g.mBrutalEnabled.set(enabled);
-                MWMechanics::sBrutalDualWield = on("dualWield");
-                g.mBrutalAdrenalineHud.set(on("adrenalineHud"));
-                g.mBrutalClassicFirstPerson.set(!enabled || brutalOptions.at("classicFirstPerson"));
-                g.mBrutalClassicNpcAnimations.set(!enabled || brutalOptions.at("classicNpcAnimations"));
-                g.mBrutalFirstPersonBody.set(on("firstPersonBody"));
-                g.mBrutalFirstPersonIdleHands.set(on("firstPersonBody") && on("firstPersonIdleHands"));
+                MWMechanics::sBrutalDualWield = on(BrutalOption::DualWield);
+                g.mBrutalAdrenalineHud.set(on(BrutalOption::AdrenalineHud));
+                g.mBrutalClassicFirstPerson.set(!enabled || getReq(BrutalOption::ClassicFirstPerson));
+                g.mBrutalClassicNpcAnimations.set(!enabled || getReq(BrutalOption::ClassicNpcAnimations));
+                g.mBrutalFirstPersonBody.set(on(BrutalOption::FirstPersonBody));
+                g.mBrutalFirstPersonIdleHands.set(on(BrutalOption::FirstPersonBody) && on(BrutalOption::FirstPersonIdleHands));
                 g.mFirstPersonFullBody.set(false); // Body awareness and arms have independent owners.
-                g.mBrutalDismemberment.set(on("dismemberment"));
-                g.mDarkMessiahNpcCombat.set(on("npcCombatTweaks"));
-                g.mMeleeContactAlwaysHits.set(on("guaranteedHits"));
-                g.mBrutalRagdoll.set(on("ragdoll"));
-                g.mBrutalPlayerDeathScene.set(on("playerDeathScene"));
-                g.mBrutalDamageFlash.set(on("damageFlash"));
-                g.mBrutalLowHealthVignette.set(on("lowHealthVignette"));
-                g.mBrutalGroundFinisher.set(on("groundFinisher"));
-                g.mBrutalBackstab.set(on("backstab"));
-                g.mRagdollEnhancement.set(on("ragdoll") && on("ragdollEnhancements"));
-                g.mBrutalKickAlwaysRagdoll.set(on("kickAlwaysRagdoll") && on("ragdoll"));
-                g.mDarkMessiahStandUp.set(on("npcStandup") && on("ragdoll") && !g.mBrutalClassicNpcAnimations);
-                g.mRagdollSoftStops.set(on("ragdollSoftStops"));
-                g.mRagdollNeutralPose.set(on("ragdollNeutralPose"));
-                g.mRagdollLimbResponse.set(on("ragdollLimbResponse"));
-                g.mRagdollSelfCollision.set(on("ragdollSelfCollision"));
-                g.mBrutalDynamicProps.set(on("dynamicProps"));
-                g.mBrutalObjectGrab.set(on("objectGrab"));
-                g.mBrutalEquipmentPhysics.set(on("equipmentPhysics"));
-                g.mBrutalCompanionWeaponDrop.set(on("companionWeaponDrop"));
-                g.mBrutalMeleeGeometry.set(on("meleeGeometry"));
-                g.mBrutalMeleeSweepDebug.set(on("meleeSweepDebug"));
-                g.mBrutalImpactEffects.set(on("impactEffects"));
-                g.mBrutalBloodEffects.set(on("bloodEffects"));
-                g.mBrutalSparkEffects.set(on("sparkEffects"));
-                g.mNpcBloodDecals.set(on("bloodDecals"));
-                g.mBrutalWeaponBlood.set(on("weaponBlood"));
-                g.mBrutalWorldBlood.set(on("worldBlood"));
-                g.mKineticPlayerMovement.set(on("kineticMovement"));
-                g.mPlayerActiveShieldBlock.set(on("activeBlocking"));
-                g.mDarkMessiahSwordParry.set(on("swordParry"));
-                g.mDarkMessiahComboAttacks.set(on("comboAttacks"));
-                g.mNpcHurtHealthFraction.set(on("npcStagger") ? .001f : 0.f);
-                g.mBrutalHitPose.set(on("hitPose"));
-                g.mPlayerHitRecovery.set(!on("hitRecovery"));
-                g.mBrutalWoundedNpcs.set(on("woundedNpcs"));
-                g.mBrutalNpcFlee.set(on("npcFlee"));
-                g.mBrutalNpcWeaponPickup.set(on("npcWeaponPickup"));
-                const bool staminaOn = on("stamina");
+                g.mBrutalDismemberment.set(on(BrutalOption::Dismemberment));
+                g.mDarkMessiahNpcCombat.set(on(BrutalOption::NpcCombatTweaks));
+                g.mMeleeContactAlwaysHits.set(on(BrutalOption::GuaranteedHits));
+                g.mBrutalRagdoll.set(on(BrutalOption::Ragdoll));
+                g.mBrutalPlayerDeathScene.set(on(BrutalOption::PlayerDeathScene));
+                g.mBrutalDamageFlash.set(on(BrutalOption::DamageFlash));
+                g.mBrutalLowHealthVignette.set(on(BrutalOption::LowHealthVignette));
+                g.mBrutalGroundFinisher.set(on(BrutalOption::GroundFinisher));
+                g.mBrutalBackstab.set(on(BrutalOption::Backstab));
+                g.mRagdollEnhancement.set(on(BrutalOption::Ragdoll) && on(BrutalOption::RagdollEnhancements));
+                g.mBrutalKickAlwaysRagdoll.set(on(BrutalOption::KickAlwaysRagdoll) && on(BrutalOption::Ragdoll));
+                g.mDarkMessiahStandUp.set(on(BrutalOption::NpcStandup) && on(BrutalOption::Ragdoll) && !g.mBrutalClassicNpcAnimations);
+                g.mRagdollSoftStops.set(on(BrutalOption::RagdollSoftStops));
+                g.mRagdollNeutralPose.set(on(BrutalOption::RagdollNeutralPose));
+                g.mRagdollLimbResponse.set(on(BrutalOption::RagdollLimbResponse));
+                g.mRagdollSelfCollision.set(on(BrutalOption::RagdollSelfCollision));
+                g.mBrutalDynamicProps.set(on(BrutalOption::DynamicProps));
+                g.mBrutalObjectGrab.set(on(BrutalOption::ObjectGrab));
+                g.mBrutalEquipmentPhysics.set(on(BrutalOption::EquipmentPhysics));
+                g.mBrutalCompanionWeaponDrop.set(on(BrutalOption::CompanionWeaponDrop));
+                g.mBrutalMeleeGeometry.set(on(BrutalOption::MeleeGeometry));
+                g.mBrutalMeleeSweepDebug.set(on(BrutalOption::MeleeSweepDebug));
+                g.mBrutalImpactEffects.set(on(BrutalOption::ImpactEffects));
+                g.mBrutalBloodEffects.set(on(BrutalOption::BloodEffects));
+                g.mBrutalSparkEffects.set(on(BrutalOption::SparkEffects));
+                g.mNpcBloodDecals.set(on(BrutalOption::BloodDecals));
+                g.mBrutalWeaponBlood.set(on(BrutalOption::WeaponBlood));
+                g.mBrutalWorldBlood.set(on(BrutalOption::WorldBlood));
+                g.mKineticPlayerMovement.set(on(BrutalOption::KineticMovement));
+                g.mPlayerActiveShieldBlock.set(on(BrutalOption::ActiveBlocking));
+                g.mDarkMessiahSwordParry.set(on(BrutalOption::SwordParry));
+                g.mDarkMessiahComboAttacks.set(on(BrutalOption::ComboAttacks));
+                g.mNpcHurtHealthFraction.set(on(BrutalOption::NpcStagger) ? .001f : 0.f);
+                g.mBrutalHitPose.set(on(BrutalOption::HitPose));
+                g.mPlayerHitRecovery.set(!on(BrutalOption::HitRecovery));
+                g.mBrutalWoundedNpcs.set(on(BrutalOption::WoundedNpcs));
+                g.mBrutalNpcFlee.set(on(BrutalOption::NpcFlee));
+                g.mBrutalNpcWeaponPickup.set(on(BrutalOption::NpcWeaponPickup));
+                const bool staminaOn = on(BrutalOption::Stamina);
                 g.mBrutalStamina.set(staminaOn);
-                g.mBrutalStaminaRegen.set(staminaOn && on("staminaRegen"));
-                g.mBrutalStaminaCombat.set(staminaOn && on("staminaCombat"));
-                g.mBrutalStaminaSprint.set(staminaOn && on("staminaSprint"));
-                g.mBrutalStaminaVanillaMovement.set(!staminaOn || on("staminaVanillaMovement"));
+                g.mBrutalStaminaRegen.set(staminaOn && on(BrutalOption::StaminaRegen));
+                g.mBrutalStaminaCombat.set(staminaOn && on(BrutalOption::StaminaCombat));
+                g.mBrutalStaminaSprint.set(staminaOn && on(BrutalOption::StaminaSprint));
+                g.mBrutalStaminaVanillaMovement.set(!staminaOn || on(BrutalOption::StaminaVanillaMovement));
                 g.mPlayerFatigueRegenFraction.set(
-                    staminaOn && on("staminaRegen") ? MWMechanics::BrutalStamina::PlayerRegenFraction : 0.f);
-                g.mBrutalWallBounce.set(on("wallBounce"));
-                g.mBrutalControlsEnabled.set(on("controlsEnabled"));
-                g.mBrutalSlide.set(on("slide"));
-                g.mBrutalClinch.set(on("clinch"));
-                g.mBrutalFastAttacks.set(on("fastAttacks"));
-                g.mBrutalSwapSideAttacks.set(on("swapSideAttacks"));
-                g.mBrutalCombatSounds.set(on("combatSounds"));
-                g.mBrutalHeroVoice.set(on("heroVoice") && on("combatSounds"));
-                g.mBrutalDeathVoiceInterrupt.set(on("deathVoiceInterrupt"));
+                    staminaOn && on(BrutalOption::StaminaRegen) ? MWMechanics::BrutalStamina::PlayerRegenFraction : 0.f);
+                g.mBrutalWallBounce.set(on(BrutalOption::WallBounce));
+                g.mBrutalControlsEnabled.set(on(BrutalOption::ControlsEnabled));
+                g.mBrutalSlide.set(on(BrutalOption::Slide));
+                g.mBrutalClinch.set(on(BrutalOption::Clinch));
+                g.mBrutalFastAttacks.set(on(BrutalOption::FastAttacks));
+                g.mBrutalSwapSideAttacks.set(on(BrutalOption::SwapSideAttacks));
+                g.mBrutalCombatSounds.set(on(BrutalOption::CombatSounds));
+                g.mBrutalHeroVoice.set(on(BrutalOption::HeroVoice) && on(BrutalOption::CombatSounds));
+                g.mBrutalDeathVoiceInterrupt.set(on(BrutalOption::DeathVoiceInterrupt));
                 MWBase::World* world = MWBase::Environment::get().getWorld();
                 const auto player = MWMechanics::getPlayer();
                 const auto mechanics = MWBase::Environment::get().getMechanicsManager();
@@ -739,7 +933,7 @@ namespace MWLua
                         inventory.unequipSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                 }
                 // The master switch also changes which external first-person KFs are bound in classic mode.
-                if (name == "enabled" || oldDual != MWMechanics::brutalDualWield()
+                if (opt == BrutalOption::Enabled || oldDual != MWMechanics::brutalDualWield()
                     || oldClassic != g.mBrutalClassicFirstPerson || oldBody != g.mBrutalFirstPersonBody)
                     reload(player);
                 else if (oldBlock != g.mPlayerActiveShieldBlock || oldCombo != g.mDarkMessiahComboAttacks || oldFast != g.mBrutalFastAttacks)
@@ -873,21 +1067,18 @@ namespace MWLua
         actor["setBrutalCarryingObject"] = [context](const SelfObject& self, bool carrying) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("setBrutalCarryingObject requires player SELF");
-            auto& immediateStats = self.ptr().getClass().getCreatureStats(self.ptr());
-            immediateStats.mBrutalCarryingObject = carrying;
-            if (carrying)
-            {
-                immediateStats.setDrawState(MWMechanics::DrawState::Nothing);
-                immediateStats.mBrutalBlockRequested = immediateStats.mBrutalBlockRaised
-                    = immediateStats.mBrutalParry = false;
-            }
             context.mLuaManager->addAction([object = Object(self), carrying] {
                 const auto ptr = object.ptrOrEmpty();
                 if (ptr.isEmpty() || !ptr.getClass().isActor())
                     return;
                 auto& stats = ptr.getClass().getCreatureStats(ptr);
-                if (stats.mBrutalCarryingObject != carrying)
-                    return;
+                stats.mBrutalCarryingObject = carrying;
+                if (carrying)
+                {
+                    stats.setDrawState(MWMechanics::DrawState::Nothing);
+                    stats.mBrutalBlockRequested = stats.mBrutalBlockRaised
+                        = stats.mBrutalParry = false;
+                }
                 MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(ptr);
             }, "SetBrutalCarryingObject");
         };
@@ -1895,12 +2086,19 @@ namespace MWLua
             result["leftWrist"] = a.leftWrist;
             return result;
         };
-        actor["_requestNpcGuardRigForAudit"] = [](const Object& object) {
-            auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(
+        actor["_requestNpcGuardRigForAudit"] = [context](const Object& object) {
+            const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(object.ptr()));
             if (!npc)
                 return false;
-            npc->requestNpcGuardRigAudit();
+            context.mLuaManager->addAction([object = Object(object)] {
+                const auto ptr = object.ptrOrEmpty();
+                if (ptr.isEmpty())
+                    return;
+                if (auto* anim = dynamic_cast<MWRender::WeaponActorAnimation*>(
+                        MWBase::Environment::get().getWorld()->getAnimation(ptr)))
+                    anim->requestNpcGuardRigAudit();
+            }, "RequestNpcGuardRigAudit");
             return true;
         };
         actor["_getNpcGuardRigForAudit"] = [lua = context.mLua](const Object& object) {
@@ -2039,6 +2237,7 @@ namespace MWLua
             }
 
             const auto attackId = options.get_or<uint64_t>("brutalAttackId", 0);
+            const auto strokeId = options.get_or<std::uint64_t>("brutalStrokeId", 0);
             const bool headHit = options.get_or("brutalHeadHit", false);
             const bool waistHit = options.get_or("brutalWaistHit", false);
             const bool legHit = options.get_or("brutalLegHit", false);
@@ -2056,7 +2255,7 @@ namespace MWLua
             }();
             const bool cutCandidate = (kind == "slash"
                     && (headHit || waistHit || (slideAttack && !legHit) || (legHit && legsAllowed)))
-                || (kind == "chop" && (closestArm == 4 || closestArm == 8))
+                || (kind == "chop" && armHit && (closestArm == 4 || closestArm == 8))
                 || (werewolfAttacker && (headHit || waistHit || (legHit && legsAllowed)
                         || (armHit && (closestArm == 4 || closestArm == 8))));
             LuaUtil::BinaryData receiptAttack;
@@ -2066,6 +2265,7 @@ namespace MWLua
                 // apply this action before the resulting Lua event has been delivered.
                 sol::table attack = context.sol().create_table();
                 for (const char* field : { "attacker", "weapon", "sourceType", "successful", "strength", "brutalAttackId",
+                         "brutalStrokeId",
                          "brutalGroundFinisher", "brutalPowered", "brutalPoweredResisted", "brutalBlocked",
                          "brutalAttackType", "brutalWeak", "brutalCharged", "brutalFast", "brutalRushStrike",
                          "brutalFallStrike", "brutalRangedZone", "brutalPreDifficultyDamage", "brutalKick",
@@ -2094,7 +2294,7 @@ namespace MWLua
                     groundFinisher = options.get_or("brutalGroundFinisher", false),
                     ordinaryKick = options.get_or("brutalKick", false) && !options.get_or("brutalSuperKick", false)
                         && !options.get_or("brutalSlide", false),
-                    attackId, charged = options.get_or("brutalCharged", false), weak = options.get_or("brutalWeak", false),
+                    attackId, strokeId, charged = options.get_or("brutalCharged", false), weak = options.get_or("brutalWeak", false),
                     ignoreStagger = options.get_or("ignoreStagger", false),
                     cutCandidate,
                     specialMelee = options.get_or("brutalKick", false)
@@ -2382,6 +2582,13 @@ namespace MWLua
                         lua->protectedCall([&](LuaUtil::LuaView& view) {
                             sol::table receipt = view.newTable();
                             receipt["attackId"] = attackId;
+                            const std::uint64_t effectiveStrokeId = strokeId != 0 ? strokeId
+                                : (sourceType == MWMechanics::DamageSourceType::Melee && !attackerPtr.isEmpty()
+                                        && attackerPtr.getClass().isActor()
+                                    ? attackerPtr.getClass().getCreatureStats(attackerPtr).mBrutalMeleeStrokeId
+                                    : 0u);
+                            if (effectiveStrokeId != 0)
+                                receipt["strokeId"] = effectiveStrokeId;
                             receipt["allowHitReaction"] = allowReaction;
                             receipt["lightMeleeReaction"] = light;
                             receipt["aliveBefore"] = aliveBefore;

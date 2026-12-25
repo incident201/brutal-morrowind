@@ -6,6 +6,7 @@
 #include <osg/Geometry>
 #include <osg/Matrixf>
 #include <osg/Vec3d>
+#include <osg/observer_ptr>
 
 #include <array>
 #include <functional>
@@ -198,6 +199,8 @@ namespace SceneUtil
             bool useCofactorNormals, osg::Vec3f* posDst, osg::Vec3f* normDst, osg::Vec4f* tangDst,
             std::size_t expectedVerts, double* outSkinMs, std::uint32_t* outVertsSkinned);
         void buildSkinTransformCache(const osg::NodePath& path);
+        bool hasValidSkinTransformCache(const Skeleton& skeleton) const;
+        bool refreshBatchEffectiveNodeMask();
         osg::Matrixf evaluateCachedSkinTransform() const;
         osg::Matrixf evaluateRigToSkeletonMatrix() const;
         bool getLastSkinnedRigLocalPositions(
@@ -211,7 +214,8 @@ namespace SceneUtil
         static void runSkinTasks(unsigned int frameNumber, bool prof);
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
-        osg::Geometry* getGeometry(unsigned int frame) const;
+        unsigned int mActiveBuffer{ 0 };
+        osg::Geometry* getActiveGeometry() const;
 
         osg::ref_ptr<osg::Geometry> mSourceGeometry;
         // Copy construction deliberately starts with no instance decals.
@@ -228,14 +232,14 @@ namespace SceneUtil
         std::unique_ptr<std::array<SkinPose, 2>> mSkinPoses;
         std::vector<osg::Matrixf> mBoneMatScratch;
         osg::ref_ptr<const osg::Vec4Array> mSourceTangents;
-        Skeleton* mSkeleton{ nullptr };
+        osg::observer_ptr<Skeleton> mSkeleton;
 
         osg::Matrixf mSkinTransform;
-        std::vector<const osg::Transform*> mCachedSkinChain;
-        std::vector<const osg::Transform*> mRigToSkeletonChain;
+        std::vector<osg::observer_ptr<const osg::Transform>> mCachedSkinChain;
+        std::vector<osg::observer_ptr<const osg::Transform>> mRigToSkeletonChain;
+        std::vector<osg::observer_ptr<const osg::Node>> mCachedSkinPath;
         std::vector<osg::observer_ptr<const osg::StateSet>> mBatchAncestorStateSets;
-        const osg::Node* mCachedSkinParent{ nullptr };
-        std::size_t mCachedSkinPathSize{ 0 };
+        unsigned int mCachedSkinStructureVersion{ 0 };
         std::size_t mCachedSkinSkeletonIndex{ 0 };
         bool mCachedSkinHasSkeletonIndex{ false };
         bool mCachedSkinNested{ false };

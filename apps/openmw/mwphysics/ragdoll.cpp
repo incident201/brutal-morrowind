@@ -1340,8 +1340,11 @@ namespace MWPhysics
             JPH::Mat44 inertia = JPH::Mat44::sZero();
             for (const auto& part : mParts)
                 inertia = inertia + inertiaAbout(*part->mBody, com);
-            JPH::Vec3 spin = inertia.Inversed3x3().Multiply3x3(
-                (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(Misc::Convert::toJolt<JPH::Vec3>(mImpulse)));
+            JPH::Mat44 invInertia;
+            JPH::Vec3 spin = JPH::Vec3::sZero();
+            if (safeInverse3x3(inertia, invInertia))
+                spin = invInertia.Multiply3x3(
+                    (Misc::Convert::toJolt<JPH::Vec3>(*contact) - com).Cross(Misc::Convert::toJolt<JPH::Vec3>(mImpulse)));
             JPH::Vec3 trip = lead;
             if (kickProfile == KickProfile::LowTrip)
             {
@@ -1564,7 +1567,7 @@ namespace MWPhysics
                 if (const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(getPtr()))
                     mAssemblyPose += captureWeldedPose(*rig, *animation);
         }
-        getBonePoses(1.f);
+        getBonePosesRef(1.f);
         mInitialCOMVelocity=getDynamics()[1]; // measured from all part masses, before their first step
         mInitialMaxAngularSpeed = mMaxAngularSpeed;
         for (const auto& [bone, pose] : mLastPoses)
@@ -2212,8 +2215,8 @@ namespace MWPhysics
                     JPH::Mat44 inertia = JPH::Mat44::sZero();
                     for (const auto& part : mParts)
                         inertia = inertia + inertiaAbout(*part->mBody, com);
-                    const auto det = inertia.GetDeterminant3x3();
-                    if (std::isfinite(det) && det > float(1e-6))
+                    JPH::Mat44 invInertia;
+                    if (safeInverse3x3(inertia, invInertia))
                     {
                         // On low horizontal non-bipeds (e.g. horkers, quadrupeds, arthropods), crossing a
                         // long horizontal lever with the synthetic upward kick loft slams the hind end
@@ -2222,7 +2225,7 @@ namespace MWPhysics
                         const JPH::Vec3 kickImpulse = Misc::Convert::toJolt<JPH::Vec3>(mImpulse);
                         const JPH::Vec3 torqueImpulse = (uprightBiped || tallUprightColumn)
                             ? kickImpulse : JPH::Vec3(kickImpulse.GetX(), kickImpulse.GetY(), 0);
-                        spin = inertia.Inversed3x3().Multiply3x3(lever.Cross(torqueImpulse));
+                        spin = invInertia.Multiply3x3(lever.Cross(torqueImpulse));
                     }
                     JPH::Vec3 along(kick.x(), kick.y(), 0);
                     const float speed = along.Length();
@@ -3187,7 +3190,7 @@ namespace MWPhysics
             mTaskScheduler->fitFragment(mBodies);
         // Keep the original connected frame for rebuilding the joints.
         // Publish and save the corrected body transforms from now on.
-        getBonePoses(1.f);
+        getBonePosesRef(1.f);
     }
 
     bool Ragdoll::fitLegacyAppendages(const CreatureRig& rig, std::vector<JPH::RMat44>& pose,
@@ -3834,7 +3837,8 @@ namespace MWPhysics
     float Ragdoll::bottom() const
     {
         float z = std::numeric_limits<float>::max();
-        for (size_t i = 0; i < mParts.size(); ++i)
+        const std::size_t count = std::min(mParts.size(), mLastTransforms.size());
+        for (size_t i = 0; i < count; ++i)
             z = std::min(z, partSupportBottomZ(mParts[i]->mBody, mLastTransforms[i]));
         return z;
     }
@@ -3842,7 +3846,8 @@ namespace MWPhysics
     float Ragdoll::retainedBottom() const
     {
         float z = std::numeric_limits<float>::max();
-        for (size_t i = 0; i < mParts.size(); ++i)
+        const std::size_t count = std::min(mParts.size(), mLastTransforms.size());
+        for (size_t i = 0; i < count; ++i)
         {
             // Any detached head, upper torso or limb can fall to a different floor.
             // It must not drag the remaining corpse's persisted scene reference down with it.
@@ -4213,6 +4218,8 @@ namespace MWPhysics
     {
         if (!mRegistered || mHeadDetached || mTorsoDetached || mSeveredLimbsMask
             || (!mCreature && mBodies.size() != 11)) return false;
+        if (isWallPinned() || isWallPinCarrying())
+            releaseWallPin(false);
         mTaskScheduler->startSuperKick(token, kickId, mBodies, velocity * mKickScale, attacker);
         mSuperKickToken = token;
         if (Settings::game().mRagdollEnhancement && velocity.length2() > 0.f && !mParts.empty())
@@ -4225,7 +4232,7 @@ namespace MWPhysics
                 mTaskScheduler->readRigidBodyTransforms({ mBodies[chestIdx] }).front().GetTranslation());
             applyImpact(chestIdx, point, (velocity * mKickScale) * totalMass, 0, true);
         }
-        getBonePoses(1.f);
+        getBonePosesRef(1.f);
         mInitialCOMVelocity = getDynamics()[1];
         return true;
     }
@@ -4418,7 +4425,8 @@ namespace MWPhysics
     std::vector<osg::Vec3f> Ragdoll::getDynamics() const
     {
         osg::Vec3f center, velocity; float mass = 0.f;
-        for (size_t i=0; i<mParts.size(); ++i)
+        const std::size_t count = std::min({ mParts.size(), mLastTransforms.size(), mLinearVelocities.size() });
+        for (size_t i=0; i<count; ++i)
         {
             const auto* body = mParts[i]->mBody;
             const float invMass = inverseMass(*body);
@@ -4440,15 +4448,19 @@ namespace MWPhysics
 
     float Ragdoll::maxJointError() const
     {
-        if (mLastTransforms.size() != mParts.size())
+        if (mLastTransforms.size() != mParts.size() || mLastTransforms.size() != mBodies.size())
             return 0.f;
         float result = 0.f;
         for (const auto& joint : mJoints)
         {
             const auto a = std::find(mBodies.begin(), mBodies.end(), &joint->parent());
             const auto b = std::find(mBodies.begin(), mBodies.end(), &joint->child());
-            const auto anchorA = mLastTransforms[a - mBodies.begin()] * joint->parentFrame().GetTranslation();
-            const auto anchorB = mLastTransforms[b - mBodies.begin()] * joint->childFrame().GetTranslation();
+            if (a == mBodies.end() || b == mBodies.end())
+                continue;
+            const auto anchorA = mLastTransforms[static_cast<std::size_t>(a - mBodies.begin())]
+                * joint->parentFrame().GetTranslation();
+            const auto anchorB = mLastTransforms[static_cast<std::size_t>(b - mBodies.begin())]
+                * joint->childFrame().GetTranslation();
             result = std::max(result, static_cast<float>((anchorA - anchorB).Length()));
         }
         return result;
@@ -4625,6 +4637,11 @@ namespace MWPhysics
         return {};
     }
 
+    static bool validPinPoint(const osg::Vec3f& point)
+    {
+        return std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z());
+    }
+
     static bool validPinDirection(const osg::Vec3f& direction)
     {
         const float length2 = direction.length2();
@@ -4636,7 +4653,10 @@ namespace MWPhysics
     {
         if (!mRegistered || !mController || part >= mParts.size() || !mParts[part]->mBody)
             return false;
-        if (!validPinDirection(wallNormal) || !validPinDirection(pinDir))
+        if (!validPinPoint(wallPos) || !validPinDirection(wallNormal) || !validPinDirection(pinDir)
+            || !std::isfinite(carrySpeed) || carrySpeed <= 0.f
+            || !std::isfinite(maxTime) || maxTime <= 0.f
+            || !std::isfinite(partClearance))
             return false;
         releaseWallPin(false);
         mTaskScheduler->cancelSuperKick(mSuperKickToken);
@@ -4680,8 +4700,8 @@ namespace MWPhysics
         if (!mRegistered || !mTaskScheduler || part >= mParts.size() || !mParts[part]->mBody)
             return false;
         auto* body = mParts[part]->mBody;
-        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinDirection(wallNormal)
-            || !validPinDirection(pinDir))
+        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinPoint(pinWorldPos)
+            || !validPinDirection(wallNormal) || !validPinDirection(pinDir))
             return false;
 
         if (mWallPinConstraint)
@@ -4769,8 +4789,8 @@ namespace MWPhysics
             || !mParts[mWallPinPart]->mBody)
             return false;
         auto* body = mParts[mWallPinPart]->mBody;
-        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinDirection(newWallNormal)
-            || !validPinDirection(newPinDir))
+        if (!body->IsDynamic() || !body->IsInBroadPhase() || !validPinPoint(newPinWorldPos)
+            || !validPinDirection(newWallNormal) || !validPinDirection(newPinDir))
             return false;
 
         if (mWallPinConstraint)

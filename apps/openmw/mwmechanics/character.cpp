@@ -141,6 +141,32 @@ namespace
         }
     }
 
+    struct BrutalNpcStrikeParams
+    {
+        float mStrength = -1.f;
+        float mExtraPush = 0.f;
+    };
+
+    BrutalNpcStrikeParams brutalNpcActionStrikeParams(MWMechanics::BrutalNpcAction action, bool secondStroke = false)
+    {
+        using A = MWMechanics::BrutalNpcAction;
+        switch (action)
+        {
+            case A::AttackFast: return { secondStroke ? 0.55f : 0.50f, 0.f };
+            case A::AttackJump: return { 1.f, 0.f };
+            case A::AttackLong:
+            case A::AttackForward: return { 0.90f, 0.f };
+            case A::WeaponCounter: return { 0.85f, 0.f };
+            case A::RetreatThrust: return { 0.66f, 0.f };
+            case A::BlockAttack: return { 0.90f, 150.f };
+            case A::DodgeStrikeLeft:
+            case A::DodgeStrikeRight:
+            case A::AttackRight: return { 0.80f, 0.f };
+            case A::KickSwing: return { 0.78f, 0.f };
+            default: return {};
+        }
+    }
+
     // Piecewise-linear horizontal travel curves derived from Dark Messiah's
     // npc_guard_combat_animations.mdl mstudiomovement_t (converted to Morrowind
     // local X=right, Y=forward via DmInch = 1.8426555, scaled to ~75-80% for
@@ -845,10 +871,85 @@ namespace MWMechanics
         mHitState = CharState_None;
     }
 
+    void CharacterController::resetTransientBrutalCombatState(bool resetButton)
+    {
+        mBrutalStrokeInterrupted = false;
+        mReadyToHit = false;
+        mAttackVictim = MWWorld::Ptr();
+        mAttackSuccess = false;
+        mAttackStrength = mAttackWindUp = -1.f;
+        mBrutalOffhandType = -1;
+        mBrutalOffhandStrength = 0.f;
+        mBrutalBowRepeatUntil = -1.;
+        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
+        mBrutalChargedHold = mBrutalGuardCharge = false;
+        mBrutalGuardPress = false;
+        mBrutalGuardHeld = 0.f;
+        mBrutalNeutralAttack = false;
+        mBrutalFast = BrutalFast::None;
+        mBrutalFastQueued = 0;
+        mBrutalFastIndex = 0;
+        mBrutalFastHeld = 0.f;
+        if (resetButton)
+            mBrutalFastButton = false;
+        resetBrutalFastContinuation();
+        mResetIdleOnAttackEnd = false;
+        if (mPtr.getRefData().getCustomData() && mPtr.getClass().isActor())
+        {
+            auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            stats.mBrutalPowerCounter = {};
+            stats.mBrutalSlashRight = false;
+            stats.mBrutalSlideAttack = false;
+        }
+    }
+
+    void CharacterController::resetBrutalGuardAndPairedState()
+    {
+        mBrutalBlock = BrutalBlock::None;
+        mBrutalGuardLatch = {};
+        mBrutalPickupItem = {};
+        mBrutalPickupGroup.clear();
+        mBrutalBowKickTarget = {};
+        mBrutalBowKickWeapon = {};
+        if (mAnimation)
+        {
+            mAnimation->disable("brutal_block");
+            mAnimation->disable("brutal_parrybreak");
+            if (!mBrutalNpcGuardGroup.empty())
+                mAnimation->disable(mBrutalNpcGuardGroup);
+            if (!mPairedGroup.empty())
+                mAnimation->disable(mPairedGroup);
+        }
+        mBrutalNpcGuardGroup.clear();
+        mPairedGroup.clear();
+        if (mPtr.getRefData().getCustomData() && mPtr.getClass().isActor())
+        {
+            auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalBlockImpact = stats.mBrutalParry = false;
+            stats.mBrutalParryResult = BrutalParry_None;
+            stats.mBrutalNpcGuardRequested = false;
+            stats.mBrutalBlockAttackBracing = false;
+            stats.mBrutalGuardUntil = 0.0;
+            stats.mBrutalPickupPhase = 0;
+            stats.mBrutalPickupTarget = {};
+        }
+    }
+
+    void CharacterController::reattachCrossbowBoltIfReloading() const
+    {
+        if (!mAnimation || mWeaponTypeId != ESM::WeaponType::MarksmanCrossbow
+            || mUpperBodyState != UpperBodyState::AttackEnd || !mPtr.getClass().hasInventoryStore(mPtr))
+            return;
+        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const auto ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
+        const auto ammoType = getWeaponType(ESM::WeaponType::MarksmanCrossbow)->mAmmoType;
+        if (ammo != inv.end() && ammo->getType() == ESM::Weapon::sRecordId
+            && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammoType)
+            mAnimation->attachArrow();
+    }
+
     void CharacterController::resetCurrentWeaponState()
     {
-        if (mPtr.getClass().isActor())
-            mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter = {};
         finalizeMeleeStroke(true);
         cancelBrutalCombo();
         cancelBrutalWeaponWipe();
@@ -857,20 +958,7 @@ namespace MWMechanics
         cancelAdrenalineFinisher();
         clearStateAnimation(mCurrentWeapon);
         mUpperBodyState = UpperBodyState::None;
-        mBrutalChargedHold = mBrutalGuardCharge = false;
-        mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = 0;
-        mBrutalFastIndex = 0;
-        resetBrutalFastContinuation();
-        mBrutalBowRepeatUntil = -1.;
-        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
-        mReadyToHit = false;
-        mBrutalOffhandType = -1;
-        if (mPtr.getClass().isActor())
-        {
-            mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
-            mPtr.getClass().getCreatureStats(mPtr).mBrutalSlideAttack = false;
-        }
+        resetTransientBrutalCombatState(false);
     }
 
     void CharacterController::cancelBrutalActionsForFormChange()
@@ -1847,6 +1935,7 @@ namespace MWMechanics
         {
             mAnimation->setTextKeyListener(nullptr);
             mAnimation = nullptr;
+            return;
         }
         cancelBackstab(false);
         cancelAdrenalineFinisher();
@@ -4830,7 +4919,8 @@ namespace MWMechanics
         mBrutalWipeManual = false;
         if (auto* animation = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             animation->setSwordWipeItem({});
-        mAnimation->disable(sSwordWipe);
+        if (mAnimation)
+            mAnimation->disable(sSwordWipe);
     }
 
     bool CharacterController::updateWeaponState()
@@ -4977,6 +5067,16 @@ namespace MWMechanics
                 mWeapon = newWeapon;
                 weaponChanged = true;
                 resetBrutalFastContinuation();
+                finalizeMeleeStroke(true);
+            }
+            if (mActiveStroke.mActive && mActiveStroke.mOffhand)
+            {
+                const auto leftSlot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                const MWWorld::Ptr leftWeapon
+                    = (leftSlot != inv.end() && leftSlot->getType() == ESM::Weapon::sRecordId) ? *leftSlot
+                                                                                               : MWWorld::Ptr();
+                if (leftWeapon != mActiveStroke.mWeapon)
+                    finalizeMeleeStroke(true);
             }
 
             if (stats.getDrawState() == DrawState::Weapon && !mWeapon.isEmpty()
@@ -5125,7 +5225,7 @@ namespace MWMechanics
                         && mWeaponTypeId != ESM::WeaponType::Spell
                         && !(mWeaponTypeId.empty() && weaponTypeId == ESM::WeaponType::Spell))
                     {
-                        unequipMask = unequipMask | ~MWRender::BlendMask_LeftArm;
+                        unequipMask = unequipMask & ~MWRender::BlendMask_LeftArm;
                         mAnimation->disable("shield");
                         playBlendedAnimation("shield", Priority_Block, MWRender::BlendMask_LeftArm, true, 1.0f,
                             "unequip start", "unequip stop", 0.0f, 0);
@@ -5214,7 +5314,7 @@ namespace MWMechanics
                             mResetIdleOnAttackEnd = true;
                             if (useShieldAnims && weaponTypeId != ESM::WeaponType::Spell)
                             {
-                                equipMask = equipMask | ~MWRender::BlendMask_LeftArm;
+                                equipMask = equipMask & ~MWRender::BlendMask_LeftArm;
                                 mAnimation->disable("shield");
                                 playBlendedAnimation("shield", Priority_Block, MWRender::BlendMask_LeftArm, true, 1.0f,
                                     "equip start", "equip stop", 0.0f, 0);
@@ -6154,6 +6254,7 @@ namespace MWMechanics
                 // A still-held charge has no released recovery to preserve.
                 mBrutalStrokeInterrupted = true;
                 stats.mBrutalPowerCounter = {};
+                finalizeMeleeStroke(true);
                 if (mUpperBodyState == UpperBodyState::AttackWindUp)
                     cancelAttackForKick();
                 mReadyToHit = false;
@@ -8724,40 +8825,9 @@ namespace MWMechanics
         if (canUseWeaponSweep() && !mWeapon.isEmpty() && !spellShove && !dodge
             && (!breaker || action == BrutalNpcAction::KickSwing))
         {
-            float strength = -1.f;
-            float extraPush = 0.f;
-            switch (action)
+            const auto params = brutalNpcActionStrikeParams(action);
+            if (params.mStrength > 0.f)
             {
-                case BrutalNpcAction::AttackFast: strength = 0.50f; break;
-                case BrutalNpcAction::AttackJump: strength = 1.f; break;
-                case BrutalNpcAction::AttackLong:
-                case BrutalNpcAction::AttackForward: strength = 0.90f; break;
-                case BrutalNpcAction::WeaponCounter: strength = 0.85f; break;
-                case BrutalNpcAction::RetreatThrust: strength = 0.66f; break;
-                case BrutalNpcAction::BlockAttack: strength = 0.90f; extraPush = 150.f; break;
-                case BrutalNpcAction::DodgeStrikeLeft:
-                case BrutalNpcAction::DodgeStrikeRight:
-                case BrutalNpcAction::AttackRight: strength = 0.80f; break;
-                case BrutalNpcAction::KickSwing: strength = 0.78f; break;
-                default: break;
-            }
-            if (strength > 0.f)
-            {
-                ActiveMeleeStroke stroke;
-                stroke.mActive = true;
-                stroke.mUseSweep = true;
-                stroke.mNpcAction = true;
-                stroke.mGroup = mBrutalNpcActionGroup;
-                stroke.mAttackType = mBrutalNpcStrikeType;
-                stroke.mStrength = strength;
-                stroke.mWindUp = -1.f;
-                stroke.mNpcExtraPush = extraPush;
-                if (mBrutalApproach.jump())
-                    stroke.mComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
-                stroke.mMount = 0u;
-                stroke.mWeapon = mWeapon;
-                if (mWeapon.getType() == ESM::Weapon::sRecordId)
-                    stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
                 const float startT = mAnimation->getTextKeyTime(mBrutalNpcActionGroup, "start");
                 const float swingT = action == BrutalNpcAction::AttackFast
                     ? mAnimation->getTextKeyTime(mBrutalNpcActionGroup, "swing1")
@@ -8766,15 +8836,11 @@ namespace MWMechanics
                 const float kickT = action == BrutalNpcAction::KickSwing
                     ? mAnimation->getTextKeyTime(mBrutalNpcActionGroup, "kick")
                     : -1.f;
-                if (swingT >= 0.f)
-                    stroke.mWindowStart = swingT;
-                else if (fallbackSwing >= 0.f)
-                    stroke.mWindowStart = fallbackSwing;
-                else if (kickT >= 0.f)
-                    stroke.mWindowStart = kickT + 0.05f;
-                else
-                    stroke.mWindowStart = std::max(0.f, startT) + 0.05f;
-                beginMeleeStroke(std::move(stroke));
+                const float windowStart = swingT >= 0.f ? swingT
+                    : fallbackSwing >= 0.f              ? fallbackSwing
+                    : kickT >= 0.f                      ? (kickT + 0.05f)
+                                                        : (std::max(0.f, startT) + 0.05f);
+                beginMeleeStroke(makeNpcActionMeleeStroke(params.mStrength, params.mExtraPush, false, windowStart));
             }
         }
         return true;
@@ -8851,43 +8917,9 @@ namespace MWMechanics
             playSwishSound();
             if (canUseWeaponSweep() && !mWeapon.isEmpty() && hasBrutalNpcActionWeapon())
             {
-                float strength = -1.f;
-                float extraPush = 0.f;
                 const bool isHit2 = (action == "swing2");
-                switch (mBrutalNpcAction)
-                {
-                    case BrutalNpcAction::AttackFast:
-                        strength = isHit2 ? 0.55f : 0.50f;
-                        break;
-                    case BrutalNpcAction::AttackJump:
-                        strength = 1.f;
-                        break;
-                    case BrutalNpcAction::AttackLong:
-                    case BrutalNpcAction::AttackForward:
-                        strength = 0.90f;
-                        break;
-                    case BrutalNpcAction::WeaponCounter:
-                        strength = 0.85f;
-                        break;
-                    case BrutalNpcAction::RetreatThrust:
-                        strength = 0.66f;
-                        break;
-                    case BrutalNpcAction::BlockAttack:
-                        strength = 0.90f;
-                        extraPush = 150.f;
-                        break;
-                    case BrutalNpcAction::DodgeStrikeLeft:
-                    case BrutalNpcAction::DodgeStrikeRight:
-                    case BrutalNpcAction::AttackRight:
-                        strength = 0.80f;
-                        break;
-                    case BrutalNpcAction::KickSwing:
-                        strength = 0.78f;
-                        break;
-                    default:
-                        break;
-                }
-                if (strength > 0.f)
+                const auto params = brutalNpcActionStrikeParams(mBrutalNpcAction, isHit2);
+                if (params.mStrength > 0.f)
                 {
                     if (!isHit2 && mActiveStroke.mActive && mActiveStroke.mUseSweep && mActiveStroke.mNpcAction
                         && mActiveStroke.mGroup == mBrutalNpcActionGroup && !mBrutalNpcActionHit1Done)
@@ -8895,29 +8927,16 @@ namespace MWMechanics
                         mActiveStroke.mWindowStart = mAnimation->getCurrentTime(mBrutalNpcActionGroup);
                         return;
                     }
+                    if (isHit2 && mActiveStroke.mActive)
+                        mActiveStroke.mQueueAttackFastSecond = false;
                     auto& stats = mPtr.getClass().getCreatureStats(mPtr);
                     const auto strike = mBrutalNpcStrikeType;
                     stats.mBrutalAttackKind = strike;
                     mAttackType = strike == ESM::Weapon::AT_Chop ? "chop"
                         : strike == ESM::Weapon::AT_Thrust       ? "thrust"
                                                                  : "slash";
-                    ActiveMeleeStroke stroke;
-                    stroke.mActive = true;
-                    stroke.mUseSweep = true;
-                    stroke.mNpcAction = true;
-                    stroke.mGroup = mBrutalNpcActionGroup;
-                    stroke.mAttackType = strike;
-                    stroke.mStrength = strength;
-                    stroke.mWindUp = -1.f;
-                    stroke.mNpcExtraPush = extraPush;
-                    if (mBrutalApproach.jump())
-                        stroke.mComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
-                    stroke.mMount = 0u;
-                    stroke.mWeapon = mWeapon;
-                    if (mWeapon.getType() == ESM::Weapon::sRecordId)
-                        stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
-                    stroke.mWindowStart = mAnimation->getCurrentTime(mBrutalNpcActionGroup);
-                    beginMeleeStroke(std::move(stroke));
+                    beginMeleeStroke(makeNpcActionMeleeStroke(
+                        params.mStrength, params.mExtraPush, isHit2, mAnimation->getCurrentTime(mBrutalNpcActionGroup)));
                 }
             }
             return;
@@ -8973,25 +8992,20 @@ namespace MWMechanics
             else if (action == "hit2" && !mBrutalNpcActionHit2Done)
             {
                 mBrutalNpcActionHit2Done = true;
-                if (mActiveStroke.mUseSweep && mActiveStroke.mNpcAction && mActiveStroke.mActive)
+                if (mActiveStroke.mUseSweep && mActiveStroke.mNpcAction && mActiveStroke.mActive
+                    && mActiveStroke.mSecondStroke)
+                {
                     mActiveStroke.mHitKeySeen = true;
+                }
                 else if (canUseWeaponSweep() && !mWeapon.isEmpty() && hasBrutalNpcActionWeapon())
                 {
-                    ActiveMeleeStroke stroke2;
-                    stroke2.mActive = true;
-                    stroke2.mUseSweep = true;
-                    stroke2.mNpcAction = true;
-                    stroke2.mSecondStroke = true;
-                    stroke2.mGroup = mBrutalNpcActionGroup;
-                    stroke2.mAttackType = mBrutalNpcStrikeType;
-                    stroke2.mStrength = 0.55f;
-                    stroke2.mWindUp = -1.f;
-                    stroke2.mMount = 0u;
-                    stroke2.mWeapon = mWeapon;
-                    if (mWeapon.getType() == ESM::Weapon::sRecordId)
-                        stroke2.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
-                    stroke2.mHitKeySeen = true;
-                    beginMeleeStroke(std::move(stroke2));
+                    if (mActiveStroke.mActive && !mActiveStroke.mFinalized)
+                    {
+                        mActiveStroke.mQueueAttackFastSecond = false;
+                        finalizeMeleeStroke(false);
+                    }
+                    const auto params = brutalNpcActionStrikeParams(mBrutalNpcAction, true);
+                    beginMeleeStroke(makeNpcActionMeleeStroke(params.mStrength, params.mExtraPush, true, -1.f, true));
                 }
                 else
                     hitBrutalNpcActionStrike(0.55f, 0.f);
@@ -9010,33 +9024,12 @@ namespace MWMechanics
                     mActiveStroke.mHitKeySeen = true;
                 return;
             }
-            switch (mBrutalNpcAction)
-            {
-                case BrutalNpcAction::AttackJump:
-                    if (mBrutalApproach.planted && MWBase::Environment::get().getWorld()->isOnGround(mPtr))
-                        hitBrutalNpcActionStrike(1.f, 0.f);
-                    break;
-                case BrutalNpcAction::AttackLong:
-                case BrutalNpcAction::AttackForward:
-                    hitBrutalNpcActionStrike(.9f, 0.f);
-                    break;
-                case BrutalNpcAction::WeaponCounter:
-                    hitBrutalNpcActionStrike(.85f, 0.f);
-                    break;
-                case BrutalNpcAction::RetreatThrust:
-                    hitBrutalNpcActionStrike(.66f, 0.f);
-                    break;
-                case BrutalNpcAction::BlockAttack:
-                    hitBrutalNpcActionStrike(0.90f, 150.f);
-                    break;
-                case BrutalNpcAction::DodgeStrikeLeft:
-                case BrutalNpcAction::DodgeStrikeRight:
-                case BrutalNpcAction::AttackRight:
-                    hitBrutalNpcActionStrike(0.80f, 0.f);
-                    break;
-                default:
-                    break;
-            }
+            if (mBrutalNpcAction == BrutalNpcAction::AttackJump
+                && (!mBrutalApproach.planted || !MWBase::Environment::get().getWorld()->isOnGround(mPtr)))
+                return;
+            const auto params = brutalNpcActionStrikeParams(mBrutalNpcAction, false);
+            if (params.mStrength > 0.f)
+                hitBrutalNpcActionStrike(params.mStrength, params.mExtraPush);
         }
     }
 
@@ -9293,42 +9286,31 @@ namespace MWMechanics
         // Dark Messiah lets a kick interrupt any sword phase. Disable the source of
         // weapon text keys before clearing its pending hit, as stagger does, so no
         // blow lands beneath the kick. Held attack input waits for the kick to end.
-        if (!mAnimation || mPtr != getPlayer()
-            || (!mGroundFinisher && mBrutalCombo == BrutalCombo::None && mBackstab.mPhase == BrutalBackstabPhase::None
-                && mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None
-                && (mCurrentWeapon.empty() || !mAnimation->getInfo(mCurrentWeapon))))
+        if (!mAnimation || mPtr != getPlayer())
+            return;
+        const bool hasActiveWeaponAnim = !mCurrentWeapon.empty() && mAnimation->getInfo(mCurrentWeapon);
+        const bool hasAttackState = mGroundFinisher || mBrutalCombo != BrutalCombo::None
+            || mBackstab.mPhase != BrutalBackstabPhase::None
+            || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
+            || mActiveStroke.mActive || mBrutalFast != BrutalFast::None
+            || mBrutalChargedHold || mBrutalGuardCharge || mBrutalGuardPress || mBrutalNeutralAttack
+            || mReadyToHit || mBrutalOffhandType != -1 || mUpperBodyState > UpperBodyState::WeaponEquipped
+            || hasActiveWeaponAnim;
+        if (!hasAttackState)
             return;
         cancelGroundFinisher();
         cancelBackstab(false);
         if (!mAdrenalineFinisher.mImpaled)
             cancelAdrenalineFinisher();
         cancelBrutalCombo();
-        mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter = {};
         finalizeMeleeStroke(true);
-        mBrutalStrokeInterrupted = false;
         if (!mCurrentWeapon.empty())
             mAnimation->disable(mCurrentWeapon);
         if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
             mAnimation->detachArrow();
-        else if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow && mUpperBodyState == UpperBodyState::AttackEnd
-            && mPtr.getClass().hasInventoryStore(mPtr))
-        {
-            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
-            const auto ammo = inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition);
-            const auto ammoType = getWeaponType(ESM::WeaponType::MarksmanCrossbow)->mAmmoType;
-            if (ammo != inv.end() && ammo->getType() == ESM::Weapon::sRecordId
-                && ammo->get<ESM::Weapon>()->mBase->mData.mType == ammoType)
-                mAnimation->attachArrow();
-        }
-        mReadyToHit = false;
-        mBrutalOffhandType = -1;
-        mBrutalBowRepeatUntil = -1.;
-        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
-        mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
-        mPtr.getClass().getCreatureStats(mPtr).mBrutalSlideAttack = false;
-        mAttackVictim = MWWorld::Ptr();
-        mAttackSuccess = false;
-        mAttackStrength = mAttackWindUp = -1.f;
+        else
+            reattachCrossbowBoltIfReloading();
+        resetTransientBrutalCombatState(false);
         setAttackingOrSpell(false);
         // The disabled weapon animation may be an equip or unequip that has not reached its
         // attach/detach key yet; that key will not come, so finish the change here.
@@ -9353,7 +9335,6 @@ namespace MWMechanics
         }
         else if (mUpperBodyState != UpperBodyState::None)
             mUpperBodyState = UpperBodyState::WeaponEquipped;
-        mResetIdleOnAttackEnd = false;
     }
 
     void CharacterController::cancelBrutalSlide()
@@ -10179,7 +10160,14 @@ namespace MWMechanics
         if (mUpperBodyState != UpperBodyState::AttackEnd || mPtr != getPlayer()
             || mAnimation->isPlaying("brutal_kick1h") || mAnimation->isPlaying("brutal_kick1h_low"))
         {
+            if (mActiveStroke.mActive && mActiveStroke.mFast)
+                finalizeMeleeStroke(true);
             mBrutalFast = BrutalFast::None;
+            mBrutalFastIndex = 0;
+            mBrutalFastQueued = 0;
+            mBrutalFastHeld = 0.f;
+            mBrutalStrokeInterrupted = false;
+            resetBrutalFastContinuation();
             return;
         }
         const bool button = getAttackingOrSpell();
@@ -10257,8 +10245,17 @@ namespace MWMechanics
                         refresh();
                         return;
                     }
-                    startBrutalFastClip(std::string("trans") + letter, BrutalFast::Transition);
-                    refresh();
+                    const std::string transKey = std::string("trans") + letter;
+                    if (brutalActiveKey(transKey + " start"))
+                    {
+                        startBrutalFastClip(transKey, BrutalFast::Transition);
+                        refresh();
+                    }
+                    else
+                    {
+                        mBrutalFast = BrutalFast::TransitionHold;
+                        complete = 0.f;
+                    }
                     return;
                 }
                 if (!finished)
@@ -10427,6 +10424,92 @@ namespace MWMechanics
         return weaponAnim->canSampleWeaponSweep(mount, effectiveType);
     }
 
+    struct CharacterController::ScopedStrokeFlags
+    {
+        CreatureStats& mStats;
+        bool mPrevFast;
+        bool mPrevOffhand;
+        bool mPrevSlashRight;
+        bool mPrevSlide;
+        bool mPrevRush;
+        bool mPrevFall;
+        bool mPrevShieldRush;
+        float mPrevComboMult;
+
+        ScopedStrokeFlags(CreatureStats& stats, const ActiveMeleeStroke& stroke)
+            : mStats(stats)
+            , mPrevFast(std::exchange(stats.mBrutalFastStrike, stroke.mFast))
+            , mPrevOffhand(std::exchange(stats.mBrutalOffhandStrike, stroke.mOffhand))
+            , mPrevSlashRight(std::exchange(stats.mBrutalSlashRight, stroke.mSlashRight))
+            , mPrevSlide(std::exchange(stats.mBrutalSlideAttack, stroke.mSlideAttack))
+            , mPrevRush(std::exchange(stats.mBrutalRushStrike, stroke.mRush))
+            , mPrevFall(std::exchange(stats.mBrutalFallStrike, stroke.mFalling))
+            , mPrevShieldRush(std::exchange(stats.mBrutalShieldRush, stroke.mShieldRush))
+            , mPrevComboMult(std::exchange(stats.mBrutalComboMultiplier, stroke.mComboMultiplier))
+        {
+        }
+
+        ~ScopedStrokeFlags()
+        {
+            mStats.mBrutalComboMultiplier = mPrevComboMult;
+            mStats.mBrutalShieldRush = mPrevShieldRush;
+            mStats.mBrutalFallStrike = mPrevFall;
+            mStats.mBrutalRushStrike = mPrevRush;
+            mStats.mBrutalSlideAttack = mPrevSlide;
+            mStats.mBrutalSlashRight = mPrevSlashRight;
+            mStats.mBrutalOffhandStrike = mPrevOffhand;
+            mStats.mBrutalFastStrike = mPrevFast;
+        }
+
+        ScopedStrokeFlags(const ScopedStrokeFlags&) = delete;
+        ScopedStrokeFlags& operator=(const ScopedStrokeFlags&) = delete;
+    };
+
+    CharacterController::ActiveMeleeStroke CharacterController::makeMeleeStroke(
+        std::string group, int attackType, float strength, float windUp, bool offhand)
+    {
+        ActiveMeleeStroke stroke;
+        stroke.mActive = true;
+        stroke.mUseSweep = true;
+        stroke.mGroup = std::move(group);
+        stroke.mAttackType = attackType;
+        stroke.mStrength = strength;
+        stroke.mWindUp = windUp;
+        stroke.mOffhand = offhand;
+        stroke.mMount = offhand ? 1u : 0u;
+        if (offhand && mPtr.getClass().hasInventoryStore(mPtr))
+        {
+            auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (slot != inv.end() && slot->getType() == ESM::Weapon::sRecordId)
+            {
+                stroke.mWeapon = *slot;
+                stroke.mWeaponType = slot->get<ESM::Weapon>()->mBase->mData.mType;
+            }
+        }
+        else
+        {
+            stroke.mWeapon = mWeapon;
+            if (!mWeapon.isEmpty() && mWeapon.getType() == ESM::Weapon::sRecordId)
+                stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
+        }
+        return stroke;
+    }
+
+    CharacterController::ActiveMeleeStroke CharacterController::makeNpcActionMeleeStroke(
+        float strength, float extraPush, bool secondStroke, float windowStart, bool hitKeySeen)
+    {
+        ActiveMeleeStroke stroke = makeMeleeStroke(mBrutalNpcActionGroup, mBrutalNpcStrikeType, strength, -1.f, false);
+        stroke.mNpcAction = true;
+        stroke.mSecondStroke = secondStroke;
+        stroke.mNpcExtraPush = extraPush;
+        if (!secondStroke && mBrutalApproach.jump())
+            stroke.mComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
+        stroke.mWindowStart = windowStart;
+        stroke.mHitKeySeen = hitKeySeen;
+        return stroke;
+    }
+
     void CharacterController::beginMeleeStroke(ActiveMeleeStroke stroke)
     {
         if (mActiveStroke.mActive && !mActiveStroke.mFinalized)
@@ -10446,6 +10529,8 @@ namespace MWMechanics
             }
         }
         stroke.mStrokeId = ++mBrutalWallSwing;
+        if (mPtr.getRefData().getCustomData() && mPtr.getClass().isActor())
+            ++mPtr.getClass().getCreatureStats(mPtr).mBrutalMeleeStrokeId;
         mBrutalWallBodyHit = false;
         mActiveStroke = std::move(stroke);
     }
@@ -10470,21 +10555,8 @@ namespace MWMechanics
                 && mAnimation && mAnimation->isPlaying(mBrutalNpcActionGroup)
                 && canUseWeaponSweep() && !mWeapon.isEmpty() && hasBrutalNpcActionWeapon())
             {
-                ActiveMeleeStroke stroke2;
-                stroke2.mActive = true;
-                stroke2.mUseSweep = true;
-                stroke2.mNpcAction = true;
-                stroke2.mSecondStroke = true;
-                stroke2.mGroup = mBrutalNpcActionGroup;
-                stroke2.mAttackType = mBrutalNpcStrikeType;
-                stroke2.mStrength = 0.55f;
-                stroke2.mWindUp = -1.f;
-                stroke2.mMount = 0u;
-                stroke2.mWeapon = mWeapon;
-                if (mWeapon.getType() == ESM::Weapon::sRecordId)
-                    stroke2.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
-                stroke2.mWindowStart = mAnimation->getCurrentTime(mBrutalNpcActionGroup) + 0.04f;
-                beginMeleeStroke(std::move(stroke2));
+                beginMeleeStroke(makeNpcActionMeleeStroke(
+                    0.55f, 0.f, true, mAnimation->getCurrentTime(mBrutalNpcActionGroup) + 0.04f));
             }
         };
         if (!cancelled && mPtr == getPlayer() && stroke.mUseSweep && !stroke.mPrimaryHitDone
@@ -10545,28 +10617,13 @@ namespace MWMechanics
         if (mPtr == getPlayer())
             ++mBrutalAcceptedStrikes;
 
-        const bool prevFast = std::exchange(stats.mBrutalFastStrike, stroke.mFast);
-        const bool prevOffhand = std::exchange(stats.mBrutalOffhandStrike, stroke.mOffhand);
-        const bool prevSlashRight = std::exchange(stats.mBrutalSlashRight, stroke.mSlashRight);
-        const bool prevSlide = std::exchange(stats.mBrutalSlideAttack, stroke.mSlideAttack);
-        const bool prevRush = std::exchange(stats.mBrutalRushStrike, stroke.mRush);
-        const bool prevFall = std::exchange(stats.mBrutalFallStrike, stroke.mFalling);
-        const bool prevShieldRush = std::exchange(stats.mBrutalShieldRush, stroke.mShieldRush);
-        const float prevComboMult = std::exchange(stats.mBrutalComboMultiplier, stroke.mComboMultiplier);
-
-        MeleeSweepHitInfo missInfo;
-        missInfo.mFromWeaponSweep = true;
-        missInfo.mSkipEmptyWorldFallback = true;
-        cls.hit(mPtr, stroke.mStrength, stroke.mWindUp, stroke.mAttackType, {}, {}, true, -1, false, nullptr, &missInfo);
-
-        stats.mBrutalComboMultiplier = prevComboMult;
-        stats.mBrutalShieldRush = prevShieldRush;
-        stats.mBrutalFallStrike = prevFall;
-        stats.mBrutalRushStrike = prevRush;
-        stats.mBrutalSlideAttack = prevSlide;
-        stats.mBrutalSlashRight = prevSlashRight;
-        stats.mBrutalOffhandStrike = prevOffhand;
-        stats.mBrutalFastStrike = prevFast;
+        {
+            ScopedStrokeFlags scopedFlags(stats, stroke);
+            MeleeSweepHitInfo missInfo;
+            missInfo.mFromWeaponSweep = true;
+            missInfo.mSkipEmptyWorldFallback = true;
+            cls.hit(mPtr, stroke.mStrength, stroke.mWindUp, stroke.mAttackType, {}, {}, true, -1, false, nullptr, &missInfo);
+        }
 
         if (Settings::game().mBrutalMeleeSweepDebug)
             Log(Debug::Info) << "SWEEP_DEBUG: MISS attacker=" << (mPtr == getPlayer() ? "player" : "npc")
@@ -10580,11 +10637,10 @@ namespace MWMechanics
         std::uint64_t swing, const MWRender::WeaponSweepResult& result, bool wallBlocked)
     {
         if (!mActiveStroke.mUseSweep || !mActiveStroke.mActive || mActiveStroke.mFinalized
-            || mActiveStroke.mStopSweeping || swing != mActiveStroke.mStrokeId)
+            || mActiveStroke.mStopSweeping || swing != mActiveStroke.mStrokeId || mBrutalStrokeInterrupted)
             return;
 
-        if (wallBlocked)
-        {
+        const auto handleWallBlocked = [&]() {
             if (!mActiveStroke.mHitProps.empty() && !mActiveStroke.mHitTextKey.empty())
             {
                 MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, mActiveStroke.mHitTextKey);
@@ -10599,12 +10655,18 @@ namespace MWMechanics
                 Log(Debug::Info) << "SWEEP_DEBUG: WALL stroke=" << swing << " when=" << result.wallContact->when
                                  << " subSteps=" << result.subSteps << " segs=" << result.sweepSegments
                                  << " ms=" << result.sweepMilliseconds;
+        };
+
+        const bool hasWallBlock = wallBlocked || result.wallContact.has_value();
+        if (hasWallBlock && result.actorContacts.empty())
+        {
+            handleWallBlocked();
             return;
         }
 
         // Apply swept corpse ragdoll & loose dynamic prop impacts IMMEDIATELY on the exact
         // frame of physical weapon contact using direct single-target impulse helpers (no whole-cell scans!).
-        if (mPtr == getPlayer() && !mActiveStroke.mPrimaryHitDone)
+        if (!hasWallBlock && mPtr == getPlayer() && !mActiveStroke.mPrimaryHitDone)
         {
             auto world = MWBase::Environment::get().getWorld();
             const bool charged = isBrutalChargedAttack(mPtr, mActiveStroke.mStrength);
@@ -10655,6 +10717,7 @@ namespace MWMechanics
             || stats.mBrutalParried || stats.inPairedAnimation() || mBrutalStrokeInterrupted)
             return;
 
+        bool anyActorHit = false;
         for (const auto& contact : result.actorContacts)
         {
             if (!mActiveStroke.mActive || mActiveStroke.mFinalized)
@@ -10693,6 +10756,7 @@ namespace MWMechanics
                     continue;
             }
 
+            anyActorHit = true;
             const bool isFollowThrough = mActiveStroke.mPrimaryHitDone;
             const bool successful = rollSweepHitSuccess(mPtr, contact.target, mActiveStroke.mWeapon);
             const float effectiveStrength = (!successful && !(mPtr == getPlayer() && Settings::game().mBrutalEnabled
@@ -10714,33 +10778,6 @@ namespace MWMechanics
             sweepInfo.mGuardWeapon = contact.guardWeapon;
             sweepInfo.mGuardTexture = contact.guardTexture;
 
-            const bool prevFast = std::exchange(stats.mBrutalFastStrike, mActiveStroke.mFast);
-            const bool prevOffhand = std::exchange(stats.mBrutalOffhandStrike, mActiveStroke.mOffhand);
-            const bool prevSlashRight = std::exchange(stats.mBrutalSlashRight, mActiveStroke.mSlashRight);
-            const bool prevSlide = std::exchange(stats.mBrutalSlideAttack, mActiveStroke.mSlideAttack);
-            const bool prevRush = std::exchange(stats.mBrutalRushStrike, mActiveStroke.mRush);
-            const bool prevFall = std::exchange(stats.mBrutalFallStrike, mActiveStroke.mFalling);
-            const bool prevShieldRush = std::exchange(stats.mBrutalShieldRush, mActiveStroke.mShieldRush);
-            const float prevComboMult = std::exchange(stats.mBrutalComboMultiplier, mActiveStroke.mComboMultiplier);
-            stats.mBrutalAttackKind = mActiveStroke.mAttackType;
-
-            if (!isFollowThrough)
-            {
-                if (!mActiveStroke.mHitTextKey.empty())
-                {
-                    MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, mActiveStroke.mHitTextKey);
-                    mActiveStroke.mHitTextKey.clear();
-                }
-                if (mPtr == getPlayer())
-                    ++mBrutalAcceptedStrikes;
-                mAttackVictim = contact.target;
-                mAttackHitPos = contact.position;
-                mAttackContactPart = contact.hitPart;
-                mAttackSuccess = successful;
-                mBrutalWallBodyHit = true;
-                mActiveStroke.mPrimaryHitDone = true;
-            }
-
             // Copy values needed after cls.hit() in case cls.hit() synchronously cancels/resets mActiveStroke.
             const float comboPush = mActiveStroke.mComboPush;
             const bool falling = mActiveStroke.mFalling;
@@ -10750,22 +10787,37 @@ namespace MWMechanics
             const bool protectedBefore = isPairedHitProtected(contact.target);
             const bool wasBlockImpact = victimStatsPre.mBrutalBlockImpact;
             const auto prevParryResult = victimStatsPre.mBrutalParryResult;
+            const auto prevBlockSerial = victimStatsPre.mBrutalLastBlockSerial;
 
-            cls.hit(mPtr, effectiveStrength, mActiveStroke.mWindUp, mActiveStroke.mAttackType, contact.target,
-                contact.position, successful, contact.hitPart, false, isFollowThrough ? &followWeapon : nullptr,
-                &sweepInfo);
+            {
+                ScopedStrokeFlags scopedFlags(stats, mActiveStroke);
+                stats.mBrutalAttackKind = mActiveStroke.mAttackType;
 
-            stats.mBrutalComboMultiplier = prevComboMult;
-            stats.mBrutalShieldRush = prevShieldRush;
-            stats.mBrutalFallStrike = prevFall;
-            stats.mBrutalRushStrike = prevRush;
-            stats.mBrutalSlideAttack = prevSlide;
-            stats.mBrutalSlashRight = prevSlashRight;
-            stats.mBrutalOffhandStrike = prevOffhand;
-            stats.mBrutalFastStrike = prevFast;
+                if (!isFollowThrough)
+                {
+                    if (!mActiveStroke.mHitTextKey.empty())
+                    {
+                        MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, mActiveStroke.mHitTextKey);
+                        mActiveStroke.mHitTextKey.clear();
+                    }
+                    if (mPtr == getPlayer())
+                        ++mBrutalAcceptedStrikes;
+                    mAttackVictim = contact.target;
+                    mAttackHitPos = contact.position;
+                    mAttackContactPart = contact.hitPart;
+                    mAttackSuccess = successful;
+                    mBrutalWallBodyHit = true;
+                    mActiveStroke.mPrimaryHitDone = true;
+                }
+
+                cls.hit(mPtr, effectiveStrength, mActiveStroke.mWindUp, mActiveStroke.mAttackType, contact.target,
+                    contact.position, successful, contact.hitPart, false, isFollowThrough ? &followWeapon : nullptr,
+                    &sweepInfo);
+            }
 
             const auto& victimStatsPost = contact.target.getClass().getCreatureStats(contact.target);
             const bool blockedOrParried = isGuardContact
+                || victimStatsPost.mBrutalLastBlockSerial != prevBlockSerial
                 || (!wasBlockImpact && victimStatsPost.mBrutalBlockImpact)
                 || (victimStatsPost.mBrutalParryResult != prevParryResult
                     && victimStatsPost.mBrutalParryResult != BrutalParry_None
@@ -10819,6 +10871,22 @@ namespace MWMechanics
                 if (queueSecond)
                     finalizeMeleeStroke(false);
                 break;
+            }
+        }
+
+        if (hasWallBlock)
+        {
+            if (anyActorHit)
+            {
+                if (auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                {
+                    std::string discardedKey;
+                    npcAnim->consumeSwordWallContact(swing, discardedKey);
+                }
+            }
+            else if (mActiveStroke.mActive && mActiveStroke.mStrokeId == swing && !mActiveStroke.mFinalized)
+            {
+                handleWallBlocked();
             }
         }
     }
@@ -10893,9 +10961,33 @@ namespace MWMechanics
         bool meleeArmed = false;
         if (mActiveStroke.mActive && mActiveStroke.mUseSweep)
         {
+            bool weaponMismatch = false;
+            if (mActiveStroke.mOffhand)
+            {
+                const auto& cls = mPtr.getClass();
+                if (!cls.hasInventoryStore(mPtr))
+                    weaponMismatch = true;
+                else
+                {
+                    const auto& inv = cls.getInventoryStore(mPtr);
+                    const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                    weaponMismatch = (slot == inv.end() || *slot != mActiveStroke.mWeapon);
+                }
+            }
+            else
+            {
+                weaponMismatch = (mWeapon != mActiveStroke.mWeapon);
+                if (!weaponMismatch && !mActiveStroke.mWeapon.isEmpty() && mPtr.getClass().hasInventoryStore(mPtr))
+                {
+                    const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+                    const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                    weaponMismatch = (slot == inv.end() || *slot != mActiveStroke.mWeapon);
+                }
+            }
             const bool interrupted = stats.isDead() || stats.getHitRecovery() || stats.isParalyzed()
                 || stats.getKnockedDown() || stats.mBrutalParried || stats.inPairedAnimation()
-                || mBrutalStrokeInterrupted || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
+                || mBrutalStrokeInterrupted || weaponMismatch
+                || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
             if (interrupted)
             {
                 finalizeMeleeStroke(true);
@@ -12064,38 +12156,24 @@ namespace MWMechanics
 
     void CharacterController::cancelBrutalAttackForBlock()
     {
-        if (mPtr.getClass().isActor())
-            mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter = {};
         finalizeMeleeStroke(true);
         if (mBrutalFallPreview)
             cancelBrutalCombo();
-        mAnimation->disable(mCurrentWeapon);
-        if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
-            mAnimation->detachArrow();
+        if (mAnimation)
+        {
+            mAnimation->disable(mCurrentWeapon);
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                mAnimation->detachArrow();
+            else
+                reattachCrossbowBoltIfReloading();
+        }
         const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(mPtr);
         // A release may already have preceded the block. In that case the next
         // press is fresh immediately, without demanding an extra release frame.
         mBrutalAttackCancelled = controls ? controls->mUse != AttackType::NoAttack
                                          : mPtr.getClass().getCreatureStats(mPtr).getAttackingOrSpell();
         mUpperBodyState = UpperBodyState::WeaponEquipped;
-        mReadyToHit = false;
-        mAttackStrength = mAttackWindUp = -1.f;
-        mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = 0;
-        mBrutalFastIndex = 0;
-        mBrutalFastHeld = 0.f;
-        resetBrutalFastContinuation();
-        mBrutalChargedHold = mBrutalGuardCharge = false;
-        mBrutalGuardPress = false;
-        mBrutalGuardHeld = 0.f;
-        mBrutalOffhandType = -1;
-        mBrutalBowRepeatUntil = -1.;
-        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
-        mAttackSuccess = false;
-        mAttackVictim = {};
-        mBrutalNeutralAttack = false;
-        mResetIdleOnAttackEnd = false;
-        mPtr.getClass().getCreatureStats(mPtr).mBrutalSlashRight = false;
+        resetTransientBrutalCombatState(false);
     }
 
     void CharacterController::updateBrutalWounded()
@@ -12119,6 +12197,8 @@ namespace MWMechanics
             return; // Equipment/control refreshes must not replace a claimed paired animation.
         if (!mAnimation)
             return;
+        if (mAdrenalineFinisher.mImpaled && mAnimation->isPlaying(sImpaleSword))
+            return; // Preserve an active impale finisher whose clip is still live.
         if (!Settings::game().mBrutalRagdoll && mPtr.getClass().getCreatureStats(mPtr).isDead()
             && mPtr.getClass().getCreatureStats(mPtr).isDeathAnimationFinished())
         {
@@ -12150,8 +12230,7 @@ namespace MWMechanics
         // item and combo option stayed the same. No action may outlive them.
         cancelGroundFinisher();
         cancelBackstab(false);
-        if (!mAdrenalineFinisher.mImpaled)
-            cancelAdrenalineFinisher();
+        cancelAdrenalineFinisher();
         cancelBrutalCombo();
         cancelBrutalNpcAction();
         finalizeMeleeStroke(true);
@@ -12173,28 +12252,7 @@ namespace MWMechanics
         }
         mCanCast = false;
         mCastingScriptedSpell = false;
-        mBrutalStrokeInterrupted = false;
-        mReadyToHit = false;
-        mAttackVictim = {};
-        mAttackSuccess = false;
-        mAttackStrength = mAttackWindUp = -1.f;
-        mBrutalOffhandType = -1;
-        mBrutalChargedHold = mBrutalGuardCharge = false;
-        mBrutalGuardPress = false;
-        mBrutalGuardHeld = 0.f;
-        mBrutalBowRepeatUntil = -1.;
-        mBrutalBowRepeatQueued = mBrutalBowFastDraw = false;
-        mResetIdleOnAttackEnd = false;
-        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-        stats.mBrutalSlashRight = stats.mBrutalSlideAttack = false;
-        // Equipment can rebuild the viewmodel with the same right weapon.
-        // A former set's queue and continuation history cannot enter the new one.
-        mBrutalFast = BrutalFast::None;
-        mBrutalFastQueued = 0;
-        mBrutalFastIndex = 0;
-        mBrutalFastButton = false;
-        mBrutalFastHeld = 0.f;
-        resetBrutalFastContinuation();
+        resetTransientBrutalCombatState(true);
         setAttackingOrSpell(false);
         if (mUpperBodyState > UpperBodyState::WeaponEquipped)
             mUpperBodyState = UpperBodyState::WeaponEquipped;
@@ -12237,7 +12295,12 @@ namespace MWMechanics
             cancelAdrenalineFinisher();
             cancelGroundFinisher();
             cancelBrutalNpcAction();
+            cancelBrutalSlide();
+            cancelBrutalPlayerKick();
+            cancelBrutalWeaponWipe();
             finalizeMeleeStroke(true);
+            resetTransientBrutalCombatState(true);
+            resetBrutalGuardAndPairedState();
             auto& stats = mPtr.getClass().getCreatureStats(mPtr);
             const osg::Vec3f deathPush = std::exchange(stats.mBrutalPlayerDeathPush, {});
             if (hasPhysicalDeath())
@@ -12355,6 +12418,16 @@ namespace MWMechanics
         if (mAnimation)
             mAnimation->endRagdollPose();
         cancelBrutalNpcAction();
+        cancelBrutalCombo();
+        cancelBackstab(false);
+        cancelAdrenalineFinisher();
+        cancelGroundFinisher();
+        cancelBrutalSlide();
+        cancelBrutalPlayerKick();
+        cancelBrutalWeaponWipe();
+        finalizeMeleeStroke(true);
+        resetTransientBrutalCombatState(true);
+        resetBrutalGuardAndPairedState();
         resetCurrentDeathState();
         mBrutalSummonDeathElapsed = 0.f;
         if (mPtr.getClass().isActor())

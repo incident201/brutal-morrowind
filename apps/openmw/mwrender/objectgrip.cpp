@@ -534,16 +534,7 @@ namespace MWRender
         if (mViewMode != VM_FirstPerson || !mObjectRoot)
             return HeldGripResult::Waiting;
 
-        const auto updateBounds = [&] {
-            if (mSkeleton)
-                mSkeleton->bumpPoseVersion();
-            osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-            bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-            bounds.setTraversalNumber(frameStamp.getFrameNumber());
-            bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
-            bounds.setNodeMaskOverride(~0u);
-            mObjectRoot->accept(bounds);
-        };
+        const auto updateBounds = [&] { updateWeaponPose(frameStamp); };
 
         const std::string throwAnim = grip.meleeWeapon ? "brutal_throw_weapon"
             : (grip.dual ? "brutal_throw_dual" : "brutal_throw_solo");
@@ -829,7 +820,7 @@ namespace MWRender
                 depth = ahead * std::cos(tilt) + up * std::sin(tilt);
             }
             if (std::abs(lateral * depth) > .94f)
-                depth = up;
+                depth = std::abs(lateral * up) > .94f ? ahead : up;
             if (grip.shieldStraps)
                 depth -= up * (.72f * holdWeight);
             rotation = alignObject(grip, lateral * shaftSign, depth);

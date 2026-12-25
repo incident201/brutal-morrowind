@@ -143,7 +143,7 @@ if okImpulse and nativeImpulse and nativeImpulse.available and I.AnimationContro
         if key ~= 'start' and key ~= 'swing' then return end
         if not settings.get('enabled') or settings.get('firstPersonAnimations') ~= 'darkMessiah' then return end
         if types.Actor.isDead(self) or not types.Actor.isOnGround(self) or types.Actor.isSwimming(self) then return end
-        local weapon = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+        local weapon = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
         if not weapon or not types.Weapon.objectIsInstance(weapon)
             or types.Weapon.record(weapon).type ~= types.Weapon.TYPE.SpearTwoWide then return end
         local forward = self.rotation * util.vector3(0, 1, 0)

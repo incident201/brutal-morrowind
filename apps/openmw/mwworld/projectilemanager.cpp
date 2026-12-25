@@ -840,6 +840,27 @@ namespace MWWorld
         return placed;
     }
 
+    std::optional<MWPhysics::ProjectileShield> ProjectileManager::collectActorProjectileShield(const Ptr& actor) const
+    {
+        if (actor.isEmpty() || !MWMechanics::canInterceptProjectileWithShield(actor))
+            return std::nullopt;
+        const auto* body = mPhysics->getActor(actor);
+        const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(
+            MWBase::Environment::get().getWorld()->getAnimation(actor));
+        if (!body || !animation)
+            return std::nullopt;
+        auto triangles = animation->getProjectileShieldTriangles();
+        if (triangles.empty())
+            return std::nullopt;
+        osg::BoundingBox bounds;
+        for (const auto& triangle : triangles)
+            for (const auto& point : triangle)
+                bounds.expandBy(point);
+        const float yaw = actor.getRefData().getPosition().rot[2];
+        return MWPhysics::ProjectileShield{ actor.getCellRef().getRefNum(), body->getCollisionObject(),
+            osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), bounds, std::move(triangles) };
+    }
+
     std::vector<MWPhysics::ProjectileShield> ProjectileManager::collectProjectileShields(
         const osg::Vec3f& nearby, float radius) const
     {
@@ -854,22 +875,8 @@ namespace MWWorld
         std::vector<MWPhysics::ProjectileShield> shields;
         for (const Ptr& actor : actors)
         {
-            if (!MWMechanics::canInterceptProjectileWithShield(actor))
-                continue;
-            const auto* body = mPhysics->getActor(actor);
-            const auto* animation = dynamic_cast<const MWRender::WeaponActorAnimation*>(environment.getWorld()->getAnimation(actor));
-            if (!body || !animation)
-                continue;
-            auto triangles = animation->getProjectileShieldTriangles();
-            if (triangles.empty())
-                continue;
-            osg::BoundingBox bounds;
-            for (const auto& triangle : triangles)
-                for (const auto& point : triangle)
-                    bounds.expandBy(point);
-            const float yaw = actor.getRefData().getPosition().rot[2];
-            shields.push_back({ actor.getCellRef().getRefNum(), body->getCollisionObject(),
-                osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f), bounds, std::move(triangles) });
+            if (auto shield = collectActorProjectileShield(actor))
+                shields.push_back(std::move(*shield));
         }
         return shields;
     }
@@ -941,23 +948,22 @@ namespace MWWorld
                         ? std::clamp(((contact->mPosition - path.first) * flight) / (path.second - path.first).length(),
                             0.f, 1.f)
                         : 1.f;
-                    for (const auto& shield : collectProjectileShields(target.getRefData().getPosition().asVec3(), 1.f))
+                    if (const auto shield = collectActorProjectileShield(target))
                     {
-                        if (shield.mActor != target.getCellRef().getRefNum())
-                            continue;
-                        const auto hit = shield.intersect(path.first, path.second, limit);
-                        if (!hit)
-                            break;
-                        if ((hit->mPoint - hitPosition) * flight > .1f
-                            && mPhysics->castRay(hitPosition, hit->mPoint, { target, caster }, {},
-                                MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
-                                    | MWPhysics::Layers::HEIGHTMAP, MWPhysics::Layers::PROJECTILE).mHit)
-                            break;
-                        hitPosition = hit->mPoint;
-                        hitNormal = hit->mNormal;
-                        shieldHit = true;
-                        contact.reset();
-                        break;
+                        if (const auto hit = shield->intersect(path.first, path.second, limit))
+                        {
+                            const bool occluded = (hit->mPoint - hitPosition) * flight > .1f
+                                && mPhysics->castRay(hitPosition, hit->mPoint, { target, caster }, {},
+                                    MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
+                                        | MWPhysics::Layers::HEIGHTMAP, MWPhysics::Layers::PROJECTILE).mHit;
+                            if (!occluded)
+                            {
+                                hitPosition = hit->mPoint;
+                                hitNormal = hit->mNormal;
+                                shieldHit = true;
+                                contact.reset();
+                            }
+                        }
                     }
                 }
             }
@@ -966,7 +972,7 @@ namespace MWWorld
         MWMechanics::ProjectileOutcome outcome = MWMechanics::ProjectileOutcome::Body;
         if (!deadActorHit)
         {
-            if (finisherHit && !finisherResisted && target.getClass().isNpc()
+            if (finisherHit && target.getClass().isNpc()
                 && (!contact || contact->mPart != ESM::PRT_Head))
                 finisherHit = false;
             // A guided shot keeps its launch receipt even if it reaches a different body part.
@@ -1254,10 +1260,30 @@ namespace MWWorld
         periodicCleanup(dt);
         if (!mProjectiles.empty() && MWMechanics::physicalProjectiles())
         {
-            const auto position = MWMechanics::getPlayer().getRefData().getPosition().asVec3();
-            auto shields = collectProjectileShields(position, 72000.f);
-            mPhysics->setProjectileShields(shields.empty() ? nullptr
-                : std::make_shared<const std::vector<MWPhysics::ProjectileShield>>(std::move(shields)));
+            osg::BoundingBox projBounds;
+            const float step = std::clamp(dt, 0.f, 0.5f);
+            const float gravityDrop = 0.5f * MWMechanics::getProjectileGravity() * step * step;
+            for (const auto& state : mProjectiles)
+            {
+                if (state.mToDelete)
+                    continue;
+                const auto* proj = mPhysics->getProjectile(state.mProjectileId);
+                if (!proj || !proj->isActive())
+                    continue;
+                const osg::Vec3f from = proj->getSimulationPosition();
+                const osg::Vec3f to = from + state.mVelocity * step - osg::Vec3f(0.f, 0.f, gravityDrop);
+                projBounds.expandBy(from);
+                projBounds.expandBy(to);
+            }
+            if (projBounds.valid())
+            {
+                const float radius = std::min(projBounds.radius() + 256.f, 72000.f);
+                auto shields = collectProjectileShields(projBounds.center(), radius);
+                mPhysics->setProjectileShields(shields.empty() ? nullptr
+                    : std::make_shared<const std::vector<MWPhysics::ProjectileShield>>(std::move(shields)));
+            }
+            else
+                mPhysics->setProjectileShields(nullptr);
         }
         else
             mPhysics->setProjectileShields(nullptr);
@@ -1329,7 +1355,15 @@ namespace MWWorld
                 continue;
             // If the actor caster is gone, the magic bolt needs to be removed from the scene during the next frame.
             MWWorld::Ptr caster = magicBoltState.getCaster();
-            if (!caster.isEmpty() && caster.getClass().isActor())
+            if (caster.isEmpty())
+            {
+                if (magicBoltState.mCaster.isSet())
+                {
+                    cleanupMagicBolt(magicBoltState);
+                    continue;
+                }
+            }
+            else if (caster.getClass().isActor())
             {
                 if (caster.getCellRef().getCount() <= 0 || caster.getClass().getCreatureStats(caster).isDead())
                 {
@@ -1567,19 +1601,17 @@ namespace MWWorld
             const float kineticEnergyScale = MWPhysics::projectileKineticEnergyScale(
                 projectileState.mVelocity.length(), projectileState.mAirLaunchSpeed, projectileState.mTouchedWater);
 
+            const bool isFinisherTarget = !target.isEmpty()
+                && projectile->getHitType() == MWPhysics::ProjectileHitType::World && kineticEnergyScale >= 0.25f
+                && ((projectileState.mFinisher && projectileState.mFinisher->mTarget.ptrOrEmpty() == target)
+                    || (projectileState.mFinisherResisted
+                        && projectileState.mResistedTarget.ptrOrEmpty() == target));
             bool finisherHit = false;
-            if (projectileState.mFinisher && !target.isEmpty() && projectile->getHitType() == MWPhysics::ProjectileHitType::World
-                && projectileState.mFinisher->mTarget.ptrOrEmpty() == target && kineticEnergyScale >= 0.25f)
+            if (isFinisherTarget)
             {
                 const auto head = finisherHead(target);
                 const float headHeight = std::clamp(mPhysics->getHalfExtents(target).z() * .25f, 8.f, 32.f);
                 finisherHit = head && (target.getClass().isNpc() || std::abs(hitPosition.z() - head->z()) <= headHeight);
-            }
-            else if (projectileState.mFinisherResisted && !target.isEmpty()
-                && projectile->getHitType() == MWPhysics::ProjectileHitType::World
-                && projectileState.mResistedTarget.ptrOrEmpty() == target && kineticEnergyScale >= 0.25f)
-            {
-                finisherHit = true;
             }
             landProjectile(caster, target, bow, projectileRef.getPtr(), hitPosition,
                 projectile->getHitNormal(), projectileState.mVelocity,
@@ -1601,10 +1633,19 @@ namespace MWWorld
                 sound->setPosition(pos);
 
             const Ptr caster = magicBoltState.getCaster();
+            if (caster.isEmpty() && magicBoltState.mCaster.isSet())
+            {
+                magicBoltState.mToDelete = true;
+                continue;
+            }
 
-            const MWBase::World& world = *MWBase::Environment::get().getWorld();
+            MWBase::World& world = *MWBase::Environment::get().getWorld();
             const bool active = projectile->isActive();
-            if (active && !world.isUnderwater(caster.getCell(), pos))
+            const MWWorld::ConstPtr cellSource
+                = !caster.isEmpty() && caster.isInCell() ? MWWorld::ConstPtr(caster) : MWWorld::ConstPtr(world.getPlayerPtr());
+            const bool underwater
+                = !cellSource.isEmpty() && cellSource.isInCell() && world.isUnderwater(cellSource.getCell(), pos);
+            if (active && !underwater)
                 continue;
 
             const Ptr target = !active ? projectile->getTarget() : Ptr();

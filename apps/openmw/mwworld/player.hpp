@@ -2,6 +2,7 @@
 #define GAME_MWWORLD_PLAYER_H
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <optional>
 #include <vector>
@@ -89,7 +90,7 @@ namespace MWWorld
 
     private:
         bool mJumping;
-        WeaponWipeRequest mWeaponWipeRequested = WeaponWipeRequest::None;
+        std::atomic<WeaponWipeRequest> mWeaponWipeRequested{ WeaponWipeRequest::None };
 
     public:
         Player(const ESM::NPC* player);

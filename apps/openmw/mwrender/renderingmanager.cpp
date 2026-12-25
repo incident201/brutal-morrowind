@@ -1607,8 +1607,8 @@ namespace MWRender
         // Heights are sampled below, but paged statics still traverse the terrain tree.
         visitor->setTraversalMask(BloodSurfaceMask & ~Mask_Terrain);
         intersectWorld(*mRootNode, *visitor, center);
-        const MWWorld::Ptr player = mPlayerAnimation->getPtr();
-        if (player.isInCell() && (player.getCell()->getCell()->isExterior()))
+        const MWWorld::Ptr player = mPlayerAnimation ? mPlayerAnimation->getPtr() : MWWorld::Ptr();
+        if (!player.isEmpty() && player.isInCell() && (player.getCell()->getCell()->isExterior()))
         {
             const ESM::RefId worldspace = player.getCell()->getCell()->getWorldSpace();
             const auto world = MWBase::Environment::get().getWorld();

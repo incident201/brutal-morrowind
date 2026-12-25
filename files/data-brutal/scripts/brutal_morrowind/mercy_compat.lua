@@ -33,6 +33,8 @@ local lastSuppress = nil
 local lastManaged = nil
 local lastBlockNative = nil
 local lastObserve = nil
+local lastRangedHasTC = nil
+local lastRangedOccupied = nil
 local lastPauseCombat = false
 local lastPauseLocomotion = false
 local wantPauseCombat = false
@@ -234,6 +236,11 @@ end
 -- checks for a pending Lua control write in that window. Never pause either mod
 -- just because a bow is drawn.
 local function setRangedControl(hasTC, occupied)
+    if lastRangedHasTC == hasTC and lastRangedOccupied == occupied then
+        return
+    end
+    lastRangedHasTC = hasTC
+    lastRangedOccupied = occupied
     if omwself._setBrutalRangedControl then
         omwself:_setBrutalRangedControl(hasTC, occupied)
     end
@@ -467,6 +474,8 @@ local engineHandlers = {
         lastManaged = nil
         lastBlockNative = nil
         lastObserve = nil
+        lastRangedHasTC = nil
+        lastRangedOccupied = nil
         lastPauseCombat = false
         lastPauseLocomotion = false
         wantPauseCombat = false

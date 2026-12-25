@@ -231,6 +231,8 @@ namespace MWRender
                 continue;
             }
 
+            ensureWeaponSweepMesh(mSweepWeapons[mount], node, weaponType, false);
+
             const WeaponColliderAdjust npcAdjust = mSweepRequest.meleeActive
                 ? computeWeaponColliderAdjust(false, false, weaponType, mSweepWeapons[mount].mesh, forward)
                 : WeaponColliderAdjust{};
@@ -372,10 +374,15 @@ namespace MWRender
     {
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
+        thread_local osg::ref_ptr<osg::FrameStamp> reusableFrameStamp;
+        if (!reusableFrameStamp || reusableFrameStamp->referenceCount() > 1)
+            reusableFrameStamp = new osg::FrameStamp(frameStamp);
+        else
+            *reusableFrameStamp = frameStamp;
         osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
         bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
         bounds.setTraversalNumber(frameStamp.getFrameNumber());
-        bounds.setFrameStamp(new osg::FrameStamp(frameStamp));
+        bounds.setFrameStamp(reusableFrameStamp.get());
         bounds.setNodeMaskOverride(~0u);
         mObjectRoot->accept(bounds);
     }
@@ -616,14 +623,22 @@ namespace MWRender
             const float start = getTextKeyTime(prefix + "min hit");
             const float hit = getTextKeyTime(prefix + "hit");
             const float time = state->second.getTime();
-            if (hit > start)
+            const bool follow = key.ends_with(" follow start");
+            float baseSlide = grip.draw;
+            if (start >= 0.f && hit > start)
             {
                 const float drive = smooth((time - start) / (hit - start));
                 grip.turn = grip.draw * (1.f - drive);
-                grip.slide = grip.draw * (1.f - .28f * drive);
+                baseSlide = grip.draw * (1.f - .28f * drive);
             }
-            if (key.ends_with(" follow start"))
-                grip.slide *= 1.f - smooth((state->second.getCompletion() - .25f) / .55f);
+            else if (follow)
+            {
+                grip.turn = 0.f;
+                baseSlide = grip.draw * .72f;
+            }
+            grip.slide = follow
+                ? baseSlide * (1.f - smooth((state->second.getCompletion() - .25f) / .55f))
+                : baseSlide;
         }
         else
         {
@@ -856,6 +871,8 @@ namespace MWRender
         if (!root)
             return false;
 
+        ensureWeaponSweepMesh(weapon, node, activeWeaponType, wantRecoilHull);
+
         const std::string& activeGroup = !mSweepRequest.group.empty() ? mSweepRequest.group : mSwordWallGroup;
         const float time = activeGroup.empty() ? -1.f : getCurrentTime(activeGroup);
         const osg::Vec3f position = mPtr.getRefData().getPosition().asVec3();
@@ -894,7 +911,6 @@ namespace MWRender
         const osg::Matrixd viewD(camera->getViewMatrix());
         const osg::Matrixf view(viewD);
         const osg::Matrixd cameraWorldD = osg::Matrixd::inverse(viewD);
-        const auto projected = projectFirstPersonMatrix;
         const auto angleBetween = angleBetweenQuats;
 
         contact.currentBase = osg::Vec3f(0, weapon.mesh.base, 0) * matrix;
@@ -931,13 +947,8 @@ namespace MWRender
         if (debugOn)
         {
             osg::Matrixf combatMat = matrix;
-            if (wantMeleeThisMount && firstPersonVm && playerAdjust.combatDepthScale > 1.001f)
-            {
-                const double sd = static_cast<double>(playerAdjust.combatDepthScale);
-                const osg::Matrixd camD(cameraWorld);
-                combatMat = osg::Matrixf(
-                    osg::Matrixd(matrix) * osg::Matrixd::inverse(camD) * osg::Matrixd::scale(sd, sd, sd) * camD);
-            }
+            if (wantMeleeThisMount && firstPersonVm)
+                combatMat = depthScaleFirstPersonMatrix(matrix, cameraWorldD, viewD, playerAdjust.combatDepthScale);
             debug->recordLiveWeapon(weapon.mesh.vertices, weapon.mesh.edges, matrix, activeWeaponType,
                 weapon.mesh.base, weapon.mesh.tip, wantMeleeThisMount || wantWallThisMount, true,
                 wantMeleeThisMount ? &playerAdjust : nullptr, &combatMat);
@@ -1088,12 +1099,14 @@ namespace MWRender
             const bool trackTurn = rush || ((halberd || jab) && !fresh);
             const osg::Quat lastFold = trackTurn
                 ? Pose(raw).rotation.inverse() * Pose(previousRaw).rotation : osg::Quat();
+            const osg::Matrixd invCameraWorldD = osg::Matrixd::inverse(cameraWorldD);
             const auto consider = [&](const osg::Vec3f& foldAxis, int degrees, float budget) {
                 const osg::Vec3d pivotD(pivot);
                 const osg::Matrixf turn(osg::Matrixd::translate(-pivotD)
                     * osg::Matrixd::rotate(osg::DegreesToRadians(static_cast<double>(degrees)), osg::Vec3d(foldAxis))
                     * osg::Matrixd::translate(pivotD));
-                const osg::Matrixf candidate = projected(raw * turn, cameraWorld, fovRatio);
+                const osg::Matrixf candidate
+                    = projectFirstPersonMatrix(osg::Matrixd(raw * turn), cameraWorldD, invCameraWorldD, fovRatio);
                 float clearance = std::numeric_limits<float>::infinity();
                 for (const auto& vertex : envelope)
                     clearance = std::min(clearance, (vertex * candidate - contact.position) * contact.normal);
@@ -1118,7 +1131,8 @@ namespace MWRender
                 if (highJab)
                     delta += lateralWithdrawal * smooth((withdrawal - 10.f) / 22.f);
                 const osg::Matrixf adjusted = turn * osg::Matrixf::translate(delta);
-                const osg::Matrixf visible = projected(raw * adjusted, cameraWorld, fovRatio);
+                const osg::Matrixf visible
+                    = projectFirstPersonMatrix(osg::Matrixd(raw * adjusted), cameraWorldD, invCameraWorldD, fovRatio);
                 float nearest = std::numeric_limits<float>::infinity(), movement = 0.f, travel2 = 0.f;
                 if (highJab)
                 {
@@ -1364,8 +1378,7 @@ namespace MWRender
             if (paths.empty())
                 return;
             const osg::Matrixd finalRawD = osg::computeLocalToWorld(paths.front());
-            const osg::Matrixf finalRaw(finalRawD);
-            const osg::Matrixf final = projected(finalRaw, cameraWorld, fovRatio);
+            const osg::Matrixf final = projectFirstPersonMatrix(finalRawD, cameraWorldD, invCameraWorldD, fovRatio);
             weapon.previousMatrix = finalRawD;
             contact.currentBase = osg::Vec3f(0, weapon.mesh.base, 0) * final;
             contact.currentTip = osg::Vec3f(0, weapon.mesh.tip, 0) * final;
@@ -1435,6 +1448,30 @@ namespace MWRender
         contact.sweepCandidates = sweep.sweepCandidates;
         contact.sweepConfirmed = sweep.sweepConfirmed;
         contact.sweepMilliseconds = sweep.sweepMilliseconds;
+
+        // Suppress wall bounce only when at least one pre-wall actor contact passes melee reach validation
+        // (matching CharacterController::onWeaponSweepSampled), so out-of-reach grazes never steal wall bounce.
+        if (sweep.wallContact && wantMeleeThisMount && !sweep.actorContacts.empty())
+        {
+            const auto weaponSlot = (mount == 1u)
+                ? inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft)
+                : right;
+            const MWWorld::Ptr weaponPtr
+                = (weaponSlot != inventory.end() && weaponSlot->getType() == ESM::Weapon::sRecordId)
+                ? *weaponSlot
+                : MWWorld::Ptr();
+            const float sweepReachCap = MWMechanics::getMeleeWeaponReach(mPtr, weaponPtr) * 1.15f;
+            const bool hasReachableActor = std::any_of(sweep.actorContacts.begin(), sweep.actorContacts.end(),
+                [&](const SweepContact& ac) {
+                    if (ac.target.isEmpty() || !ac.target.getClass().isActor()
+                        || ac.target.getClass().getCreatureStats(ac.target).isDead())
+                        return false;
+                    return ac.kind == SweepContactKind::Guard
+                        || MWMechanics::isInMeleeReach(mPtr, ac.target, sweepReachCap);
+                });
+            if (hasReachableActor)
+                sweep.wallContact.reset();
+        }
 
         if (sweep.wallContact)
         {

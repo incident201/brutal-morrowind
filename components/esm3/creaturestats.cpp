@@ -203,37 +203,66 @@ namespace ESM
             esm.getHNOT(mMissingACDT, "NOAC");
         }
         mBrutalFleeUntil = 0.0;
-        SaveRecovery::readOptional(esm, "BFLE", [&] { esm.getHNT(mBrutalFleeUntil, "BFLE"); });
-        if (!std::isfinite(mBrutalFleeUntil))
-            mBrutalFleeUntil = 0;
+        {
+            double fleeUntil = 0.0;
+            if (SaveRecovery::readOptional(esm, "BFLE", [&] { esm.getHNT(fleeUntil, "BFLE"); }))
+            {
+                if (std::isfinite(fleeUntil) && fleeUntil >= 0.0)
+                    mBrutalFleeUntil = fleeUntil;
+                else
+                    SaveRecovery::discard("Invalid brutal flee timer");
+            }
+        }
         mHasSavedCorpsePosition = false;
-        SaveRecovery::readOptional(esm, "BCPS", [&] { esm.getHNT(mHasSavedCorpsePosition, "BCPS"); });
+        {
+            bool hasSavedCorpsePosition = false;
+            if (SaveRecovery::readOptional(esm, "BCPS", [&] { esm.getHNT(hasSavedCorpsePosition, "BCPS"); }))
+                mHasSavedCorpsePosition = hasSavedCorpsePosition;
+        }
         mWristWound = {};
-        if (!SaveRecovery::readOptional(esm, "BWST", [&] {
-            esm.getHNT(mWristWound.mStart, "BWST");
-            esm.getHNT(mWristWound.mDeadline, "BWDL");
-            esm.getHNT(mWristWound.mPowered, "BWPO");
-            esm.getHNT(mWristWound.mHands, "BWHN");
-            // Zero is the normal pre-physics pose. Keep the wound and its deadline.
-            if (std::any_of(mWristWound.mHands.begin(), mWristWound.mHands.end(),
-                    [](float value) { return !std::isfinite(value); }))
-                mWristWound.mHands = {};
-            mWristWound.mMask = 3;
-            esm.getHNOT(mWristWound.mMask, "BWMK");
-            if ((mWristWound.mMask & 3u) == 0)
-                mWristWound.mMask = 3;
-            const double duration = mWristWound.mDeadline - mWristWound.mStart;
-            if (!(duration > 0 && duration <= 11) || !mWristWound.active())
-                mWristWound = {};
-        }))
-            mWristWound = {};
+        {
+            WristWound wound;
+            if (SaveRecovery::readOptional(esm, "BWST", [&] {
+                    esm.getHNT(wound.mStart, "BWST");
+                    esm.getHNT(wound.mDeadline, "BWDL");
+                    esm.getHNT(wound.mPowered, "BWPO");
+                    esm.getHNT(wound.mHands, "BWHN");
+                    // Zero is the normal pre-physics pose. Keep the wound and its deadline.
+                    if (std::any_of(wound.mHands.begin(), wound.mHands.end(),
+                            [](float value) { return !std::isfinite(value); }))
+                        wound.mHands = {};
+                    wound.mMask = 3;
+                    esm.getHNOT(wound.mMask, "BWMK");
+                    if ((wound.mMask & 3u) == 0)
+                        wound.mMask = 3;
+                }))
+            {
+                const double duration = wound.mDeadline - wound.mStart;
+                if (std::isfinite(wound.mStart) && std::isfinite(wound.mDeadline) && duration > 0 && duration <= 11
+                    && wound.active())
+                    mWristWound = wound;
+                else
+                    SaveRecovery::discard("Invalid wrist wound timer");
+            }
+        }
         mBrutalFortifyFatigueBonus = 0.f;
-        SaveRecovery::readOptional(esm, "BFFB", [&] { esm.getHNT(mBrutalFortifyFatigueBonus, "BFFB"); });
-        if (!std::isfinite(mBrutalFortifyFatigueBonus) || mBrutalFortifyFatigueBonus < 0.f)
-            mBrutalFortifyFatigueBonus = 0.f;
+        {
+            float bonus = 0.f;
+            if (SaveRecovery::readOptional(esm, "BFFB", [&] { esm.getHNT(bonus, "BFFB"); }))
+            {
+                if (std::isfinite(bonus) && bonus >= 0.f)
+                    mBrutalFortifyFatigueBonus = bonus;
+                else
+                    SaveRecovery::discard("Invalid brutal fortify fatigue bonus");
+            }
+        }
 
         mBrutalStaminaExhausted = false;
-        SaveRecovery::readOptional(esm, "BSXE", [&] { esm.getHNT(mBrutalStaminaExhausted, "BSXE"); });
+        {
+            bool exhausted = false;
+            if (SaveRecovery::readOptional(esm, "BSXE", [&] { esm.getHNT(exhausted, "BSXE"); }))
+                mBrutalStaminaExhausted = exhausted;
+        }
 
         mBrutalInstantRestores.clear();
         // A single pair also reads the original one-window format.
@@ -243,8 +272,11 @@ namespace ESM
                 esm.getHNT("BSBM", restore.mMagnitude);
                 esm.getHNT(restore.mTimeLeft, "BSBT");
                 if (std::isfinite(restore.mMagnitude) && restore.mMagnitude > 0.f
-                    && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f && mBrutalInstantRestores.size() < 64)
+                    && std::isfinite(restore.mTimeLeft) && restore.mTimeLeft > 0.f && restore.mTimeLeft <= 1.f
+                    && mBrutalInstantRestores.size() < 64)
                     mBrutalInstantRestores.push_back(restore);
+                else
+                    SaveRecovery::discard("Invalid or excessive instant restore timer");
             });
         std::sort(mBrutalInstantRestores.begin(), mBrutalInstantRestores.end(),
             [](const auto& a, const auto& b) { return a.mTimeLeft < b.mTimeLeft; });
@@ -256,11 +288,15 @@ namespace ESM
                 esm.getHNT("BDRP", entry.mItem.mIndex, entry.mItem.mContentFile);
                 esm.getHNT(entry.mSlot, "BDSL");
                 esm.getHNT(entry.mDroppedAt, "BDTM");
-                if (esm.applyContentFileMapping(entry.mItem) && entry.mItem.isSet() && entry.mSlot >= 0
-                    && std::isfinite(entry.mDroppedAt) && mBrutalDroppedGear.size() < 8)
+                if (!esm.applyContentFileMapping(entry.mItem))
+                    return;
+                if (entry.mItem.isSet() && entry.mSlot >= 0 && std::isfinite(entry.mDroppedAt)
+                    && mBrutalDroppedGear.size() < 8)
                 {
                     mBrutalDroppedGear.push_back(entry);
                 }
+                else
+                    SaveRecovery::discard("Invalid or excessive dropped gear entry");
             });
     }
 
@@ -374,7 +410,7 @@ namespace ESM
         }
         if (mMissingACDT)
             esm.writeHNT("NOAC", mMissingACDT);
-        if (mBrutalFleeUntil > 0.0)
+        if (std::isfinite(mBrutalFleeUntil) && mBrutalFleeUntil > 0.0)
             esm.writeHNT("BFLE", mBrutalFleeUntil);
         // Pre-fix saves may contain an erroneous masked-root ragdoll displacement.
         if (mDead)
@@ -387,7 +423,7 @@ namespace ESM
             esm.writeHNT("BWHN", mWristWound.mHands);
             esm.writeHNT("BWMK", static_cast<std::uint8_t>(mWristWound.resolvedMask()));
         }
-        if (mBrutalFortifyFatigueBonus > 0.f)
+        if (std::isfinite(mBrutalFortifyFatigueBonus) && mBrutalFortifyFatigueBonus > 0.f)
             esm.writeHNT("BFFB", mBrutalFortifyFatigueBonus);
         if (mBrutalStaminaExhausted)
             esm.writeHNT("BSXE", mBrutalStaminaExhausted);
@@ -401,7 +437,7 @@ namespace ESM
         }
         for (const auto& entry : mBrutalDroppedGear)
         {
-            if (!entry.mItem.isSet() || entry.mSlot < 0)
+            if (!entry.mItem.isSet() || entry.mSlot < 0 || !std::isfinite(entry.mDroppedAt))
                 continue;
             esm.writeFormId(entry.mItem, true, "BDRP");
             esm.writeHNT("BDSL", entry.mSlot);

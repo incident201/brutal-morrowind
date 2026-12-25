@@ -12,6 +12,7 @@
 #include "../mwworld/inventorystore.hpp"
 #include <cmath>
 #include <memory>
+#include <mutex>
 
 #include <osg/BoundingBox>
 
@@ -194,16 +195,21 @@ namespace MWLua
         api["mwscript"] = initMWScriptBindings(context);
         struct ShieldImpactPlacement
         {
-            osg::Vec3f position;
-            bool anchored = false;
-            bool surfaceHit = false;
-            uint64_t anchors = 0;
-            osg::Vec3f lastPosition;
-            std::string lastKind;
-            bool lastExact = false;
-            uint64_t exactContacts = 0;
-            uint64_t bloodProjections = 0, bloodProjectionFallbacks = 0, bloodProjectionMisses = 0;
-            int bloodInputPart = -1, bloodSurfacePart = -1;
+            struct Data
+            {
+                osg::Vec3f position;
+                bool anchored = false;
+                bool surfaceHit = false;
+                uint64_t anchors = 0;
+                osg::Vec3f lastPosition;
+                std::string lastKind;
+                bool lastExact = false;
+                uint64_t exactContacts = 0;
+                uint64_t bloodProjections = 0, bloodProjectionFallbacks = 0, bloodProjectionMisses = 0;
+                int bloodInputPart = -1, bloodSurfacePart = -1;
+            };
+            std::mutex mutex;
+            Data data;
         };
         const auto shieldPlacement = std::make_shared<ShieldImpactPlacement>();
         api["spawnBrutalImpact"] = [context, shieldPlacement](std::string kind, Misc::FiniteVec3f position,
@@ -281,13 +287,19 @@ namespace MWLua
                             actualPosition = surface.mHitPos;
                             decalDirection = surface.mHitNormal;
                             woundPart = surface.mHitPart; // the new visual surface owns its part
-                            shieldPlacement->bloodSurfacePart = woundPart;
-                            ++shieldPlacement->bloodProjections;
+                            {
+                                std::scoped_lock lock(shieldPlacement->mutex);
+                                shieldPlacement->data.bloodSurfacePart = woundPart;
+                                ++shieldPlacement->data.bloodProjections;
+                            }
                             return true;
                         }
                         start = surface.mHitPos - outward * .5f;
                     }
-                    ++shieldPlacement->bloodProjectionMisses;
+                    {
+                        std::scoped_lock lock(shieldPlacement->mutex);
+                        ++shieldPlacement->data.bloodProjectionMisses;
+                    }
                     return false;
                 };
                 if (kind == "blood" && redBlood && actor && !contactExact && Settings::game().mNpcBloodDecals)
@@ -297,7 +309,10 @@ namespace MWLua
                     {
                         // This changes wound presentation only. Stock target,
                         // skill roll and damage remain the original result.
-                        shieldPlacement->bloodInputPart = woundPart;
+                        {
+                            std::scoped_lock lock(shieldPlacement->mutex);
+                            shieldPlacement->data.bloodInputPart = woundPart;
+                        }
                         projectBloodSurface(ptr, position);
                     }
                 }
@@ -306,8 +321,8 @@ namespace MWLua
                     const auto ptr = actor->ptrOrEmpty();
                     if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled()
                         || !ptr.getRefData().getBaseNode()) return;
-                    shieldPlacement->anchored = false;
-                    shieldPlacement->surfaceHit = false;
+                    bool anchored = false;
+                    bool surfaceHit = false;
                     const auto& inventory = ptr.getClass().getInventoryStore(ptr);
                     const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
                     const auto* animation = world->getAnimation(MWWorld::ConstPtr(ptr));
@@ -332,19 +347,27 @@ namespace MWLua
                                     && std::isfinite(surface.mHitPos.z()))
                                 {
                                     actualPosition = surface.mHitPos + outward * 2.f;
-                                    shieldPlacement->surfaceHit = true;
+                                    surfaceHit = true;
                                 }
-                                shieldPlacement->anchored = true;
-                                ++shieldPlacement->anchors;
+                                anchored = true;
                             }
                         }
                     }
-                    shieldPlacement->position = actualPosition;
+                    std::scoped_lock lock(shieldPlacement->mutex);
+                    shieldPlacement->data.anchored = anchored;
+                    shieldPlacement->data.surfaceHit = surfaceHit;
+                    if (anchored)
+                        ++shieldPlacement->data.anchors;
+                    shieldPlacement->data.position = actualPosition;
                 }
-                shieldPlacement->lastPosition = actualPosition;
-                shieldPlacement->lastKind = kind;
-                shieldPlacement->lastExact = contactExact;
-                if (contactExact) ++shieldPlacement->exactContacts;
+                {
+                    std::scoped_lock lock(shieldPlacement->mutex);
+                    shieldPlacement->data.lastPosition = actualPosition;
+                    shieldPlacement->data.lastKind = kind;
+                    shieldPlacement->data.lastExact = contactExact;
+                    if (contactExact)
+                        ++shieldPlacement->data.exactContacts;
+                }
                 if (Settings::game().mBrutalEnabled
                     && (kind == "blood" ? Settings::game().mBrutalBloodEffects : Settings::game().mBrutalSparkEffects))
                     world->spawnBrutalImpact(kind, actualPosition, direction, intensity, power, effectiveBloodType, woundKind);
@@ -367,7 +390,8 @@ namespace MWLua
                                             && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart))
                                         {
                                             added = true;
-                                            ++shieldPlacement->bloodProjectionFallbacks;
+                                            std::scoped_lock lock(shieldPlacement->mutex);
+                                            ++shieldPlacement->data.bloodProjectionFallbacks;
                                             break;
                                         }
                                 if (!added && ptr.getType() == ESM::Creature::sRecordId)
@@ -379,7 +403,8 @@ namespace MWLua
                                         && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, -1))
                                     {
                                         added = true;
-                                        ++shieldPlacement->bloodProjectionFallbacks;
+                                        std::scoped_lock lock(shieldPlacement->mutex);
+                                        ++shieldPlacement->data.bloodProjectionFallbacks;
                                     }
                                 }
                             }
@@ -398,19 +423,24 @@ namespace MWLua
                     || key == "dmBloodAvailable" || key == "dmSparksAvailable") result[key] = value != 0;
                 else result[key] = value;
             }
-            result["lastShieldAnchored"] = shieldPlacement->anchored;
-            result["lastShieldSurfaceHit"] = shieldPlacement->surfaceHit;
-            result["lastShieldPosition"] = shieldPlacement->position;
-            result["shieldAnchors"] = shieldPlacement->anchors;
-            result["lastContactPosition"] = shieldPlacement->lastPosition;
-            result["lastContactKind"] = shieldPlacement->lastKind;
-            result["lastContactExact"] = shieldPlacement->lastExact;
-            result["exactContacts"] = shieldPlacement->exactContacts;
-            result["bloodProjections"] = shieldPlacement->bloodProjections;
-            result["bloodProjectionFallbacks"] = shieldPlacement->bloodProjectionFallbacks;
-            result["bloodProjectionMisses"] = shieldPlacement->bloodProjectionMisses;
-            result["bloodInputPart"] = shieldPlacement->bloodInputPart;
-            result["bloodSurfacePart"] = shieldPlacement->bloodSurfacePart;
+            ShieldImpactPlacement::Data snapshot;
+            {
+                std::scoped_lock lock(shieldPlacement->mutex);
+                snapshot = shieldPlacement->data;
+            }
+            result["lastShieldAnchored"] = snapshot.anchored;
+            result["lastShieldSurfaceHit"] = snapshot.surfaceHit;
+            result["lastShieldPosition"] = snapshot.position;
+            result["shieldAnchors"] = snapshot.anchors;
+            result["lastContactPosition"] = snapshot.lastPosition;
+            result["lastContactKind"] = snapshot.lastKind;
+            result["lastContactExact"] = snapshot.lastExact;
+            result["exactContacts"] = snapshot.exactContacts;
+            result["bloodProjections"] = snapshot.bloodProjections;
+            result["bloodProjectionFallbacks"] = snapshot.bloodProjectionFallbacks;
+            result["bloodProjectionMisses"] = snapshot.bloodProjectionMisses;
+            result["bloodInputPart"] = snapshot.bloodInputPart;
+            result["bloodSurfacePart"] = snapshot.bloodSurfacePart;
             return result;
         };
         api["getNpcBloodDecalStats"] = [context](const GObject& object) {

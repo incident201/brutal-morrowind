@@ -741,6 +741,7 @@ namespace MWRender
             if (bucket.members.empty())
             {
                 bucket.dirty = true;
+                bucket.needsCompact = false;
                 bucket.urgent = true;
                 bucket.urgentIndexPatch = false;
             }
@@ -781,7 +782,7 @@ namespace MWRender
                 if (patchedAny)
                     bucket.urgentIndexPatch = true;
                 if (totalFull > 0 && totalDead * 2 > totalFull)
-                    bucket.dirty = true; // Amortized vertex compaction only when >50% of bucket is dead.
+                    bucket.needsCompact = true; // Amortized vertex compaction only when >50% of bucket is dead.
             }
             else
             {
@@ -952,7 +953,7 @@ namespace MWRender
             bucket.retainedObjects.push_back(std::move(oldGeom));
         }
         if (totalInitial > 0 && totalLive * 2 < totalInitial)
-            bucket.dirty = true;
+            bucket.needsCompact = true;
     }
 
     void CorpseBatcher::rebuildBucket(Bucket& bucket)
@@ -981,6 +982,7 @@ namespace MWRender
                 unbake(ref);
         }
         bucket.dirty = false;
+        bucket.needsCompact = false;
         bucket.urgent = false;
         bucket.urgentIndexPatch = false;
         dropBucketNode(bucket);
@@ -1153,20 +1155,27 @@ namespace MWRender
             mUnrefQueue.push(std::make_shared<osg::ref_ptr<osg::Object>>(std::move(obj)));
         mDeferredDrops[mDropSlot].clear();
 
-        std::vector<std::uint64_t> urgentIds;
-        std::vector<std::uint64_t> patchIds;
-        std::vector<std::uint64_t> deferredIds;
-        for (const auto& [id, bucket] : mBuckets)
+        if (mBuckets.empty())
         {
-            if (bucket.urgent || (bucket.dirty && bucket.members.empty()))
-                urgentIds.push_back(id);
-            else if (bucket.urgentIndexPatch)
-                patchIds.push_back(id);
-            else if (bucket.dirty)
-                deferredIds.push_back(id);
+            if (prof)
+                SceneUtil::RenderProfiler::current().corpseBatchUpdateMs += SceneUtil::RenderProfiler::elapsedMs(start);
+            return;
         }
 
-        for (std::uint64_t id : urgentIds)
+        mScratchUrgentIds.clear();
+        mScratchPatchIds.clear();
+        mScratchDeferredIds.clear();
+        for (const auto& [id, bucket] : mBuckets)
+        {
+            if (bucket.urgent || ((bucket.dirty || bucket.needsCompact) && bucket.members.empty()))
+                mScratchUrgentIds.push_back(id);
+            else if (bucket.urgentIndexPatch)
+                mScratchPatchIds.push_back(id);
+            else if (bucket.dirty || bucket.needsCompact)
+                mScratchDeferredIds.push_back(id);
+        }
+
+        for (std::uint64_t id : mScratchUrgentIds)
         {
             auto it = mBuckets.find(id);
             if (it == mBuckets.end())
@@ -1179,7 +1188,7 @@ namespace MWRender
             }
         }
 
-        for (std::uint64_t id : patchIds)
+        for (std::uint64_t id : mScratchPatchIds)
         {
             auto it = mBuckets.find(id);
             if (it == mBuckets.end())
@@ -1188,7 +1197,7 @@ namespace MWRender
         }
 
         int built = 0;
-        for (std::uint64_t id : deferredIds)
+        for (std::uint64_t id : mScratchDeferredIds)
         {
             if (built >= sMaxNewBucketsPerFrame)
                 break;

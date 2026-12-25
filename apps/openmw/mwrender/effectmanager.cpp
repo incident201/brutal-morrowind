@@ -1130,8 +1130,6 @@ namespace MWRender
             const int streakCount = std::clamp(int(std::lround(22.f * clampedIntensity * (power ? 1.35f : 1.f))), 16, 64);
             for (int i = 0; i < streakCount && mBrutalParticles.size() < maxParticles; ++i)
             {
-                BrutalParticle particle;
-                particle.spark = true;
                 const float pick = random();
                 int v = 1;
                 if (pick < 0.45f && mBrutalImpactTemplates[17])
@@ -1142,6 +1140,10 @@ namespace MWRender
                     v = 19;
                 else if (mBrutalImpactTemplates[17])
                     v = 17;
+                if (!mBrutalImpactTemplates[v])
+                    continue;
+                BrutalParticle particle;
+                particle.spark = true;
                 particle.variant = v;
                 particle.life = 0.24f + 0.34f * random();
                 const float sizeMul = (power ? 1.20f : 1.f) * (1.f + 0.18f * sparkBoost);
@@ -1543,8 +1545,14 @@ namespace MWRender
 
     void EffectManager::updateBrutalParticleBatches(float dt)
     {
+        if (mBrutalParticles.empty() && mBrutalParticleBatches.empty())
+            return;
+
         using Key = std::pair<int, int>;
-        std::map<Key, std::vector<BrutalParticleBatch::Particle>> particles;
+        thread_local std::map<Key, std::vector<BrutalParticleBatch::Particle>> particles;
+        for (auto& [_, list] : particles)
+            list.clear();
+
         const bool blendFrames = dt > 0.f && dt < 0.015f;
         for (const auto& particle : mBrutalParticles)
         {
@@ -1617,7 +1625,9 @@ namespace MWRender
             }
         }
         for (auto it = mBrutalParticleBatches.begin(); it != mBrutalParticleBatches.end();)
-            if (!particles.contains(it->first))
+        {
+            const auto pit = particles.find(it->first);
+            if (pit == particles.end() || pit->second.empty())
             {
                 auto& batch = it->second;
                 if (batch.attached)
@@ -1635,15 +1645,31 @@ namespace MWRender
                     ++it;
             }
             else ++it;
+        }
         for (auto& [key, points] : particles)
         {
+            if (points.empty())
+                continue;
+            if (key.first < 0 || key.first >= kBrutalTemplateCount)
+                continue;
+            auto* source = mBrutalImpactTemplates[key.first].get();
+            if (!source)
+                continue;
+            osg::StateSet* state = nullptr;
+            if (key.second >= 0)
+            {
+                if (static_cast<std::size_t>(key.second) >= mCutSprayFrames.size())
+                    continue;
+                state = mCutSprayFrames[key.second].get();
+            }
+            else
+            {
+                state = source->getStateSet();
+            }
             auto& batch = mBrutalParticleBatches[key];
             if (!batch.node)
             {
-                auto* source = mBrutalImpactTemplates[key.first].get();
-                batch.node = new BrutalParticleBatch(source,
-                    key.second >= 0 ? mCutSprayFrames[key.second].get() : source->getStateSet(),
-                    mBrutalTemplateLit[key.first]);
+                batch.node = new BrutalParticleBatch(source, state, mBrutalTemplateLit[key.first]);
                 batch.node->setNodeMask(Mask_ParticleSystem);
                 ++mBrutalBatchBuilds;
             }
@@ -1651,7 +1677,7 @@ namespace MWRender
                 mParentNode->addChild(batch.node);
             batch.attached = true;
             batch.idle = 0.f;
-            static_cast<BrutalParticleBatch*>(batch.node.get())->setParticles(std::move(points));
+            static_cast<BrutalParticleBatch*>(batch.node.get())->setParticles(points);
         }
     }
 

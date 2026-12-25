@@ -24,7 +24,7 @@ fragment main {
     omw_In vec2 omw_TexCoord;
     void main() {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
-        vec2 tile = vec2(float(brutalFrame % 5), float(brutalFrame / 5));
+        vec2 tile = vec2(mod(float(brutalFrame), 5.0), float(brutalFrame / 5));
         // Sample within each tile, so bilinear filtering cannot bleed neighbours.
         // OpenMW's ImageManager normalizes PNGs to TOP_LEFT; this fullscreen
         // quad has bottom-left UVs. Keep each source frame upright.

@@ -61,7 +61,8 @@ namespace MWPhysics
             if (const auto* book = ptr.get<ESM::Book>()->mBase; book && book->mData.mIsScroll)
                 return true;
         }
-        const std::string model = Misc::StringUtils::lowerCase(ptr.getClass().getModel(ptr).value());
+        const auto modelView = ptr.getClass().getModel(ptr);
+        const std::string_view model = modelView.empty() ? std::string_view{} : modelView.value();
         const std::string id = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
         const auto hasWord = [](std::string_view text) {
             for (const std::string_view word : { "scroll", "paper", "parchment", "note", "letter", "sheet", "pamphlet" })

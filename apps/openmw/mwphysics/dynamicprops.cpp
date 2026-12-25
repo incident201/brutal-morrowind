@@ -260,8 +260,10 @@ namespace MWPhysics
     void PhysicsTaskScheduler::trackDynamicProp(const Object& object, JPH::Body* body)
     {
         const auto& ptr = object.getPtr();
+        const auto modelView = ptr.isEmpty() ? VFS::Path::NormalizedView{} : ptr.getClass().getModel(ptr);
         const float density = object.getScenery() ? loadedDensity(object) : MWWorld::propWaterDensity(
-            ptr.getClass().getModel(ptr).value(), ptr.getCellRef().getRefId().toString());
+            modelView.empty() ? std::string_view{} : modelView.value(),
+            ptr.isEmpty() ? std::string{} : ptr.getCellRef().getRefId().toString());
         mDynamicTransforms.insert_or_assign(
             body, DynamicProp{ DynamicTransformHistory(body->GetCenterOfMassTransform()), density,
                       hasThinShape(*body), object.isSheet(), object.getSheetNormal() });

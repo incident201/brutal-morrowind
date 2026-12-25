@@ -747,9 +747,29 @@ namespace MWPhysics
                 mStaticSceneryRefs.insert(updated.mRef);
         }
         if (auto foundObject = mObjects.find(old.mRef); foundObject != mObjects.end())
+        {
             foundObject->second->updatePtr(updated);
+            if (old.mRef != updated.mRef)
+            {
+                auto node = mObjects.extract(foundObject);
+                node.key() = updated.mRef;
+                auto res = mObjects.insert(std::move(node));
+                if (!res.inserted)
+                    res.position->second = std::move(res.node.mapped());
+            }
+        }
         else if (auto foundActor = mActors.find(old.mRef); foundActor != mActors.end())
+        {
             foundActor->second->updatePtr(updated);
+            if (old.mRef != updated.mRef)
+            {
+                auto node = mActors.extract(foundActor);
+                node.key() = updated.mRef;
+                auto res = mActors.insert(std::move(node));
+                if (!res.inserted)
+                    res.position->second = std::move(res.node.mapped());
+            }
+        }
 
         for (auto& [_, actor] : mActors)
         {
@@ -1395,7 +1415,7 @@ namespace MWPhysics
         }
         it->second->sleep();
         if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(owner))
-            for (const auto& [name, pose] : it->second->getBonePoses(1.f))
+            for (const auto& [name, pose] : it->second->getBonePosesRef(1.f))
                 animation->setBoneWorldMatrix(name, pose);
         return true;
     }
@@ -2207,7 +2227,7 @@ namespace MWPhysics
             if (const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation))
                 found->second->updateDetachedLimbShapes(actor->getDetachedLimbGeometry());
             if (!savedPose.empty())
-                for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
+                for (const auto& [bone, matrix] : found->second->getBonePosesRef(1.f))
                     animation->setBoneWorldMatrix(bone, matrix);
         }
         return true;
@@ -2240,7 +2260,7 @@ namespace MWPhysics
             {
                 if (!found->second->isCreature() || !savedPose.starts_with("LSP3"))
                     found->second->fitRestoredFragments();
-                for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
+                for (const auto& [bone, matrix] : found->second->getBonePosesRef(1.f))
                     animation->setBoneWorldMatrix(bone, matrix);
             }
         }
@@ -2261,7 +2281,7 @@ namespace MWPhysics
         if (found == mRagdolls.end() || !found->second->restoreFragmentPose(pose))
             return false;
         if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
-            for (const auto& [bone, matrix] : found->second->getBonePoses(1.f))
+            for (const auto& [bone, matrix] : found->second->getBonePosesRef(1.f))
                 animation->setBoneWorldMatrix(bone, matrix);
         return true;
     }
@@ -4093,7 +4113,12 @@ namespace MWPhysics
     void PhysicsSystem::initScenery(Object& object)
     {
         const auto ptr = object.getPtr();
-        const auto model = ptr.getClass().getModel(ptr).value();
+        if (ptr.isEmpty())
+            return;
+        const auto modelView = ptr.getClass().getModel(ptr);
+        if (modelView.empty())
+            return;
+        const auto model = modelView.value();
         const auto type = furnishingType(model);
         const auto* node = ptr.getRefData().getBaseNode();
         if (type == Furnishing::Fixed || !node || !node->getNumChildren() || !ptr.getClass().getScript(ptr).empty())
@@ -4868,7 +4893,8 @@ namespace MWPhysics
             auto bottle = BottleHint::None;
             if (weight < 6.f && (ptr.getType() == ESM::REC_MISC || ptr.getType() == ESM::REC_ALCH))
             {
-                const auto model = ptr.getClass().getModel(ptr).value();
+                const auto modelView = ptr.getClass().getModel(ptr);
+                const std::string_view model = modelView.empty() ? std::string_view{} : modelView.value();
                 const auto id = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
                 const auto has = [&](std::string_view word) {
                     return model.find(word) != std::string_view::npos || id.find(word) != std::string::npos;

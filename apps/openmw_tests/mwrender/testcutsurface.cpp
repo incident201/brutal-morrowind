@@ -173,4 +173,46 @@ namespace
         EXPECT_FLOAT_EQ(first->getBoundingBox().center().x(), 3.f);
         EXPECT_FLOAT_EQ(visitor->mDraw->getBoundingBox().center().x(), 8.f);
     }
+
+    TEST(CutSurface, QueryOnCutRimDoesNotMutateSkinDrawBufferOrFreezeRim)
+    {
+        osg::ref_ptr<MovingTriangle> skin = new MovingTriangle;
+        const std::array<osg::Vec3f, 3> contour{ { { -1, -.02f, 0 }, { -1, .02f, 0 }, { 1, 0, 0 } } };
+        auto& points = *static_cast<osg::Vec3Array*>(skin->getVertexArray());
+        points[0] = contour[0];
+        points[1] = contour[1];
+        points[2] = osg::Vec3f(-1, 0, -2);
+        osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+        rim->add(*skin, {}, contour, {}, osg::Vec3f(1, 0, 0), osg::Vec3f(0, 1, 0), 1.f, 0.f);
+        rim->prepare();
+
+        osg::ref_ptr<CaptureDraw> cull = new CaptureDraw;
+        skin->mX = 5.f;
+        cull->setTraversalNumber(1);
+        rim->CutSurface::accept(*cull);
+        ASSERT_TRUE(cull->mDraw);
+        const auto rimFrame1 = cull->mDraw;
+        EXPECT_FLOAT_EQ((*static_cast<const osg::Vec3Array*>(rimFrame1->getVertexArray()))[0].x(), 4.f);
+        skin->accept(*cull);
+        ASSERT_TRUE(cull->mDraw);
+        const auto skinFrame1 = cull->mDraw;
+        EXPECT_FLOAT_EQ(skinFrame1->getBoundingBox().center().x(), 5.f);
+
+        // Move the skin and run a query against the CutRim via CutSurface::accept (sQuery path).
+        skin->mX = 15.f;
+        osg::ref_ptr<osgUtil::LineSegmentIntersector> ray
+            = new osgUtil::LineSegmentIntersector(osg::Vec3d(15, 0, 1), osg::Vec3d(15, 0, -1));
+        osgUtil::IntersectionVisitor pick(ray);
+        rim->CutSurface::accept(pick);
+
+        // The sQuery path must not overwrite the live frame 1 draw buffers.
+        EXPECT_FLOAT_EQ(skinFrame1->getBoundingBox().center().x(), 5.f);
+        EXPECT_FLOAT_EQ((*static_cast<const osg::Vec3Array*>(rimFrame1->getVertexArray()))[0].x(), 4.f);
+
+        // Next cull frame must still advance the CutRim to x = 15 (not frozen by sQuery).
+        cull->setTraversalNumber(2);
+        rim->CutSurface::accept(*cull);
+        ASSERT_TRUE(cull->mDraw);
+        EXPECT_FLOAT_EQ((*static_cast<const osg::Vec3Array*>(cull->mDraw->getVertexArray()))[0].x(), 14.f);
+    }
 }

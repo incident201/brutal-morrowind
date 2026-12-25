@@ -366,17 +366,114 @@ namespace MWRender
 
         std::optional<std::vector<BloodDecalRecord>> readBloodDecalData(std::string_view data)
         {
+            constexpr std::size_t DecalAnchorBytes = 8 * sizeof(std::uint32_t);
             std::vector<BloodDecalRecord> records;
             if (data.empty())
                 return records;
             if (data.size() > MaxSaveBytes)
                 return std::nullopt;
-            std::string unpacked;
+            std::size_t total = 0;
+
             if (data.starts_with("BMD2"))
             {
-                unpacked = BloodRecords::unpack(data, true);
-                data = unpacked;
+                std::string_view stream = data;
+                stream.remove_prefix(4);
+                while (!stream.empty())
+                {
+                    std::array<std::uint32_t, 4> header;
+                    if (stream.size() < BloodRecords::HeaderBytes)
+                    {
+                        ESM::SaveRecovery::discard("Truncated blood frame header");
+                        break;
+                    }
+                    std::memcpy(header.data(), stream.data(), BloodRecords::HeaderBytes);
+                    stream.remove_prefix(BloodRecords::HeaderBytes);
+                    auto [type, size, inverse, crc] = header;
+                    if (size != ~inverse)
+                    {
+                        const auto matches = [&](std::uint32_t n) {
+                            return n <= stream.size()
+                                && (ESM::SaveRecovery::checksum(stream.substr(0, n)) ^ type) == crc;
+                        };
+                        ESM::SaveRecovery::discard("Damaged length in blood store");
+                        if (!matches(size))
+                        {
+                            if (!matches(~inverse))
+                                break;
+                            size = ~inverse;
+                        }
+                    }
+                    if (size > stream.size())
+                    {
+                        ESM::SaveRecovery::discard("Truncated blood store");
+                        break;
+                    }
+                    const auto payload = stream.substr(0, size);
+                    stream.remove_prefix(size);
+                    if (type != BloodRecords::Decal || (ESM::SaveRecovery::checksum(payload) ^ type) != crc)
+                    {
+                        ESM::SaveRecovery::discard("Damaged blood mark");
+                        continue;
+                    }
+                    if (records.size() >= MaxWounds)
+                    {
+                        ESM::SaveRecovery::discard("Invalid actor blood decal");
+                        continue;
+                    }
+                    try
+                    {
+                        Reader in{ payload, 0 };
+                        BloodDecalRecord record;
+                        record.part = static_cast<int>(in.u32());
+                        record.ordinal = in.u32();
+                        record.style = in.u32();
+                        record.model = in.string();
+                        record.fingerprint = in.u32();
+                        record.fingerprint |= std::uint64_t(in.u32()) << 32;
+                        const auto vertices = in.u32();
+                        if (record.part < -1 || record.part >= ESM::PRT_Count || record.ordinal > 4096
+                            || record.style >= 4 || !vertices || vertices % 3 || vertices > 3072
+                            || vertices > (payload.size() - in.p) / DecalAnchorBytes
+                            || total + vertices > MaxActorVertices)
+                        {
+                            ESM::SaveRecovery::discard("Invalid actor blood decal");
+                            continue;
+                        }
+                        record.anchors.reserve(vertices);
+                        bool validAnchors = true;
+                        for (unsigned i = 0; i < vertices; ++i)
+                        {
+                            SceneUtil::SurfaceDecals::Anchor anchor;
+                            for (auto& index : anchor.indices)
+                            {
+                                index = in.u32();
+                                if (index > 65535)
+                                    validAnchors = false;
+                            }
+                            if (!validAnchors)
+                                break;
+                            for (unsigned k = 0; k < 3; ++k)
+                                anchor.weights[k] = in.f32();
+                            const float u = in.f32(), v = in.f32();
+                            anchor.uv = { u, v };
+                            record.anchors.push_back(anchor);
+                        }
+                        if (!validAnchors || in.p != payload.size())
+                        {
+                            ESM::SaveRecovery::discard("Invalid actor blood decal");
+                            continue;
+                        }
+                        total += vertices;
+                        records.push_back(std::move(record));
+                    }
+                    catch (const std::runtime_error&)
+                    {
+                        ESM::SaveRecovery::discard("Invalid actor blood decal");
+                    }
+                }
+                return records;
             }
+
             if (!data.starts_with("BMD1"))
                 return std::nullopt;
             try
@@ -385,21 +482,29 @@ namespace MWRender
                 const auto count = in.u32();
                 if (count > MaxWounds)
                     return std::nullopt;
-                std::size_t total = 0;
                 for (unsigned j = 0; j < count; ++j)
                 {
                     BloodDecalRecord record;
-                    record.part = in.u32();
+                    record.part = static_cast<int>(in.u32());
                     record.ordinal = in.u32();
                     record.style = in.u32();
                     record.model = in.string();
                     record.fingerprint = in.u32();
                     record.fingerprint |= std::uint64_t(in.u32()) << 32;
                     const auto size = in.u32();
-                    if (record.part < -1 || record.part >= ESM::PRT_Count || record.ordinal > 4096 || record.style >= 4
-                        || !size || size % 3 || size > 3072 || (total += size) > MaxActorVertices)
+                    if (size > (data.size() - in.p) / DecalAnchorBytes)
                         return std::nullopt;
+                    const std::size_t bytes = std::size_t(size) * DecalAnchorBytes;
+                    if (record.part < -1 || record.part >= ESM::PRT_Count || record.ordinal > 4096 || record.style >= 4
+                        || !size || size % 3 || size > 3072 || total + size > MaxActorVertices)
+                    {
+                        in.p += bytes;
+                        ESM::SaveRecovery::discard("Invalid actor blood decal");
+                        continue;
+                    }
+                    const std::size_t anchorsStart = in.p;
                     record.anchors.reserve(size);
+                    bool validAnchors = true;
                     for (unsigned i = 0; i < size; ++i)
                     {
                         SceneUtil::SurfaceDecals::Anchor anchor;
@@ -407,7 +512,12 @@ namespace MWRender
                         {
                             index = in.u32();
                             if (index > 65535)
-                                return std::nullopt;
+                                validAnchors = false;
+                        }
+                        if (!validAnchors)
+                        {
+                            in.p = anchorsStart + bytes;
+                            break;
                         }
                         for (unsigned k = 0; k < 3; ++k)
                             anchor.weights[k] = in.f32();
@@ -415,6 +525,12 @@ namespace MWRender
                         anchor.uv = { u, v };
                         record.anchors.push_back(anchor);
                     }
+                    if (!validAnchors)
+                    {
+                        ESM::SaveRecovery::discard("Invalid actor blood decal");
+                        continue;
+                    }
+                    total += size;
                     records.push_back(std::move(record));
                 }
                 if (in.p != data.size())
@@ -1671,6 +1787,8 @@ namespace MWRender
             std::shared_ptr<const Anchors> anchors;
             BloodPatch patch;
             osg::StateSet* material = nullptr;
+            int fadeLevel = -1;
+            int dryLevel = -1;
         };
         struct Hand
         {
@@ -1678,7 +1796,7 @@ namespace MWRender
             unsigned revision = 0;
             osg::observer_ptr<osg::Node> part;
             std::vector<Mark> marks;
-            double appearanceTime = 0.;
+            double appearanceTime = -1.;
             std::size_t attached = 0;
             float nextDrip = 0;
 
@@ -1687,6 +1805,7 @@ namespace MWRender
                 for (auto& mark : marks)
                     mark.patch.remove();
                 marks.clear();
+                appearanceTime = -1.;
                 attached = 0;
             }
         };
@@ -1732,6 +1851,35 @@ namespace MWRender
             const double appearanceTime = store.now() + blood->wash;
             if (!changed && view.appearanceTime == appearanceTime)
                 return;
+            constexpr int weaponFadeLevels = 12, weaponDryLevels = 6;
+            const auto appearanceLevels = [&](const BrutalBlood::WeaponMark& mark) -> std::pair<int, int> {
+                const double age = appearanceTime - mark.hour;
+                const int fade = std::clamp(int(std::lround(BrutalBlood::markFade(age) * weaponFadeLevels)),
+                    0, weaponFadeLevels);
+                const int dry = std::clamp(int(std::lround(BrutalBlood::markDry(age) * weaponDryLevels)),
+                    0, weaponDryLevels);
+                return { fade, dry };
+            };
+            if (!changed && view.marks.size() == blood->marks.size())
+            {
+                bool anyLevelChanged = false;
+                for (std::size_t i = 0; i < view.marks.size(); ++i)
+                {
+                    if (!view.marks[i].patch.decals.valid())
+                        continue;
+                    const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
+                    if (fadeLevel != view.marks[i].fadeLevel || dryLevel != view.marks[i].dryLevel)
+                    {
+                        anyLevelChanged = true;
+                        break;
+                    }
+                }
+                if (!anyLevelChanged)
+                {
+                    view.appearanceTime = appearanceTime;
+                    return;
+                }
+            }
             const auto material = [&](const BrutalBlood::WeaponMark& mark) {
                 const double age = appearanceTime - mark.hour;
                 return store.weaponState(mark.style, BrutalBlood::markFade(age), BrutalBlood::markDry(age));
@@ -1762,7 +1910,8 @@ namespace MWRender
                         ordered.push_back(std::move(*existing));
                         continue;
                     }
-                    auto& visual = ordered.emplace_back(Mark{ mark.anchors, {}, material(mark) });
+                    const auto [fadeLevel, dryLevel] = appearanceLevels(mark);
+                    auto& visual = ordered.emplace_back(Mark{ mark.anchors, {}, material(mark), fadeLevel, dryLevel });
                     if (!visual.material)
                         continue;
                     if (!surfaces)
@@ -1792,12 +1941,18 @@ namespace MWRender
                 auto* decals = visual.patch.decals.get();
                 if (!decals)
                     continue;
-                auto* state = material(blood->marks[i]);
-                if (state != visual.material)
+                const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
+                if (fadeLevel != visual.fadeLevel || dryLevel != visual.dryLevel)
                 {
-                    decals->setPatchState(visual.patch.id, state);
-                    visual.material = state;
-                    ++materialUpdates;
+                    auto* state = material(blood->marks[i]);
+                    visual.fadeLevel = fadeLevel;
+                    visual.dryLevel = dryLevel;
+                    if (state != visual.material)
+                    {
+                        decals->setPatchState(visual.patch.id, state);
+                        visual.material = state;
+                        ++materialUpdates;
+                    }
                 }
                 view.attached += visual.material != nullptr;
             }

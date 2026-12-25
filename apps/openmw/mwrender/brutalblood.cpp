@@ -39,7 +39,9 @@
 
 #include <algorithm>
 #include <bitset>
+#include <set>
 #include <tuple>
+#include <unordered_map>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -57,6 +59,73 @@ namespace MWRender
         constexpr std::size_t MaxSavedItems = 4096;
         // Three indices, three weights, and two UV coordinates per serialized anchor.
         constexpr std::size_t AnchorBytes = 8 * sizeof(std::uint32_t);
+
+        using BucketKey = std::tuple<int, int, int>;
+        struct SplatBucketCache
+        {
+            std::map<BucketKey, std::vector<osg::ref_ptr<osg::MatrixTransform>>> buckets;
+            std::set<BucketKey> dirty;
+            bool rebuildAll = true;
+        };
+        std::unordered_map<const BrutalBlood*, SplatBucketCache> sBucketCaches;
+
+        BucketKey splatBucket(const osg::Node* node)
+        {
+            const auto origin = static_cast<const osg::MatrixTransform*>(node)->getMatrix().getTrans();
+            return { int(std::floor(origin.x() / 1024)), int(std::floor(origin.y() / 1024)),
+                int(std::floor(origin.z() / 1024)) };
+        }
+
+        void markBucketDirty(const BrutalBlood* self, const osg::Node* node)
+        {
+            if (!node)
+                return;
+            sBucketCaches[self].dirty.insert(splatBucket(node));
+        }
+
+        template <class Callback>
+        void forEachWorldBloodFrame(std::string_view data, Callback&& onFrame)
+        {
+            data.remove_prefix(4);
+            while (!data.empty())
+            {
+                std::array<std::uint32_t, 4> header;
+                if (data.size() < BloodRecords::HeaderBytes)
+                {
+                    ESM::SaveRecovery::discard("Truncated blood frame header");
+                    break;
+                }
+                std::memcpy(header.data(), data.data(), BloodRecords::HeaderBytes);
+                data.remove_prefix(BloodRecords::HeaderBytes);
+                auto [type, size, inverse, crc] = header;
+                if (size != ~inverse)
+                {
+                    const auto matches = [&](std::uint32_t n) {
+                        return n <= data.size() && (ESM::SaveRecovery::checksum(data.substr(0, n)) ^ type) == crc;
+                    };
+                    ESM::SaveRecovery::discard("Damaged length in blood store");
+                    if (!matches(size))
+                    {
+                        if (!matches(~inverse))
+                            break;
+                        size = ~inverse;
+                    }
+                }
+                if (size > data.size())
+                {
+                    ESM::SaveRecovery::discard("Truncated blood store");
+                    break;
+                }
+                const auto payload = data.substr(0, size);
+                data.remove_prefix(size);
+                if (type > BloodRecords::Pool || (ESM::SaveRecovery::checksum(payload) ^ type) != crc)
+                {
+                    ESM::SaveRecovery::discard("Damaged blood mark");
+                    continue;
+                }
+                onFrame(BloodRecords::Type(type), payload);
+            }
+        }
         // Splatters are rebuilt only near the player; farther ones stay as records.
         constexpr float BuildRange = 6000.f, UnloadRange = 7500.f;
         constexpr std::size_t MaxPools = 96, MaxPrints = 384, MaxShoeOwners = 128, MaxQueuedSteps = 96;
@@ -592,6 +661,7 @@ namespace MWRender
 
     BrutalBlood::~BrutalBlood()
     {
+        sBucketCaches.erase(this);
         if (sInstance == this)
             sInstance = nullptr;
         mParent->removeChild(mSplatRoot);
@@ -1451,7 +1521,10 @@ namespace MWRender
             mSplatRoot->addChild(transform);
         }
         else
+        {
+            markBucketDirty(this, built.node.get());
             mSplatBatchesDirty = true;
+        }
         built.fadeLevel = int(std::lround(fade * FadeLevels));
         built.dryLevel = int(std::lround(dry * DryLevels));
         mBuilt.emplace(splat.id, std::move(built));
@@ -1465,6 +1538,18 @@ namespace MWRender
         // Spatial cells retain useful culling and precision in large exteriors.
         // Overlapping splats sharing a StateSet are split into separate layers so
         // each layer's multiply + fog-restore passes run atomically per pixel.
+        auto& cache = sBucketCaches[this];
+        const bool fullRebuild = cache.rebuildAll || !mSplatBatches;
+        if (fullRebuild)
+        {
+            cache.buckets.clear();
+            cache.dirty.clear();
+        }
+        else if (cache.dirty.empty())
+        {
+            mSplatBatchesDirty = false;
+            return;
+        }
         struct Batch
         {
             osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
@@ -1475,18 +1560,20 @@ namespace MWRender
             osg::Vec3f origin;
             osg::ref_ptr<osg::StateSet> state;
         };
-        std::map<std::tuple<osg::StateSet*, int, int, int>, std::vector<Batch>> batches;
+        std::map<BucketKey, std::map<osg::StateSet*, std::vector<Batch>>> rebuilt;
         for (const auto& [id, built] : mBuilt)
         {
-            if (built.growth)
+            if (built.growth || !built.node)
+                continue;
+            const BucketKey bucket = splatBucket(built.node.get());
+            if (!fullRebuild && !cache.dirty.contains(bucket))
                 continue;
             const auto* node = static_cast<const osg::MatrixTransform*>(built.node.get());
             const auto* source = static_cast<const osg::Geometry*>(node->getChild(0));
             const auto& positions = *static_cast<const osg::Vec3Array*>(source->getVertexArray());
             const auto& uvs = *static_cast<const osg::Vec2Array*>(source->getTexCoordArray(0));
             const auto origin = node->getMatrix().getTrans();
-            const int x = int(std::floor(origin.x() / 1024)), y = int(std::floor(origin.y() / 1024)),
-                z = int(std::floor(origin.z() / 1024));
+            const auto [x, y, z] = bucket;
             osg::BoundingBoxf splatBounds;
             for (const auto& p : positions)
                 splatBounds.expandBy(p + osg::Vec3f(origin));
@@ -1494,7 +1581,7 @@ namespace MWRender
             splatBounds._min -= pad;
             splatBounds._max += pad;
             auto* state = built.node->getStateSet();
-            auto& layers = batches[{state, x, y, z}];
+            auto& layers = rebuilt[bucket][state];
             Batch* target = nullptr;
             for (auto& layer : layers)
             {
@@ -1520,25 +1607,60 @@ namespace MWRender
                 target->colors->push_back(osg::Vec4f(built.fade, built.dry, built.opacity, 1.f));
             }
         }
-        osg::ref_ptr<osg::Group> root = new osg::Group;
-        for (auto& [key, layers] : batches)
-            for (auto& batch : layers)
+        const auto buildBucketNodes = [](std::map<osg::StateSet*, std::vector<Batch>>& stateBatches) {
+            std::vector<osg::ref_ptr<osg::MatrixTransform>> nodes;
+            for (auto& [_, layers] : stateBatches)
+                for (auto& batch : layers)
+                {
+                    auto& geometry = batch.geometry;
+                    geometry->setUseDisplayList(false);
+                    geometry->setUseVertexBufferObjects(true);
+                    geometry->setVertexArray(batch.positions);
+                    geometry->setTexCoordArray(0, batch.uvs, osg::Array::BIND_PER_VERTEX);
+                    geometry->setColorArray(batch.colors, osg::Array::BIND_PER_VERTEX);
+                    geometry->setStateSet(batch.state);
+                    geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, batch.positions->size()));
+                    osg::ref_ptr<osg::MatrixTransform> node
+                        = new osg::MatrixTransform(osg::Matrix::translate(batch.origin));
+                    node->addChild(geometry);
+                    nodes.push_back(std::move(node));
+                }
+            return nodes;
+        };
+        if (fullRebuild)
+        {
+            for (auto& [bucket, stateBatches] : rebuilt)
+                cache.buckets.emplace(bucket, buildBucketNodes(stateBatches));
+        }
+        else
+        {
+            for (const auto& bucket : cache.dirty)
             {
-                auto& geometry = batch.geometry;
-                geometry->setUseDisplayList(false);
-                geometry->setUseVertexBufferObjects(true);
-                geometry->setVertexArray(batch.positions);
-                geometry->setTexCoordArray(0, batch.uvs, osg::Array::BIND_PER_VERTEX);
-                geometry->setColorArray(batch.colors, osg::Array::BIND_PER_VERTEX);
-                geometry->setStateSet(batch.state);
-                geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, batch.positions->size()));
-                osg::ref_ptr<osg::MatrixTransform> node = new osg::MatrixTransform(osg::Matrix::translate(batch.origin));
-                node->addChild(geometry);
-                root->addChild(node);
+                if (auto prev = cache.buckets.find(bucket); prev != cache.buckets.end())
+                {
+                    for (auto& oldNode : prev->second)
+                        mDeferredDrops[mDeferredDropSlot].emplace_back(std::move(oldNode));
+                    cache.buckets.erase(prev);
+                }
+                if (auto next = rebuilt.find(bucket); next != rebuilt.end())
+                    cache.buckets.emplace(bucket, buildBucketNodes(next->second));
             }
+        }
+        cache.dirty.clear();
+        cache.rebuildAll = false;
+
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        for (const auto& [_, nodes] : cache.buckets)
+            for (const auto& node : nodes)
+                root->addChild(node);
         root->setNodeMask(Mask_Effect);
-        if (mSplatBatches) mSplatRoot->replaceChild(mSplatBatches, root);
-        else mSplatRoot->addChild(root);
+        if (mSplatBatches)
+        {
+            mDeferredDrops[mDeferredDropSlot].emplace_back(mSplatBatches);
+            mSplatRoot->replaceChild(mSplatBatches, root);
+        }
+        else
+            mSplatRoot->addChild(root);
         mSplatBatches = root;
         mSplatBatchesDirty = false;
         ++mSplatBatchBuilds;
@@ -1560,7 +1682,10 @@ namespace MWRender
                 }
             }
             else
+            {
+                markBucketDirty(this, found->second.node.get());
                 mSplatBatchesDirty = true;
+            }
             mBuilt.erase(found);
         }
         mRetryAt.erase(id);
@@ -1577,6 +1702,14 @@ namespace MWRender
                 mDeferredDrops[mDeferredDropSlot].emplace_back(built.node);
             }
         }
+        if (mSplatBatches)
+            mDeferredDrops[mDeferredDropSlot].emplace_back(mSplatBatches);
+        if (auto it = sBucketCaches.find(this); it != sBucketCaches.end())
+        {
+            it->second.buckets.clear();
+            it->second.dirty.clear();
+            it->second.rebuildAll = true;
+        }
         mSplatRoot->removeChildren(0, mSplatRoot->getNumChildren());
         mSplatBatches = nullptr;
         mSplatBatchesDirty = false;
@@ -1587,6 +1720,14 @@ namespace MWRender
     void BrutalBlood::clear()
     {
         unloadSplats();
+        for (auto& [_, stateSet] : mStates)
+            if (stateSet)
+                mDeferredDrops[mDeferredDropSlot].emplace_back(std::move(stateSet));
+        mStates.clear();
+        for (auto& [_, look] : mProceduralLooks)
+            if (look)
+                mDeferredDrops[mDeferredDropSlot].emplace_back(std::move(look));
+        mProceduralLooks.clear();
         mSplats.clear();
         mItems.clear();
         mPoolSources.clear();
@@ -1613,6 +1754,7 @@ namespace MWRender
             mSplatRoot->removeChild(built.node);
             built.node->setStateSet(built.look);
             built.growth = nullptr;
+            markBucketDirty(this, built.node.get());
             mSplatBatchesDirty = true;
             return;
         }
@@ -1763,7 +1905,10 @@ namespace MWRender
                 else if (auto* stateSet = state(splat.style, fade, dry))
                     stamp.node->setStateSet(stateSet);
                 if (!stamp.growth)
+                {
+                    markBucketDirty(this, stamp.node.get());
                     mSplatBatchesDirty = true;
+                }
                 built->second.fadeLevel = fadeLevel;
                 built->second.dryLevel = dryLevel;
             }
@@ -1890,17 +2035,271 @@ namespace MWRender
 
     bool BrutalBlood::load(std::string_view data, const std::map<int, int>* contentFiles)
     {
-        clear();
         if (data.empty())
+        {
+            clear();
             return true;
-        std::string unpacked;
+        }
+        auto readRef = [&](Reader& in) {
+            ESM::RefNum id{ in.u32(), std::int32_t(in.u32()) };
+            if (contentFiles && id.hasContentFile())
+            {
+                const auto it = contentFiles->find(id.mContentFile);
+                if (it == contentFiles->end())
+                    return ESM::RefNum{};
+                id.mContentFile = it->second;
+            }
+            return id;
+        };
+
+        std::size_t remainingGeometry = MaxSaveBytes;
+        std::map<ESM::RefNum, ItemBlood> items;
+        std::deque<Splat> splats;
+        std::array<std::size_t, 4> markCounts{};
+        decltype(mShoes) shoes;
+        decltype(mPoolSources) sources;
+        std::uint32_t nextId = mNextId;
+
+        auto decodeSplat = [&](Reader& in, bool legacy) {
+            Splat s;
+            s.worldspace = in.string();
+            s.exterior = in.u32() != 0;
+            s.position = in.vec();
+            s.normal = in.vec();
+            s.tangent = in.vec();
+            s.width = in.f32();
+            s.height = s.width;
+            s.style = in.u32();
+            s.hour = in.f64();
+            s.wash = in.f64();
+            if (!legacy)
+            {
+                const auto mark = in.u32();
+
+                s.height = in.f32();
+                s.opacity = in.f32();
+                s.seed = in.u32();
+                s.porous = in.u32() != 0;
+                s.started = mRealTime - std::clamp(in.f32(), 0.f, PoolGrowthSeconds);
+                if (mark > std::uint32_t(Mark::Footprint))
+                {
+                    ESM::SaveRecovery::discard("Unknown blood mark type");
+                    return;
+                }
+                s.mark = Mark(mark);
+            }
+            const auto group = budgetGroup(s.mark);
+            if (markCounts[unsigned(group)] >= markLimit(group) || !(s.width > 0.f && s.width < 1000.f)
+                || !(s.height > 0.f && s.height < 1000.f) || s.opacity < 0.f || s.opacity > 1.f
+                || s.normal.length2() < .5f || s.tangent.length2() < .5f
+                || (s.mark == Mark::Imported && (s.style < Style_World || s.style >= Style_Count))
+                || (s.mark == Mark::Footprint && s.style > ArmouredBoot))
+            {
+                ESM::SaveRecovery::discard("Invalid blood splat");
+                return;
+            }
+            ++markCounts[unsigned(group)];
+            s.id = nextId++;
+            splats.push_back(std::move(s));
+        };
+
+        auto decodeShoes = [&](Reader& in) {
+            const auto id = readRef(in);
+            std::array<Sole, 2> soles{};
+            for (auto& sole : soles)
+            {
+                sole.blood = std::clamp(in.f32(), 0.f, 1.f);
+                sole.driesAt = mRealTime + std::clamp(in.f32(), 0.f, SoleDrySeconds);
+                sole.stainedHour = in.f64();
+            }
+            if (id.isSet() && (shoes.size() < MaxShoeOwners || shoes.contains(id)))
+                shoes.emplace(id, soles);
+        };
+
+        auto decodePool = [&](Reader& in, bool hasCutOutlets) {
+            const auto id = readRef(in);
+            PoolSource source;
+            source.bone = in.string();
+            source.offset = in.vec();
+            source.width = in.f32();
+            const float remaining = in.f32();
+            const auto outlet = hasCutOutlets ? in.u32() : std::uint32_t(BloodPoolOutlet::Impact);
+            if (!(source.width > 0.f && source.width <= 200.f)
+                || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
+            {
+                ESM::SaveRecovery::discard("Invalid pool source");
+                return;
+            }
+            const float lifetime
+                = outlet == std::uint32_t(BloodPoolOutlet::Impact) ? PoolSourceSeconds : CutPoolSourceSeconds;
+            source.expires = mRealTime + std::clamp(remaining, 0.f, lifetime);
+            const auto key = std::make_pair(id, BloodPoolOutlet(outlet));
+            if (id.isSet() && (sources.size() < MaxPools || sources.contains(key)))
+                sources.emplace(key, std::move(source));
+        };
+
         if (data.starts_with("BWB4"))
         {
             if (data.size() > MaxSaveBytes)
                 return false;
-            unpacked = BloodRecords::unpack(data, false);
-            data = unpacked;
+            forEachWorldBloodFrame(data, [&](BloodRecords::Type type, std::string_view payload) {
+                try
+                {
+                    Reader in{ payload, 0 };
+                    switch (type)
+                    {
+                        case BloodRecords::Weapon:
+                        {
+                            const auto key = readRef(in);
+                            ItemBlood blood;
+                            blood.wash = in.f64();
+                            const auto marks = in.u32();
+                            if (marks > MaxWeaponMarks)
+                            {
+                                ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                return;
+                            }
+                            std::vector<WeaponMark> parsedMarks;
+                            std::size_t pendingBytes = 0;
+                            for (unsigned j = 0; j < marks; ++j)
+                            {
+                                WeaponMark m;
+                                m.style = in.u32();
+                                m.model = in.string();
+                                m.ordinal = in.u32();
+                                m.fingerprint = in.u32();
+                                m.fingerprint |= std::uint64_t(in.u32()) << 32;
+                                m.hour = in.f64();
+                                const auto size = in.u32();
+                                if (m.style >= Style_Count || m.ordinal > 4096 || !size || size % 3
+                                    || size > MaxWeaponMarkVertices || size > (payload.size() - in.p) / AnchorBytes)
+                                {
+                                    ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                    return;
+                                }
+                                const std::size_t bytes = std::size_t(size) * AnchorBytes;
+                                auto anchors = std::make_shared<WeaponAnchors>();
+                                anchors->reserve(size);
+                                for (unsigned k = 0; k < size; ++k)
+                                {
+                                    SceneUtil::SurfaceDecals::Anchor a;
+                                    for (auto& index : a.indices)
+                                    {
+                                        index = in.u32();
+                                        if (index > 65535)
+                                        {
+                                            ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                            return;
+                                        }
+                                    }
+                                    for (unsigned w = 0; w < 3; ++w)
+                                        a.weights[w] = in.f32();
+                                    const float u = in.f32(), v = in.f32();
+                                    a.uv = { u, v };
+                                    anchors->push_back(a);
+                                }
+                                if (key.isSet() && pendingBytes + bytes <= remainingGeometry
+                                    && (items.size() < MaxSavedItems || items.contains(key)))
+                                {
+                                    pendingBytes += bytes;
+                                    m.anchors = std::move(anchors);
+                                    parsedMarks.push_back(std::move(m));
+                                }
+                            }
+                            if (in.p != payload.size())
+                            {
+                                ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                                return;
+                            }
+                            if (!parsedMarks.empty())
+                            {
+                                remainingGeometry -= pendingBytes;
+                                auto& target = items[key];
+                                target.wash = blood.wash;
+                                for (auto& mark : parsedMarks)
+                                    if (target.marks.size() < MaxWeaponMarks)
+                                        target.marks.push_back(std::move(mark));
+                            }
+                            break;
+                        }
+                        case BloodRecords::Splat:
+                        {
+                            const auto before = splats.size();
+                            decodeSplat(in, false);
+                            if (splats.size() > before && in.p != payload.size())
+                            {
+                                --markCounts[unsigned(budgetGroup(splats.back().mark))];
+                                splats.pop_back();
+                                ESM::SaveRecovery::discard("Invalid blood splat");
+                            }
+                            break;
+                        }
+                        case BloodRecords::Shoes:
+                        {
+                            const auto id = readRef(in);
+                            std::array<Sole, 2> soles{};
+                            for (auto& sole : soles)
+                            {
+                                sole.blood = std::clamp(in.f32(), 0.f, 1.f);
+                                sole.driesAt = mRealTime + std::clamp(in.f32(), 0.f, SoleDrySeconds);
+                                sole.stainedHour = in.f64();
+                            }
+                            if (in.p != payload.size())
+                            {
+                                ESM::SaveRecovery::discard("Invalid blood sole record");
+                                return;
+                            }
+                            if (id.isSet() && (shoes.size() < MaxShoeOwners || shoes.contains(id)))
+                                shoes.emplace(id, soles);
+                            break;
+                        }
+                        case BloodRecords::Pool:
+                        {
+                            const auto id = readRef(in);
+                            PoolSource source;
+                            source.bone = in.string();
+                            source.offset = in.vec();
+                            source.width = in.f32();
+                            const float remaining = in.f32();
+                            const auto outlet = in.u32();
+                            if (in.p != payload.size() || !(source.width > 0.f && source.width <= 200.f)
+                                || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
+                            {
+                                ESM::SaveRecovery::discard("Invalid pool source");
+                                return;
+                            }
+                            const float lifetime = outlet == std::uint32_t(BloodPoolOutlet::Impact)
+                                ? PoolSourceSeconds
+                                : CutPoolSourceSeconds;
+                            source.expires = mRealTime + std::clamp(remaining, 0.f, lifetime);
+                            const auto key = std::make_pair(id, BloodPoolOutlet(outlet));
+                            if (id.isSet() && (sources.size() < MaxPools || sources.contains(key)))
+                                sources.emplace(key, std::move(source));
+                            break;
+                        }
+                        default:
+                            ESM::SaveRecovery::discard("Damaged blood mark");
+                            break;
+                    }
+                }
+                catch (const std::exception&)
+                {
+                    ESM::SaveRecovery::discard("Damaged blood mark");
+                }
+            });
+
+            clear();
+            mItems = std::move(items);
+            for (auto& [key, blood] : mItems)
+                blood.revision = nextRevision();
+            mSplats = std::move(splats);
+            mShoes = std::move(shoes);
+            mPoolSources = std::move(sources);
+            mNextId = nextId;
+            mNextScan = 0;
+            return true;
         }
+
         const auto version = data.substr(0, 4);
         const bool legacy = version == "BWB1";
         const bool hasCutOutlets = version == "BWB3";
@@ -1909,27 +2308,14 @@ namespace MWRender
         try
         {
             Reader in{ data };
-            auto readRef = [&]() {
-                ESM::RefNum id{ in.u32(), std::int32_t(in.u32()) };
-                if (contentFiles && id.hasContentFile())
-                {
-                    const auto it = contentFiles->find(id.mContentFile);
-                    if (it == contentFiles->end())
-                        return ESM::RefNum{};
-                    id.mContentFile = it->second;
-                }
-                return id;
-            };
             // Older writers could exceed the size budget. Consume their complete record while
             // bounding the retained geometry, so that the following world sections still load.
-            std::size_t remainingGeometry = MaxSaveBytes;
-            std::map<ESM::RefNum, ItemBlood> items;
             const auto itemCount = in.u32();
             if (itemCount > (data.size() - in.p) / 20)
                 return false;
             for (unsigned i = 0; i < itemCount; ++i)
             {
-                const auto key = readRef();
+                const auto key = readRef(in);
                 ItemBlood blood;
                 blood.wash = in.f64();
                 const auto marks = in.u32();
@@ -1945,19 +2331,24 @@ namespace MWRender
                     m.fingerprint |= std::uint64_t(in.u32()) << 32;
                     m.hour = in.f64();
                     const auto size = in.u32();
+                    if (size > (data.size() - in.p) / AnchorBytes)
+                        return false;
+                    const std::size_t bytes = std::size_t(size) * AnchorBytes;
                     if (m.style >= Style_Count || m.ordinal > 4096 || !size || size % 3 || size > MaxWeaponMarkVertices)
-                        return false;
-                    const std::size_t bytes = size * AnchorBytes;
-                    if (bytes > data.size() - in.p)
-                        return false;
+                    {
+                        in.p += bytes;
+                        ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                        continue;
+                    }
                     if (!key.isSet() || bytes > remainingGeometry || (items.size() >= MaxSavedItems && !items.contains(key)))
                     {
                         in.p += bytes;
                         continue;
                     }
-                    remainingGeometry -= bytes;
+                    const std::size_t anchorsStart = in.p;
                     auto anchors = std::make_shared<WeaponAnchors>();
                     anchors->reserve(size);
+                    bool validAnchors = true;
                     for (unsigned k = 0; k < size; ++k)
                     {
                         SceneUtil::SurfaceDecals::Anchor a;
@@ -1965,7 +2356,12 @@ namespace MWRender
                         {
                             index = in.u32();
                             if (index > 65535)
-                                return false;
+                                validAnchors = false;
+                        }
+                        if (!validAnchors)
+                        {
+                            in.p = anchorsStart + bytes;
+                            break;
                         }
                         for (unsigned w = 0; w < 3; ++w)
                             a.weights[w] = in.f32();
@@ -1973,6 +2369,12 @@ namespace MWRender
                         a.uv = { u, v };
                         anchors->push_back(a);
                     }
+                    if (!validAnchors)
+                    {
+                        ESM::SaveRecovery::discard("Invalid weapon blood mark");
+                        continue;
+                    }
+                    remainingGeometry -= bytes;
                     m.anchors = std::move(anchors);
                     blood.marks.push_back(std::move(m));
                 }
@@ -1985,114 +2387,40 @@ namespace MWRender
                             target.marks.push_back(std::move(mark));
                 }
             }
-            std::deque<Splat> splats;
-            std::array<std::size_t, 4> markCounts{};
             const auto splatCount = in.u32();
             if (splatCount > MaxSplats + MaxPools + MaxPrints)
                 return false;
             for (unsigned i = 0; i < splatCount; ++i)
-            {
-                Splat s;
-                s.worldspace = in.string();
-                s.exterior = in.u32() != 0;
-                s.position = in.vec();
-                s.normal = in.vec();
-                s.tangent = in.vec();
-                s.width = in.f32();
-                s.height = s.width;
-                s.style = in.u32();
-                s.hour = in.f64();
-                s.wash = in.f64();
-                if (!legacy)
-                {
-                    const auto mark = in.u32();
-
-                    s.height = in.f32();
-                    s.opacity = in.f32();
-                    s.seed = in.u32();
-                    s.porous = in.u32() != 0;
-                    s.started = mRealTime - std::clamp(in.f32(), 0.f, PoolGrowthSeconds);
-                    if (mark > std::uint32_t(Mark::Footprint))
-                    {
-                        ESM::SaveRecovery::discard("Unknown blood mark type");
-                        continue;
-                    }
-                    s.mark = Mark(mark);
-                }
-                const auto group = budgetGroup(s.mark);
-                if (markCounts[unsigned(group)] >= markLimit(group) || !(s.width > 0.f && s.width < 1000.f)
-                    || !(s.height > 0.f && s.height < 1000.f) || s.opacity < 0.f || s.opacity > 1.f
-                    || s.normal.length2() < .5f || s.tangent.length2() < .5f
-                    || (s.mark == Mark::Imported && (s.style < Style_World || s.style >= Style_Count))
-                    || (s.mark == Mark::Footprint && s.style > ArmouredBoot))
-                {
-                    ESM::SaveRecovery::discard("Invalid blood splat");
-                    continue;
-                }
-                ++markCounts[unsigned(group)];
-                s.id = mNextId++;
-                splats.push_back(std::move(s));
-            }
-            decltype(mShoes) shoes;
-            decltype(mPoolSources) sources;
+                decodeSplat(in, legacy);
             if (!legacy)
             {
                 const auto shoeCount = in.u32();
                 if (shoeCount > MaxShoeOwners)
                     return false;
                 for (unsigned i = 0; i < shoeCount; ++i)
-                {
-                    const auto id = readRef();
-                    std::array<Sole, 2> soles{};
-                    for (auto& sole : soles)
-                    {
-                        sole.blood = std::clamp(in.f32(), 0.f, 1.f);
-                        sole.driesAt = mRealTime + std::clamp(in.f32(), 0.f, SoleDrySeconds);
-                        sole.stainedHour = in.f64();
-                    }
-                    if (id.isSet())
-                        shoes.emplace(id, soles);
-                }
+                    decodeShoes(in);
                 const auto sourceCount = in.u32();
                 if (sourceCount > MaxPools)
                     return false;
                 for (unsigned i = 0; i < sourceCount; ++i)
-                {
-                    const auto id = readRef();
-                    PoolSource source;
-                    source.bone = in.string();
-                    source.offset = in.vec();
-                    source.width = in.f32();
-                    const float remaining = in.f32();
-                    const auto outlet = hasCutOutlets ? in.u32() : std::uint32_t(BloodPoolOutlet::Impact);
-                    if (!(source.width > 0.f && source.width <= 200.f)
-                        || outlet > std::uint32_t(BloodPoolOutlet::RightArmFragment))
-                    {
-                        ESM::SaveRecovery::discard("Invalid pool source");
-                        continue;
-                    }
-                    const float lifetime = outlet == std::uint32_t(BloodPoolOutlet::Impact)
-                        ? PoolSourceSeconds : CutPoolSourceSeconds;
-                    source.expires = mRealTime + std::clamp(remaining, 0.f, lifetime);
-                    if (id.isSet())
-                        sources.emplace(std::make_pair(id, BloodPoolOutlet(outlet)), std::move(source));
-                }
+                    decodePool(in, hasCutOutlets);
             }
             if (in.p != data.size())
                 return false;
+            clear();
             mItems = std::move(items);
             for (auto& [key, blood] : mItems)
                 blood.revision = nextRevision();
             mSplats = std::move(splats);
             mShoes = std::move(shoes);
             mPoolSources = std::move(sources);
+            mNextId = nextId;
             mNextScan = 0;
             return true;
         }
         catch (const std::exception& error)
         {
             Log(Debug::Warning) << "Brutal blood data rejected: " << error.what();
-            clear();
             return false;
         }
     }

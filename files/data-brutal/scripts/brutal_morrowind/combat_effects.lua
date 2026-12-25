@@ -342,6 +342,7 @@ local function reportDamagingHit(attack, receipt)
         targetMaxHealth = receipt.maximumHealth,
         targetWasAlive = receipt.aliveBefore, powered = attack.brutalPowered or false,
         attackId = attack.brutalAttackId,
+        strokeId = receipt.strokeId or attack.brutalStrokeId,
         strength = attack.strength,
         fast = attack.brutalFast == true,
         charged = attack.brutalCharged == true,
@@ -366,9 +367,9 @@ interface.onHit = function(attack)
     local healthDamage = (attack.damage or {}).health or 0
     if aliveBefore and attack.successful and attack.sourceType == 'ranged' and attack.brutalBlocked then
         -- An arrow, bolt or thrown weapon met the held guard.
-        local guard = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
+        local guard = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedLeft)
         if not (guard and types.Armor.objectIsInstance(guard)) then
-            guard = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+            guard = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
         end
         if metal(guard) then burst('sparks', attack.hitPos, attack) end
     end
@@ -376,7 +377,7 @@ interface.onHit = function(attack)
         if attack.brutalBlocked and attack.brutalGuardWeapon then
             if weaponClash(attack) then burst('sparks', attack.brutalGuardPoint, attack) end
         elseif attack.brutalBlocked then
-            local shield = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
+            local shield = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedLeft)
             if metal(shield) then burst('sparks', attack.hitPos, attack) end
         elseif healthDamage > 0 and metal(hitArmor) then
             burst('sparks', attack.hitPos, attack)
@@ -744,7 +745,9 @@ return {
             -- Validate saved decals even if this actor is currently invisible or decals are disabled.
             if bloodDecalData ~= '' then bloodDecalData = types.Actor._mergeBloodDecalData(bloodDecalData, '') end
             restoreBloodDecals, bloodRestoreWait, bloodRestoreAttempts = bloodDecalData ~= '', 0, 0
-            bloodRestoreSerial, bloodRestoreRequest = data and data.bloodRestoreSerial or 0, nil
+            local savedBloodSerial = data and type(data.bloodRestoreSerial) == 'number'
+                and data.bloodRestoreSerial == data.bloodRestoreSerial and data.bloodRestoreSerial or 0
+            bloodRestoreSerial, bloodRestoreRequest = savedBloodSerial, nil
             available, requestAvailability = false, true
             decapSelected = data and data.headSevered == true or false
             headCutPoseData = data and type(data.headCutPoseData)=='string' and #data.headCutPoseData==68

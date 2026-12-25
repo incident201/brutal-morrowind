@@ -99,10 +99,13 @@ namespace MWPhysics
         const float plane = *waterHeight - position.z();
         if (!startWet)
         {
-            const float dryTime = std::clamp(plane / airEnd.z(), 0.f, duration);
-            speed += acceleration * dryTime;
-            displacement = speed * dryTime;
+            const float avgVz = 0.5f * (velocity.z() + airEnd.z());
+            const float dryTime = plane >= 0.f ? 0.f
+                : (avgVz < -1e-6f ? std::clamp(plane / avgVz, 0.f, duration) : duration);
+            const osg::Vec3f dryEndSpeed = speed + acceleration * dryTime;
+            displacement = (speed + dryEndSpeed) * (0.5f * dryTime);
             displacement.z() = plane;
+            speed = dryEndSpeed;
             remaining -= dryTime;
         }
 

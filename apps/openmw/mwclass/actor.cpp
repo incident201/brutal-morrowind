@@ -74,8 +74,12 @@ namespace MWClass
         const MWWorld::Ptr* followThroughWeapon, const MWMechanics::MeleeSweepHitInfo* sweepInfo) const
     {
         if (!followThroughWeapon)
+        {
             MWMechanics::BrutalStamina::beginStrike(getCreatureStats(ptr).mBrutalStamina,
                 MWMechanics::isBrutalMeleeExhausted(ptr));
+            if (!(sweepInfo && sweepInfo->mFromWeaponSweep))
+                ++getCreatureStats(ptr).mBrutalMeleeStrokeId;
+        }
         MWWorld::InventoryStore& inv = getInventoryStore(ptr);
         MWWorld::ContainerStoreIterator weaponslot = inv.getSlot(getCreatureStats(ptr).mBrutalOffhandStrike
                 ? MWWorld::InventoryStore::Slot_CarriedLeft : MWWorld::InventoryStore::Slot_CarriedRight);

@@ -2,6 +2,7 @@
 #define OPENMW_MWMECHANICS_MELEEOCCLUSION_H
 
 #include <algorithm>
+#include <cmath>
 #include <span>
 #include <vector>
 
@@ -21,7 +22,7 @@ namespace MWMechanics
     // A bystander intercepts an NPC attack without becoming a damage target.
     // Other opponents can share an armed stroke if their meshes also intersect it.
     inline bool isNpcMeleeOccluded(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, const osg::Vec3f& contact,
-        std::span<const MWWorld::Ptr> sweepTargets = {})
+        std::span<const MWWorld::Ptr> sweepTargets, std::vector<MWWorld::ConstPtr>& ignoreScratch)
     {
         if ((!Settings::game().mBrutalMeleeGeometry && !Settings::game().mDarkMessiahNpcCombat)
             || attacker == getPlayer() || target.isEmpty())
@@ -29,14 +30,20 @@ namespace MWMechanics
 
         const osg::Vec3f origin = getMeleeAim(attacker).first;
         const osg::Vec3f endpoint = Settings::game().mBrutalMeleeGeometry ? contact : getMeleeTorsoPosition(target);
+        const float rayLen2 = (endpoint - origin).length2();
+        if (rayLen2 < 1e-6f)
+            return false;
+        const float rayLen = std::sqrt(rayLen2);
         const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
-        std::vector<MWWorld::ConstPtr> ignore{ attacker, target };
+        ignoreScratch.clear();
+        ignoreScratch.push_back(attacker);
+        ignoreScratch.push_back(target);
         while (true)
         {
             // Actor-only geometry supplements the existing rendered contact and
             // world-cover checks; the target's shield may extend outside its hull.
-            const auto hit = rays->castRay(origin, endpoint, ignore, {}, MWPhysics::Layers::ACTOR);
-            if (!hit.mHit || (hit.mHitPos - origin).length() + .05f >= (endpoint - origin).length())
+            const auto hit = rays->castRay(origin, endpoint, ignoreScratch, {}, MWPhysics::Layers::ACTOR);
+            if (!hit.mHit || (hit.mHitPos - origin).length() + .05f >= rayLen)
                 return false;
             if (hit.mHitObject.isEmpty() || !hit.mHitObject.getClass().isActor())
                 return true;
@@ -45,10 +52,17 @@ namespace MWMechanics
                 return true;
 
             // Skip an eligible opponent or a dead actor whose hull is being retired.
-            if (std::find(ignore.begin(), ignore.end(), hit.mHitObject) != ignore.end())
+            if (std::find(ignoreScratch.begin(), ignoreScratch.end(), hit.mHitObject) != ignoreScratch.end())
                 return true;
-            ignore.push_back(hit.mHitObject);
+            ignoreScratch.push_back(hit.mHitObject);
         }
+    }
+
+    inline bool isNpcMeleeOccluded(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target, const osg::Vec3f& contact,
+        std::span<const MWWorld::Ptr> sweepTargets = {})
+    {
+        std::vector<MWWorld::ConstPtr> ignore;
+        return isNpcMeleeOccluded(attacker, target, contact, sweepTargets, ignore);
     }
 }
 

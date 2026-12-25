@@ -34,6 +34,10 @@ namespace MWRender
         const osg::Vec3f& center, const osg::Vec3f& normal)
     {
         using QPt = std::tuple<long long, long long, long long>;
+        const auto isQuantizable = [](const osg::Vec3f& p) {
+            return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z())
+                && std::abs(p.x()) < 1e15f && std::abs(p.y()) < 1e15f && std::abs(p.z()) < 1e15f;
+        };
         const auto quant = [](const osg::Vec3f& p) -> QPt {
             return { std::llround(p.x() * 20.0), std::llround(p.y() * 20.0), std::llround(p.z() * 20.0) };
         };
@@ -57,6 +61,8 @@ namespace MWRender
             {
                 const osg::Vec3f& pa = positions[tri[e]];
                 const osg::Vec3f& pb = positions[tri[(e + 1) % 3]];
+                if (!isQuantizable(pa) || !isQuantizable(pb))
+                    continue;
                 const QPt qa = quant(pa), qb = quant(pb);
                 if (qa == qb)
                     continue;
@@ -848,7 +854,7 @@ namespace MWRender
             std::size_t bloodSourceVertices = 0;
             for (const auto& snapshot : snapshots)
             {
-                if (snapshot.bodySkin)
+                if (snapshot.bodySkin || !snapshot.geometry)
                     continue;
                 const auto* positions = dynamic_cast<const osg::Vec3Array*>(snapshot.geometry->getVertexArray());
                 if (!positions || !snapshot.sourceDrawable.valid() || positions->size() > 65535
@@ -886,7 +892,11 @@ namespace MWRender
             for (const auto& snapshot : snapshots)
             {
                 auto* geom=snapshot.geometry.get();
+                if (!geom)
+                    continue;
                 const auto* p=dynamic_cast<const osg::Vec3Array*>(geom->getVertexArray());
+                if (!p)
+                    continue;
                 const auto* n=dynamic_cast<const osg::Vec3Array*>(geom->getNormalArray());
                 const auto* uv=dynamic_cast<const osg::Vec2Array*>(geom->getTexCoordArray(0));
                 const auto* color=dynamic_cast<const osg::Vec4Array*>(geom->getColorArray());
@@ -1240,8 +1250,9 @@ namespace MWRender
                         surfaceRadius, .37f * selectedCutDistance);
                 rim->attach(*(side ? upper : lower));
             }
-            failure=10;
-            return capLoops>0&&capTriangles>0&&reconstructionError<.02f;
+            const bool ok = capLoops > 0 && capTriangles > 0 && reconstructionError < .02f;
+            failure = ok ? 0 : 10;
+            return ok;
         }
     };
 }

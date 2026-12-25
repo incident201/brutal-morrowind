@@ -4,6 +4,8 @@
 #include <components/esm3/effectlist.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/formatversion.hpp>
+#include <components/esm3/saverecovery.hpp>
 #include <components/esm3/loadbook.hpp>
 #include <components/esm3/loadclas.hpp>
 #include <components/esm3/loadcont.hpp>
@@ -28,11 +30,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <random>
+#include <sstream>
 
 namespace ESM
 {
@@ -1280,6 +1284,401 @@ namespace ESM
             ASSERT_EQ(output.mShieldProjectiles.size(), 2u);
             EXPECT_EQ(output.mShieldProjectiles[0].mReference, (FormId{ 101u, 4 }));
             EXPECT_EQ(output.mShieldProjectiles[1].mReference, (FormId{ 303u, -1 }));
+        }
+
+        TEST(Esm3SaveLoadBrutalHardeningTest, visualScriptSkipsNestedWallPinTableAndRecoversOnlyRagdollPose)
+        {
+            const auto appendU32 = [](std::string& out, std::uint32_t value) {
+                out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+            };
+            const auto appendShortStr = [](std::string& out, std::string_view s) {
+                ASSERT_LT(s.size(), 32u);
+                out.push_back(static_cast<char>(0x20u | s.size()));
+                out.append(s);
+            };
+            const auto appendLongStr = [&](std::string& out, std::string_view s) {
+                out.push_back(char(0x01));
+                appendU32(out, static_cast<std::uint32_t>(s.size()));
+                out.append(s);
+            };
+
+            std::string visual;
+            visual.push_back(char(0x00)); // Lua serialization format v0
+            visual.push_back(char(0x03)); // TABLE_START
+            // Nested wallPin table BEFORE ragdollPose, containing long string, custom compact/full userdata, vec3, nested table.
+            appendShortStr(visual, "wallPin");
+            visual.push_back(char(0x03)); // TABLE_START
+            appendShortStr(visual, "data");
+            appendLongStr(visual, "WPN1" + std::string(36, 'w'));
+            appendShortStr(visual, "weapon");
+            // CUSTOM_COMPACT_FLAG (0x80) | (dataSize=8 << 3) | (typeNameSize=6 - 1)
+            visual.push_back(static_cast<char>(0x80u | (8u << 3u) | 5u));
+            visual.append("RefNum");
+            visual.append(8, '\x11');
+            appendShortStr(visual, "surface");
+            // CUSTOM_FULL_FLAG (0x40) | (typeNameSize=10 - 1) + 4-byte dataSize
+            visual.push_back(static_cast<char>(0x40u | 9u));
+            appendU32(visual, 4u);
+            visual.append("CustomType");
+            visual.append(4, '\x22');
+            appendShortStr(visual, "dir");
+            visual.push_back(char(0x11)); // VEC3 (24 bytes)
+            visual.append(24, '\x33');
+            appendShortStr(visual, "nested");
+            visual.push_back(char(0x03)); // inner TABLE_START
+            appendShortStr(visual, "ok");
+            visual.push_back(char(0x02)); // BOOLEAN
+            visual.push_back(char(0x01));
+            appendShortStr(visual, "n");
+            visual.push_back(char(0x00)); // NUMBER (8 bytes)
+            visual.append(8, '\x44');
+            visual.push_back(char(0x04)); // inner TABLE_END
+            visual.push_back(char(0x04)); // wallPin TABLE_END
+
+            appendShortStr(visual, "ragdollPose");
+            appendLongStr(visual, "RGB3" + std::string(40, 'p'));
+            visual.push_back(char(0x04)); // root TABLE_END
+
+            ESMWriter writer;
+            std::ostringstream stream;
+            writer.setFormatVersion(CurrentSaveGameFormatVersion);
+            writer.setRecordCount(1);
+            writer.save(stream);
+            const auto record = [&](NAME type, const auto& body) {
+                writer.startRecord(type);
+                body();
+                writer.endRecord(type);
+            };
+            record("SAVE", [&] { writer.writeHNString("PLNA", "Player"); });
+            record("LUAM", [&] {
+                writer.writeHNString("LUAP", "scripts/brutal_morrowind/ragdoll_local.lua");
+                writer.writeHNString("LUAP", "scripts/quest.lua");
+            });
+            record("CSTA", [&] {
+                writer.writeHNString("OBJE", "pinned corpse");
+                writer.writeHNT("LUAS", 0);
+                writer.writeHNString("LUAD", visual);
+                writer.writeHNT("LUAS", 1);
+                writer.writeHNString("LUAD", "quest progress");
+                writer.writeHNString("OBJE", "next actor");
+            });
+            record("PLAY", [&] { writer.writeHNString("NAME", "player"); });
+            record("GLOB", [&] { writer.writeHNString("NAME", "CharGenState"); });
+            record("WTHR", [&] { writer.writeHNT("TIME", 7); });
+            record("KEYS", [&] { writer.writeHNT("TYPE", 0); });
+            writer.close();
+
+            std::string sealed = stream.str();
+            SaveRecovery::seal(sealed);
+
+            // Clean round-trip reports zero discards and keeps both wallPin and ragdollPose.
+            {
+                std::string clean = sealed;
+                SaveRecovery::Report report;
+                SaveRecovery::prepare(clean);
+                EXPECT_EQ(report.mDiscarded, 0u);
+                EXPECT_NE(clean.find("WPN1"), std::string::npos);
+                EXPECT_NE(clean.find("RGB3"), std::string::npos);
+            }
+
+            // Flip a bit inside ragdollPose: only ragdollPose is cleared, wallPin survives, and re-seal/prepare is clean.
+            {
+                std::string damaged = sealed;
+                const auto at = damaged.find("RGB3");
+                ASSERT_NE(at, std::string::npos);
+                damaged[at + 6] ^= 1;
+
+                SaveRecovery::Report report;
+                SaveRecovery::prepare(damaged);
+                EXPECT_EQ(report.mDiscarded, 1u);
+                EXPECT_EQ(damaged.find("RGB3"), std::string::npos);
+                EXPECT_EQ(damaged.find("pppppppp"), std::string::npos);
+                EXPECT_NE(damaged.find("wallPin"), std::string::npos);
+                EXPECT_NE(damaged.find("WPN1"), std::string::npos);
+                EXPECT_NE(damaged.find("quest progress"), std::string::npos);
+                EXPECT_NE(damaged.find("next actor"), std::string::npos);
+
+                SaveRecovery::seal(damaged);
+                SaveRecovery::Report secondReport;
+                SaveRecovery::prepare(damaged);
+                EXPECT_EQ(secondReport.mDiscarded, 0u);
+                EXPECT_NE(damaged.find("WPN1"), std::string::npos);
+            }
+
+            // Flip a bit inside wallPin (part of the envelope): entire visual LUAD is dropped, quest script survives.
+            {
+                std::string damagedPin = sealed;
+                const auto at = damagedPin.find("WPN1");
+                ASSERT_NE(at, std::string::npos);
+                damagedPin[at + 5] ^= 1;
+
+                SaveRecovery::Report report;
+                SaveRecovery::prepare(damagedPin);
+                EXPECT_EQ(report.mDiscarded, 1u);
+                EXPECT_EQ(damagedPin.find("WPN1"), std::string::npos);
+                EXPECT_EQ(damagedPin.find("RGB3"), std::string::npos);
+                EXPECT_NE(damagedPin.find("quest progress"), std::string::npos);
+                EXPECT_NE(damagedPin.find("next actor"), std::string::npos);
+            }
+        }
+
+        TEST(Esm3SaveLoadBrutalHardeningTest, creatureStatsDamagedOptionalFieldsPreserveValidNeighbours)
+        {
+            // Nonfinite values are omitted on save so clean reload reports zero discards.
+            {
+                CreatureStats input;
+                input.blank();
+                input.mBrutalFleeUntil = std::numeric_limits<double>::quiet_NaN();
+                input.mBrutalFortifyFatigueBonus = std::numeric_limits<float>::infinity();
+                input.mBrutalDroppedGear.push_back({ FormId{ 10u, -1 }, 16, std::numeric_limits<double>::quiet_NaN() });
+                input.mBrutalDroppedGear.push_back({ FormId{ 20u, -1 }, 17, 42.5 });
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                input.save(writer);
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), "creaturestats-save-sanitize");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                CreatureStats loaded;
+                loaded.blank();
+                SaveRecovery::Report report;
+                loaded.load(reader);
+                EXPECT_EQ(report.mDiscarded, 0u);
+                EXPECT_EQ(loaded.mBrutalFleeUntil, 0.0);
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 0.f);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 1u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mItem, (FormId{ 20u, -1 }));
+                EXPECT_DOUBLE_EQ(loaded.mBrutalDroppedGear[0].mDroppedAt, 42.5);
+            }
+
+            // Damaged optional subrecords discard only the invalid entries and preserve valid neighbours.
+            {
+                CreatureStats base;
+                base.blank();
+                base.mDead = false;
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                base.save(writer);
+                writer.writeHNT("BFLE", std::numeric_limits<double>::quiet_NaN());
+                writer.writeHNT("BCPS", true);
+                writer.writeHNT("BWST", 10.0);
+                writer.writeHNT("BWDL", 5.0); // invalid negative duration
+                writer.writeHNT("BWPO", false);
+                writer.writeHNT("BWHN", std::array<float, 6>{});
+                writer.writeHNT("BWMK", static_cast<std::uint8_t>(3));
+                writer.writeHNT("BFFB", -5.f);
+                writer.writeHNT("BSXE", true);
+                writer.writeHNT("BSBM", std::numeric_limits<float>::quiet_NaN());
+                writer.writeHNT("BSBT", 0.5f);
+                writer.writeHNT("BSBM", 12.f);
+                writer.writeHNT("BSBT", 0.5f);
+                writer.writeFormId(FormId{ 11u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(-1));
+                writer.writeHNT("BDTM", 10.0);
+                writer.writeFormId(FormId{ 42u, -1 }, true, "BDRP");
+                writer.writeHNT("BDSL", int32_t(16));
+                writer.writeHNT("BDTM", 99.0);
+                writer.writeHNT("EQIP", int32_t(777));
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), "creaturestats-damaged-neighbours");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                CreatureStats loaded;
+                loaded.blank();
+                SaveRecovery::Report report;
+                loaded.load(reader);
+                EXPECT_EQ(report.mDiscarded, 5u);
+                EXPECT_EQ(loaded.mBrutalFleeUntil, 0.0);
+                EXPECT_TRUE(loaded.mHasSavedCorpsePosition);
+                EXPECT_FALSE(loaded.mWristWound.active());
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 0.f);
+                EXPECT_TRUE(loaded.mBrutalStaminaExhausted);
+                ASSERT_EQ(loaded.mBrutalInstantRestores.size(), 1u);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[0].mMagnitude, 12.f);
+                EXPECT_FLOAT_EQ(loaded.mBrutalInstantRestores[0].mTimeLeft, 0.5f);
+                ASSERT_EQ(loaded.mBrutalDroppedGear.size(), 1u);
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mItem, (FormId{ 42u, -1 }));
+                EXPECT_EQ(loaded.mBrutalDroppedGear[0].mSlot, 16);
+                EXPECT_DOUBLE_EQ(loaded.mBrutalDroppedGear[0].mDroppedAt, 99.0);
+                int32_t sentinel = 0;
+                reader.getHNT(sentinel, "EQIP");
+                EXPECT_EQ(sentinel, 777);
+
+                // Second save and reload after recovery reports no errors.
+                ESMWriter writer2;
+                auto stream2 = std::make_unique<std::stringstream>();
+                writer2.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer2.save(*stream2);
+                writer2.startRecord(fakeRecordId);
+                loaded.save(writer2);
+                writer2.endRecord(fakeRecordId);
+
+                ESMReader reader2;
+                reader2.open(std::move(stream2), "creaturestats-resave");
+                ASSERT_EQ(reader2.getRecName(), fakeRecordId);
+                reader2.getRecHeader();
+
+                CreatureStats reloaded;
+                reloaded.blank();
+                SaveRecovery::Report secondReport;
+                reloaded.load(reader2);
+                EXPECT_EQ(secondReport.mDiscarded, 0u);
+                EXPECT_TRUE(reloaded.mBrutalStaminaExhausted);
+                ASSERT_EQ(reloaded.mBrutalInstantRestores.size(), 1u);
+                EXPECT_FLOAT_EQ(reloaded.mBrutalInstantRestores[0].mMagnitude, 12.f);
+                ASSERT_EQ(reloaded.mBrutalDroppedGear.size(), 1u);
+                EXPECT_EQ(reloaded.mBrutalDroppedGear[0].mItem, (FormId{ 42u, -1 }));
+            }
+
+            // Partial BWST failure (wrong subrecord size on BWDL) must not leave mWristWound half-populated.
+            {
+                CreatureStats base;
+                base.blank();
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                base.save(writer);
+                writer.writeHNT("BWST", 10.0);
+                writer.writeHNT("BWDL", int32_t(123)); // wrong size for double
+                writer.writeHNT("BFFB", 15.f);
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), "creaturestats-partial-bwst");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                CreatureStats loaded;
+                loaded.blank();
+                SaveRecovery::Report report;
+                loaded.load(reader);
+                EXPECT_EQ(report.mDiscarded, 1u);
+                EXPECT_EQ(loaded.mWristWound.mStart, 0.0);
+                EXPECT_FALSE(loaded.mWristWound.active());
+                EXPECT_FLOAT_EQ(loaded.mBrutalFortifyFatigueBonus, 15.f);
+            }
+        }
+
+        TEST(Esm3SaveLoadBrutalHardeningTest, releasedEquipmentRejectsOversizedStringSubrecordsBeforeAllocation)
+        {
+            const auto runObjectStateCase = [](bool oversizeRdgn) {
+                ObjectState base;
+                base.blank();
+                base.mRef.mRefID = RefId::stringRefId("iron_longsword");
+                base.mRef.mCount = 3;
+                base.mEnabled = 1;
+                base.mHasCustomState = true;
+
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                base.save(writer, false);
+                writer.writeHNT("RELS", uint32_t(1));
+                if (!oversizeRdgn)
+                {
+                    writer.writeHNString("RMDL", std::string(5000, 'm'));
+                }
+                else
+                {
+                    writer.writeHNString("RMDL", "meshes/w/w_longsword.nif");
+                    writer.writeHNT("RMS_", 5.f);
+                    writer.writeHNT("RNUM", uint32_t(1));
+                    writer.writeHNString("RDGN", std::string(5000, 'd'));
+                }
+                writer.writeHNT("RMOT", uint8_t(0));
+                writer.writeHNT("HCUS", false);
+                writer.endRecord(fakeRecordId);
+
+                ESMReader reader;
+                reader.open(std::move(stream), oversizeRdgn ? "rels-oversized-rdgn" : "rels-oversized-rmdl");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                ObjectState loaded;
+                loaded.blank();
+                SaveRecovery::Report report;
+                loaded.mRef.loadId(reader, true);
+                loaded.load(reader);
+                EXPECT_EQ(report.mDiscarded, 1u);
+                EXPECT_EQ(loaded.mReleasedEquipment, nullptr);
+                EXPECT_EQ(loaded.mRef.mRefID, RefId::stringRefId("iron_longsword"));
+                EXPECT_EQ(loaded.mRef.mCount, 3);
+                EXPECT_EQ(loaded.mReleasedMotion.mState, ReleasedEquipmentMotion::State::Asleep);
+                EXPECT_FALSE(loaded.mHasCustomState);
+
+                // Second save and reload after recovery reports no errors.
+                ESMWriter writer2;
+                auto stream2 = std::make_unique<std::stringstream>();
+                writer2.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer2.save(*stream2);
+                writer2.startRecord(fakeRecordId);
+                loaded.save(writer2, false);
+                writer2.endRecord(fakeRecordId);
+
+                ESMReader reader2;
+                reader2.open(std::move(stream2), "rels-resave");
+                ASSERT_EQ(reader2.getRecName(), fakeRecordId);
+                reader2.getRecHeader();
+
+                ObjectState reloaded;
+                reloaded.blank();
+                SaveRecovery::Report secondReport;
+                reloaded.mRef.loadId(reader2, true);
+                reloaded.load(reader2);
+                EXPECT_EQ(secondReport.mDiscarded, 0u);
+                EXPECT_EQ(reloaded.mRef.mRefID, RefId::stringRefId("iron_longsword"));
+                EXPECT_EQ(reloaded.mRef.mCount, 3);
+                EXPECT_EQ(reloaded.mReleasedMotion.mState, ReleasedEquipmentMotion::State::Asleep);
+                EXPECT_FALSE(reloaded.mHasCustomState);
+            };
+
+            runObjectStateCase(false);
+            runObjectStateCase(true);
+
+            // Corrupt 2GB declared subrecord length in RMDL must throw immediately before attempting allocation.
+            {
+                ESMWriter writer;
+                auto stream = std::make_unique<std::stringstream>();
+                writer.setFormatVersion(CurrentSaveGameFormatVersion);
+                writer.save(*stream);
+                writer.startRecord(fakeRecordId);
+                writer.writeHNT("RELS", uint32_t(1));
+                writer.writeHNString("RMDL", "abcd");
+                writer.endRecord(fakeRecordId);
+
+                std::string bytes = stream->str();
+                const auto pos = bytes.find("RMDL");
+                ASSERT_NE(pos, std::string::npos);
+                const std::uint32_t hugeSize = 0x7fffffffu;
+                std::memcpy(bytes.data() + pos + 4, &hugeSize, sizeof(hugeSize));
+
+                ESMReader reader;
+                reader.open(std::make_unique<std::stringstream>(bytes), "rels-huge-rmdl");
+                ASSERT_EQ(reader.getRecName(), fakeRecordId);
+                reader.getRecHeader();
+
+                ReleasedEquipmentState state;
+                EXPECT_THROW(state.load(reader), std::runtime_error);
+            }
         }
 
         INSTANTIATE_TEST_SUITE_P(FormatVersions, Esm3SaveLoadRecordTest, ValuesIn(getFormats()));

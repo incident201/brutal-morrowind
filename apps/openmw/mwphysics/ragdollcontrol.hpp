@@ -22,6 +22,23 @@
 
 namespace MWPhysics
 {
+    inline bool safeInverse3x3(const JPH::Mat44& m, JPH::Mat44& out, float minDet = 1e-6f)
+    {
+        const float det = m.GetDeterminant3x3();
+        const float colScale = m.GetColumn3(0).Length() * m.GetColumn3(1).Length() * m.GetColumn3(2).Length();
+        if (!std::isfinite(det) || !std::isfinite(colScale) || det <= minDet || det <= 1e-6f * colScale)
+            return false;
+        const JPH::Mat44 inv = m.Inversed3x3();
+        for (int c = 0; c < 3; ++c)
+        {
+            const JPH::Vec3 col = inv.GetColumn3(c);
+            if (!std::isfinite(col.GetX()) || !std::isfinite(col.GetY()) || !std::isfinite(col.GetZ()))
+                return false;
+        }
+        out = inv;
+        return true;
+    }
+
     struct RagdollJointControl
     {
         RagdollEnhancement::ConeTwist* joint = nullptr;
@@ -964,8 +981,16 @@ namespace MWPhysics
 
         bool startWallPinCarry(const WallPinCarryParams& params) override
         {
-            if (!mWorld || params.part >= mBodies.size() || !params.pinDir.IsNormalized()
-                || !params.targetWallNormal.IsNormalized())
+            const auto finiteVec = [](const auto& v) {
+                return std::isfinite(v.GetX()) && std::isfinite(v.GetY()) && std::isfinite(v.GetZ());
+            };
+            if (!mWorld || params.part >= mBodies.size()
+                || !finiteVec(params.targetWallPos) || !finiteVec(params.targetWallNormal)
+                || !finiteVec(params.pinDir) || !params.pinDir.IsNormalized()
+                || !params.targetWallNormal.IsNormalized()
+                || !std::isfinite(params.carrySpeed) || params.carrySpeed <= 0.f
+                || !std::isfinite(params.maxTime) || params.maxTime <= 0.f
+                || !std::isfinite(params.partClearance))
                 return false;
             auto* pinned = mBodies[params.part];
             if (!pinned || !pinned->IsDynamic() || !pinned->IsInBroadPhase())

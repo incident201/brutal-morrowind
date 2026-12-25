@@ -2,12 +2,101 @@
 #define OPENMW_MWMECHANICS_WRISTCONTACT_H
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include <osg/Vec3f>
 
 namespace MWMechanics::WristContact
 {
+    struct ClosestSegmentPair
+    {
+        float s = 0.f;
+        float t = 0.f;
+        osg::Vec3f pointA;
+        osg::Vec3f pointB;
+        float distance2 = 0.f;
+    };
+
+    // Scale-invariant closest approach between two finite 3D line segments [a0, a1] and [b0, b1].
+    // Uses relative parallelism threshold (denom > 1e-6 * a * c) and bidirectional endpoint
+    // projection for parallel/nearly-parallel segments, preferring the earliest parameter s on ties.
+    inline ClosestSegmentPair closestSegmentPair(
+        const osg::Vec3f& a0, const osg::Vec3f& a1, const osg::Vec3f& b0, const osg::Vec3f& b1)
+    {
+        const osg::Vec3f u = a1 - a0;
+        const osg::Vec3f v = b1 - b0;
+        const osg::Vec3f w = a0 - b0;
+        const float a = u * u;
+        const float b = u * v;
+        const float c = v * v;
+        const float d = u * w;
+        const float e = v * w;
+        const float denom = a * c - b * b;
+
+        float s = 0.f;
+        float t = 0.f;
+        constexpr float kDegenerate2 = 1e-12f;
+        if (a <= kDegenerate2 && c <= kDegenerate2)
+        {
+            s = 0.f;
+            t = 0.f;
+        }
+        else if (a <= kDegenerate2)
+        {
+            s = 0.f;
+            t = std::clamp(e / c, 0.f, 1.f);
+        }
+        else if (c <= kDegenerate2)
+        {
+            s = std::clamp(-d / a, 0.f, 1.f);
+            t = 0.f;
+        }
+        else if (denom > 1e-6f * a * c)
+        {
+            s = std::clamp((b * e - c * d) / denom, 0.f, 1.f);
+            t = (b * s + e) / c;
+            if (t < 0.f)
+            {
+                t = 0.f;
+                s = std::clamp(-d / a, 0.f, 1.f);
+            }
+            else if (t > 1.f)
+            {
+                t = 1.f;
+                s = std::clamp((b - d) / a, 0.f, 1.f);
+            }
+        }
+        else
+        {
+            // Parallel or nearly parallel segments: project both endpoints of A onto B AND both
+            // endpoints of B onto A so interior overlap and seg.to endpoints are handled accurately.
+            float bestDist2 = std::numeric_limits<float>::infinity();
+            bool hasBest = false;
+            const auto consider = [&](float candS, float candT) {
+                const osg::Vec3f pa = a0 + u * candS;
+                const osg::Vec3f pb = b0 + v * candT;
+                const float dist2 = (pa - pb).length2();
+                const float tol = hasBest ? 1e-5f * std::max(1.f, bestDist2) : 0.f;
+                if (!hasBest || dist2 + tol < bestDist2 || (std::abs(dist2 - bestDist2) <= tol && candS < s))
+                {
+                    hasBest = true;
+                    bestDist2 = dist2;
+                    s = candS;
+                    t = candT;
+                }
+            };
+            consider(0.f, std::clamp(e / c, 0.f, 1.f));
+            consider(1.f, std::clamp((b + e) / c, 0.f, 1.f));
+            consider(std::clamp(-d / a, 0.f, 1.f), 0.f);
+            consider(std::clamp((b - d) / a, 0.f, 1.f), 1.f);
+        }
+
+        const osg::Vec3f pa = a0 + u * s;
+        const osg::Vec3f pb = b0 + v * t;
+        return { s, t, pa, pb, (pa - pb).length2() };
+    }
+
     // Eye-relative coordinates. A single hand is a sphere (a == b).
     // Only a close two-handed weapon has a continuous target between the hands.
     struct Zone
@@ -76,61 +165,12 @@ namespace MWMechanics::WristContact
 
         void traceSegment(const osg::Vec3f& segFrom, const osg::Vec3f& segTo)
         {
-            const osg::Vec3f u = segTo - segFrom;
-            const float a = u * u;
             for (const auto& zone : zones)
             {
                 if (!zone.mask || (hit & zone.mask))
                     continue;
-                if (zone.a == zone.b)
-                {
-                    const float s = a > 1e-6f ? std::clamp(((zone.a - segFrom) * u) / a, 0.f, 1.f) : 0.f;
-                    if ((segFrom + u * s - zone.a).length2() <= radius2)
-                        hit |= zone.mask;
-                }
-                else
-                {
-                    const osg::Vec3f v = zone.b - zone.a;
-                    const osg::Vec3f w = segFrom - zone.a;
-                    const float b = u * v, c = v * v, d = u * w, e = v * w;
-                    const float denom = a * c - b * b;
-                    float s = 0.f, t = 0.f;
-                    if (denom > 1e-6f)
-                    {
-                        s = std::clamp((b * e - c * d) / denom, 0.f, 1.f);
-                        t = (b * s + e) / std::max(c, 1e-6f);
-                        if (t < 0.f)
-                        {
-                            t = 0.f;
-                            s = std::clamp(-d / std::max(a, 1e-6f), 0.f, 1.f);
-                        }
-                        else if (t > 1.f)
-                        {
-                            t = 1.f;
-                            s = std::clamp((b - d) / std::max(a, 1e-6f), 0.f, 1.f);
-                        }
-                    }
-                    else if (c > 1e-6f)
-                    {
-                        // Parallel segments: check both endpoints of seg against [zone.a, zone.b] and vice versa.
-                        const float t0 = std::clamp(e / c, 0.f, 1.f);
-                        const float d0 = (segFrom - (zone.a + v * t0)).length2();
-                        const float t1 = std::clamp(((segTo - zone.a) * v) / c, 0.f, 1.f);
-                        const float d1 = (segTo - (zone.a + v * t1)).length2();
-                        if (d1 < d0)
-                        {
-                            s = 1.f;
-                            t = t1;
-                        }
-                        else
-                        {
-                            s = 0.f;
-                            t = t0;
-                        }
-                    }
-                    if (((segFrom + u * s) - (zone.a + v * t)).length2() <= radius2)
-                        hit |= zone.mask;
-                }
+                if (closestSegmentPair(segFrom, segTo, zone.a, zone.b).distance2 <= radius2)
+                    hit |= zone.mask;
             }
         }
 

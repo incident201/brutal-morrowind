@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <osg/BoundingBox>
+#include <osg/FrameStamp>
 #include <osg/Geometry>
 #include <osg/NodeVisitor>
 #include <osg/Texture>
@@ -148,6 +149,67 @@ namespace MWRender::NpcGuardIk
     inline bool finite(const osg::Vec3f& point)
     {
         return std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(point.z());
+    }
+
+    inline thread_local bool gPendingTwoHandGuardUrgent = false;
+
+    struct ScopedUrgentGuard
+    {
+        bool previous;
+        explicit ScopedUrgentGuard(bool urgent)
+            : previous(gPendingTwoHandGuardUrgent)
+        {
+            gPendingTwoHandGuardUrgent = urgent;
+        }
+        ~ScopedUrgentGuard() { gPendingTwoHandGuardUrgent = previous; }
+    };
+
+    inline void refreshBoundsAfterPose(osg::Node* root, const osg::NodeVisitor& visitor)
+    {
+        if (!root)
+            return;
+        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
+        bounds.setTraversalNumber(visitor.getTraversalNumber());
+        if (const auto* stamp = visitor.getFrameStamp())
+        {
+            thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
+            *reusableStamp = *stamp;
+            bounds.setFrameStamp(reusableStamp.get());
+        }
+        bounds.setNodeMaskOverride(~0u);
+        root->accept(bounds);
+    }
+
+    template <class PreparedMesh>
+    inline bool buildPreparedGuardMesh(PreparedMesh& out,
+        const std::vector<std::array<osg::Vec3f, 3>>& localTriangles, const osg::Matrixf& itemWorld, float padding)
+    {
+        out.triangles.reserve(localTriangles.size());
+        const osg::Vec3f pad(padding, padding, padding);
+        for (std::size_t i = 0; i < localTriangles.size(); ++i)
+        {
+            const auto& local = localTriangles[i];
+            typename PreparedMesh::Tri tri;
+            tri.face = i;
+            for (unsigned k = 0; k < 3; ++k)
+                tri.v[k] = local[k] * itemWorld;
+            if (!finite(tri.v[0]) || !finite(tri.v[1]) || !finite(tri.v[2])
+                || ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length2() < 1e-12f)
+                continue;
+            tri.box.expandBy(tri.v[0]);
+            tri.box.expandBy(tri.v[1]);
+            tri.box.expandBy(tri.v[2]);
+            out.bounds.expandBy(tri.box);
+            tri.box._min -= pad;
+            tri.box._max += pad;
+            out.triangles.push_back(tri);
+        }
+        if (!out.bounds.valid())
+            return false;
+        out.bounds._min -= pad;
+        out.bounds._max += pad;
+        return !out.triangles.empty();
     }
 
     inline std::optional<osg::Matrixf> nodeWorld(osg::Node* node)
@@ -613,8 +675,8 @@ namespace MWRender::NpcGuardIk
             if (pronation != 0.f)
             {
                 auto direction = osg::Matrixf::transform3x3(osg::Vec3f(arm.source[2].getTrans()), result);
-                direction.normalize();
-                result = result * osg::Matrixf::rotate(pronation, direction);
+                if (direction.normalize() >= 1e-5f)
+                    result = result * osg::Matrixf::rotate(pronation, direction);
             }
             result.setTrans(arm.source[1].getTrans());
             return result;
@@ -641,27 +703,38 @@ namespace MWRender::NpcGuardIk
         void finishMeasure(GuardJointMetrics& result, const std::array<osg::Matrixf, 3>& world, float reach) const
         {
             osg::Vec3f upper = world[1].getTrans() - world[0].getTrans();
-            upper.normalize();
+            if (upper.normalize() < 1e-5f)
+                upper = upperAxis;
             result.upperSwing = osg::RadiansToDegrees(std::acos(std::clamp(upper * upperAxis, -1.f, 1.f)));
             result.inward
                 = std::max(-osg::Vec3f(world[1].getTrans() - world[0].getTrans()) * outward - upperLength * .25f, 0.f);
             const auto handWorld = world[2] * metricToWorld;
             result.palmForward = osg::Matrixf::transform3x3(palmForward, handWorld);
-            result.palmForward.normalize();
+            if (result.palmForward.normalize() < 1e-5f)
+                result.palmForward = osg::Vec3f(1.f, 0.f, 0.f);
             result.palmLateral = osg::Matrixf::transform3x3(palmLateral, handWorld);
             result.palmLateral -= result.palmForward * (result.palmLateral * result.palmForward);
-            result.palmLateral.normalize();
+            if (result.palmLateral.normalize() < 1e-5f)
+            {
+                const osg::Vec3f fallback = std::abs(result.palmForward.z()) < .9f ? osg::Vec3f(0.f, 0.f, 1.f)
+                                                                                    : osg::Vec3f(1.f, 0.f, 0.f);
+                result.palmLateral = result.palmForward ^ fallback;
+                result.palmLateral.normalize();
+            }
             result.palmNormal = result.palmForward ^ result.palmLateral;
             osg::Vec3f fore = (world[2].getTrans() * metricToWorld) - (world[1].getTrans() * metricToWorld);
-            fore.normalize();
+            if (fore.normalize() < 1e-5f)
+                fore = result.palmForward;
             result.palmFlex = osg::RadiansToDegrees(std::atan2(fore * result.palmNormal, fore * result.palmForward));
             result.palmSide = osg::RadiansToDegrees(std::atan2(fore * result.palmLateral, fore * result.palmForward));
             result.reach = reach;
             osg::Vec3f metricFore = world[2].getTrans() - world[1].getTrans();
-            metricFore.normalize();
+            if (metricFore.normalize() < 1e-5f)
+                metricFore = upper;
             result.elbowFlex = osg::RadiansToDegrees(std::acos(std::clamp(upper * metricFore, -1.f, 1.f)));
             auto hinge = osg::Matrixf::transform3x3(upperHingeLocal, world[0]);
-            hinge.normalize();
+            if (hinge.normalize() < 1e-5f)
+                hinge = osg::Vec3f(0.f, 0.f, 1.f);
             const auto bend = upper ^ metricFore;
             result.signedElbowFlex = osg::RadiansToDegrees(std::atan2(hinge * bend, upper * metricFore));
             if (bend.length2() > .0001f)
@@ -669,7 +742,8 @@ namespace MWRender::NpcGuardIk
                     = osg::RadiansToDegrees(std::acos(std::clamp(hinge * (bend / bend.length()), -1.f, 1.f)));
             auto forePlane = osg::Matrixf::transform3x3(foreHingeLocal, world[1]);
             forePlane -= metricFore * (forePlane * metricFore);
-            forePlane.normalize();
+            if (forePlane.normalize() < 1e-5f)
+                forePlane = hinge;
             result.foreTwist = osg::RadiansToDegrees(std::atan2(metricFore * (hinge ^ forePlane), hinge * forePlane));
             const auto clearance = [&](const osg::Vec3f& point, float padding) {
                 float best = std::numeric_limits<float>::infinity();
@@ -830,7 +904,13 @@ namespace MWRender::NpcGuardIk
             if (pole.normalize() < .001f)
             {
                 pole = source.outward - axis * (source.outward * axis);
-                pole.normalize();
+                if (pole.normalize() < .001f)
+                {
+                    const osg::Vec3f fallback = std::abs(axis.z()) < .9f ? osg::Vec3f(0.f, 0.f, 1.f)
+                                                                         : osg::Vec3f(1.f, 0.f, 0.f);
+                    pole = axis ^ fallback;
+                    pole.normalize();
+                }
             }
         }
         const auto elbow = center + osg::Quat(osg::DegreesToRadians(swivelDegrees), axis) * pole * radius;

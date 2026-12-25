@@ -213,7 +213,11 @@ namespace MWPhysics
                     position = pose->getTrans();
                     rotation = pose->getRotate();
                 }
-                rotation /= rotation.length();
+                const float len = static_cast<float>(rotation.length());
+                if (std::isfinite(len) && len > 1e-6f)
+                    rotation /= len;
+                else
+                    rotation = osg::Quat();
                 JPH::Array<JPH::Vec3> points;
                 for (const auto& v : vertices[name])
                     if (v.length2() < 24.f * 24.f)
@@ -535,9 +539,13 @@ namespace MWPhysics
 
     void Actor::addExternalVelocity(const osg::Vec3f& delta)
     {
+        if (!delta.valid() || !std::isfinite(delta.x()) || !std::isfinite(delta.y()) || !std::isfinite(delta.z()))
+            return;
         mPendingExternalVelocity += delta;
         const float speed = mPendingExternalVelocity.length();
-        if (speed > 2000.f)
+        if (!mPendingExternalVelocity.valid() || !std::isfinite(speed))
+            mPendingExternalVelocity = osg::Vec3f();
+        else if (speed > 2000.f)
             mPendingExternalVelocity *= 2000.f / speed;
     }
 

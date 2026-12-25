@@ -659,14 +659,36 @@ namespace SceneUtil
                         pieceBounds.expandBy(p);
                     }
                     if (snap->normals)
-                        snap->normals->insert(snap->normals->end(), piece->normals.begin(), piece->normals.end());
+                    {
+                        if (piece->normals.size() == piece->positions.size())
+                            snap->normals->insert(snap->normals->end(), piece->normals.begin(), piece->normals.end());
+                        else
+                            snap->normals->insert(snap->normals->end(), piece->positions.size(), osg::Vec3f(0.f, 0.f, 1.f));
+                    }
                     if (snap->tangents)
-                        snap->tangents->insert(snap->tangents->end(), piece->tangents.begin(), piece->tangents.end());
+                    {
+                        if (piece->tangents.size() == piece->positions.size())
+                            snap->tangents->insert(snap->tangents->end(), piece->tangents.begin(), piece->tangents.end());
+                        else
+                            snap->tangents->insert(snap->tangents->end(), piece->positions.size(), osg::Vec4f(1.f, 0.f, 0.f, 1.f));
+                    }
                     if (snap->colors)
-                        snap->colors->insert(snap->colors->end(), piece->colors.begin(), piece->colors.end());
+                    {
+                        if (piece->colors.size() == piece->positions.size())
+                            snap->colors->insert(snap->colors->end(), piece->colors.begin(), piece->colors.end());
+                        else
+                            snap->colors->insert(snap->colors->end(), piece->positions.size(), osg::Vec4f(1.f, 1.f, 1.f, 1.f));
+                    }
                     for (unsigned int u = 0; u < 4; ++u)
+                    {
                         if (snap->uvs[u])
-                            snap->uvs[u]->insert(snap->uvs[u]->end(), piece->uvs[u].begin(), piece->uvs[u].end());
+                        {
+                            if (piece->uvs[u].size() == piece->positions.size())
+                                snap->uvs[u]->insert(snap->uvs[u]->end(), piece->uvs[u].begin(), piece->uvs[u].end());
+                            else
+                                snap->uvs[u]->insert(snap->uvs[u]->end(), piece->positions.size(), osg::Vec2f(0.f, 0.f));
+                        }
+                    }
 
                     for (std::uint32_t idx : piece->indices)
                         snap->indices->push_back(baseVertex + idx);

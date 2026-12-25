@@ -716,7 +716,9 @@ return {
             pickupCuePlayed = false
             throwAfterPickup = false
             throwFromUse, menuInterruptedThrow = false, false
-            throwSerial, throwId, throwRequested = data and data.throwSerial or 0, nil, false
+            local savedThrowSerial = data and type(data.throwSerial) == 'number'
+                and data.throwSerial == data.throwSerial and data.throwSerial or 0
+            throwSerial, throwId, throwRequested = savedThrowSerial, nil, false
             cancelAnims()
             if types.Actor.setBrutalCarryingObject then
                 types.Actor.setBrutalCarryingObject(self, false)

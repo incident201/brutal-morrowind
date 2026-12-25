@@ -110,14 +110,14 @@ namespace MWRender
         for (const auto& [a, b] : segments)
         {
             const int x = weld(a), y = weld(b);
+            if (points.size() > 4096)
+                return false;
             if (x != y && edges.emplace(std::min(x, y), std::max(x, y)).second)
             {
                 ++degree[x];
                 ++degree[y];
             }
         }
-        if (points.size() > 4096)
-            return false;
         std::vector<int> ends;
         for (std::size_t i = 0; i < degree.size(); ++i)
         {
@@ -126,7 +126,8 @@ namespace MWRender
             if (degree[i] == 1)
                 ends.push_back(int(i));
         }
-        if (ends.empty() || ends.size() % 2)
+        constexpr std::size_t maxOpenEnds = 128;
+        if (ends.empty() || ends.size() % 2 || ends.size() > maxOpenEnds)
             return false;
         while (!ends.empty())
         {

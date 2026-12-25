@@ -549,7 +549,7 @@ local function tryKick()
     self:sendEvent('BreakInvisibility', {})
     local kickGroup = 'brutal_kick'
     local kickMask = animation.BLEND_MASK.All
-    local weapon = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+    local weapon = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
     if types.Actor.getStance(self)==types.Actor.STANCE.Weapon and weapon and types.Weapon.objectIsInstance(weapon) then
         local t, W = types.Weapon.record(weapon).type, types.Weapon.TYPE
         if (t==W.ShortBladeOneHand or t==W.LongBladeOneHand or t==W.BluntOneHand or t==W.AxeOneHand
@@ -658,7 +658,7 @@ end
 -- Dark Messiah's shield sounds come in metal and wood; match the families the engine uses.
 local METAL = {'iron', 'steel', 'silver', 'ebony', 'dwemer', 'dwarven', 'daedric', 'adamantium', 'orcish'}
 local function shieldSound()
-    local shield = types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedLeft]
+    local shield = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedLeft)
     if not shield or not types.Armor.objectIsInstance(shield) then return nil end
     local name = (shield.recordId .. ' ' .. (types.Armor.record(shield).model or '')):lower()
     for _, family in ipairs(METAL) do
@@ -1030,8 +1030,13 @@ return {
             core.sendGlobalEvent('BrutalPhysicsQuery', {player = self})
             if nativeKickSweep then types.Actor.cancelBrutalPlayerKick(self) end
             if nativeBashSweep then types.Actor.cancelBrutalShieldBash(self) end
-            cooldown = data and math.min(C.cooldown, math.max(0, data.cooldown or 0)) or 0
+            local savedCooldown = data and type(data.cooldown) == 'number' and data.cooldown == data.cooldown
+                and data.cooldown or 0
+            cooldown = math.min(C.cooldown, math.max(0, savedCooldown))
             windup, lastResult, pendingKickProps = nil, 'ready', nil
+            activeKick, activeKickSpeed, bootStrike = nil, nil, nil
+            kickVisualTarget, bashVisualTarget = nil, nil
+            guardPress, usePrev, blockHeld = nil, false, false
             bash, bashWindup = nil, nil
             pendingNpcMove, lastNpcMoveResult = nil, nil
             lastKickContact, lastKickDirection = nil, nil

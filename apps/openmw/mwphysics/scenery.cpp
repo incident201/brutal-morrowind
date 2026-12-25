@@ -723,7 +723,8 @@ namespace MWPhysics
         // furnishing. An AABB overlap alone wakes neighbouring shelves through
         // walls and makes idle clutter consume simulation time.
         const auto& world = mTaskScheduler->world();
-        JPH::BodyIDVector active;
+        thread_local JPH::BodyIDVector active;
+        active.clear();
         world.GetActiveBodies(JPH::EBodyType::RigidBody, active);
         if (active.empty())
             return {};
@@ -736,11 +737,12 @@ namespace MWPhysics
             JPH::Vec3 disp;
             JPH::AABox swept;
         };
-        std::vector<FastBodyEntry> fastBodies;
-        JPH::AABox activeUnion;
+        thread_local std::vector<FastBodyEntry> fastBodies;
+        fastBodies.clear();
+        const auto& lockInterface = world.GetBodyLockInterfaceNoLock();
         for (const auto& id : active)
         {
-            const auto* body = world.GetBodyLockInterfaceNoLock().TryGetBody(id);
+            const auto* body = lockInterface.TryGetBody(id);
             if (!body || !body->IsDynamic())
                 continue;
             const auto layer = body->GetObjectLayer();
@@ -756,93 +758,80 @@ namespace MWPhysics
             JPH::AABox endBox = swept;
             endBox.Translate(disp);
             swept.Encapsulate(endBox);
-            activeUnion.Encapsulate(swept);
             fastBodies.push_back({ body, motion, disp, swept });
         }
         if (fastBodies.empty())
             return {};
 
-        // Collect live unpromoted static scenery bodies overlapping fast bodies' union AABB.
-        struct StaticSceneryEntry
-        {
-            JPH::BodyID id;
-            JPH::AABox bounds;
-        };
-        std::vector<StaticSceneryEntry> staticScenery;
-        std::unordered_set<JPH::BodyID> staticIds;
-        JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
-        world.GetBroadPhaseQuery().CollideAABox(
-            activeUnion, nearby, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), FixedScenery{});
-        for (const auto& id : nearby.mHits)
-        {
-            const auto* body = world.GetBodyLockInterfaceNoLock().TryGetBody(id);
-            if (!body || body->IsDynamic())
-                continue;
-            const auto layer = body->GetObjectLayer();
-            if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
-                continue;
-            const auto* holder = mTaskScheduler->getUserPointer(body);
-            if (!holder || !mStaticSceneryRefs.contains(holder->getPtr().mRef))
-                continue;
-            const auto found = mObjects.find(holder->getPtr().mRef);
-            if (found == mObjects.end() || !found->second || found->second->getCollisionObject() != body
-                || found->second->isDynamic() || !found->second->getScenery())
-                continue;
-            const JPH::AABox bounds = body->GetWorldSpaceBounds();
-            if (!bounds.Overlaps(activeUnion))
-                continue;
-            staticScenery.push_back({ body->GetID(), bounds });
-            staticIds.insert(body->GetID());
-        }
-        if (staticScenery.empty())
-            return {};
-
         std::vector<MWWorld::Ptr> result;
+        thread_local JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
+        thread_local std::vector<JPH::uint32> candidateIds;
         struct Candidates final : JPH::BodyFilter
         {
-            const std::unordered_set<JPH::BodyID>& mStaticIds;
+            const std::vector<JPH::uint32>& mCandidateIds;
 
-            explicit Candidates(const std::unordered_set<JPH::BodyID>& staticIds)
-                : mStaticIds(staticIds)
+            explicit Candidates(const std::vector<JPH::uint32>& candidateIds)
+                : mCandidateIds(candidateIds)
             {
             }
-            bool ShouldCollide(const JPH::BodyID& bodyID) const override
+            bool contains(const JPH::BodyID& bodyID) const
             {
-                return mStaticIds.contains(bodyID);
+                const JPH::uint32 raw = bodyID.GetIndexAndSequenceNumber();
+                if (mCandidateIds.size() <= 16)
+                    return std::find(mCandidateIds.begin(), mCandidateIds.end(), raw) != mCandidateIds.end();
+                return std::binary_search(mCandidateIds.begin(), mCandidateIds.end(), raw);
             }
-            bool ShouldCollideLocked(const JPH::Body& body) const override
-            {
-                return mStaticIds.contains(body.GetID());
-            }
+            bool ShouldCollide(const JPH::BodyID& bodyID) const override { return contains(bodyID); }
+            bool ShouldCollideLocked(const JPH::Body& body) const override { return contains(body.GetID()); }
         };
-        const Candidates filter(staticIds);
+
+        const JPH::SpecifiedBroadPhaseLayerFilter worldLayerFilter(BroadPhaseLayers::WORLD);
+        const FixedScenery fixedSceneryFilter{};
+        const auto& broadPhase = world.GetBroadPhaseQuery();
+        const auto& narrowPhase = world.GetNarrowPhaseQuery();
         JPH::ShapeCastSettings settings;
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         for (const auto& fb : fastBodies)
         {
-            const auto* body = fb.body;
-            const JPH::Vec3 motion = fb.motion;
-            const JPH::Vec3 disp = fb.disp;
-            bool overlapsAny = false;
-            for (const auto& sc : staticScenery)
-            {
-                if (fb.swept.Overlaps(sc.bounds))
-                {
-                    overlapsAny = true;
-                    break;
-                }
-            }
-            if (!overlapsAny)
+            nearby.Reset();
+            broadPhase.CollideAABox(fb.swept, nearby, worldLayerFilter, fixedSceneryFilter);
+            if (nearby.mHits.empty())
                 continue;
 
+            candidateIds.clear();
+            for (const auto& id : nearby.mHits)
+            {
+                const auto* staticBody = lockInterface.TryGetBody(id);
+                if (!staticBody || staticBody->IsDynamic())
+                    continue;
+                const auto layer = staticBody->GetObjectLayer();
+                if (layer != ObjectLayers::WORLD && layer != ObjectLayers::RIGID_SURFACE)
+                    continue;
+                const auto* holder = mTaskScheduler->getUserPointer(staticBody);
+                if (!holder || !mStaticSceneryRefs.contains(holder->getPtr().mRef))
+                    continue;
+                const auto found = mObjects.find(holder->getPtr().mRef);
+                if (found == mObjects.end() || !found->second || found->second->getCollisionObject() != staticBody
+                    || found->second->isDynamic() || !found->second->getScenery())
+                    continue;
+                if (!staticBody->GetWorldSpaceBounds().Overlaps(fb.swept))
+                    continue;
+                candidateIds.push_back(id.GetIndexAndSequenceNumber());
+            }
+            if (candidateIds.empty())
+                continue;
+            if (candidateIds.size() > 16)
+                std::sort(candidateIds.begin(), candidateIds.end());
+
+            const auto* body = fb.body;
+            const Candidates filter(candidateIds);
             JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
             const JPH::RShapeCast cast(
-                body->GetShape(), JPH::Vec3::sReplicate(1), body->GetCenterOfMassTransform(), disp);
-            world.GetNarrowPhaseQuery().CastShape(cast, settings, body->GetCenterOfMassPosition(), hits,
-                JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::WORLD), {}, filter);
-            if (!hits.HadHit() || hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).Dot(motion) < 20.f)
+                body->GetShape(), JPH::Vec3::sReplicate(1), body->GetCenterOfMassTransform(), fb.disp);
+            narrowPhase.CastShape(cast, settings, body->GetCenterOfMassPosition(), hits, worldLayerFilter, {}, filter);
+            if (!hits.HadHit() || hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).Dot(fb.motion) < 20.f)
                 continue;
-            const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hits.mHit.mBodyID2);
+            const auto* other = lockInterface.TryGetBody(hits.mHit.mBodyID2);
             if (const auto* holder = mTaskScheduler->getUserPointer(other))
             {
                 const auto candidate = holder->getPtr();

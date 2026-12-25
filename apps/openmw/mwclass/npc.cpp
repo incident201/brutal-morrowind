@@ -720,13 +720,15 @@ namespace MWClass
                 ; // Blows never freeze the player; knockout from exhausted fatigue stays native.
             else if (ptr != MWMechanics::getPlayer() && hurtFraction > 0.f)
             {
-                if (hasHealthDamage && healthDamage >= hurtFraction * stats.getHealth().getModified())
+                if (hasHealthDamage && healthDamage > 0.f
+                    && healthDamage >= hurtFraction * stats.getHealth().getModified())
                     stats.setHitRecovery(true);
             }
-            else if (hasHealthDamage && agilityTerm <= healthDamage && knockdownTerm <= Misc::Rng::roll0to99(prng))
+            else if (hasHealthDamage && healthDamage > 0.f && agilityTerm <= healthDamage
+                && knockdownTerm <= Misc::Rng::roll0to99(prng))
                 stats.setKnockedDown(true);
-            else
-                stats.setHitRecovery(true); // Is this supposed to always occur?
+            else if (hasHealthDamage && healthDamage > 0.f)
+                stats.setHitRecovery(true);
 
             // Only a damaging landing from a real drop can topple the player.
             // A block, parry, zero damage or flat-ground leap never rolls.

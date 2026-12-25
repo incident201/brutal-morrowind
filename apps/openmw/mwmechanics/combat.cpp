@@ -970,6 +970,43 @@ namespace MWMechanics
             Log(Debug::Info) << "BRUTAL_GUARD_CONTACT " << data.str();
         }
 
+        void extendBrutalGuardBreak(
+            CreatureStats& stats, double now, double brokenDuration, double cooldownDuration = -1.0)
+        {
+            if (stats.mBrutalAuditGuardHold)
+                return;
+            stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + brokenDuration);
+            if (cooldownDuration >= 0.0)
+                stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, now + cooldownDuration);
+        }
+
+        void applyAdrenalineShieldStopImpact(
+            const MWWorld::Ptr& blocker, const osg::Vec3f& away, float damage, bool damageShield)
+        {
+            const auto world = MWBase::Environment::get().getWorld();
+            if (damageShield && blocker.getClass().hasInventoryStore(blocker))
+            {
+                auto& inv = blocker.getClass().getInventoryStore(blocker);
+                const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId)
+                {
+                    int shieldHealth = shield->getClass().getItemHealth(*shield);
+                    shieldHealth -= std::min(shieldHealth, std::max(1, int(damage)));
+                    shield->getCellRef().setCharge(shieldHealth);
+                    if (shieldHealth == 0)
+                        inv.unequipItem(*shield);
+                    else if (Settings::game().mBrutalEquipmentPhysics)
+                    {
+                        const osg::Vec3f npcLeft(away.y(), -away.x(), 0.f);
+                        world->disarmNpcShield(
+                            blocker, away * 140.f + npcLeft * 210.f + osg::Vec3f(0, 0, 120.f));
+                    }
+                }
+            }
+            if (world->isOnGround(blocker))
+                world->addActorExternalVelocity(blocker, away * 180.f);
+        }
+
         void openBrutalGuard(const MWWorld::Ptr& blocker)
         {
             auto& stats = blocker.getClass().getCreatureStats(blocker);
@@ -1233,8 +1270,32 @@ namespace MWMechanics
                 attacker.getClass().getCreatureStats(attacker).mBrutalGuardBreakingAttack, timed);
             if (blocker == getPlayer())
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
+            ++stats.mBrutalLastBlockSerial;
             return true;
         }
+    }
+
+    bool isMetalShieldName(std::string_view id, std::string_view model)
+    {
+        const std::string name = Misc::StringUtils::lowerCase(std::string(id) + " " + std::string(model));
+        for (std::string_view skip : { "wood", "chitin", "bone", "glass", "crystal", "bamboo", "leather", "cloth",
+                 "fur", "hide", "netch", "boiled", "studded", "dreugh" })
+            if (name.find(skip) != std::string::npos)
+                return false;
+        for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "dwrv", "daedric",
+                 "adamantium", "orcish", "imperial", "templar", "dragonscale", "nordic", "indoril", "herhand",
+                 "her_hand", "royal", "metal", "chain", "plate", "brass", "bronze" })
+            if (name.find(family) != std::string::npos)
+                return true;
+        return false;
+    }
+
+    bool isMetalShield(const MWWorld::ConstPtr& shield)
+    {
+        if (shield.isEmpty() || shield.getType() != ESM::Armor::sRecordId)
+            return false;
+        const auto* armor = shield.get<ESM::Armor>()->mBase;
+        return armor && isMetalShieldName(armor->mId.getRefIdString(), armor->mModel.getOriginal());
     }
 
     bool blockVanillaMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
@@ -1348,6 +1409,7 @@ namespace MWMechanics
             if (blocker == getPlayer())
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
 
+            ++blockerStats.mBrutalLastBlockSerial;
             return true;
         }
         return false;
@@ -1522,38 +1584,11 @@ namespace MWMechanics
                         world->addActorExternalVelocity(blocker, away * (adrenalineStopsOnGuard ? 120.f : 90.f));
                 }
                 if (adrenalineStopsOnGuard && !disarmed)
-                {
-                    if (carriesShield)
-                    {
-                        auto& inv = blocker.getClass().getInventoryStore(blocker);
-                        const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                        if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId)
-                        {
-                            int shieldHealth = shield->getClass().getItemHealth(*shield);
-                            shieldHealth -= std::min(shieldHealth, std::max(1, int(damage)));
-                            shield->getCellRef().setCharge(shieldHealth);
-                            if (shieldHealth == 0)
-                                inv.unequipItem(*shield);
-                            else if (Settings::game().mBrutalEquipmentPhysics)
-                            {
-                                const osg::Vec3f npcLeft(away.y(), -away.x(), 0.f);
-                                world->disarmNpcShield(
-                                    blocker, away * 140.f + npcLeft * 210.f + osg::Vec3f(0, 0, 120.f));
-                            }
-                        }
-                    }
-                    if (world->isOnGround(blocker))
-                        world->addActorExternalVelocity(blocker, away * 180.f);
-                }
+                    applyAdrenalineShieldStopImpact(blocker, away, damage, carriesShield);
                 spendBrutalBlockStamina(attacker, blocker, true);
                 openBrutalGuard(blocker);
                 if (adrenalineStopsOnGuard)
-                {
-                    blockerStats.mBrutalGuardBrokenUntil
-                        = std::max(blockerStats.mBrutalGuardBrokenUntil, now + 1.5);
-                    blockerStats.mBrutalGuardCooldownUntil
-                        = std::max(blockerStats.mBrutalGuardCooldownUntil, now + 1.5);
-                }
+                    extendBrutalGuardBreak(blockerStats, now, 1.5, 1.5);
                 if (disarmed && MWBase::Environment::get().getMechanicsManager()->staggerActor(blocker,
                         "brutal_npc_disarmed"))
                 {
@@ -1565,7 +1600,12 @@ namespace MWMechanics
                         ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
                 if (adrenalinePiercesWounded)
                     return false;
-                return disarmed || adrenalineStopsOnGuard;
+                if (disarmed || adrenalineStopsOnGuard)
+                {
+                    ++blockerStats.mBrutalLastBlockSerial;
+                    return true;
+                }
+                return false;
             }
         }
         if (playerGuard && blockerStats.mBrutalParry)
@@ -1582,6 +1622,7 @@ namespace MWMechanics
                 MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
                     ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
             spendBrutalBlockStamina(attacker, blocker, false);
+            ++blockerStats.mBrutalLastBlockSerial;
             return true;
         }
 
@@ -1612,32 +1653,17 @@ namespace MWMechanics
             if (adrenalineStopsOnShield)
             {
                 const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                blockerStats.mBrutalGuardBrokenUntil
-                    = std::max(blockerStats.mBrutalGuardBrokenUntil, now + 1.5);
-                blockerStats.mBrutalGuardCooldownUntil
-                    = std::max(blockerStats.mBrutalGuardCooldownUntil, now + 1.5);
-                const auto world = MWBase::Environment::get().getWorld();
+                extendBrutalGuardBreak(blockerStats, now, 1.5, 1.5);
                 osg::Vec3f away = blocker.getRefData().getPosition().asVec3()
                     - attacker.getRefData().getPosition().asVec3();
                 away.z() = 0.f;
                 if (away.normalize() < 1e-4f)
                     away.set(0.f, 1.f, 0.f);
-                int shieldHealth = shield->getClass().getItemHealth(*shield);
-                shieldHealth -= std::min(shieldHealth, std::max(1, int(damage)));
-                shield->getCellRef().setCharge(shieldHealth);
-                if (shieldHealth == 0)
-                    inv.unequipItem(*shield);
-                else if (Settings::game().mBrutalEquipmentPhysics)
-                {
-                    const osg::Vec3f npcLeft(away.y(), -away.x(), 0.f);
-                    world->disarmNpcShield(
-                        blocker, away * 140.f + npcLeft * 210.f + osg::Vec3f(0, 0, 120.f));
-                }
-                if (world->isOnGround(blocker))
-                    world->addActorExternalVelocity(blocker, away * 180.f);
+                applyAdrenalineShieldStopImpact(blocker, away, damage, true);
                 if (Settings::game().mBrutalCombatSounds)
                     MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
                         ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                ++blockerStats.mBrutalLastBlockSerial;
                 return true;
             }
             return false;
@@ -1666,21 +1692,7 @@ namespace MWMechanics
             {
                 // Dark Messiah has shield sounds for metal and wood. Morrowind records no
                 // material, so match the metal families also used for sparks.
-                const auto* armor = shield->get<ESM::Armor>()->mBase;
-                const std::string name
-                    = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
-                bool metal = false;
-                bool nonmetal = false;
-                for (std::string_view skip : { "wood", "chitin", "bone", "glass", "crystal", "bamboo", "leather",
-                         "cloth", "fur", "hide", "netch", "boiled", "studded", "dreugh" })
-                    nonmetal = nonmetal || name.find(skip) != std::string::npos;
-                if (!nonmetal)
-                {
-                    for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven",
-                             "daedric", "adamantium", "orcish", "imperial", "nordic", "indoril", "herhand", "royal",
-                             "metal", "chain", "plate", "brass", "bronze", "dwrv" })
-                        metal = metal || name.find(family) != std::string::npos;
-                }
+                const bool metal = isMetalShield(*shield);
                 // Weapon blows against Dark Messiah's held player guard use Sword_on_Sword.
                 const char* id = activeBlock && !weapon.isEmpty() ? "Brutal Sword Contact"
                     : metal                                       ? "Brutal Shield Metal"
@@ -1745,6 +1757,7 @@ namespace MWMechanics
             if (blocker == getPlayer())
                 blocker.getClass().skillUsageSucceeded(blocker, ESM::Skill::Block, ESM::Skill::Block_Success);
 
+            ++blockerStats.mBrutalLastBlockSerial;
             return true;
         }
     }
@@ -2023,6 +2036,7 @@ namespace MWMechanics
             // while cancelling queued combo clicks and follow-through sweep contacts.
             attacker.getClass().getCreatureStats(attacker).mBrutalInterruptMelee = true;
         }
+        ++victim.getClass().getCreatureStats(victim).mBrutalLastBlockSerial;
 
         if (kind == BrutalAdrenalineCounterKind::ShieldBash)
         {
@@ -2045,21 +2059,8 @@ namespace MWMechanics
                 {
                     const auto& inv = victim.getClass().getInventoryStore(victim);
                     const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                    if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId)
-                    {
-                        const auto* armor = shield->get<ESM::Armor>()->mBase;
-                        const std::string name = Misc::StringUtils::lowerCase(
-                            armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
-                        for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven",
-                                 "daedric", "adamantium", "orcish" })
-                        {
-                            if (name.find(family) != std::string::npos)
-                            {
-                                soundId = "Brutal Shield Metal";
-                                break;
-                            }
-                        }
-                    }
+                    if (shield != inv.end() && isMetalShield(*shield))
+                        soundId = "Brutal Shield Metal";
                 }
                 sndMgr->playSound3D(contactPosition, ESM::RefId::stringRefId(soundId), 1.f, 1.f);
             }
@@ -2413,7 +2414,7 @@ namespace MWMechanics
         {
             // Exhausted shield cannot brace a kick: open the guard so the kick launches normally.
             openBrutalGuard(target);
-            stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + 1.2);
+            extendBrutalGuardBreak(stats, now, 1.2);
             return false;
         }
 
@@ -2426,13 +2427,7 @@ namespace MWMechanics
 
         if (game.mBrutalCombatSounds)
         {
-            const auto* armor = left->get<ESM::Armor>()->mBase;
-            const std::string name
-                = Misc::StringUtils::lowerCase(armor->mId.getRefIdString() + " " + armor->mModel.getOriginal());
-            bool metal = false;
-            for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
-                     "adamantium", "orcish" })
-                metal = metal || name.find(family) != std::string::npos;
+            const bool metal = isMetalShield(*left);
             env.getSoundManager()->playSound3D(contactPos,
                 ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 0.94f);
         }
@@ -2441,9 +2436,9 @@ namespace MWMechanics
         if (brokeAfter)
         {
             openBrutalGuard(target);
-            stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + 1.5);
-            stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, now + 1.5);
-            stats.mBrutalGuardBreakRecoil = true;
+            extendBrutalGuardBreak(stats, now, 1.5, 1.5);
+            if (!stats.mBrutalAuditGuardHold)
+                stats.mBrutalGuardBreakRecoil = true;
         }
         else
         {
@@ -2558,16 +2553,6 @@ namespace MWMechanics
         // Half the cost of an ordinary blocked blow: a guard can hold out under a volley.
         constexpr float projectileBlockStaminaFraction = 1.f / 18.f;
 
-        bool isMetalShield(const ESM::Armor& armor)
-        {
-            const std::string name = Misc::StringUtils::lowerCase(armor.mId.getRefIdString() + " " + armor.mModel.getOriginal());
-            for (std::string_view family : { "iron", "steel", "silver", "ebony", "dwemer", "dwarven", "daedric",
-                     "adamantium", "orcish", "imperial", "templar", "dragonscale", "indoril", "her_hand", "glass" })
-                if (name.find(family) != std::string::npos)
-                    return true;
-            return false;
-        }
-
         bool canBlockProjectile(const MWWorld::Ptr& blocker)
         {
             if (!blocker.getClass().isActor() || !blocker.getClass().hasInventoryStore(blocker))
@@ -2624,8 +2609,7 @@ namespace MWMechanics
                 // A physical missile is stopped only by actually striking the shield.
                 if (flight != nullptr && !shieldHit)
                     return unblocked;
-                const auto* armor = shield->get<ESM::Armor>()->mBase;
-                const bool metal = isMetalShield(*armor);
+                const bool metal = isMetalShield(*shield);
                 outcome = metal ? ProjectileOutcome::MetalShield : ProjectileOutcome::Shield;
                 if (Settings::game().mBrutalCombatSounds)
                 {

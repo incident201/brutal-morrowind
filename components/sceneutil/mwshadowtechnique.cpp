@@ -26,6 +26,7 @@
 #include <osg/Depth>
 #include <osg/ClipControl>
 
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -244,7 +245,7 @@ class VDSMCameraCullCallback : public osg::NodeCallback
 {
     public:
 
-        VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture& capture);
+        VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture* capture);
 
         void operator()(osg::Node*, osg::NodeVisitor* nv) override;
 
@@ -257,10 +258,10 @@ class VDSMCameraCullCallback : public osg::NodeCallback
         osg::ref_ptr<osg::RefMatrix>            _projectionMatrix;
         osg::ref_ptr<osgUtil::RenderStage>      _renderStage;
         osg::Polytope                           _polytope;
-        ShadowCullCapture&                      _capture;
+        ShadowCullCapture*                      _capture;
 };
 
-VDSMCameraCullCallback::VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture& capture):
+VDSMCameraCullCallback::VDSMCameraCullCallback(MWShadowTechnique* vdsm, osg::Polytope& polytope, ShadowCullCapture* capture):
     _vdsm(vdsm),
     _polytope(polytope),
     _capture(capture)
@@ -289,7 +290,7 @@ void VDSMCameraCullCallback::operator()(osg::Node* node, osg::NodeVisitor* nv)
     cv->pushStateSet(_vdsm->getOrCreateShadowsBinStateSet());
     if (_vdsm->getShadowedScene())
     {
-        if (!_capture.isActive() || !_capture.cullInto(*cv, *_vdsm->getShadowedScene(), _polytope))
+        if (!_capture || !_capture->isActive() || !_capture->cullInto(*cv, *_vdsm->getShadowedScene(), _polytope))
             _vdsm->getShadowedScene()->osg::Group::traverse(*nv);
     }
     cv->popStateSet();
@@ -870,6 +871,7 @@ void MWShadowTechnique::init()
 void MWShadowTechnique::cleanSceneGraph()
 {
     OSG_INFO<<"MWShadowTechnique::cleanSceneGraph()"<<std::endl;
+    std::lock_guard<std::mutex> lock(_shadowCullCaptureMutex);
     _shadowCullCapture.releaseUnused();
 }
 
@@ -1075,7 +1077,10 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
     if (!_enableShadows)
     {
-        _shadowCullCapture.releaseUnused();
+        {
+            std::lock_guard<std::mutex> lock(_shadowCullCaptureMutex);
+            _shadowCullCapture.releaseUnused();
+        }
         if (mSetDummyStateWhenDisabled)
         {
             osg::ref_ptr<osg::StateSet> dummyState = new osg::StateSet();
@@ -1420,9 +1425,13 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
         const bool debug = settings->getDebugDraw();
 
-        ShadowCullCapture::Scope captureScope(_shadowCullCapture);
-        if (numShadowMapsPerLight > 1 && BatchSettings::get().shadowCullCapture)
+        const bool useCapture = numShadowMapsPerLight > 1 && BatchSettings::get().shadowCullCapture;
+        std::unique_lock<std::mutex> captureLock(_shadowCullCaptureMutex, std::defer_lock);
+        std::optional<ShadowCullCapture::Scope> captureScope;
+        if (useCapture)
         {
+            captureLock.lock();
+            captureScope.emplace(_shadowCullCapture);
             osg::Matrixd inverseViewMatrix;
             inverseViewMatrix.invert(viewMatrix);
             osg::Polytope unionOfShadowMapVolumes(polytope);
@@ -1595,7 +1604,7 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             else
                 cropShadowCameraToMainFrustum(frustum, camera, reducedNear, reducedFar, extraPlanes);
 
-            osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope, _shadowCullCapture);
+            osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope, useCapture ? &_shadowCullCapture : nullptr);
             camera->setCullCallback(vdsmCallback.get());
 
             // 4.3 traverse RTT camera
@@ -1645,7 +1654,10 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
         }
     }
     if (!usedCapture)
+    {
+        std::lock_guard<std::mutex> lock(_shadowCullCaptureMutex);
         _shadowCullCapture.releaseUnused();
+    }
 
     vdd->setNumValidShadows(numValidShadows);
 

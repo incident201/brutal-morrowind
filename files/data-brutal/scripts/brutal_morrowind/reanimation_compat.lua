@@ -85,8 +85,12 @@ return function(module)
                 -- Rebinding the skeleton does not necessarily change stance or
                 -- camera. Invalidate the cached armature so the API rebuilds
                 -- its per-frame and text-key lists, including late registrations.
-                script.interface.state.armatureType = nil
-                handlers.onActive()
+                if script.interface and script.interface.state then
+                    script.interface.state.armatureType = nil
+                end
+                if type(handlers.onActive) == 'function' then
+                    handlers.onActive()
+                end
             end
         else
             -- The player's skeleton is rebuilt on every master switch. Other
@@ -105,7 +109,7 @@ return function(module)
     script.engineHandlers = {
         onActive = update,
         onInactive = update,
-        onUpdate = handlers and gated(handlers.onUpdate) or nil,
+        onUpdate = handlers and type(handlers.onUpdate) == 'function' and gated(handlers.onUpdate) or nil,
     }
     return script
 end

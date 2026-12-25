@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <osg/BoundingBox>
+#include <osg/Matrixd>
 #include <osg/Matrixf>
 #include <osg/Node>
 #include <osg/Quat>
@@ -75,6 +76,7 @@ namespace MWRender
         osg::observer_ptr<osg::Node> node;
         WeaponMeshGeometry mesh;
         bool isSyntheticHand = false;
+        bool recoilHullAttempted = false;
         ESM::RefId cachedWeaponType;
 
         osg::Matrixd previousMatrix;
@@ -207,6 +209,8 @@ namespace MWRender
     WeaponZone classifyWeaponZone(const osg::Vec3f& localPoint, const ESM::RefId& weaponType, float base, float tip);
     WeaponMeshGeometry extractWeaponMesh(osg::Node* root, bool buildRecoilHull);
     WeaponMeshGeometry buildUnarmedHandGeometry(float radius = 6.f);
+    bool ensureWeaponSweepMesh(
+        WeaponPoseHistory& state, osg::Node* node, const ESM::RefId& weaponType, bool buildRecoilHull);
 
     // Centralized collider tuning shared by player and NPC weapon sweeps (never used for wall bounce).
     WeaponColliderAdjust computeWeaponColliderAdjust(bool isPlayer, bool firstPersonViewmodel,
@@ -215,10 +219,18 @@ namespace MWRender
     // Pure contact merging and post-wall pruning/sorting helpers (unit-tested directly).
     void mergeActorContact(
         std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop);
+    bool hasPropBeforeOrAtWall(const WeaponSweepResult& result);
     void pruneAndSortSweepContacts(WeaponSweepResult& result);
 
     osg::Matrixf interpolateWeaponPose(const WeaponPoseDecomposed& a, const WeaponPoseDecomposed& b, float t);
-    osg::Matrixf projectFirstPersonMatrix(const osg::Matrixf& pose, const osg::Matrixf& cameraWorld, float fovRatio);
+    osg::Matrixf projectFirstPersonMatrix(const osg::Matrixd& pose, const osg::Matrixd& cameraWorld,
+        const osg::Matrixd& invCameraWorld, float fovRatio);
+    osg::Matrixf projectFirstPersonMatrix(
+        const osg::Matrixd& pose, const osg::Matrixd& cameraWorld, float fovRatio);
+    osg::Matrixf depthScaleFirstPersonMatrix(const osg::Matrixd& projectedPose, const osg::Matrixd& cameraWorld,
+        const osg::Matrixd& invCameraWorld, float depthScale);
+    osg::Matrixf depthScaleFirstPersonMatrix(
+        const osg::Matrixd& projectedPose, const osg::Matrixd& cameraWorld, float depthScale);
     float angleBetweenQuats(const osg::Quat& a, const osg::Quat& b);
 
     // Samples current pose, updates history, builds sub-stepped swept segments, and returns

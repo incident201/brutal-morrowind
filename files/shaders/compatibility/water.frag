@@ -91,6 +91,7 @@ const float clearDepth = 0.0;
 const float clearDepth = 1.0;
 #endif
 
+#if @waterRefraction
 // The color texture is bilinear, but depth uses nearest filtering. Reuse the
 // existing background test to catch a foreground texel in the color footprint.
 bool hasOpaqueGeometry(vec2 coords, out vec2 depthRange)
@@ -109,6 +110,7 @@ bool hasOpaqueGeometry(vec2 coords, out vec2 depthRange)
                       linearizeDepth(abs(clearDepth - backgroundDepth), near, far));
     return backgroundDepth > 0.0;
 }
+#endif
 
 void main(void)
 {
@@ -243,9 +245,9 @@ void main(void)
     bool hasGeometry = true;
     if (cameraPos.z >= 0.0)
     {
+#if @waterRefraction
         vec2 depthRange;
         hasGeometry = hasOpaqueGeometry(refractionCoords, depthRange);
-#if @waterRefraction
         // A bilinear tap must never pull in a dry foreground object. Where
         // distortion depends on depth, also reject crossings of a shallow edge.
         float depthGap = max(depthSample - depthRange.x, depthRange.y - depthSample);
@@ -258,6 +260,8 @@ void main(void)
         }
         else
             waterDepth = mix(realWaterDepth, sampledDepth, closeSurface);
+#else
+        hasGeometry = opaqueDepth != clearDepth;
 #endif
     }
     refraction = sampleOpaqueColorTex(refractionCoords).rgb;

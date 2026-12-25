@@ -32,7 +32,7 @@ local function visible()
 end
 -- Spear and staff, and the daggers, play their own Dark Messiah contest and camera.
 local function headClips()
-    local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+    local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
     if weapon and types.Weapon.objectIsInstance(weapon) then
         local kind=types.Weapon.record(weapon).type
         if (kind==types.Weapon.TYPE.SpearTwoWide or kind==types.Weapon.TYPE.BluntTwoWide) and head.staff then return head.staff,-.14 end

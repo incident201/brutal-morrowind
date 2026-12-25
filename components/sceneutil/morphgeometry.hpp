@@ -72,7 +72,7 @@ namespace SceneUtil
         osg::ref_ptr<osg::Geometry> getSourceGeometry() const;
         const osg::Geometry* getLastMorphedGeometry() const
         {
-            const osg::Geometry* g = mGeometry[mLastFrameNumber % 2].get();
+            const osg::Geometry* g = mGeometry[mActiveBuffer].get();
             return g ? g : mSourceGeometry.get();
         }
 
@@ -96,7 +96,7 @@ namespace SceneUtil
         osg::ref_ptr<SurfaceDecals> mSurfaceDecals;
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
-        osg::Geometry* getGeometry(unsigned int frame) const;
+        unsigned int mActiveBuffer;
 
         unsigned int mLastFrameNumber;
         bool mDirty; // Have any morph targets changed?

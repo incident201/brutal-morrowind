@@ -1,11 +1,17 @@
 #include <gtest/gtest.h>
 
+#include <apps/openmw/mwrender/bloodrecords.hpp>
+#include <apps/openmw/mwstate/character.hpp>
 #include <apps/openmw/mwstate/quicksavemanager.hpp>
 #include <components/esm3/animationstate.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/formatversion.hpp>
+#include <components/esm3/savedgame.hpp>
 #include <components/esm3/saverecovery.hpp>
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 
 namespace
@@ -230,5 +236,168 @@ namespace
         Recovery::scriptError("onSave");
         EXPECT_EQ(current.mScriptErrors, 1u);
         EXPECT_EQ(current.mDiscarded, 0u);
+    }
+
+    TEST(SaveRecovery, visualScriptWithNestedWallPinTableRecoversOnlyRagdollPose)
+    {
+        const auto appendU32 = [](std::string& out, std::uint32_t value) {
+            out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
+        std::string visual("\0\3", 2);
+        // Nested wallPin table serialized BEFORE ragdollPose.
+        visual.push_back(static_cast<char>(0x20u | 7u));
+        visual += "wallPin";
+        visual.push_back(char(0x03)); // TABLE_START
+        visual.push_back(static_cast<char>(0x20u | 4u));
+        visual += "data";
+        visual.push_back(char(0x01)); // LONG_STRING
+        const std::string pinData = "WPN1" + std::string(36, 'w');
+        appendU32(visual, static_cast<std::uint32_t>(pinData.size()));
+        visual += pinData;
+        visual.push_back(static_cast<char>(0x20u | 6u));
+        visual += "weapon";
+        visual.push_back(static_cast<char>(0x80u | (8u << 3u) | 5u)); // compact RefNum userdata
+        visual += "RefNum";
+        visual.append(8, '\x07');
+        visual.push_back(char(0x04)); // TABLE_END
+
+        visual.push_back(static_cast<char>(0x20u | 11u));
+        visual += "ragdollPose";
+        visual.push_back(char(0x01)); // LONG_STRING
+        const std::string pose = "RGB3" + std::string(40, 'r');
+        appendU32(visual, static_cast<std::uint32_t>(pose.size()));
+        visual += pose;
+        visual.push_back(char(0x04)); // TABLE_END
+
+        ESM::ESMWriter writer;
+        std::ostringstream stream;
+        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+        writer.setRecordCount(1);
+        writer.save(stream);
+        const auto record = [&](ESM::NAME type, const auto& body) {
+            writer.startRecord(type);
+            body();
+            writer.endRecord(type);
+        };
+        record("SAVE", [&] { writer.writeHNString("PLNA", "Player"); });
+        record("LUAM", [&] {
+            writer.writeHNString("LUAP", "scripts/brutal_morrowind/ragdoll_local.lua");
+            writer.writeHNString("LUAP", "scripts/quest.lua");
+        });
+        record("CSTA", [&] {
+            writer.writeHNString("OBJE", "dead owner");
+            writer.writeHNT("LUAS", 0);
+            writer.writeHNString("LUAD", visual);
+            writer.writeHNT("LUAS", 1);
+            writer.writeHNString("LUAD", "quest progress");
+        });
+        record("PLAY", [&] { writer.writeHNString("NAME", "player"); });
+        record("GLOB", [&] { writer.writeHNString("NAME", "CharGenState"); });
+        record("WTHR", [&] { writer.writeHNT("TIME", 7); });
+        record("KEYS", [&] { writer.writeHNT("TYPE", 0); });
+        writer.close();
+
+        std::string bytes = stream.str();
+        Recovery::seal(bytes);
+
+        flip(bytes, "RGB3");
+        Recovery::Report report;
+        Recovery::prepare(bytes);
+        EXPECT_EQ(report.mDiscarded, 1u);
+        EXPECT_EQ(bytes.find("rrrrrrrr"), bytes.npos);
+        EXPECT_NE(bytes.find("wallPin"), bytes.npos);
+        EXPECT_NE(bytes.find("WPN1"), bytes.npos);
+        EXPECT_NE(bytes.find("quest progress"), bytes.npos);
+
+        Recovery::seal(bytes);
+        Recovery::Report second;
+        Recovery::prepare(bytes);
+        EXPECT_EQ(second.mDiscarded, 0u);
+        EXPECT_NE(bytes.find("WPN1"), bytes.npos);
+    }
+
+    TEST(SaveRecovery, deletingLastSaveRemovesEmptyRecoveryDirectories)
+    {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = std::filesystem::temp_directory_path() / ("openmw_sv104_" + std::to_string(stamp));
+        struct TempCleanup
+        {
+            std::filesystem::path dir;
+            ~TempCleanup()
+            {
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        } guard{ root };
+
+        const auto writeSave = [](const std::filesystem::path& path) {
+            std::filesystem::create_directories(path.parent_path());
+            std::ofstream out(path, std::ios::binary);
+            ESM::ESMWriter writer;
+            writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+            writer.setRecordCount(1);
+            writer.save(out);
+            writer.startRecord(ESM::REC_SAVE);
+            ESM::SavedGame profile{};
+            profile.mContentFiles = { "Morrowind.esm" };
+            profile.mPlayerName = "Test";
+            profile.mPlayerLevel = 1;
+            profile.mDescription = "Save 1";
+            profile.save(writer);
+            writer.endRecord(ESM::REC_SAVE);
+            writer.close();
+        };
+
+        // Case 1: Deleting the final save removes empty .recovery/protected, .recovery, and the character folder.
+        {
+            const auto charDir = root / "char_empty";
+            const auto savePath = charDir / "save1.omwsave";
+            writeSave(savePath);
+            writeSave(Recovery::backupPath(savePath));
+            std::filesystem::create_directories(Recovery::protectionPath(savePath).parent_path());
+            std::ofstream(Recovery::protectionPath(savePath), std::ios::binary) << "1";
+
+            MWState::Character character(charDir, "Morrowind.esm");
+            ASSERT_NE(character.begin(), character.end());
+            character.deleteSlot(&*character.begin());
+            EXPECT_FALSE(std::filesystem::exists(charDir / ".recovery" / "protected"));
+            EXPECT_FALSE(std::filesystem::exists(charDir / ".recovery"));
+            character.cleanup();
+            EXPECT_FALSE(std::filesystem::exists(charDir));
+        }
+
+        // Case 2: Non-empty .recovery (e.g. another file inside) must NOT be deleted.
+        {
+            const auto charDir = root / "char_nonempty";
+            const auto savePath = charDir / "save1.omwsave";
+            const auto otherBackup = charDir / ".recovery" / "other.omwsave.tmp.1.1";
+            writeSave(savePath);
+            writeSave(Recovery::backupPath(savePath));
+            std::filesystem::create_directories(Recovery::protectionPath(savePath).parent_path());
+            std::ofstream(Recovery::protectionPath(savePath), std::ios::binary) << "1";
+            std::ofstream(otherBackup, std::ios::binary) << "keep";
+
+            MWState::Character character(charDir, "Morrowind.esm");
+            ASSERT_NE(character.begin(), character.end());
+            character.deleteSlot(&*character.begin());
+            character.cleanup();
+            EXPECT_FALSE(std::filesystem::exists(charDir / ".recovery" / "protected"));
+            EXPECT_TRUE(std::filesystem::exists(otherBackup));
+            EXPECT_TRUE(std::filesystem::exists(charDir));
+        }
+    }
+
+    TEST(SaveRecovery, bloodRecordsUnpackRejectsShortInput)
+    {
+        Recovery::Report report;
+        const std::string emptyWorld = MWRender::BloodRecords::unpack("", false);
+        const std::string shortWorld = MWRender::BloodRecords::unpack("BW", false);
+        const std::string shortActor = MWRender::BloodRecords::unpack("BMD", true);
+        EXPECT_EQ(report.mDiscarded, 3u);
+        EXPECT_TRUE(emptyWorld.starts_with("BWB3"));
+        EXPECT_EQ(emptyWorld.size(), 4u + 4u * 4u);
+        EXPECT_EQ(shortWorld, emptyWorld);
+        EXPECT_TRUE(shortActor.starts_with("BMD1"));
+        EXPECT_EQ(shortActor.size(), 4u + 4u);
     }
 }

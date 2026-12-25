@@ -37,6 +37,7 @@ namespace MWMechanics
         constexpr float kMaxStepUp = 36.f;
         constexpr float kChainYieldRange = 85.f;
         constexpr int kMaxChainDepth = 2;
+        constexpr float kChainNudgeInterval = 0.20f;
 
         osg::Vec3f horizontalUnit(const osg::Vec3f& v)
         {
@@ -339,7 +340,13 @@ namespace MWMechanics
             return;
 
         const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
-        std::vector<MWWorld::Ptr> neighbors;
+        thread_local std::vector<MWWorld::Ptr> neighbors;
+        neighbors.clear();
+        struct ClearNeighbors
+        {
+            std::vector<MWWorld::Ptr>& vec;
+            ~ClearNeighbors() { vec.clear(); }
+        } guard{ neighbors };
         MWBase::Environment::get().getMechanicsManager()->getActorsInRange(actorPos, kChainYieldRange, neighbors);
         for (MWWorld::Ptr& neighbor : neighbors)
         {
@@ -387,6 +394,7 @@ namespace MWMechanics
                 return true; // No safe place to yield (e.g. narrow ledge or surrounded by water).
         }
 
+        const float prevPhaseTime = mPhaseTime;
         mPhaseTime += duration;
         stats.setMovementFlag(CreatureStats::Flag_Run, false);
 
@@ -433,7 +441,13 @@ namespace MWMechanics
                 }
 
                 const osg::Vec3f moveDir = horizontalUnit(toTarget);
-                nudgeBlockingNeighbors(actor, player, moveDir);
+                if (duration > 0.f
+                    && (prevPhaseTime == 0.f
+                        || std::floor(mPhaseTime / kChainNudgeInterval)
+                            > std::floor(prevPhaseTime / kChainNudgeInterval)))
+                {
+                    nudgeBlockingNeighbors(actor, player, moveDir);
+                }
 
                 if (distXY <= 72.f)
                 {

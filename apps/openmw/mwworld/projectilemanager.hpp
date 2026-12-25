@@ -171,6 +171,7 @@ namespace MWWorld
 
         std::vector<MagicBoltState> mMagicBolts;
         std::vector<ProjectileState> mProjectiles;
+        std::optional<MWPhysics::ProjectileShield> collectActorProjectileShield(const Ptr& actor) const;
         std::vector<MWPhysics::ProjectileShield> collectProjectileShields(const osg::Vec3f& nearby, float radius) const;
 
         /// Place a missile as a world item with its tip \a depth past \a tip along \a direction.

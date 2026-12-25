@@ -289,9 +289,12 @@ namespace MWLua
         sol::state_view lua = context.sol();
         addJournalEntryBindings(player, lua, journal);
 
-        player["_requestWeaponWipe"] = [](const SelfObject& self, sol::optional<bool> manual) {
+        player["_requestWeaponWipe"] = [context](const SelfObject& self, sol::optional<bool> manual) {
             verifyPlayer(self);
-            MWBase::Environment::get().getWorld()->getPlayer().requestWeaponWipe(manual.value_or(false));
+            const bool isManual = manual.value_or(false);
+            context.mLuaManager->addAction(
+                [isManual] { MWBase::Environment::get().getWorld()->getPlayer().requestWeaponWipe(isManual); },
+                "RequestWeaponWipe");
         };
 
         player["quests"] = [](const Object& object) {

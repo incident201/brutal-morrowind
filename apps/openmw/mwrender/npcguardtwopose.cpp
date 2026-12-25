@@ -384,9 +384,11 @@ namespace MWRender
         // follow the rigid item. Elbow swivel need not interpolate linearly.
         bool solvePairedStep(const std::array<GuardJointSource, 2>& rigs, const osg::Matrixf& itemActor,
             const std::array<osg::Matrixf, 2>& handFromItem, const WideHeadStyle& style, const PairedSolution& previous,
-            const std::array<std::array<osg::Quat, 3>, 2>& previousRotations, float duration, unsigned& evaluations,
-            PairedSolution& result)
+            const std::array<std::array<osg::Quat, 3>, 2>& previousRotations, float duration, bool urgent,
+            unsigned& evaluations, PairedSolution& result)
         {
+            const float upperSpeed = urgent ? 420.f : 240.f;
+            const float lowerSpeed = urgent ? 600.f : 360.f;
             result.itemActor = itemActor;
             unsigned calls = 0;
             for (unsigned side = 0; side < 2; ++side)
@@ -403,7 +405,7 @@ namespace MWRender
                 // Try the previous elbow angle first. A stationary guard often
                 // already has a zero-cost solution for both arms.
                 float shoulderDistance = 0.f;
-                const float speedLimit = 240.f * duration + .05f;
+                const float speedLimit = upperSpeed * duration + .05f;
                 float swivelLimit = 12.f;
                 for (int step = 0; step <= 24; ++step)
                 {
@@ -444,7 +446,7 @@ namespace MWRender
                     {
                         const float change
                             = rotationDistanceDegrees(previousRotations[side][joint], pose.local[joint].getRotate());
-                        speedOk = speedOk && change <= (joint ? 360.f : 240.f) * duration + .05f;
+                        speedOk = speedOk && change <= (joint ? lowerSpeed : upperSpeed) * duration + .05f;
                         cost += change * change;
                     }
                     // Leave the wrist a little room for torso motion. Hugging
@@ -638,7 +640,7 @@ namespace MWRender
                     animation->fitNpcTwoHandGuardPose(*visitor);
             }
         };
-        bool enabled = false, releasing = false, published = false, referenceReady = false;
+        bool enabled = false, urgent = false, releasing = false, published = false, referenceReady = false;
         bool snapshot = false, cache = false, cachedNatural = false, wideHeadMode = false;
         bool cachedExplicitPronation = false, refining = false, refinementFinished = false;
         bool refinementSweepImproved = false;
@@ -697,6 +699,7 @@ namespace MWRender
     void WeaponActorAnimation::setNpcTwoHandGuardTarget(bool enabled, const osg::Vec3f& point, const osg::Vec3f& direction,
         const osg::Vec3f& stroke)
     {
+        const bool urgent = gPendingTwoHandGuardUrgent;
         enabled = enabled && finite(point) && finite(direction) && direction.length2() > .01f;
         if (!mNpcTwoHandGuardPose)
         {
@@ -727,6 +730,7 @@ namespace MWRender
                 mNpcGuardRigAudit.reset();
             }
             pose.releasing = false;
+            pose.urgent = urgent;
             pose.target = point;
             pose.incoming = direction;
             pose.stroke = finite(stroke) ? stroke : osg::Vec3f();
@@ -734,6 +738,8 @@ namespace MWRender
             // Re-evaluate the distance even on a cached guard as they close.
             pose.maxOffset = std::clamp(pose.incoming.normalize() - 28.f, 8.f, 40.f);
         }
+        else
+            pose.urgent = false;
         pose.enabled = enabled;
         updateNpcTwoHandGuardPose(0.f);
     }
@@ -1219,7 +1225,7 @@ namespace MWRender
         }
         else
         {
-            pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
+            pose.weight = std::clamp(pose.weight + duration / (pose.urgent ? .045f : .09f), 0.f, 1.f);
             audit.weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
             // A blow can hit the actual crossguard even when the ideal
             // intercept is out of reach, especially on a shot at the hands.
@@ -1760,11 +1766,14 @@ namespace MWRender
             const float angular = rotationDistanceDegrees(
                 rotationOnly(pose.currentItemActor).getRotate(), rotationOnly(targetItem).getRotate());
             const float travel = osg::Vec3f(targetItem.getTrans() - pose.currentItemActor.getTrans()).length();
+            const float upperSpeed = pose.urgent ? 420.f : 240.f;
+            const float lowerSpeed = pose.urgent ? 600.f : 360.f;
+            const float travelSpeed = pose.urgent ? 315.f : 180.f;
             float amount = 1.f;
             if (angular > .001f)
-                amount = std::min(amount, 240.f * duration / angular);
+                amount = std::min(amount, upperSpeed * duration / angular);
             if (travel > .001f)
-                amount = std::min(amount, 180.f * duration / travel);
+                amount = std::min(amount, travelSpeed * duration / travel);
             amount *= audit.weight;
             bool accepted = false;
             const auto full = desired;
@@ -1788,8 +1797,8 @@ namespace MWRender
             const auto tryStep = [&](float fraction, PairedSolution& candidate) {
                 if (continueElbows)
                     return solvePairedStep(rigs, interpolateItem(pose.currentItemActor, targetItem, fraction),
-                        handFromItem, wideStyle, previous, previousRotations, duration, audit.searchCandidates,
-                        candidate);
+                        handFromItem, wideStyle, previous, previousRotations, duration, pose.urgent,
+                        audit.searchCandidates, candidate);
                 std::array<float, 2> swivel, pronation;
                 for (unsigned side = 0; side < 2; ++side)
                 {
@@ -1807,7 +1816,7 @@ namespace MWRender
                             candidateSpeedOk = candidateSpeedOk
                                 && rotationDistanceDegrees(pose.publishedRotations[side][joint],
                                        candidate.arms[side].local[joint].getRotate())
-                                    <= (joint ? 360.f : 240.f) * duration + .05f;
+                                    <= (joint ? lowerSpeed : upperSpeed) * duration + .05f;
                 return candidate.natural && candidateSpeedOk;
             };
             if (continueElbows)
@@ -1897,13 +1906,7 @@ namespace MWRender
             }
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
-        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-        bounds.setTraversalNumber(visitor.getTraversalNumber());
-        if (visitor.getFrameStamp())
-            bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
-        bounds.setNodeMaskOverride(~0u);
-        mObjectRoot->accept(bounds);
+        refreshBoundsAfterPose(mObjectRoot.get(), visitor);
         const auto actualItem = nodeWorld(item);
         if (!actualItem)
             return;
@@ -2123,31 +2126,7 @@ namespace MWRender
         if (!actor)
             return false;
         const osg::Matrixf itemWorld = pose.snapshotItemActor * *actor;
-        out.triangles.reserve(pose.triangles.size());
-        const osg::Vec3f pad(padding, padding, padding);
-        for (std::size_t i = 0; i < pose.triangles.size(); ++i)
-        {
-            const auto& local = pose.triangles[i];
-            PreparedNpcGuardMesh::Tri tri;
-            tri.face = i;
-            for (unsigned k = 0; k < 3; ++k)
-                tri.v[k] = local[k] * itemWorld;
-            if (!finite(tri.v[0]) || !finite(tri.v[1]) || !finite(tri.v[2])
-                || ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length2() < 1e-12f)
-                continue;
-            tri.box.expandBy(tri.v[0]);
-            tri.box.expandBy(tri.v[1]);
-            tri.box.expandBy(tri.v[2]);
-            out.bounds.expandBy(tri.box);
-            tri.box._min -= pad;
-            tri.box._max += pad;
-            out.triangles.push_back(tri);
-        }
-        if (!out.bounds.valid())
-            return false;
-        out.bounds._min -= pad;
-        out.bounds._max += pad;
-        return !out.triangles.empty();
+        return buildPreparedGuardMesh(out, pose.triangles, itemWorld, padding);
     }
 
     std::string WeaponActorAnimation::getNpcTwoHandGuardSurfaceTexture(std::size_t face) const

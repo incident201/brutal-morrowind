@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <unordered_set>
 
 #include <iterator>
 #include <cassert>
@@ -2029,15 +2030,16 @@ void Optimizer::MergeGroupsVisitor::apply(osg::Group &group)
         // surviving NIF record and vertex concatenation after a reload.
         typedef std::map<osg::StateSet*, std::vector<osg::Group*> > GroupMap;
         GroupMap childGroups;
+        std::unordered_set<osg::Group*> seenGroups;
+        seenGroups.reserve(group.getNumChildren());
         for (unsigned int i=0; i<group.getNumChildren(); ++i)
         {
             osg::Node* child = group.getChild(i);
             osg::Group* childGroup = child->asGroup();
             if (childGroup && isOperationPermissible(*childGroup))
             {
-                auto& children = childGroups[childGroup->getStateSet()];
-                if (std::find(children.begin(), children.end(), childGroup) == children.end())
-                    children.push_back(childGroup);
+                if (seenGroups.insert(childGroup).second)
+                    childGroups[childGroup->getStateSet()].push_back(childGroup);
             }
         }
 

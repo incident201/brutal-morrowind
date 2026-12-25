@@ -288,6 +288,7 @@ namespace SceneUtil
                 return true;
             return ss->getAttributeList().empty() && ss->getTextureAttributeList().empty()
                 && ss->getUniformList().empty() && ss->getModeList().empty() && ss->getTextureModeList().empty()
+                && ss->getDefineList().empty() && ss->getRenderingHint() == osg::StateSet::DEFAULT_BIN
                 && ss->getRenderBinMode() == osg::StateSet::INHERIT_RENDERBIN_DETAILS;
         }
 
@@ -646,6 +647,12 @@ namespace SceneUtil
                 {
                     if (!ok || !checkNodeCommon(node))
                         return;
+                    if (const auto* xf = node.asTransform();
+                        xf && xf->getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                    {
+                        ok = false;
+                        return;
+                    }
                     if (dynamic_cast<const osg::Switch*>(&node) || dynamic_cast<const osg::LOD*>(&node)
                         || dynamic_cast<const osg::Sequence*>(&node) || dynamic_cast<const osg::Billboard*>(&node)
                         || dynamic_cast<const osg::LightSource*>(&node) || dynamic_cast<const osg::ClipNode*>(&node)
@@ -715,7 +722,14 @@ namespace SceneUtil
             }
             for (const auto& obs : leaf.chain)
             {
-                if (!obs.valid())
+                osg::ref_ptr<osg::Node> n;
+                if (!obs.lock(n))
+                {
+                    batch->cullFastPathBuilt = false;
+                    return false;
+                }
+                if (const osg::Transform* tr = n->asTransform();
+                    tr && tr->getReferenceFrame() != osg::Transform::RELATIVE_RF)
                 {
                     batch->cullFastPathBuilt = false;
                     return false;
@@ -888,7 +902,8 @@ namespace SceneUtil
             for (const auto& rs : part.rigs)
             {
                 osg::ref_ptr<RigGeometry> r;
-                if (!rs.rig.lock(r) || r->mSkeleton != &skeleton || !r->mCachedSkinValid || !r->mData)
+                if (!rs.rig.lock(r) || r->mSkeleton.get() != &skeleton || !r->hasValidSkinTransformCache(skeleton)
+                    || !r->mData)
                     return false;
                 if (!isRigVisibleInSkeleton(*r, &skeleton))
                     return false;
@@ -918,7 +933,8 @@ namespace SceneUtil
                 osg::ref_ptr<RigGeometry> r;
                 if (!rs.rig.lock(r))
                     continue;
-                if (!rs.matches(r->mSourceGeometry.get(), r->getStateSet())
+                if (!r->refreshBatchEffectiveNodeMask()
+                    || !rs.matches(r->mSourceGeometry.get(), r->getStateSet())
                     || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask || r->mSurfaceDecals
                     || r->mBatchHasAncestorCullCallback)
                 {
@@ -1144,9 +1160,9 @@ namespace SceneUtil
 
         for (RigGeometry* rig : collector.rigs)
         {
-            if (!rig || rig->mSkeleton != skel || !rig->mSourceGeometry || !rig->mData)
+            if (!rig || rig->mSkeleton.get() != skel || !rig->mSourceGeometry || !rig->mData)
                 continue;
-            if (!rig->mCachedSkinValid || rig->mNodes.empty())
+            if (!rig->hasValidSkinTransformCache(*skel) || rig->mNodes.empty())
             {
                 batch->incomplete = true;
                 continue;
@@ -1563,6 +1579,66 @@ namespace SceneUtil
 
         using WorldGroups = std::unordered_map<WorldBucketKey, std::vector<WorldCandidate>, WorldBucketKeyHash>;
 
+        struct MergedSubAccum
+        {
+            std::uint32_t materialIndex = 0;
+            std::uint8_t texUnitMask = 0;
+            std::array<osg::ref_ptr<const osg::Texture>, BatchTextureUnits> textures;
+            std::uint32_t totalIndices = 0;
+            std::uint32_t indexOffset = 0;
+            std::uint32_t cursor = 0;
+        };
+
+        struct LocalSubRef
+        {
+            std::uint32_t mergedSubIdx = 0;
+            std::uint32_t srcIndexOffset = 0;
+            std::uint32_t indexCount = 0;
+        };
+
+        struct FlushScratch
+        {
+            std::vector<Skeleton*> uniqueSkeletons;
+            std::vector<osg::ref_ptr<Skeleton>> liveSkeletons;
+            std::unordered_map<Skeleton*, std::vector<RigGeometry*>> rigsBySkeleton;
+            std::vector<osg::ref_ptr<RigGeometry>> livePending;
+            WorldGroups worldGroups;
+            std::vector<DynamicSkinBatch::Partition*> soloParts;
+            std::vector<WorldBucketPlan> worldPlans;
+            std::vector<ActivePartLayout> activeParts;
+            std::unordered_map<std::string, std::uint32_t> mergedMatMap;
+            std::unordered_map<std::string, std::uint32_t> mergedSubMap;
+            std::vector<MergedSubAccum> mergedSubs;
+            std::vector<std::vector<LocalSubRef>> entryLocalSubs;
+            std::vector<std::uint32_t> subOrder;
+            std::string matKey;
+            std::string subKey;
+
+            void clearFrameRefs()
+            {
+                uniqueSkeletons.clear();
+                rigsBySkeleton.clear();
+                livePending.clear();
+                liveSkeletons.clear();
+                worldGroups.clear();
+                soloParts.clear();
+                worldPlans.clear();
+                activeParts.clear();
+                mergedMatMap.clear();
+                mergedSubMap.clear();
+                mergedSubs.clear();
+                for (auto& v : entryLocalSubs)
+                    v.clear();
+                subOrder.clear();
+            }
+        };
+
+        FlushScratch& flushScratch()
+        {
+            static FlushScratch sScratch;
+            return sScratch;
+        }
+
         // Move compatible partitions into shared world-space draws. Any rejected
         // group still goes through the per-skeleton path in the same frame.
         void planWorldGroups(unsigned int frameNumber, WorldGroups& worldGroups,
@@ -1570,6 +1646,7 @@ namespace SceneUtil
             std::size_t& totalStreamBytes, std::size_t& totalWorldIndices)
         {
             auto& pool = skinPool();
+            auto& scratch = flushScratch();
             auto& worldMgr = WorldSkinManager::instance();
             pool.worldSubCopies.clear();
 
@@ -1609,28 +1686,20 @@ namespace SceneUtil
                 plan.entrySubPlans.resize(plan.entries.size());
 
                 // Merge sub-batches across all entries in this bucket by identical (material uniforms + textures).
-                struct MergedSubAccum
-                {
-                    std::uint32_t materialIndex = 0;
-                    std::uint8_t texUnitMask = 0;
-                    std::array<osg::ref_ptr<const osg::Texture>, BatchTextureUnits> textures;
-                    std::uint32_t totalIndices = 0;
-                    std::uint32_t indexOffset = 0;
-                    std::uint32_t cursor = 0;
-                };
-                std::unordered_map<std::string, std::uint32_t> mergedMatMap;
-                std::unordered_map<std::string, std::uint32_t> mergedSubMap;
-                std::vector<MergedSubAccum> mergedSubs;
+                auto& mergedMatMap = scratch.mergedMatMap;
+                auto& mergedSubMap = scratch.mergedSubMap;
+                auto& mergedSubs = scratch.mergedSubs;
+                auto& entryLocalSubs = scratch.entryLocalSubs;
+                auto& mkey = scratch.matKey;
+                auto& skey = scratch.subKey;
+                mergedMatMap.clear();
+                mergedSubMap.clear();
+                mergedSubs.clear();
+                if (entryLocalSubs.size() < plan.entries.size())
+                    entryLocalSubs.resize(plan.entries.size());
+                for (std::size_t ei = 0; ei < plan.entries.size(); ++ei)
+                    entryLocalSubs[ei].clear();
                 slot->materials.clear();
-
-                // Record (mergedSubIdx) for each (entryIdx, localSubIdx).
-                struct LocalSubRef
-                {
-                    std::uint32_t mergedSubIdx = 0;
-                    std::uint32_t srcIndexOffset = 0;
-                    std::uint32_t indexCount = 0;
-                };
-                std::vector<std::vector<LocalSubRef>> entryLocalSubs(plan.entries.size());
 
                 for (std::size_t ei = 0; ei < plan.entries.size(); ++ei)
                 {
@@ -1648,21 +1717,21 @@ namespace SceneUtil
                         if (!es.materials.empty() && sub.materialIndex < es.materials.size())
                         {
                             const auto& mset = es.materials[sub.materialIndex];
-                            std::string mkey;
+                            mkey.clear();
                             mkey.reserve(mset.uniforms.size() * sizeof(const osg::Uniform*));
                             for (const auto& u : mset.uniforms)
                             {
                                 const osg::Uniform* ptr = u.get();
                                 mkey.append(reinterpret_cast<const char*>(&ptr), sizeof(ptr));
                             }
-                            auto [mit, mins] = mergedMatMap.emplace(
-                                std::move(mkey), static_cast<std::uint32_t>(slot->materials.size()));
+                            auto [mit, mins] = mergedMatMap.try_emplace(
+                                mkey, static_cast<std::uint32_t>(slot->materials.size()));
                             if (mins)
                                 slot->materials.push_back(mset);
                             mergedMatIdx = mit->second;
                         }
 
-                        std::string skey;
+                        skey.clear();
                         skey.reserve(sizeof(mergedMatIdx) + 1 + BatchTextureUnits * sizeof(const osg::Texture*));
                         skey.append(reinterpret_cast<const char*>(&mergedMatIdx), sizeof(mergedMatIdx));
                         skey.push_back(static_cast<char>(sub.texUnitMask));
@@ -1673,7 +1742,7 @@ namespace SceneUtil
                         }
 
                         auto [sit, sins]
-                            = mergedSubMap.emplace(std::move(skey), static_cast<std::uint32_t>(mergedSubs.size()));
+                            = mergedSubMap.try_emplace(skey, static_cast<std::uint32_t>(mergedSubs.size()));
                         if (sins)
                         {
                             MergedSubAccum acc;
@@ -1699,7 +1768,8 @@ namespace SceneUtil
                 }
 
                 // Order merged sub-batches by (materialIndex, textures) to minimize GL state switches.
-                std::vector<std::uint32_t> order(mergedSubs.size());
+                auto& order = scratch.subOrder;
+                order.resize(mergedSubs.size());
                 for (std::uint32_t i = 0; i < mergedSubs.size(); ++i)
                     order[i] = i;
                 std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
@@ -1821,25 +1891,29 @@ namespace SceneUtil
 
         // Group queued rigs by Skeleton and update bone matrices only when not already
         // finalized by tryUpdateDynamicSkinFastPath() during this frame's UpdateVisitor.
-        std::vector<Skeleton*> uniqueSkeletons;
-        std::unordered_map<Skeleton*, std::vector<RigGeometry*>> rigsBySkeleton;
+        auto& scratch = flushScratch();
+        scratch.clearFrameRefs();
+        auto& uniqueSkeletons = scratch.uniqueSkeletons;
+        auto& liveSkeletons = scratch.liveSkeletons;
+        auto& rigsBySkeleton = scratch.rigsBySkeleton;
+        auto& livePending = scratch.livePending;
         uniqueSkeletons.reserve(32);
-        std::vector<osg::ref_ptr<RigGeometry>> livePending;
+        liveSkeletons.reserve(32);
         livePending.reserve(pool.pending.size());
         for (const auto& weakRig : pool.pending)
         {
             osg::ref_ptr<RigGeometry> rig;
-            if (!weakRig.lock(rig) || !rig->mSkeleton)
+            osg::ref_ptr<Skeleton> skel;
+            if (!weakRig.lock(rig) || !rig->mSkeleton.lock(skel))
                 continue;
-            auto& list = rigsBySkeleton[rig->mSkeleton];
+            Skeleton* skelPtr = skel.get();
+            auto& list = rigsBySkeleton[skelPtr];
             if (list.empty())
             {
-                uniqueSkeletons.push_back(rig->mSkeleton);
-                if (rig->mSkeleton->getFastPathBonesUpdatedFrame() != frameNumber
-                    || rig->mSkeleton->needsBoneMatrixUpdate())
-                {
-                    rig->mSkeleton->forceUpdateBoneMatrices();
-                }
+                uniqueSkeletons.push_back(skelPtr);
+                if (skelPtr->getFastPathBonesUpdatedFrame() != frameNumber || skelPtr->needsBoneMatrixUpdate())
+                    skelPtr->forceUpdateBoneMatrices();
+                liveSkeletons.push_back(std::move(skel));
             }
             list.push_back(rig.get());
             livePending.push_back(std::move(rig));
@@ -1851,8 +1925,8 @@ namespace SceneUtil
         const bool worldBatchEnabled = BatchSettings::get().worldSkin && worldMgr.root != nullptr
             && worldMgr.actorMask != 0 && worldMgr.sceneRoot.lock(worldSceneRoot);
 
-        WorldGroups worldGroups;
-        std::vector<DynamicSkinBatch::Partition*> soloParts;
+        auto& worldGroups = scratch.worldGroups;
+        auto& soloParts = scratch.soloParts;
         soloParts.reserve(uniqueSkeletons.size() * 2);
 
         for (Skeleton* skel : uniqueSkeletons)
@@ -1869,7 +1943,7 @@ namespace SceneUtil
                     for (const auto& rs : part.rigs)
                     {
                         osg::ref_ptr<RigGeometry> r;
-                        if (!rs.rig.lock(r) || !r->mData || r->mSkeleton != skel
+                        if (!rs.rig.lock(r) || !r->mData || r->mSkeleton.get() != skel
                             || !rs.matches(r->mSourceGeometry.get(), r->getStateSet())
                             || r->mBatchEffectiveNodeMask != rs.effectiveNodeMask || r->mSurfaceDecals
                             || r->mBatchHasAncestorCullCallback || !isRigVisibleInSkeleton(*r, skel))
@@ -1935,14 +2009,14 @@ namespace SceneUtil
             }
         }
 
-        std::vector<WorldBucketPlan> worldPlans;
+        auto& worldPlans = scratch.worldPlans;
         std::size_t totalStreamBytes = 0;
         std::size_t totalWorldIndices = 0;
         planWorldGroups(frameNumber, worldGroups, soloParts, worldPlans, totalStreamBytes, totalWorldIndices);
 
         // Reserve per-skeleton staging offsets for remaining solo partitions.
         bool bindingsReady = true;
-        std::vector<ActivePartLayout> activeParts;
+        auto& activeParts = scratch.activeParts;
         activeParts.reserve(soloParts.size());
         for (DynamicSkinBatch::Partition* part : soloParts)
         {
@@ -2148,7 +2222,8 @@ namespace SceneUtil
                 view.localToOutIsIdentity = task.localToOut.isIdentity();
                 view.skinTransform = rig.mSkinTransform;
                 rig.mLastFrameNumber = rig.mBatchedStreamFrame = frameNumber;
-                rig.mLastSkinnedPoseVersion = rig.mSkeleton->getPoseVersion();
+                if (osg::ref_ptr<Skeleton> skel; rig.mSkeleton.lock(skel))
+                    rig.mLastSkinnedPoseVersion = skel->getPoseVersion();
             }
             for (Skeleton* skel : uniqueSkeletons)
                 if (const auto& batch = skel->getDynamicSkinBatch(); batch && !batch->partitions.empty())
@@ -2170,6 +2245,7 @@ namespace SceneUtil
                              << " totalWorldIndices=" << totalWorldIndices;
         }
 
+        scratch.clearFrameRefs();
         pool.pending.clear();
     }
 

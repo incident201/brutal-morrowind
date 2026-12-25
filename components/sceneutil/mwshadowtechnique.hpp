@@ -318,6 +318,7 @@ namespace SceneUtil {
         unsigned int                            _worldMask = ~0u;
         unsigned int                            _shadowOnlyMask = 0u;
 
+        mutable std::mutex                      _shadowCullCaptureMutex;
         ShadowCullCapture                       _shadowCullCapture;
 
         class DebugHUD final : public osg::Referenced

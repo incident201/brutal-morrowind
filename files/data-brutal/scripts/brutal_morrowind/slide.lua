@@ -124,7 +124,7 @@ end
 
 local function hasHandWeapon()
     if types.Actor.getStance(self)~=types.Actor.STANCE.Weapon then return false end
-    local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+    local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
     if not weapon or not types.Weapon.objectIsInstance(weapon)then return false end
     local kind,W=types.Weapon.record(weapon).type,types.Weapon.TYPE
     return kind==W.ShortBladeOneHand or kind==W.LongBladeOneHand
@@ -246,7 +246,7 @@ local function update(dt, state)
         previousPosition, seen, seenProps, impacted, slideStepTime, slideStepDistance, slideAge, slideDistance = nil, nil, nil, false, 0, 0, 0, 0
         return state
     end
-    if dt <= 0 or I.UI.getMode() or not previousPosition then return end
+    if dt <= 0 or I.UI.getMode() or not previousPosition then return state end
     local prevPos = previousPosition
     local step = util.vector3(self.position.x - prevPos.x, self.position.y - prevPos.y, 0)
     previousPosition = self.position
@@ -261,13 +261,13 @@ local function update(dt, state)
     end
     -- Only active glide phases above minimum speed can ragdoll-trip an NPC;
     -- rising exit (phase 3) and stalled slides cannot trip.
-    if not state.moving or (state.phase ~= 1 and state.phase ~= 2) then return end
+    if not state.moving or (state.phase ~= 1 and state.phase ~= 2) then return state end
     if contactSpeed >= 80 then
         scatterSlideProps(prevPos, stepLen)
     end
     local minTripSpeed = settings.get('movementEnabled') and C.slideMinTripSpeed
         or math.min(C.slideMinTripSpeed, types.Actor.getRunSpeed(self) * 0.75)
-    if contactSpeed < minTripSpeed then return end
+    if contactSpeed < minTripSpeed then return state end
     -- Prevent point-blank slide knockdowns: the player must actually drop low,
     -- extend the boot, and cover real glide distance before tripping an NPC.
     -- Any NPC bumped directly in front during that entry windup is marked seen
@@ -286,12 +286,12 @@ local function update(dt, state)
                 seen[target.id] = true
             end
         end
-        return
+        return state
     end
     local adrenalineReady = settings.get('adrenalineEnabled') and I.BrutalAdrenaline
         and I.BrutalAdrenaline.status().ready == true
     local adrenalineBowling = adrenalineReady
-    if not adrenalineBowling and impacted then return end
+    if not adrenalineBowling and impacted then return state end
     -- Sword ownership suppresses foot damage, never the physical knockdown.
     -- An NPC must yield to the slide while the real blade is still preparing.
     local handOwned = state.attacking==true or handStrikeRequested()
@@ -326,6 +326,7 @@ local function update(dt, state)
         end
         targets = closest and { closest } or {}
     end
+    local tripped = false
     for _, target in ipairs(targets) do
         local speed=math.max(C.slideMinTripSpeed,math.min(500,contactSpeed))
         -- Queue directly in this synchronized input frame, before another
@@ -338,6 +339,7 @@ local function update(dt, state)
         local throw=finisherReady and .8 or 1
         local brake = not adrenalineBowling
         if trip(self,target,direction*(speed*throw)+util.vector3(0,0,speed*.25*throw),brake) then
+            tripped = true
             tripRequests=tripRequests+1
             seen[target.id]=true
             if brake then impacted = true end
@@ -348,6 +350,7 @@ local function update(dt, state)
             end
         end
     end
+    return tripped and nil or state
 end
 
 local function frame()

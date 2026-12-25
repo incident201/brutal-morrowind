@@ -545,11 +545,14 @@ namespace MWRender
                     double exactRatio = 0.0;
                     double baryU = 0.0;
                     double baryV = 0.0;
-                    if (!candidate(segment, v0, e1, e2, lowerRatio, exactRatio, baryU, baryV))
+                    bool exactInside = false;
+                    if (!candidate(segment, v0, e1, e2, lowerRatio, exactRatio, baryU, baryV, exactInside))
                         continue;
 
                     SwordSegmentHit& hit = shared.hits[index];
-                    if (mCurrentDrawable.needsConfirm)
+                    // Never admit conservative epsilon-band hits (outside exact triangle/segment bounds)
+                    // directly as confirmed layer hits; route them through exact confirmation instead.
+                    if (mCurrentDrawable.needsConfirm || !exactInside)
                         hit.needsConfirm = true;
 
                     const float lowerF = static_cast<float>(lowerRatio);
@@ -630,9 +633,10 @@ namespace MWRender
             }
         }
 
-        // Generous Moller-Trumbore, both windings. Returns lower-bound, exact ratios and barycentrics.
+        // Generous Moller-Trumbore, both windings. Returns lower-bound, exact ratios, barycentrics,
+        // and whether the intersection lies strictly inside exact triangle and segment bounds.
         static bool candidate(const Segment& segment, const osg::Vec3d& v0, const osg::Vec3d& e1, const osg::Vec3d& e2,
-            double& lowerRatio, double& exactRatio, double& outU, double& outV)
+            double& lowerRatio, double& exactRatio, double& outU, double& outV, bool& exactInside)
         {
             constexpr double barycentricEps = 1e-4;
             const osg::Vec3d p = segment.direction ^ e2;
@@ -655,6 +659,8 @@ namespace MWRender
             exactRatio = std::clamp(distance * segment.invLength, 0.0, 1.0);
             outU = u;
             outV = v;
+            exactInside = (u >= 0.0 && v >= 0.0 && u + v <= 1.0)
+                && (distance >= 0.0 && distance <= segment.length);
             return true;
         }
 

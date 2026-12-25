@@ -29,6 +29,7 @@
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/meleeocclusion.hpp"
+#include "../mwmechanics/wristcontact.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/inventorystore.hpp"
@@ -230,6 +231,24 @@ namespace MWRender
             seg.expandBy(b);
             return seg.intersects(box);
         }
+
+        osg::Matrixd projectFirstPersonMatrixD(const osg::Matrixd& poseD, const osg::Matrixd& cameraWorldD,
+            const osg::Matrixd& invCameraWorldD, float fovRatio)
+        {
+            if (std::abs(fovRatio - 1.f) < 1e-5f)
+                return poseD;
+            const double ratioD = static_cast<double>(fovRatio);
+            return poseD * invCameraWorldD * osg::Matrixd::scale(ratioD, ratioD, 1.0) * cameraWorldD;
+        }
+
+        osg::Matrixd depthScaleFirstPersonMatrixD(const osg::Matrixd& projectedPoseD, const osg::Matrixd& cameraWorldD,
+            const osg::Matrixd& invCameraWorldD, float depthScale)
+        {
+            if (depthScale <= 1.001f)
+                return projectedPoseD;
+            const double sd = static_cast<double>(depthScale);
+            return projectedPoseD * invCameraWorldD * osg::Matrixd::scale(sd, sd, sd) * cameraWorldD;
+        }
     }
 
     WeaponPoseDecomposed::WeaponPoseDecomposed(const osg::Matrixf& matrix)
@@ -328,6 +347,39 @@ namespace MWRender
         return result;
     }
 
+    bool ensureWeaponSweepMesh(
+        WeaponPoseHistory& state, osg::Node* node, const ESM::RefId& weaponType, bool buildRecoilHull)
+    {
+        if (!node)
+            return false;
+        const bool wantSyntheticHand = weaponType.empty();
+        const bool nodeChanged = node != state.node.get() || state.isSyntheticHand != wantSyntheticHand;
+        const bool typeChanged = state.cachedWeaponType != weaponType;
+        if (nodeChanged || typeChanged)
+            state.recoilHullAttempted = false;
+        const bool needRecoilHull
+            = buildRecoilHull && !wantSyntheticHand && state.mesh.recoilHull.empty() && !state.recoilHullAttempted;
+        if (nodeChanged || needRecoilHull)
+        {
+            state.node = node;
+            state.isSyntheticHand = wantSyntheticHand;
+            state.cachedWeaponType = weaponType;
+            state.recoilHullAttempted = buildRecoilHull && !wantSyntheticHand;
+            if (nodeChanged)
+            {
+                state.history = false;
+                state.materialWitness = false;
+                state.recoilAge = -1.f;
+            }
+            state.mesh = wantSyntheticHand ? buildUnarmedHandGeometry(6.5f) : extractWeaponMesh(node, buildRecoilHull);
+        }
+        else if (typeChanged)
+        {
+            state.cachedWeaponType = weaponType;
+        }
+        return !state.mesh.empty();
+    }
+
     WeaponColliderAdjust computeWeaponColliderAdjust(bool isPlayer, bool firstPersonViewmodel,
         const ESM::RefId& weaponType, const WeaponMeshGeometry& mesh, const osg::Vec3f& aimForward)
     {
@@ -408,6 +460,15 @@ namespace MWRender
             earliestStop = std::min(earliestStop, candidate.when);
     }
 
+    bool hasPropBeforeOrAtWall(const WeaponSweepResult& result)
+    {
+        if (!result.wallContact)
+            return false;
+        const float wallTime = result.wallContact->when;
+        return std::any_of(result.propContacts.begin(), result.propContacts.end(),
+            [wallTime](const SweepContact& prop) { return prop.when <= wallTime + 1e-4f; });
+    }
+
     void pruneAndSortSweepContacts(WeaponSweepResult& result)
     {
         if (result.wallContact)
@@ -423,10 +484,6 @@ namespace MWRender
             result.propContacts.erase(
                 std::remove_if(result.propContacts.begin(), result.propContacts.end(), afterWall),
                 result.propContacts.end());
-
-            // If an actor was hit strictly BEFORE or AT the wall contact, the actor hit wins over wall bounce!
-            if (!result.actorContacts.empty())
-                result.wallContact.reset();
         }
 
         // A single time bucket can include contacts from both sides of a
@@ -461,17 +518,34 @@ namespace MWRender
             * osg::Matrixf::translate(a.translation * (1.f - t) + b.translation * t);
     }
 
-    osg::Matrixf projectFirstPersonMatrix(const osg::Matrixf& pose, const osg::Matrixf& cameraWorld, float fovRatio)
+    osg::Matrixf projectFirstPersonMatrix(const osg::Matrixd& pose, const osg::Matrixd& cameraWorld,
+        const osg::Matrixd& invCameraWorld, float fovRatio)
+    {
+        return osg::Matrixf(projectFirstPersonMatrixD(pose, cameraWorld, invCameraWorld, fovRatio));
+    }
+
+    osg::Matrixf projectFirstPersonMatrix(const osg::Matrixd& pose, const osg::Matrixd& cameraWorld, float fovRatio)
     {
         if (std::abs(fovRatio - 1.f) < 1e-5f)
-            return pose;
+            return osg::Matrixf(pose);
         // Perform view-space inversion and FOV rescaling in 64-bit double to prevent float cancellation
         // jitter/drift at large world coordinates (e.g. Tamriel Rebuilt / Narsis / Vos at ±350,000+ units).
-        const osg::Matrixd camD(cameraWorld);
-        const osg::Matrixd invCamD = osg::Matrixd::inverse(camD);
-        const osg::Matrixd res = osg::Matrixd(pose) * invCamD
-            * osg::Matrixd::scale(static_cast<double>(fovRatio), static_cast<double>(fovRatio), 1.0) * camD;
-        return osg::Matrixf(res);
+        return osg::Matrixf(projectFirstPersonMatrixD(pose, cameraWorld, osg::Matrixd::inverse(cameraWorld), fovRatio));
+    }
+
+    osg::Matrixf depthScaleFirstPersonMatrix(const osg::Matrixd& projectedPose, const osg::Matrixd& cameraWorld,
+        const osg::Matrixd& invCameraWorld, float depthScale)
+    {
+        return osg::Matrixf(depthScaleFirstPersonMatrixD(projectedPose, cameraWorld, invCameraWorld, depthScale));
+    }
+
+    osg::Matrixf depthScaleFirstPersonMatrix(
+        const osg::Matrixd& projectedPose, const osg::Matrixd& cameraWorld, float depthScale)
+    {
+        if (depthScale <= 1.001f)
+            return osg::Matrixf(projectedPose);
+        return osg::Matrixf(
+            depthScaleFirstPersonMatrixD(projectedPose, cameraWorld, osg::Matrixd::inverse(cameraWorld), depthScale));
     }
 
     float angleBetweenQuats(const osg::Quat& a, const osg::Quat& b)
@@ -504,19 +578,7 @@ namespace MWRender
             return false;
         }
 
-        const bool wantSyntheticHand = weaponType.empty();
-        if (node != state.node.get() || state.isSyntheticHand != wantSyntheticHand
-            || (buildRecoilHull && state.mesh.recoilHull.empty() && !wantSyntheticHand))
-        {
-            state.node = node;
-            state.isSyntheticHand = wantSyntheticHand;
-            state.cachedWeaponType = weaponType;
-            state.history = false;
-            state.materialWitness = false;
-            state.recoilAge = -1.f;
-            state.mesh = wantSyntheticHand ? buildUnarmedHandGeometry(6.5f) : extractWeaponMesh(node, buildRecoilHull);
-        }
-        if (state.mesh.empty())
+        if (!ensureWeaponSweepMesh(state, node, weaponType, buildRecoilHull))
             return false;
 
         const auto paths = node->getParentalNodePaths();
@@ -527,6 +589,7 @@ namespace MWRender
         const osg::Matrixf raw(rawD);
 
         osg::Matrixd cameraWorldD;
+        osg::Matrixd invCameraWorldD;
         osg::Matrixf cameraWorld;
         float fovRatio = 1.f;
         double nearClip = 1.0;
@@ -534,6 +597,10 @@ namespace MWRender
         {
             const osg::Matrixd viewD(camera->getViewMatrix());
             cameraWorldD = osg::Matrixd::inverse(viewD);
+            const osg::Vec3d viewPos = camera->getViewPosition();
+            if (std::isfinite(viewPos.length2()) && (cameraWorldD.getTrans() - viewPos).length2() < 1.0)
+                cameraWorldD.setTrans(viewPos);
+            invCameraWorldD = osg::Matrixd::inverse(cameraWorldD);
             cameraWorld = osg::Matrixf(cameraWorldD);
             double fov = firstPersonFov, aspect = 1.0, farClip = 8192.0;
             if (camera->getProjectionMatrix().getPerspective(fov, aspect, nearClip, farClip) && firstPersonFov > 1.f)
@@ -541,7 +608,8 @@ namespace MWRender
                     / std::tan(osg::DegreesToRadians(static_cast<double>(firstPersonFov)) * 0.5));
         }
 
-        const osg::Matrixf matrix = projectFirstPersonMatrix(raw, cameraWorld, fovRatio);
+        const osg::Matrixd matrixD = projectFirstPersonMatrixD(rawD, cameraWorldD, invCameraWorldD, fovRatio);
+        const osg::Matrixf matrix(matrixD);
         if (!emitSegments)
         {
             // Idle history/wireframe fast-path: record current pose in 64-bit Matrixd with zero
@@ -576,15 +644,21 @@ namespace MWRender
             * osg::Matrixd::rotate(state.previousRootAttitude)
             * osg::Matrixd::translate(osg::Vec3d(state.previousRootPosition)) * parentD;
 
-        const osg::Matrixf previous = projectFirstPersonMatrix(
-            osg::Matrixf(state.previousMatrix), osg::Matrixf(state.previousCamera), state.previousFovRatio);
+        const osg::Matrixd prevCameraD = state.previousCamera;
+        const osg::Matrixd invPrevCameraD = osg::Matrixd::inverse(prevCameraD);
+        const osg::Matrixd previousD
+            = projectFirstPersonMatrixD(state.previousMatrix, prevCameraD, invPrevCameraD, state.previousFovRatio);
+        const osg::Matrixf previous(previousD);
         const WeaponPoseDecomposed a(osg::Matrixf(state.previousMatrix * osg::Matrixd::inverse(previousRootD)));
         const WeaponPoseDecomposed b(osg::Matrixf(rawD * osg::Matrixd::inverse(rootWorldD)));
-        const WeaponPoseDecomposed cameraA(osg::Matrixf(state.previousCamera)), cameraB(cameraWorld);
+        osg::Vec3d camTransA, camScaleA, camTransB, camScaleB;
+        osg::Quat camRotA, camScaleRotA, camRotB, camScaleRotB;
+        prevCameraD.decompose(camTransA, camRotA, camScaleA, camScaleRotA);
+        cameraWorldD.decompose(camTransB, camRotB, camScaleB, camScaleRotB);
 
         const float rootAngle = angleBetweenQuats(state.previousRootAttitude, rootAttitude);
         const float angle = angleBetweenQuats(a.rotation, b.rotation) + rootAngle
-            + (std::abs(fovRatio - 1.f) > 1e-5f ? angleBetweenQuats(cameraA.rotation, cameraB.rotation) : 0.f);
+            + (std::abs(fovRatio - 1.f) > 1e-5f ? angleBetweenQuats(camRotA, camRotB) : 0.f);
         const auto uniformScale = [](const osg::Vec3f& s) {
             return std::abs(s.x() - s.y()) < 0.002f && std::abs(s.x() - s.z()) < 0.002f;
         };
@@ -676,55 +750,59 @@ namespace MWRender
             biasVec *= colliderAdjust.forwardBias;
         }
         const bool hasDepthScale = firstPersonViewmodel && camera && colliderAdjust.combatDepthScale > 1.001f;
-        const auto depthScaled = [&](const osg::Matrixf& projectedMat, const osg::Matrixf& camW) {
+        const auto depthScaled = [&](const osg::Matrixd& projectedMatD, const osg::Matrixd& camD,
+                                     const osg::Matrixd& invCamD) -> osg::Matrixd {
             if (!hasDepthScale)
-                return projectedMat;
-            const double sd = static_cast<double>(colliderAdjust.combatDepthScale);
-            const osg::Matrixd camD(camW);
+                return projectedMatD;
             // Uniform view-space scaling in 64-bit double keeps the exact same on-screen pixel silhouette
             // while restoring compressed 1st-person depth cleanly even at Narsis-scale coordinates!
-            return osg::Matrixf(
-                osg::Matrixd(projectedMat) * osg::Matrixd::inverse(camD) * osg::Matrixd::scale(sd, sd, sd) * camD);
+            return depthScaleFirstPersonMatrixD(projectedMatD, camD, invCamD, colliderAdjust.combatDepthScale);
         };
 
         // A body hit can disarm wall recoil mid-stroke. Both the exact mesh
         // and the reach-adjusted shaft must survive for subsequent actors.
-        const auto addStep = [&](const osg::Matrixf& mPrev, const osg::Matrixf& mCurr, const osg::Matrixf& camPrev,
-                                 const osg::Matrixf& camCurr, float t0, float t1, unsigned bucket, bool withMotion) {
-            const auto addMesh = [&](const osg::Matrixf& p, const osg::Matrixf& q, Source source) {
+        const auto addStep = [&](const osg::Matrixd& mPrevD, const osg::Matrixd& mCurrD, const osg::Matrixd& camPrevD,
+                                 const osg::Matrixd& invCamPrevD, const osg::Matrixd& camCurrD,
+                                 const osg::Matrixd& invCamCurrD, float t0, float t1, unsigned bucket,
+                                 bool withMotion) {
+            const auto addMesh = [&](const osg::Matrixd& pD, const osg::Matrixd& qD, Source source) {
                 if (withMotion)
                     for (const auto& v : state.mesh.vertices)
-                        add(v * p, v * q, t0, t1, true, v, v, bucket, source);
+                        add(osg::Vec3f(osg::Vec3d(v) * pD), osg::Vec3f(osg::Vec3d(v) * qD), t0, t1, true, v, v, bucket,
+                            source);
                 for (const auto& [i, j] : state.mesh.edges)
-                    add(state.mesh.vertices[i] * q, state.mesh.vertices[j] * q, t1, t1, false,
-                        state.mesh.vertices[i], state.mesh.vertices[j], bucket, source);
+                    add(osg::Vec3f(osg::Vec3d(state.mesh.vertices[i]) * qD),
+                        osg::Vec3f(osg::Vec3d(state.mesh.vertices[j]) * qD), t1, t1, false, state.mesh.vertices[i],
+                        state.mesh.vertices[j], bucket, source);
             };
-            addMesh(mPrev, mCurr, Source::Mesh);
-            const osg::Matrixf cPrev = depthScaled(mPrev, camPrev);
-            const osg::Matrixf cCurr = depthScaled(mCurr, camCurr);
+            addMesh(mPrevD, mCurrD, Source::Mesh);
+            const osg::Matrixd cPrevD = depthScaled(mPrevD, camPrevD, invCamPrevD);
+            const osg::Matrixd cCurrD = depthScaled(mCurrD, camCurrD, invCamCurrD);
             if (hasDepthScale)
-                addMesh(cPrev, cCurr, Source::Reach);
+                addMesh(cPrevD, cCurrD, Source::Reach);
             if (hasCombatMargin)
             {
                 if (withMotion)
                 {
                     for (std::size_t vi = 1; vi < combatVerts.size(); ++vi)
-                        add(combatVerts[vi] * cPrev, combatVerts[vi] * cCurr, t0, t1, true, combatVerts[vi],
+                        add(osg::Vec3f(osg::Vec3d(combatVerts[vi]) * cPrevD),
+                            osg::Vec3f(osg::Vec3d(combatVerts[vi]) * cCurrD), t0, t1, true, combatVerts[vi],
                             combatVerts[vi], bucket, Source::Margin);
                 }
                 for (const auto& [i, j] : combatEdges)
-                    add(combatVerts[i] * cCurr, combatVerts[j] * cCurr, t0, t1, false, combatVerts[i], combatVerts[j],
+                    add(osg::Vec3f(osg::Vec3d(combatVerts[i]) * cCurrD),
+                        osg::Vec3f(osg::Vec3d(combatVerts[j]) * cCurrD), t0, t1, false, combatVerts[i], combatVerts[j],
                         bucket, Source::Margin);
             }
             if (hasForwardBias)
             {
-                const osg::Vec3f handCurr = osg::Vec3f(0.f, state.mesh.tip, 0.f) * cCurr;
+                const osg::Vec3f handCurr = osg::Vec3f(osg::Vec3d(0.0, state.mesh.tip, 0.0) * cCurrD);
                 const osg::Vec3f reachCurr = handCurr + biasVec;
                 add(handCurr, reachCurr, t0, t1, false, { 0.f, state.mesh.tip, 0.f }, { 0.f, state.mesh.tip, 0.f },
                     bucket, Source::Margin);
                 if (withMotion)
                 {
-                    const osg::Vec3f handPrev = osg::Vec3f(0.f, state.mesh.tip, 0.f) * cPrev;
+                    const osg::Vec3f handPrev = osg::Vec3f(osg::Vec3d(0.0, state.mesh.tip, 0.0) * cPrevD);
                     add(handPrev + biasVec, reachCurr, t0, t1, true, { 0.f, state.mesh.tip, 0.f },
                         { 0.f, state.mesh.tip, 0.f }, bucket, Source::Margin);
                 }
@@ -736,7 +814,7 @@ namespace MWRender
             outSubSteps = 1;
             if (outStepMatrices)
                 outStepMatrices->push_back(matrix);
-            addStep(matrix, matrix, cameraWorld, cameraWorld, 0.f, 0.f, 0, false);
+            addStep(matrixD, matrixD, cameraWorldD, invCameraWorldD, cameraWorldD, invCameraWorldD, 0.f, 0.f, 0, false);
             return false;
         }
 
@@ -750,10 +828,19 @@ namespace MWRender
         outSegments.reserve(estTotal);
         outRays.reserve(estTotal);
         outBuckets.reserve(estTotal);
-        const auto camAt = [&](float t) {
-            return firstPersonViewmodel ? interpolateWeaponPose(cameraA, cameraB, t) : cameraWorld;
+        const auto camAt = [&](float t) -> osg::Matrixd {
+            if (!firstPersonViewmodel)
+                return cameraWorldD;
+            const double td = static_cast<double>(t);
+            osg::Quat rot, scaleRot;
+            rot.slerp(td, camRotA, camRotB);
+            scaleRot.slerp(td, camScaleRotA, camScaleRotB);
+            return osg::Matrixd::rotate(scaleRot.inverse())
+                * osg::Matrixd::scale(camScaleA * (1.0 - td) + camScaleB * td)
+                * osg::Matrixd::rotate(scaleRot) * osg::Matrixd::rotate(rot)
+                * osg::Matrixd::translate(camTransA * (1.0 - td) + camTransB * td);
         };
-        const auto matrixAt = [&](float t, const osg::Matrixf& camW) {
+        const auto matrixAt = [&](float t, const osg::Matrixd& camD, const osg::Matrixd& invCamD) -> osg::Matrixd {
             osg::Quat attitude;
             attitude.slerp(t, prevRootAttitude, rootAttitude);
             const osg::Vec3d interpPos = osg::Vec3d(prevRootPosition) * (1.0 - t) + osg::Vec3d(rootPosition) * t;
@@ -761,28 +848,33 @@ namespace MWRender
             const osg::Matrixd actorD
                 = osg::Matrixd::scale(interpScale) * osg::Matrixd::rotate(attitude) * osg::Matrixd::translate(interpPos)
                 * parentD;
-            return projectFirstPersonMatrix(
-                osg::Matrixf(osg::Matrixd(interpolateWeaponPose(a, b, t)) * actorD), camW,
+            return projectFirstPersonMatrixD(
+                osg::Matrixd(interpolateWeaponPose(a, b, t)) * actorD, camD, invCamD,
                 prevFovRatio * (1.f - t) + fovRatio * t);
         };
 
-        const osg::Matrixf prevCamW = firstPersonViewmodel ? camAt(0.f) : cameraWorld;
-        addStep(previous, previous, prevCamW, prevCamW, 0.f, 0.f, 0, false);
-        osg::Matrixf p = previous;
-        osg::Matrixf pCam = prevCamW;
+        const osg::Matrixd prevCamD = firstPersonViewmodel ? prevCameraD : cameraWorldD;
+        const osg::Matrixd prevInvCamD = firstPersonViewmodel ? invPrevCameraD : invCameraWorldD;
+        addStep(previousD, previousD, prevCamD, prevInvCamD, prevCamD, prevInvCamD, 0.f, 0.f, 0, false);
+        osg::Matrixd pD = previousD;
+        osg::Matrixd pCamD = prevCamD;
+        osg::Matrixd pInvCamD = prevInvCamD;
         if (outStepMatrices)
             outStepMatrices->push_back(previous);
         for (int step = 1; step <= steps; ++step)
         {
             const float t0 = static_cast<float>(step - 1) / static_cast<float>(steps);
             const float t1 = static_cast<float>(step) / static_cast<float>(steps);
-            const osg::Matrixf qCam = step == steps ? cameraWorld : camAt(t1);
-            const osg::Matrixf q = step == steps ? matrix : matrixAt(t1, qCam);
+            const osg::Matrixd qCamD = step == steps ? cameraWorldD : camAt(t1);
+            const osg::Matrixd qInvCamD
+                = step == steps ? invCameraWorldD : (firstPersonViewmodel ? osg::Matrixd::inverse(qCamD) : invCameraWorldD);
+            const osg::Matrixd qD = step == steps ? matrixD : matrixAt(t1, qCamD, qInvCamD);
             if (outStepMatrices)
-                outStepMatrices->push_back(q);
-            addStep(p, q, pCam, qCam, t0, t1, static_cast<unsigned>(step), true);
-            p = q;
-            pCam = qCam;
+                outStepMatrices->push_back(osg::Matrixf(qD));
+            addStep(pD, qD, pCamD, pInvCamD, qCamD, qInvCamD, t0, t1, static_cast<unsigned>(step), true);
+            pD = qD;
+            pCamD = qCamD;
+            pInvCamD = qInvCamD;
         }
         return true;
     }
@@ -851,8 +943,17 @@ namespace MWRender
                     continue;
                 }
                 if (config.checkActors)
-                    if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(other)))
-                        anim->applyHitPose();
+                {
+                    const osg::Vec3f aPos = other.getRefData().getPosition().asVec3();
+                    const osg::Vec3f aExt = world->getHalfExtents(other, true);
+                    const float padXY = std::max(aExt.x(), aExt.y()) + 56.f;
+                    osg::BoundingBoxf aBox;
+                    aBox.expandBy(aPos - osg::Vec3f(padXY, padXY, aExt.z() + 16.f));
+                    aBox.expandBy(aPos + osg::Vec3f(padXY, padXY, aExt.z() * 2.f + 42.f));
+                    if (aBox.intersects(sweepBox))
+                        if (auto* anim = dynamic_cast<MWRender::ActorAnimation*>(world->getAnimation(other)))
+                            anim->applyHitPose();
+                }
             }
         }
         const bool hasNearbyDeadRagdoll = !nearbyRagdollBoxes.empty();
@@ -952,7 +1053,12 @@ namespace MWRender
                                             if (!parryMesh.empty())
                                             {
                                                 const osg::Matrixd viewD(cam->getViewMatrix());
-                                                const osg::Matrixf camWorld(osg::Matrixd::inverse(viewD));
+                                                osg::Matrixd camWorldD = osg::Matrixd::inverse(viewD);
+                                                const osg::Vec3d viewPos = cam->getViewPosition();
+                                                if (std::isfinite(viewPos.length2())
+                                                    && (camWorldD.getTrans() - viewPos).length2() < 1.0)
+                                                    camWorldD.setTrans(viewPos);
+                                                const osg::Matrixd invCamWorldD = osg::Matrixd::inverse(camWorldD);
                                                 float fov = 75.f, aspect = 1.f, znear = 1.f, zfar = 1000.f;
                                                 cam->getProjectionMatrix().getPerspective(fov, aspect, znear, zfar);
                                                 const float vmFov = playerAnim->shieldViewmodelFov();
@@ -961,7 +1067,8 @@ namespace MWRender
                                                         / std::tan(osg::DegreesToRadians(vmFov * 0.5f))
                                                     : 1.f;
                                                 const osg::Matrixf mat = projectFirstPersonMatrix(
-                                                    osg::computeLocalToWorld(paths.front()), camWorld, ratio);
+                                                    osg::computeLocalToWorld(paths.front()), camWorldD, invCamWorldD,
+                                                    ratio);
                                                 for (const auto& [i, j] : parryMesh.edges)
                                                 {
                                                     if (i >= parryMesh.vertices.size() || j >= parryMesh.vertices.size())
@@ -1282,6 +1389,29 @@ namespace MWRender
         segIgnore.reserve(baseSegIgnore.size() + 8);
         std::vector<MWWorld::ConstPtr> sceneryIgnoreScratch;
         sceneryIgnoreScratch.reserve(1);
+        std::vector<MWWorld::ConstPtr> occlusionIgnoreScratch;
+        occlusionIgnoreScratch.reserve(4);
+        const auto populateGuardMetadata = [&](SweepContact& contact, const MWWorld::Ptr& target,
+                                               const WeaponSweepSegment& seg) {
+            if (contact.kind != SweepContactKind::Guard || target.isEmpty())
+                return;
+            if (contact.hitPart == ESM::PRT_Weapon && target.getClass().hasInventoryStore(target))
+            {
+                const auto& inv = target.getClass().getInventoryStore(target);
+                const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (slot != inv.end() && slot->getType() == ESM::Weapon::sRecordId)
+                    contact.guardWeapon = slot->getCellRef().getRefId();
+            }
+            if (contact.guardTexture.empty())
+            {
+                if (const auto* anim = dynamic_cast<const WeaponActorAnimation*>(world->getAnimation(target));
+                    anim && anim->hasNpcGuardMeshForCombat())
+                {
+                    if (const auto trace = anim->traceNpcGuardMeshForCombat(seg.from, seg.to))
+                        contact.guardTexture = trace->texture;
+                }
+            }
+        };
         std::vector<MWWorld::ConstPtr> playerIgnoreOne;
         if (!config.attacker.isEmpty())
             playerIgnoreOne.push_back(config.attacker);
@@ -1378,6 +1508,10 @@ namespace MWRender
                 if (config.checkWallOcclusion
                     && !isClearSceneryLine(*world, config.eye, hitPt, guard.actor, sceneryIgnoreScratch))
                     continue;
+                if (!config.isPlayer
+                    && MWMechanics::isNpcMeleeOccluded(
+                        config.attacker, guard.actor, hitPt, sweepTargets, occlusionIgnoreScratch))
+                    continue;
                 SweepContact contact;
                 contact.kind = SweepContactKind::Guard;
                 contact.target = guard.actor;
@@ -1430,7 +1564,8 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, shieldPt, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, shieldPt, sweepTargets))
+                            && !MWMechanics::isNpcMeleeOccluded(
+                                config.attacker, playerPtr, shieldPt, sweepTargets, occlusionIgnoreScratch))
                         {
                             SweepContact contact;
                             contact.kind = SweepContactKind::Guard;
@@ -1459,41 +1594,11 @@ namespace MWRender
                     osg::Vec3f parryPt;
                     for (const auto& [pa, pb] : playerParrySegments)
                     {
-                        const osg::Vec3f u = segVec;
-                        const osg::Vec3f v = pb - pa;
-                        const osg::Vec3f w = seg.from - pa;
-                        const float a = u * u;
-                        const float b = u * v;
-                        const float c = v * v;
-                        const float d = u * w;
-                        const float e = v * w;
-                        const float denom = a * c - b * b;
-                        float s = 0.f, t = 0.f;
-                        if (denom > 1e-6f)
+                        const auto closest = MWMechanics::WristContact::closestSegmentPair(seg.from, seg.to, pa, pb);
+                        if (closest.distance2 <= parryMargin2 && closest.s < bestRatio)
                         {
-                            s = std::clamp((b * e - c * d) / denom, 0.f, 1.f);
-                            t = (b * s + e) / std::max(c, 1e-6f);
-                            if (t < 0.f)
-                            {
-                                t = 0.f;
-                                s = std::clamp(-d / std::max(a, 1e-6f), 0.f, 1.f);
-                            }
-                            else if (t > 1.f)
-                            {
-                                t = 1.f;
-                                s = std::clamp((b - d) / std::max(a, 1e-6f), 0.f, 1.f);
-                            }
-                        }
-                        else if (c > 1e-6f)
-                        {
-                            t = std::clamp(e / c, 0.f, 1.f);
-                        }
-                        const osg::Vec3f p1 = seg.from + u * s;
-                        const osg::Vec3f p2 = pa + v * t;
-                        if ((p1 - p2).length2() <= parryMargin2 && s < bestRatio)
-                        {
-                            bestRatio = s;
-                            parryPt = (p1 + p2) * 0.5f;
+                            bestRatio = closest.s;
+                            parryPt = (closest.pointA + closest.pointB) * 0.5f;
                         }
                     }
                     if (bestRatio <= 1.f)
@@ -1502,7 +1607,8 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, parryPt, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, parryPt, sweepTargets))
+                            && !MWMechanics::isNpcMeleeOccluded(
+                                config.attacker, playerPtr, parryPt, sweepTargets, occlusionIgnoreScratch))
                         {
                             SweepContact contact;
                             contact.kind = SweepContactKind::Guard;
@@ -1535,7 +1641,8 @@ namespace MWRender
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
                                 || isClearSceneryLine(*world, config.eye, body.mHitPos, playerPtr, sceneryIgnoreScratch))
-                            && !MWMechanics::isNpcMeleeOccluded(config.attacker, playerPtr, body.mHitPos, sweepTargets))
+                            && !MWMechanics::isNpcMeleeOccluded(
+                                config.attacker, playerPtr, body.mHitPos, sweepTargets, occlusionIgnoreScratch))
                         {
                             osg::Vec3f n = body.mHitNormal;
                             if (n.normalize() < 1e-4f)
@@ -1643,6 +1750,7 @@ namespace MWRender
                         {
                             const bool eligible = config.checkActors && isAllowedActor(hitObj);
                             bool hitGuardSurface = false;
+                            bool recorded = false;
                             if (eligible && when <= earliestWall + 1e-3f)
                             {
                                 const bool guardActive
@@ -1654,8 +1762,8 @@ namespace MWRender
                                         || isClearSceneryLine(
                                             *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch))
                                     && (config.isPlayer
-                                        || !MWMechanics::isNpcMeleeOccluded(
-                                            config.attacker, hitObj, layer.position, sweepTargets)))
+                                        || !MWMechanics::isNpcMeleeOccluded(config.attacker, hitObj, layer.position,
+                                            sweepTargets, occlusionIgnoreScratch)))
                                 {
                                     SweepContact contact;
                                     contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
@@ -1671,12 +1779,14 @@ namespace MWRender
                                     contact.hitPart = layer.hitPart;
                                     contact.zone = seg.zone;
                                     contact.motion = seg.motion;
+                                    populateGuardMetadata(contact, hitObj, seg);
                                     recordActorContact(contact);
+                                    recorded = true;
                                 }
                             }
-                            if (config.allowFollowThrough && eligible && !hitGuardSurface)
-                                continue;
-                            break;
+                            if (recorded && (hitGuardSurface || !config.allowFollowThrough))
+                                break;
+                            continue;
                         }
                         else if (config.checkRagdolls && when <= earliestWall + 1e-3f
                             && canImproveAuxContact(result.ragdollContacts, hitObj, when, config.alreadyHitRagdolls)
@@ -1700,7 +1810,7 @@ namespace MWRender
                             contact.motion = seg.motion;
                             recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
                         }
-                        break;
+                        continue;
                     }
 
                     const bool isDynamicProp = !hitObj.isEmpty() && hitObj != world->getHeldObject()
@@ -1780,6 +1890,7 @@ namespace MWRender
                     {
                         const bool eligible = config.checkActors && isAllowedActor(hit.mHitObject);
                         bool hitGuardSurface = false;
+                        bool recorded = false;
                         if (eligible && when <= earliestWall + 1e-3f)
                         {
                             const bool guardActive
@@ -1792,8 +1903,8 @@ namespace MWRender
                                     || isClearSceneryLine(
                                         *world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch))
                                 && (config.isPlayer
-                                    || !MWMechanics::isNpcMeleeOccluded(
-                                        config.attacker, hit.mHitObject, hit.mHitPos, sweepTargets)))
+                                    || !MWMechanics::isNpcMeleeOccluded(config.attacker, hit.mHitObject, hit.mHitPos,
+                                        sweepTargets, occlusionIgnoreScratch)))
                             {
                                 SweepContact contact;
                                 contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
@@ -1809,13 +1920,18 @@ namespace MWRender
                                 contact.hitPart = hit.mHitPart;
                                 contact.zone = seg.zone;
                                 contact.motion = seg.motion;
+                                populateGuardMetadata(contact, hit.mHitObject, seg);
                                 recordActorContact(contact);
+                                recorded = true;
                             }
                         }
-                        // Recast the same segment past this opponent, stopping at guards and bystanders.
-                        if (config.allowFollowThrough && eligible && !hitGuardSurface
+                        // Recast past follow-through hits and rejected/occluded actors; stop only when a recorded hit stops the ray.
+                        const bool stopRay = recorded && (hitGuardSurface || !config.allowFollowThrough);
+                        if (!stopRay
                             && std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) == segIgnore.end())
                         {
+                            if (!recorded)
+                                ++skippedObjects;
                             segIgnore.push_back(hit.mHitObject);
                             continue;
                         }
@@ -1841,7 +1957,12 @@ namespace MWRender
                         contact.zone = seg.zone;
                         contact.motion = seg.motion;
                         recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
-                        break;
+                    }
+                    if (std::find(segIgnore.begin(), segIgnore.end(), hit.mHitObject) == segIgnore.end())
+                    {
+                        ++skippedObjects;
+                        segIgnore.push_back(hit.mHitObject);
+                        continue;
                     }
                     break;
                 }
@@ -1950,11 +2071,11 @@ namespace MWRender
         }
 
         // Preserve loose dynamic prop override on shelves BEFORE pruning post-wall contacts:
-        // if this frame struck loose props OR the crosshair points at a loose prop within reach,
+        // if this frame struck a loose prop at or before the wall OR the crosshair points at a loose prop within reach,
         // let the prop impact land before wall bounce recoil.
         if (result.wallContact && config.isPlayer && Settings::game().mBrutalDynamicProps)
         {
-            if (!result.propContacts.empty())
+            if (hasPropBeforeOrAtWall(result))
                 result.wallContact.reset();
             else if (config.attacker.getClass().hasInventoryStore(config.attacker))
             {

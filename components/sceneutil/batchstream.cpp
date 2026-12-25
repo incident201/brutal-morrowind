@@ -1,5 +1,8 @@
 #include "batchstream.hpp"
 
+#include <algorithm>
+#include <limits>
+
 #include <osg/ContextData>
 #include <osg/GLExtensions>
 #include <osg/State>
@@ -22,19 +25,33 @@ namespace SceneUtil
                 std::size_t capacity = 0;
                 std::uint64_t tag = 0;
 
-                void upload(osg::GLExtensions& gl, GLenum target, std::uint64_t current, const void* data,
+                bool upload(osg::GLExtensions& gl, GLenum target, std::uint64_t current, const void* data,
                     std::size_t size, std::size_t initialCapacity)
                 {
                     gl.glBindBuffer(target, id);
                     if (tag == current)
-                        return;
+                        return true;
+                    constexpr std::size_t maxCap = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+                    if (size > maxCap)
+                        return false;
                     if (size > capacity)
                     {
-                        capacity = std::max({ initialCapacity, size, capacity * 2 });
-                        gl.glBufferData(target, static_cast<std::ptrdiff_t>(capacity), nullptr, GL_STREAM_DRAW_ARB);
+                        const std::size_t doubled = capacity <= maxCap / 2 ? capacity * 2 : maxCap;
+                        const std::size_t newCapacity = std::max({ initialCapacity, size, doubled });
+                        // Clear any pre-existing GL error so we observe only our own allocation result.
+                        while (glGetError() != GL_NO_ERROR) {}
+                        gl.glBufferData(target, static_cast<std::ptrdiff_t>(newCapacity), nullptr, GL_STREAM_DRAW_ARB);
+                        if (glGetError() != GL_NO_ERROR)
+                        {
+                            capacity = 0;
+                            tag = 0;
+                            return false;
+                        }
+                        capacity = newCapacity;
                     }
                     gl.glBufferSubData(target, 0, static_cast<std::ptrdiff_t>(size), data);
                     tag = current;
+                    return true;
                 }
             };
             struct Pair
@@ -120,9 +137,19 @@ namespace SceneUtil
             return {};
         }
         if (slot->vertices.size() < bytes)
-            slot->vertices.resize(std::max(bytes, slot->vertices.size() * 2));
+        {
+            const std::size_t doubled = slot->vertices.size() <= std::numeric_limits<std::size_t>::max() / 2
+                ? slot->vertices.size() * 2
+                : bytes;
+            slot->vertices.resize(std::max(bytes, doubled));
+        }
         if (slot->indices.size() < indices)
-            slot->indices.resize(std::max(indices, slot->indices.size() * 2));
+        {
+            const std::size_t doubled = slot->indices.size() <= std::numeric_limits<std::size_t>::max() / 2
+                ? slot->indices.size() * 2
+                : indices;
+            slot->indices.resize(std::max(indices, doubled));
+        }
         slot->usedBytes = bytes;
         slot->usedIndices = indices;
         return { static_cast<unsigned int>(slot - mSlots.data()), mNext++, slot->vertices.data(),
@@ -174,10 +201,20 @@ namespace SceneUtil
                 Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after buffer creation failure";
             return 0;
         }
-        buffers.vertices.upload(*gl, GL_ARRAY_BUFFER_ARB, tag, slot.vertices.data(), slot.usedBytes, 256 * 1024);
-        if (bindIndices)
-            buffers.indices.upload(*gl, GL_ELEMENT_ARRAY_BUFFER_ARB, tag, slot.indices.data(),
-                slot.usedIndices * sizeof(std::uint32_t), 128 * 1024);
+        if (!buffers.vertices.upload(*gl, GL_ARRAY_BUFFER_ARB, tag, slot.vertices.data(), slot.usedBytes, 256 * 1024))
+        {
+            if (!mUploadFailed.exchange(true))
+                Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after vertex buffer allocation failure";
+            return 0;
+        }
+        if (bindIndices
+            && !buffers.indices.upload(*gl, GL_ELEMENT_ARRAY_BUFFER_ARB, tag, slot.indices.data(),
+                slot.usedIndices * sizeof(std::uint32_t), 128 * 1024))
+        {
+            if (!mUploadFailed.exchange(true))
+                Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after index buffer allocation failure";
+            return 0;
+        }
         return buffers.vertices.id;
     }
 }

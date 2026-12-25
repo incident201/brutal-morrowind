@@ -1250,7 +1250,11 @@ namespace MWWorld
                         if (restoredDisplayOnly && mWorldScene->isCellActive(*newCell) && !mPhysics->hasRagdoll(newPtr))
                             it->second.eraseOnRestore = true;
                         else
+                        {
+                            if (it->second.displayOnly)
+                                removeFragmentDisplay(newPtr, it->second);
                             mSeparatedCorpses.erase(it);
+                        }
                     }
                 }
             }
@@ -4121,6 +4125,34 @@ namespace MWWorld
         return mPhysics->wakeDynamicProp(ptr);
     }
 
+    namespace
+    {
+        class ScopedNodeMask
+        {
+        public:
+            ScopedNodeMask(osg::Node* node, osg::Node::NodeMask mask)
+                : mNode(node)
+                , mSavedMask(node ? node->getNodeMask() : 0)
+            {
+                if (mNode)
+                    mNode->setNodeMask(mask);
+            }
+
+            ~ScopedNodeMask()
+            {
+                if (mNode)
+                    mNode->setNodeMask(mSavedMask);
+            }
+
+            ScopedNodeMask(const ScopedNodeMask&) = delete;
+            ScopedNodeMask& operator=(const ScopedNodeMask&) = delete;
+
+        private:
+            osg::Node* mNode;
+            osg::Node::NodeMask mSavedMask;
+        };
+    }
+
     void World::processThrownObjects()
     {
         if (!mPhysics)
@@ -4171,13 +4203,10 @@ namespace MWWorld
                 if (hit.item.isEmpty() || !hit.item.isInCell() || hit.item.mRef->isDeleted())
                     continue;
                 auto* itemNode = hit.item.getRefData().getBaseNode();
-                const osg::Node::NodeMask savedMask = itemNode ? itemNode->getNodeMask() : 0;
-                if (itemNode)
-                    itemNode->setNodeMask(0);
-                const MWRender::RenderingManager::SurfaceResult surface
-                    = mRendering->castRayForSurface(hit.hitPos - flight * 28.f, hit.hitPos + flight * 64.f);
-                if (itemNode)
-                    itemNode->setNodeMask(savedMask);
+                const auto surface = [&] {
+                    ScopedNodeMask hideItem(itemNode, 0);
+                    return mRendering->castRayForSurface(hit.hitPos - flight * 28.f, hit.hitPos + flight * 64.f);
+                }();
 
                 const MWWorld::Ptr struck = surface.mObject;
                 const bool door = !struck.isEmpty() && struck.getClass().isDoor();
@@ -4291,7 +4320,8 @@ namespace MWWorld
                                     model, shieldPos, flight, enchanted ? ESM::RefId() : itemId)
                                 == MWRender::ProjectileAttachment::Attached)
                             {
-                                hit.victim.getClass().getContainerStore(hit.victim).add(hit.item, 1, false);
+                                hit.victim.getClass().getContainerStore(hit.victim).add(
+                                    hit.item, std::max(1, hit.item.getCellRef().getCount()), false);
                                 deleteObject(hit.item);
                                 playSound(shieldPos, "Brutal Arrow Wood");
                                 continue;
@@ -4354,7 +4384,8 @@ namespace MWWorld
                                 if (animation->attachStuckProjectile(model, *contact, flight, itemId, nullptr, embed)
                                     == MWRender::ProjectileAttachment::Attached)
                                 {
-                                    hit.victim.getClass().getContainerStore(hit.victim).add(hit.item, 1, false);
+                                    hit.victim.getClass().getContainerStore(hit.victim).add(
+                                        hit.item, std::max(1, hit.item.getCellRef().getCount()), false);
                                     deleteObject(hit.item);
                                     playSound(contact->mPosition, "Brutal Arrow Flesh");
                                     const bool redBlood = hit.victim.getClass().isNpc()
@@ -4704,14 +4735,11 @@ namespace MWWorld
 
                     // Surface impact sound & VFX.
                     auto* itemNode = !weapon.isEmpty() ? weapon.getRefData().getBaseNode() : nullptr;
-                    const osg::Node::NodeMask savedMask = itemNode ? itemNode->getNodeMask() : 0;
-                    if (itemNode)
-                        itemNode->setNodeMask(0);
-                    const MWRender::RenderingManager::SurfaceResult surf
-                        = mRendering->castRayForSurface(arrivedWallPos - rec.pinDir * 18.f,
+                    const auto surf = [&] {
+                        ScopedNodeMask hideItem(itemNode, 0);
+                        return mRendering->castRayForSurface(arrivedWallPos - rec.pinDir * 18.f,
                             arrivedWallPos + rec.pinDir * 24.f);
-                    if (itemNode)
-                        itemNode->setNodeMask(savedMask);
+                    }();
                     const Ptr struck = surf.mObject;
                     const bool door = !struck.isEmpty() && struck.getClass().isDoor();
                     const std::string structure = !struck.isEmpty()
@@ -4759,7 +4787,8 @@ namespace MWWorld
                         if (animation->attachStuckProjectile(model, *contact, rec.pinDir, itemId, nullptr, embed)
                             == MWRender::ProjectileAttachment::Attached)
                         {
-                            victim.getClass().getContainerStore(victim).add(weapon, 1, false);
+                            victim.getClass().getContainerStore(victim).add(
+                                weapon, std::max(1, weapon.getCellRef().getCount()), false);
                             deleteObject(weapon);
                             stuckInBody = true;
                         }

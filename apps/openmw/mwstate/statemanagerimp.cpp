@@ -985,6 +985,8 @@ void MWState::StateManager::loadSlot(const Character* character, const std::file
             if (mapped != actorIdConverter.mMappings.end())
                 MWBase::Environment::get().getMechanicsManager()->cleanupSummonedCreature(mapped->second);
         }
+        // Flush onLoad delayed actions (such as SetBrutalBloodData) while the load Recovery::Report is still active.
+        MWBase::Environment::get().getLuaManager()->applyDelayedActions();
         if (backup || report.mDiscarded || report.mScriptErrors)
         {
             mSaveAsNew = true;

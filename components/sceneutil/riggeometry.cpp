@@ -323,10 +323,12 @@ namespace SceneUtil
     {
         if (mSurfaceDecals && mSourceGeometry != sourceGeometry)
             mSurfaceDecals->clear();
-        if (mSkeleton)
-            mSkeleton->bumpStructureVersion();
+        if (osg::ref_ptr<Skeleton> skel; mSkeleton.lock(skel))
+            skel->bumpStructureVersion();
         mSkinPoses.reset();
         mStreamedView.frameTag = mBatchedStreamFrame = 0;
+        mLastFrameNumber = 0;
+        mActiveBuffer = 0;
         mLastSkinnedPoseVersion = 0;
         mLastBoundsPoseVersion = 0;
         mTightBoundingBox.init();
@@ -402,8 +404,8 @@ namespace SceneUtil
         if (!mSurfaceDecals)
         {
             mSurfaceDecals = new SurfaceDecals;
-            if (mSkeleton)
-                mSkeleton->bumpStructureVersion();
+            if (osg::ref_ptr<Skeleton> skel; mSkeleton.lock(skel))
+                skel->bumpStructureVersion();
         }
         return mSurfaceDecals.get();
     }
@@ -591,7 +593,7 @@ namespace SceneUtil
             outCount = scratch.size();
             return true;
         }
-        const auto* geometry = getGeometry(mLastFrameNumber);
+        const auto* geometry = getActiveGeometry();
         if (!geometry)
             return false;
         const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
@@ -604,7 +606,7 @@ namespace SceneUtil
 
     std::string_view RigGeometry::getHitBone(unsigned primitive, const osg::Vec3d& point) const
     {
-        const auto* geometry = getGeometry(mLastFrameNumber);
+        const auto* geometry = getActiveGeometry();
         if (!geometry || !mData)
             return {};
         const osg::Vec3f* vertsPtr = nullptr;
@@ -1001,7 +1003,7 @@ namespace SceneUtil
         geometry->removePrimitiveSet(0, geometry->getNumPrimitiveSets());
         if (!indices->empty())
             geometry->addPrimitiveSet(indices);
-        data->rebuildFlatInfluences();
+        data->rebuildFlatInfluences(retainedVertices.size());
         mData = std::move(data); // Detach shared skin weights for this arm instance only.
         setSourceGeometry(geometry);
     }
@@ -1026,7 +1028,9 @@ namespace SceneUtil
 
     bool RigGeometry::initFromParentSkeleton(osg::NodeVisitor* nv)
     {
+        mSkeleton = nullptr;
         const osg::NodePath& path = nv->getNodePath();
+        osg::ref_ptr<Skeleton> foundSkel;
         for (osg::NodePath::const_reverse_iterator it = path.rbegin() + 1; it != path.rend(); ++it)
         {
             osg::Node* node = *it;
@@ -1034,12 +1038,13 @@ namespace SceneUtil
                 continue;
             if (Skeleton* skel = dynamic_cast<Skeleton*>(node))
             {
+                foundSkel = skel;
                 mSkeleton = skel;
                 break;
             }
         }
 
-        if (!mSkeleton)
+        if (!foundSkel)
         {
             Log(Debug::Error) << "Error: A RigGeometry did not find its parent skeleton";
             return false;
@@ -1055,7 +1060,7 @@ namespace SceneUtil
         mNodes.reserve(mData->mBones.size());
         for (const BoneInfo& info : mData->mBones)
         {
-            mNodes.push_back(mSkeleton->getBone(info.mName));
+            mNodes.push_back(foundSkel->getBone(info.mName));
             if (!mNodes.back())
                 Log(Debug::Error) << "Error: RigGeometry did not find bone " << info.mName;
         }
@@ -1065,7 +1070,7 @@ namespace SceneUtil
         if (mHasBonePoseOverrides)
         {
             for (auto& [name, pose] : mBonePoseOverrides)
-                pose.anchorNode = mSkeleton->getBone(pose.anchor);
+                pose.anchorNode = foundSkel->getBone(pose.anchor);
             mBoneOverrideLookup.resize(mData->mBones.size(), nullptr);
             for (std::size_t i = 0; i < mData->mBones.size(); ++i)
             {
@@ -1092,21 +1097,19 @@ namespace SceneUtil
     void RigGeometry::skinForFrame(unsigned int traversalNumber, double* outSkinMs, std::uint32_t* outVertsSkinned,
         bool* outExecuted, bool* outSkippedPose)
     {
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel))
+            return;
         auto publishLocal = [&] {
             mStreamedView.frameTag = 0;
             mBatchedStreamFrame = 0;
             mLastFrameNumber = traversalNumber;
-            mLastSkinnedPoseVersion = mSkeleton->getPoseVersion();
+            mLastSkinnedPoseVersion = skel->getPoseVersion();
         };
-        osg::Geometry& geom = *getGeometry(traversalNumber);
 
         const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
         const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
         const osg::Vec4Array* tangentSrc = mSourceTangents;
-
-        osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
-        osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
-        osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
 
         const std::size_t boneCount = mNodes.size();
         mBoneMatScratch.resize(boneCount);
@@ -1125,17 +1128,38 @@ namespace SceneUtil
 
         if (!mSkinPoses)
             mSkinPoses = std::make_unique<std::array<SkinPose, 2>>();
-        SkinPose& prev = (*mSkinPoses)[traversalNumber % 2];
-        if (prev.valid && prev.sourceVersions == srcVersions && prev.transform == mSkinTransform
-            && prev.bones.size() == boneCount
-            && (boneCount == 0
-                || std::memcmp(prev.bones.data(), mBoneMatScratch.data(), boneCount * sizeof(osg::Matrixf)) == 0))
+        auto poseMatches = [&](const SkinPose& pose) {
+            return pose.valid && pose.sourceVersions == srcVersions && pose.transform == mSkinTransform
+                && pose.bones.size() == boneCount
+                && (boneCount == 0
+                    || std::memcmp(pose.bones.data(), mBoneMatScratch.data(), boneCount * sizeof(osg::Matrixf)) == 0);
+        };
+        // Always prefer writing into the inactive double-buffer slot so DrawThreadPerContext
+        // can never read the buffer we are mutating on frame N+2 after a clean frame N+1.
+        // Once both slots hold the resting pose, alternate cleanly with zero uploads.
+        const unsigned int nextBuffer = mActiveBuffer ^ 1u;
+        if (poseMatches((*mSkinPoses)[nextBuffer]))
+        {
+            mActiveBuffer = nextBuffer;
+            publishLocal();
+            if (outSkippedPose)
+                *outSkippedPose = true;
+            return;
+        }
+        if (poseMatches((*mSkinPoses)[mActiveBuffer]) && (*mSkinPoses)[nextBuffer].valid)
         {
             publishLocal();
             if (outSkippedPose)
                 *outSkippedPose = true;
             return;
         }
+
+        osg::Geometry& geom = *mGeometry[nextBuffer];
+        SkinPose& prev = (*mSkinPoses)[nextBuffer];
+
+        osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
+        osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
+        osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
 
         const bool prof = outSkinMs != nullptr;
         const auto skinStart = prof ? RenderProfiler::Clock::now() : RenderProfiler::Clock::time_point{};
@@ -1259,6 +1283,7 @@ namespace SceneUtil
         prev.transform = mSkinTransform;
         prev.sourceVersions = srcVersions;
         prev.valid = true;
+        mActiveBuffer = nextBuffer;
         publishLocal();
 
         if (outExecuted)
@@ -1452,12 +1477,13 @@ namespace SceneUtil
         if (prof)
             ++RenderProfiler::current().rigCullCalls;
 
-        if (!mSkeleton)
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel))
         {
             Log(Debug::Error)
                 << "Error: RigGeometry rendering with no skeleton, should have been initialized by UpdateVisitor";
             // try to recover anyway, though rendering is likely to be incorrect.
-            if (!initFromParentSkeleton(nv))
+            if (!initFromParentSkeleton(nv) || !mSkeleton.lock(skel))
                 return;
         }
 
@@ -1470,9 +1496,9 @@ namespace SceneUtil
         };
         unsigned int traversalNumber = nv->getTraversalNumber();
         mLastCullTraversal = traversalNumber;
-        const unsigned int poseVersion = mSkeleton->getPoseVersion();
+        const unsigned int poseVersion = skel->getPoseVersion();
         if (!mStreamedView.frameTag && mLastFrameNumber
-            && (mLastFrameNumber == traversalNumber || (!mSkeleton->getActive() && mLastSkinnedPoseVersion == poseVersion)))
+            && (mLastFrameNumber == traversalNumber || (!skel->getActive() && mLastSkinnedPoseVersion == poseVersion)))
         {
             if (prof)
             {
@@ -1481,13 +1507,13 @@ namespace SceneUtil
                 else
                     ++RenderProfiler::current().rigSkinSkippedPose;
             }
-            draw(*getGeometry(mLastFrameNumber));
+            draw(*getActiveGeometry());
             if (prof)
                 RenderProfiler::current().rigCullOtherMs += RenderProfiler::elapsedMs(cullStart);
             return;
         }
 
-        mSkeleton->updateBoneMatrices(traversalNumber);
+        skel->updateBoneMatrices(traversalNumber);
 
         double skinElapsed = 0.0;
         std::uint32_t vertsSkinned = 0;
@@ -1506,7 +1532,7 @@ namespace SceneUtil
                 ++cur.rigSkinSkippedPose;
         }
 
-        draw(*getGeometry(mLastFrameNumber));
+        draw(*getActiveGeometry());
         if (prof)
             RenderProfiler::current().rigCullOtherMs += std::max(0.0, RenderProfiler::elapsedMs(cullStart) - skinElapsed);
     }
@@ -1515,12 +1541,13 @@ namespace SceneUtil
     {
         if (!mData || !mSourceGeometry || !nv)
             return std::nullopt;
-        if (!mSkeleton && !initFromParentSkeleton(nv))
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel) && (!initFromParentSkeleton(nv) || !mSkeleton.lock(skel)))
             return std::nullopt;
-        mSkeleton->updateBoneMatricesIfDirty();
+        skel->updateBoneMatricesIfDirty();
 
         const auto& path = nv->getNodePath();
-        const osg::Matrixf xform = skinTransform(path, std::find(path.begin(), path.end(), mSkeleton));
+        const osg::Matrixf xform = skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
 
         std::vector<osg::Matrixf> boneMats(mNodes.size());
         for (std::size_t i = 0; i < mNodes.size(); ++i)
@@ -1592,17 +1619,25 @@ namespace SceneUtil
     {
         mCachedSkinChain.clear();
         mRigToSkeletonChain.clear();
+        mCachedSkinPath.clear();
         mBatchAncestorStateSets.clear();
         mCachedSkinNested = false;
         mBatchHasAncestorCullCallback = (getCullCallback() != nullptr);
         mBatchEffectiveNodeMask = getNodeMask();
-        mCachedSkinPathSize = path.size();
-        mCachedSkinParent = path.size() >= 2 ? path[path.size() - 2] : nullptr;
+        mCachedSkinPath.reserve(path.size());
+        for (const osg::Node* n : path)
+            mCachedSkinPath.emplace_back(n);
         mCachedSkinSkeletonIndex = 0;
         mCachedSkinHasSkeletonIndex = false;
+        mCachedSkinStructureVersion = 0;
         mCachedSkinValid = true;
 
-        auto skeleton = std::find(path.begin(), path.end(), static_cast<const osg::Node*>(mSkeleton));
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel))
+            return;
+        mCachedSkinStructureVersion = skel->getStructureVersion();
+
+        auto skeleton = std::find(path.begin(), path.end(), static_cast<const osg::Node*>(skel.get()));
         if (skeleton == path.end() || skeleton + 1 == path.end())
             return;
 
@@ -1614,9 +1649,9 @@ namespace SceneUtil
         {
             const osg::Node* n = *it;
             if (const auto* transform = n->asTransform())
-                mRigToSkeletonChain.push_back(transform);
+                mRigToSkeletonChain.emplace_back(transform);
             if (const osg::StateSet* ss = n->getStateSet())
-                mBatchAncestorStateSets.push_back(ss);
+                mBatchAncestorStateSets.emplace_back(ss);
             if (n->getCullCallback() != nullptr)
                 mBatchHasAncestorCullCallback = true;
             mBatchEffectiveNodeMask &= n->getNodeMask();
@@ -1650,7 +1685,47 @@ namespace SceneUtil
         mCachedSkinNested = nested;
         for (auto it = begin; it != end; ++it)
             if (const auto* transform = (*it)->asTransform())
-                mCachedSkinChain.push_back(transform);
+                mCachedSkinChain.emplace_back(transform);
+    }
+
+    bool RigGeometry::hasValidSkinTransformCache(const Skeleton& skeleton) const
+    {
+        if (!mCachedSkinValid || mCachedSkinStructureVersion != skeleton.getStructureVersion())
+            return false;
+        for (const auto& obs : mCachedSkinChain)
+            if (!obs.valid())
+                return false;
+        for (const auto& obs : mRigToSkeletonChain)
+            if (!obs.valid())
+                return false;
+        if (mCachedSkinHasSkeletonIndex)
+        {
+            if (mCachedSkinSkeletonIndex + 1 > mCachedSkinPath.size())
+                return false;
+            for (std::size_t pi = mCachedSkinSkeletonIndex + 1; pi + 1 < mCachedSkinPath.size(); ++pi)
+                if (!mCachedSkinPath[pi].valid())
+                    return false;
+        }
+        return true;
+    }
+
+    bool RigGeometry::refreshBatchEffectiveNodeMask()
+    {
+        osg::Node::NodeMask mask = getNodeMask();
+        if (mCachedSkinHasSkeletonIndex)
+        {
+            if (mCachedSkinSkeletonIndex + 1 > mCachedSkinPath.size())
+                return false;
+            for (std::size_t pi = mCachedSkinSkeletonIndex + 1; pi + 1 < mCachedSkinPath.size(); ++pi)
+            {
+                osg::ref_ptr<const osg::Node> anc;
+                if (!mCachedSkinPath[pi].lock(anc))
+                    return false;
+                mask &= anc->getNodeMask();
+            }
+        }
+        mBatchEffectiveNodeMask = mask;
+        return true;
     }
 
     osg::Matrixf RigGeometry::evaluateRigToSkeletonMatrix() const
@@ -1658,8 +1733,11 @@ namespace SceneUtil
         if (mRigToSkeletonChain.empty())
             return osg::Matrixf::identity();
         osg::Matrix localToSkel;
-        for (const osg::Transform* transform : mRigToSkeletonChain)
+        for (const auto& weakTransform : mRigToSkeletonChain)
         {
+            osg::ref_ptr<const osg::Transform> transform;
+            if (!weakTransform.lock(transform))
+                continue;
             const auto* matrix = transform->asMatrixTransform();
             if (!matrix || !matrix->getMatrix().isIdentity())
                 transform->computeLocalToWorldMatrix(localToSkel, nullptr);
@@ -1672,8 +1750,11 @@ namespace SceneUtil
         if (mCachedSkinChain.empty())
             return mCachedSkinNested ? osg::Matrixf::identity() : mData->mTransform;
         osg::Matrix inverse;
-        for (const osg::Transform* transform : mCachedSkinChain)
+        for (const auto& weakTransform : mCachedSkinChain)
         {
+            osg::ref_ptr<const osg::Transform> transform;
+            if (!weakTransform.lock(transform))
+                continue;
             const auto* matrix = transform->asMatrixTransform();
             if (!matrix || !matrix->getMatrix().isIdentity())
                 transform->computeWorldToLocalMatrix(inverse, nullptr);
@@ -1688,15 +1769,16 @@ namespace SceneUtil
         if (prof)
             ++RenderProfiler::current().rigBoundsCalls;
 
-        if (!mSkeleton)
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel))
         {
-            if (!initFromParentSkeleton(nv))
+            if (!initFromParentSkeleton(nv) || !mSkeleton.lock(skel))
                 return;
         }
 
         const unsigned int traversalNumber = nv->getTraversalNumber();
-        const unsigned int poseVersion = mSkeleton->getPoseVersion();
-        const bool active = mSkeleton->getActive();
+        const unsigned int poseVersion = skel->getPoseVersion();
+        const bool active = skel->getActive();
         if (!active && !mBoundsFirstFrame && mLastBoundsPoseVersion == poseVersion)
         {
             if (prof)
@@ -1706,11 +1788,23 @@ namespace SceneUtil
         mBoundsFirstFrame = false;
         mLastBoundsPoseVersion = poseVersion;
 
-        mSkeleton->updateBoneMatrices(traversalNumber);
+        skel->updateBoneMatrices(traversalNumber);
 
         const auto& path = nv->getNodePath();
-        const osg::Node* parent = path.size() >= 2 ? path[path.size() - 2] : nullptr;
-        if (!mCachedSkinValid || mCachedSkinPathSize != path.size() || mCachedSkinParent != parent)
+        bool cacheValid = mCachedSkinValid && mCachedSkinStructureVersion == skel->getStructureVersion()
+            && mCachedSkinPath.size() == path.size();
+        if (cacheValid)
+        {
+            for (std::size_t i = 0; i < path.size(); ++i)
+            {
+                if (mCachedSkinPath[i].get() != path[i])
+                {
+                    cacheValid = false;
+                    break;
+                }
+            }
+        }
+        if (!cacheValid)
             buildSkinTransformCache(path);
         mSkinTransform = evaluateCachedSkinTransform();
         mBatchLocalToSkeleton = evaluateRigToSkeletonMatrix();
@@ -1956,16 +2050,16 @@ namespace SceneUtil
             }
             return;
         }
-        osg::Geometry* geom = getGeometry(mLastFrameNumber);
+        osg::Geometry* geom = getActiveGeometry();
         if ((!geom || !geom->getVertexArray() || geom->getVertexArray()->getNumElements() == 0) && mSourceGeometry)
             geom = mSourceGeometry.get();
         if (geom)
             geom->accept(func);
     }
 
-    osg::Geometry* RigGeometry::getGeometry(unsigned int frame) const
+    osg::Geometry* RigGeometry::getActiveGeometry() const
     {
-        return mGeometry[frame % 2].get();
+        return mGeometry[mActiveBuffer].get();
     }
 
     osg::BoundingBox RigGeometry::computeBoundingBox() const

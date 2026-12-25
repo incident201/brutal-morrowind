@@ -429,6 +429,18 @@ namespace MWRender
 
     namespace
     {
+        void updateOcclusionState(
+            const std::shared_ptr<WaterOcclusionState>& occlusion, bool enabled, bool toggled, bool showWorld)
+        {
+            if (!occlusion)
+                return;
+            occlusion->active.store(
+                SceneUtil::BatchSettings::get().waterOcclusionQuery && Settings::water().mShader && enabled && toggled
+                    && showWorld,
+                std::memory_order_release);
+            occlusion->reset();
+        }
+
         class WaterOcclusionQueries final : public osg::GraphicsObjectManager
         {
         public:
@@ -501,7 +513,8 @@ namespace MWRender
 
             const osg::Camera* camera = renderInfo.getCurrentCamera();
             const bool isMainCamera = !camera || camera->getName() == Constants::SceneCamera;
-            const bool trackOcclusion = mOcclusion && mOcclusion->active.load(std::memory_order_relaxed)
+            const bool trackOcclusion = SceneUtil::BatchSettings::get().waterOcclusionQuery
+                && mOcclusion && mOcclusion->active.load(std::memory_order_relaxed)
                 && !Stereo::getStereo() && isMainCamera && state->getFrameStamp();
             osg::GLExtensions* ext = trackOcclusion ? state->get<osg::GLExtensions>() : nullptr;
             GLuint activeQuery = 0;
@@ -669,11 +682,7 @@ namespace MWRender
             mWaterNode->addCullCallback(callback);
         if (mReflection)
             mReflection->setWaterCulling(callback);
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
     }
 
     void Water::updateWaterMaterial()
@@ -699,11 +708,7 @@ namespace MWRender
         mWaterGeom->setStateSet(nullptr);
         mWaterGeom->setUpdateCallback(nullptr);
 
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
 
         if (Settings::water().mShader)
         {
@@ -945,11 +950,7 @@ namespace MWRender
         }
         if (mInterior != wasInterior && mReflection)
             mReflection->setInterior(mInterior);
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
     }
 
     void Water::setHeight(const float height)
@@ -964,11 +965,7 @@ namespace MWRender
 
         if (mReflection)
             mReflection->setWaterLevel(mTop);
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
     }
 
     void Water::setRainIntensity(float rainIntensity)
@@ -998,11 +995,7 @@ namespace MWRender
             mReflection->setNodeMask(visible ? Mask_RenderToTexture : 0u);
         if (mRipples)
             mRipples->setNodeMask(visible ? Mask_RenderToTexture : 0u);
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
     }
 
     bool Water::toggle()
@@ -1057,14 +1050,10 @@ namespace MWRender
 
     void Water::showWorld(bool show)
     {
+        mShowWorld = show;
         if (mReflection)
             mReflection->showWorld(show);
-        if (mOcclusion)
-        {
-            mOcclusion->active.store(Settings::water().mShader && mEnabled && mToggled, std::memory_order_release);
-            mOcclusion->reset();
-        }
-        mShowWorld = show;
+        updateOcclusionState(mOcclusion, mEnabled, mToggled, mShowWorld);
     }
 
 }

@@ -32,7 +32,6 @@
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
-#include "../mwworld/class.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/combat.hpp"
@@ -132,6 +131,88 @@ namespace MWSound
         {
             return Misc::ResourceHelpers::correctSoundPath(
                 Misc::ResourceHelpers::correctSoundPath(VFS::Path::toNormalized(sound)), vfs);
+        }
+
+        // Both attached and positional sounds use these virtual IDs. They have no ESM
+        // record: load the sample directly and borrow the named record's audible range.
+        // Ordinary Morrowind replacements remain NPC-only at attached call sites.
+        struct BrutalReplacement
+        {
+            const char* mSoundId;
+            const char* mCategory;
+            unsigned mVariants;
+            float mVolume[2];
+            float mPitch[2];
+            const char* mRangeFrom;
+        };
+
+        const BrutalReplacement* findBrutalReplacement(const ESM::RefId& soundId)
+        {
+            static constexpr BrutalReplacement replacements[] = {
+                { "Weapon Swish", "sword_swing", 4, { .35f, .45f }, { .95f, 1.05f }, nullptr },
+                { "Swish", "kick_swing", 2, { .35f, .45f }, { .95f, 1.05f }, "Weapon Swish" },
+                { "Critical Damage", "flesh_heavy", 3, { .5f, .6f }, { 1.f, 1.f }, nullptr },
+                { "Brutal Dismember", "chop_head", 2, { .55f, .65f }, { 1.f, 1.f }, "Critical Damage" },
+                { "Health Damage", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, nullptr },
+                { "Brutal Flesh Hit", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, "Health Damage" },
+                { "Light Armor Hit", "armor_light", 5, { .4f, .5f }, { 1.f, 1.f }, nullptr },
+                { "Medium Armor Hit", "armor_medium", 4, { .3f, .4f }, { 1.f, 1.f }, nullptr },
+                { "Heavy Armor Hit", "armor_heavy", 2, { .3f, .4f }, { 1.f, 1.f }, nullptr },
+                { "Brutal Kick Hit", "kick_hit", 4, { .35f, .45f }, { .95f, 1.05f }, "Health Damage" },
+                { "Brutal Shield Metal", "block_metal", 4, { .25f, .35f }, { .95f, 1.05f }, "Heavy Armor Hit" },
+                { "Brutal Shield Wood", "block_wood", 3, { .3f, .4f }, { .95f, 1.05f }, "Light Armor Hit" },
+                // Sword parry: Sword_on_Sword for a parried blow, Sword_Versus_Sword for a timed parry.
+                { "Brutal Sword Contact", "blade_contact", 5, { .4f, .5f }, { .95f, 1.05f }, "Heavy Armor Hit" },
+                { "Brutal Sword Parry", "parry", 3, { .5f, .7f }, { .95f, 1.05f }, "Heavy Armor Hit" },
+                // Bounce: a charged swing stopped by a wall (Dark Messiah sword_on_stone).
+                { "Brutal Sword Stone", "stone_hit", 4, { .85f, .95f }, { .95f, 1.05f }, "Heavy Armor Hit" },
+                // Physical arrows: into flesh, into wood, snapping or glancing off stone and metal.
+                { "Brutal Arrow Flesh", "arrow_flesh", 3, { .55f, .7f }, { .95f, 1.05f }, "Health Damage" },
+                { "Brutal Arrow Wood", "arrow_wood", 3, { .7f, .8f }, { .95f, 1.05f }, "Light Armor Hit" },
+                { "Brutal Arrow Break", "arrow_break", 1, { .6f, .7f }, { .9f, 1.1f }, "Light Armor Hit" },
+                { "Brutal Arrow Stone", "stone_hit", 4, { .25f, .35f }, { 1.15f, 1.3f }, "Light Armor Hit" },
+                { "Brutal Arrow Metal", "metal_hit", 4, { .3f, .4f }, { 1.1f, 1.25f }, "Light Armor Hit" },
+                { "Brutal Bow Draw", "bow_draw", 2, { .3f, .4f }, { 1.f, 1.f }, "Weapon Swish" },
+                { "Brutal Bow Release", "bow_release", 1, { .35f, .45f }, { .9f, 1.1f }, "Weapon Swish" },
+                { "Brutal Bow Take Arrow", "bow_take_arrow", 4, { .5f, .6f }, { 1.f, 1.f }, "Weapon Swish" },
+                // Dual-dagger stealth backstab: blade impacts and muffled victim gasps.
+                { "Brutal Backstab Stab", "backstab_stab", 2, { .85f, 1.f }, { .95f, 1.05f }, "Health Damage" },
+                { "Brutal Backstab Voice Male", "backstab_voice_male", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Backstab Voice Male B", "backstab_voice_male_b", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Backstab Voice Female", "backstab_voice_female", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Backstab Voice Orc", "backstab_voice_orc", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                // Adrenaline combat finishers: sword impale gasps and dual-dagger throw/impact.
+                { "Brutal Dagger Throw", "dagger_throw", 3, { .85f, 1.f }, { .96f, 1.04f }, "Weapon Swish" },
+                { "Brutal Dagger Throw Hit", "dagger_throw_hit", 3, { .9f, 1.f }, { .95f, 1.05f }, "Health Damage" },
+                { "Brutal Impale Voice Male", "impale_voice_male", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Impale Voice Male B", "impale_voice_male_b", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Impale Voice Female", "impale_voice_female", 1, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+                { "Brutal Impale Voice Orc", "impale_voice_orc", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
+            };
+            static const auto replacementById = [] {
+                std::unordered_map<ESM::RefId, const BrutalReplacement*> result;
+                for (const auto& candidate : replacements)
+                    result.emplace(ESM::RefId::stringRefId(candidate.mSoundId), &candidate);
+                return result;
+            }();
+            const auto found = replacementById.find(soundId);
+            return found == replacementById.end() ? nullptr : found->second;
+        }
+
+        std::string_view brutalVariantCategory(std::string_view resourceName)
+        {
+            constexpr std::string_view prefix = "sound/brutal_dm/";
+            constexpr std::string_view ext = ".wav";
+            if (!resourceName.starts_with(prefix) || !resourceName.ends_with(ext))
+                return {};
+            const std::string_view stem = resourceName.substr(prefix.size(), resourceName.size() - prefix.size() - ext.size());
+            if (stem.size() <= 3)
+                return {};
+            const std::size_t suffixPos = stem.size() - 3;
+            if (stem[suffixPos] != '_' || stem[suffixPos + 1] != '0'
+                || stem[suffixPos + 2] < '1' || stem[suffixPos + 2] > '9')
+                return {};
+            return stem.substr(0, suffixPos);
         }
     }
 
@@ -624,67 +705,7 @@ namespace MWSound
     {
         if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalCombatSounds)
             return nullptr;
-        // Both attached and positional sounds use these virtual IDs. They have no ESM
-        // record: load the sample directly and borrow the named record's audible range.
-        // Ordinary Morrowind replacements remain NPC-only at attached call sites.
-        struct Replacement
-        {
-            const char* mSoundId;
-            const char* mCategory;
-            unsigned mVariants;
-            float mVolume[2];
-            float mPitch[2];
-            const char* mRangeFrom;
-        };
-        static constexpr Replacement replacements[] = {
-            { "Weapon Swish", "sword_swing", 4, { .35f, .45f }, { .95f, 1.05f }, nullptr },
-            { "Swish", "kick_swing", 2, { .35f, .45f }, { .95f, 1.05f }, "Weapon Swish" },
-            { "Critical Damage", "flesh_heavy", 3, { .5f, .6f }, { 1.f, 1.f }, nullptr },
-            { "Brutal Dismember", "chop_head", 2, { .55f, .65f }, { 1.f, 1.f }, "Critical Damage" },
-            { "Health Damage", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, nullptr },
-            { "Brutal Flesh Hit", "flesh_hit", 5, { .5f, .6f }, { 1.f, 1.f }, "Health Damage" },
-            { "Light Armor Hit", "armor_light", 5, { .4f, .5f }, { 1.f, 1.f }, nullptr },
-            { "Medium Armor Hit", "armor_medium", 4, { .3f, .4f }, { 1.f, 1.f }, nullptr },
-            { "Heavy Armor Hit", "armor_heavy", 2, { .3f, .4f }, { 1.f, 1.f }, nullptr },
-            { "Brutal Kick Hit", "kick_hit", 4, { .35f, .45f }, { .95f, 1.05f }, "Health Damage" },
-            { "Brutal Shield Metal", "block_metal", 4, { .25f, .35f }, { .95f, 1.05f }, "Heavy Armor Hit" },
-            { "Brutal Shield Wood", "block_wood", 3, { .3f, .4f }, { .95f, 1.05f }, "Light Armor Hit" },
-            // Sword parry: Sword_on_Sword for a parried blow, Sword_Versus_Sword for a timed parry.
-            { "Brutal Sword Contact", "blade_contact", 5, { .4f, .5f }, { .95f, 1.05f }, "Heavy Armor Hit" },
-            { "Brutal Sword Parry", "parry", 3, { .5f, .7f }, { .95f, 1.05f }, "Heavy Armor Hit" },
-            // Bounce: a charged swing stopped by a wall (Dark Messiah sword_on_stone).
-            { "Brutal Sword Stone", "stone_hit", 4, { .85f, .95f }, { .95f, 1.05f }, "Heavy Armor Hit" },
-            // Physical arrows: into flesh, into wood, snapping or glancing off stone and metal.
-            { "Brutal Arrow Flesh", "arrow_flesh", 3, { .55f, .7f }, { .95f, 1.05f }, "Health Damage" },
-            { "Brutal Arrow Wood", "arrow_wood", 3, { .7f, .8f }, { .95f, 1.05f }, "Light Armor Hit" },
-            { "Brutal Arrow Break", "arrow_break", 1, { .6f, .7f }, { .9f, 1.1f }, "Light Armor Hit" },
-            { "Brutal Arrow Stone", "stone_hit", 4, { .25f, .35f }, { 1.15f, 1.3f }, "Light Armor Hit" },
-            { "Brutal Arrow Metal", "metal_hit", 4, { .3f, .4f }, { 1.1f, 1.25f }, "Light Armor Hit" },
-            { "Brutal Bow Draw", "bow_draw", 2, { .3f, .4f }, { 1.f, 1.f }, "Weapon Swish" },
-            { "Brutal Bow Release", "bow_release", 1, { .35f, .45f }, { .9f, 1.1f }, "Weapon Swish" },
-            { "Brutal Bow Take Arrow", "bow_take_arrow", 4, { .5f, .6f }, { 1.f, 1.f }, "Weapon Swish" },
-            // Dual-dagger stealth backstab: blade impacts and muffled victim gasps.
-            { "Brutal Backstab Stab", "backstab_stab", 2, { .85f, 1.f }, { .95f, 1.05f }, "Health Damage" },
-            { "Brutal Backstab Voice Male", "backstab_voice_male", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Backstab Voice Male B", "backstab_voice_male_b", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Backstab Voice Female", "backstab_voice_female", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Backstab Voice Orc", "backstab_voice_orc", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            // Adrenaline combat finishers: sword impale gasps and dual-dagger throw/impact.
-            { "Brutal Dagger Throw", "dagger_throw", 3, { .85f, 1.f }, { .96f, 1.04f }, "Weapon Swish" },
-            { "Brutal Dagger Throw Hit", "dagger_throw_hit", 3, { .9f, 1.f }, { .95f, 1.05f }, "Health Damage" },
-            { "Brutal Impale Voice Male", "impale_voice_male", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Impale Voice Male B", "impale_voice_male_b", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Impale Voice Female", "impale_voice_female", 1, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-            { "Brutal Impale Voice Orc", "impale_voice_orc", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
-        };
-        static const auto replacementById = [] {
-            std::unordered_map<ESM::RefId, const Replacement*> result;
-            for (const auto& candidate : replacements)
-                result.emplace(ESM::RefId::stringRefId(candidate.mSoundId), &candidate);
-            return result;
-        }();
-        const auto found = replacementById.find(soundId);
-        const Replacement* replacement = found == replacementById.end() ? nullptr : found->second;
+        const BrutalReplacement* replacement = findBrutalReplacement(soundId);
         if (!replacement || (!allowOrdinaryReplacements && !replacement->mRangeFrom))
             return nullptr;
 
@@ -711,7 +732,7 @@ namespace MWSound
         if (!buffer || !parameters)
             return nullptr;
         volume *= replacementVolume;
-        pitch = replacementPitch;
+        pitch *= replacementPitch;
         return buffer;
     }
 
@@ -801,9 +822,13 @@ namespace MWSound
         SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
         if (snditer != mActiveSounds.end())
         {
+            const std::string_view family
+                = sfx ? brutalVariantCategory(sfx->getResourceName().value()) : std::string_view();
             for (SoundBufferRefPair& snd : snditer->second.mList)
             {
-                if (snd.second == sfx)
+                if (snd.second == sfx
+                    || (!family.empty() && snd.second
+                        && brutalVariantCategory(snd.second->getResourceName().value()) == family))
                     mOutput->finishSound(snd.first.get());
             }
         }
@@ -814,11 +839,22 @@ namespace MWSound
         if (!mOutput->isInitialized())
             return;
 
-        SoundBuffer* sfx = mSoundBuffers.lookup(soundId);
-        if (!sfx)
-            return;
+        if (SoundBuffer* sfx = mSoundBuffers.lookup(soundId))
+            stopSound(sfx, ptr);
 
-        stopSound(sfx, ptr);
+        if (const BrutalReplacement* replacement = findBrutalReplacement(soundId))
+        {
+            SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);
+            if (snditer != mActiveSounds.end())
+            {
+                const std::string_view category = replacement->mCategory;
+                for (SoundBufferRefPair& snd : snditer->second.mList)
+                {
+                    if (snd.second && brutalVariantCategory(snd.second->getResourceName().value()) == category)
+                        mOutput->finishSound(snd.first.get());
+                }
+            }
+        }
     }
 
     void SoundManager::stopSound3D(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView fileName)
@@ -879,11 +915,15 @@ namespace MWSound
         if (snditer != mActiveSounds.end())
         {
             SoundBuffer* sfx = mSoundBuffers.lookup(soundId);
-            if (sfx == nullptr)
+            const BrutalReplacement* replacement = findBrutalReplacement(soundId);
+            const std::string_view category = replacement ? std::string_view(replacement->mCategory) : std::string_view();
+            if (sfx == nullptr && category.empty())
                 return;
             for (SoundBufferRefPair& sndbuf : snditer->second.mList)
             {
-                if (sndbuf.second == sfx)
+                if ((sfx != nullptr && sndbuf.second == sfx)
+                    || (!category.empty() && sndbuf.second
+                        && brutalVariantCategory(sndbuf.second->getResourceName().value()) == category))
                     sndbuf.first->setFadeout(duration);
             }
         }
@@ -913,12 +953,17 @@ namespace MWSound
         if (snditer != mActiveSounds.end())
         {
             SoundBuffer* sfx = mSoundBuffers.lookup(soundId);
-            if (!sfx)
+            const BrutalReplacement* replacement = findBrutalReplacement(soundId);
+            const std::string_view category = replacement ? std::string_view(replacement->mCategory) : std::string_view();
+            if (!sfx && category.empty())
                 return false;
 
             return std::find_if(snditer->second.mList.cbegin(), snditer->second.mList.cend(),
-                       [this, sfx](const SoundBufferRefPair& snd) -> bool {
-                           return snd.second == sfx && mOutput->isSoundPlaying(snd.first.get());
+                       [this, sfx, category](const SoundBufferRefPair& snd) -> bool {
+                           const bool matches = (sfx != nullptr && snd.second == sfx)
+                               || (!category.empty() && snd.second
+                                   && brutalVariantCategory(snd.second->getResourceName().value()) == category);
+                           return matches && mOutput->isSoundPlaying(snd.first.get());
                        })
                 != snditer->second.mList.cend();
         }

@@ -29,6 +29,20 @@ namespace
         return dot != name.npos && dot > 0 && name[dot] == u8'.' && dot + 1 < name.size()
             && name.find_first_not_of(u8"0123456789", dot + 1) == name.npos;
     }
+
+    void removeEmptyDir(const std::filesystem::path& dir)
+    {
+        std::error_code ec;
+        if (std::filesystem::is_directory(dir, ec) && !ec && std::filesystem::is_empty(dir, ec) && !ec)
+            std::filesystem::remove(dir, ec);
+    }
+
+    void removeEmptyRecoveryDirs(const std::filesystem::path& characterDir)
+    {
+        const auto recovery = characterDir / ".recovery";
+        removeEmptyDir(recovery / "protected");
+        removeEmptyDir(recovery);
+    }
 }
 
 bool MWState::operator<(const Slot& left, const Slot& right)
@@ -173,6 +187,7 @@ void MWState::Character::cleanup()
         // All slots are gone, no need to keep the empty directory
         if (std::filesystem::is_directory(mPath))
         {
+            removeEmptyRecoveryDirs(mPath);
             // Extra safety check to make sure the directory is empty (e.g. slots failed to parse header)
             std::filesystem::directory_iterator it(mPath);
             if (it == std::filesystem::directory_iterator())
@@ -213,6 +228,7 @@ void MWState::Character::deleteSlot(const Slot* slot)
     std::error_code ec;
     std::filesystem::remove(ESM::SaveRecovery::backupPath(slot->mPath), ec);
     std::filesystem::remove(ESM::SaveRecovery::protectionPath(slot->mPath), ec);
+    removeEmptyRecoveryDirs(mPath);
 
     mSlots.erase(mSlots.begin() + index);
 }

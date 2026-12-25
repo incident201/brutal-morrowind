@@ -171,18 +171,19 @@ namespace MWWorld
         if (manual)
         {
             if (state == MWMechanics::DrawState::Weapon)
-                mWeaponWipeRequested = WeaponWipeRequest::Manual;
+                mWeaponWipeRequested.store(WeaponWipeRequest::Manual, std::memory_order_release);
         }
         else
         {
-            mWeaponWipeRequested
-                = state == MWMechanics::DrawState::Nothing ? WeaponWipeRequest::Sheath : WeaponWipeRequest::None;
+            mWeaponWipeRequested.store(
+                state == MWMechanics::DrawState::Nothing ? WeaponWipeRequest::Sheath : WeaponWipeRequest::None,
+                std::memory_order_release);
         }
     }
 
     Player::WeaponWipeRequest Player::takeWeaponWipeRequest()
     {
-        return std::exchange(mWeaponWipeRequested, WeaponWipeRequest::None);
+        return mWeaponWipeRequested.exchange(WeaponWipeRequest::None, std::memory_order_acq_rel);
     }
 
     void Player::yaw(float yaw)
@@ -285,7 +286,7 @@ namespace MWWorld
         mMarkedCell = nullptr;
         mTeleported = false;
         mJumping = false;
-        mWeaponWipeRequested = WeaponWipeRequest::None;
+        mWeaponWipeRequested.store(WeaponWipeRequest::None, std::memory_order_relaxed);
         mCurrentCrimeId = -1;
         mPaidCrimeId = -1;
         mPreviousItems.clear();

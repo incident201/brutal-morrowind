@@ -38,7 +38,13 @@ namespace MWRender::BloodRecords
     // Rebuild their section counts only from complete frames, never from input counts.
     inline std::string unpack(std::string_view data, bool actor)
     {
-        data.remove_prefix(4);
+        if (data.size() < 4)
+        {
+            ESM::SaveRecovery::discard("Truncated blood store header");
+            data = {};
+        }
+        else
+            data.remove_prefix(4);
         std::array<std::string, 5> sections;
         std::array<std::uint32_t, 5> counts{};
         while (!data.empty())

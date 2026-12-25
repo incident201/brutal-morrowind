@@ -1232,8 +1232,11 @@ namespace MWRender
 
     void NpcAnimation::attachLeftWeaponMount(const osg::Matrixf& grip)
     {
-        if (getNode(sBrutalLeftWeaponBone))
+        if (auto existing = mNodeMap.find(sBrutalLeftWeaponBone); existing != mNodeMap.end())
+        {
+            existing->second->setMatrix(grip);
             return;
+        }
         if (const auto hand = getNodeMap().find("Bip01 L Hand"); hand != getNodeMap().end())
         {
             osg::ref_ptr<osg::MatrixTransform> mount = new osg::MatrixTransform(grip);
@@ -2117,6 +2120,7 @@ namespace MWRender
 
     void NpcAnimation::resetBodyAwareness()
     {
+        resetPlayerShadow();
         resetBodyEyeFollow();
         mBodyAwarenessHiddenForClinch = false;
         mSwimBodyLegsActive = false;
@@ -2185,7 +2189,8 @@ namespace MWRender
         mPlayerShadowPose.reset();
         if (mPlayerShadowCullCallback)
         {
-            mObjectRoot->removeCullCallback(mPlayerShadowCullCallback);
+            if (mObjectRoot)
+                mObjectRoot->removeCullCallback(mPlayerShadowCullCallback);
             mPlayerShadowCullCallback = nullptr;
         }
         mPlayerShadowAnimation = nullptr;
@@ -2205,7 +2210,16 @@ namespace MWRender
             return;
         }
         if (mPlayerShadowAnimation)
+        {
+            const bool viewmodelChanged = mPlayerShadowAnimation->mViewmodelSet != mViewmodelSet;
+            mPlayerShadowAnimation->mViewmodelSet = mViewmodelSet;
+            if (const auto grip = getLeftWeaponGrip();
+                grip && (carriesLeftWeapon() || mViewmodelSet == BrutalViewmodel_Bow))
+                mPlayerShadowAnimation->attachLeftWeaponMount(*grip);
+            if (viewmodelChanged)
+                mPlayerShadowAnimation->updateParts();
             return;
+        }
 
         mPlayerShadowRoot = new osg::MatrixTransform;
         mPlayerShadowRoot->setName("First Person Player Shadow");
@@ -2215,11 +2229,9 @@ namespace MWRender
             mFirstPersonFieldOfView, FirstPersonBody::Shadow);
         mPlayerShadowAnimation->enableHeadAnimation(false);
         mPlayerShadowAnimation->setActive(2);
+        mPlayerShadowAnimation->mViewmodelSet = mViewmodelSet;
         if (const auto grip = getLeftWeaponGrip(); grip && (carriesLeftWeapon() || mViewmodelSet == BrutalViewmodel_Bow))
-        {
             mPlayerShadowAnimation->attachLeftWeaponMount(*grip);
-            mPlayerShadowAnimation->mViewmodelSet = mViewmodelSet;
-        }
         mPlayerShadowAnimation->showWeapons(mShowWeapons);
         mPlayerShadowAnimation->showCarriedLeft(mShowCarriedLeft);
         if (mBodyAwarenessAnimation && MWMechanics::brutalDmFirstPerson())
@@ -2228,7 +2240,7 @@ namespace MWRender
             if (pose->bind(mBodyAwarenessAnimation->getNodeMap(), getNodeMap(), mPlayerShadowAnimation->getNodeMap()))
                 mPlayerShadowPose = std::move(pose);
         }
-        if (useFullBodyFirstPerson())
+        if (useFullBodyFirstPerson() && mObjectRoot)
         {
             mPlayerShadowCullCallback = new FirstPersonBodyCullCallback(this, false);
             mObjectRoot->addCullCallback(mPlayerShadowCullCallback);
@@ -2237,7 +2249,7 @@ namespace MWRender
 
     void NpcAnimation::applyPlayerShadowPose()
     {
-        if (!mPlayerShadowPose)
+        if (!mPlayerShadowPose || !mBodyAwarenessRoot || !mPlayerShadowRoot || !mPlayerShadowAnimation)
             return;
         mPlayerShadowRoot->setMatrix(mBodyAwarenessRoot->getMatrix());
         mPlayerShadowPose->apply(*mInsert, *this, *mPlayerShadowAnimation);
@@ -3715,7 +3727,13 @@ namespace MWRender
         if (mBodyAwarenessAnimation)
             mBodyAwarenessAnimation->updateParts();
         if (mPlayerShadowAnimation)
+        {
+            mPlayerShadowAnimation->mViewmodelSet = mViewmodelSet;
+            if (const auto grip = getLeftWeaponGrip();
+                grip && (carriesLeftWeapon() || mViewmodelSet == BrutalViewmodel_Bow))
+                mPlayerShadowAnimation->attachLeftWeaponMount(*grip);
             mPlayerShadowAnimation->updateParts();
+        }
         prewarmBloodDecals();
         rebuildBloodDecals();
         mFailedCutMask = 0;
@@ -4352,13 +4370,15 @@ namespace MWRender
             bone->setMatrix(pose);
         };
         const auto updateBounds = [&](NpcAnimation& actor) {
-            if (!actor.mSkeleton)
+            if (!actor.mSkeleton || !actor.mObjectRoot)
                 return;
             actor.mSkeleton->bumpPoseVersion();
             osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
             bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
             bounds.setTraversalNumber(visitor.getTraversalNumber());
-            bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
+            thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
+            *reusableStamp = *visitor.getFrameStamp();
+            bounds.setFrameStamp(reusableStamp.get());
             bounds.setNodeMaskOverride(~0u);
             actor.mObjectRoot->accept(bounds);
         };
@@ -4625,13 +4645,15 @@ namespace MWRender
                                     = (*thighWorld) * worldAdjust * osg::Matrixf::inverse(parentWorld);
                                 mBackstabSourcePose.emplace_back(thighNode, thighNode->getMatrix());
                                 thighNode->setMatrix(newLocal);
-                                if (mBodyAwarenessAnimation->mSkeleton)
+                                if (mBodyAwarenessAnimation->mSkeleton && mBodyAwarenessAnimation->mObjectRoot)
                                 {
                                     mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
                                     osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
                                     bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
                                     bounds.setTraversalNumber(visitor.getTraversalNumber());
-                                    bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
+                                    thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
+                                    *reusableStamp = *visitor.getFrameStamp();
+                                    bounds.setFrameStamp(reusableStamp.get());
                                     bounds.setNodeMaskOverride(~0u);
                                     mBodyAwarenessAnimation->mObjectRoot->accept(bounds);
                                 }
@@ -4701,13 +4723,15 @@ namespace MWRender
                 setPose(arm.clavicle, arm.clavicleResult);
             for (unsigned joint = 0; joint < arm.bones.size(); ++joint)
                 setPose(arm.bones[joint], arm.result[joint]);
-            if (mSkeleton)
+            if (mSkeleton && mObjectRoot)
             {
                 mSkeleton->bumpPoseVersion();
                 osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
                 bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
                 bounds.setTraversalNumber(visitor.getTraversalNumber());
-                bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
+                thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
+                *reusableStamp = *visitor.getFrameStamp();
+                bounds.setFrameStamp(reusableStamp.get());
                 bounds.setNodeMaskOverride(~0u);
                 mObjectRoot->accept(bounds);
             }
@@ -8302,12 +8326,56 @@ namespace MWRender
             {
                 if (!hasGrip || found != 7)
                     return;
-                auto bone = new osg::MatrixTransform(grip);
-                bone->setName("Brutal Archer Grip");
-                getNodeMap().at("Bip01 L Hand")->addChild(bone);
-                mNodeMap.emplace(bone->getName(), bone);
+                const auto handIt = getNodeMap().find("Bip01 L Hand");
+                if (handIt == getNodeMap().end())
+                    return;
+                osg::MatrixTransform* hand = handIt->second.get();
+                if (auto existing = mNodeMap.find("Brutal Archer Grip"); existing != mNodeMap.end())
+                {
+                    existing->second->setMatrix(grip);
+                }
+                else
+                {
+                    osg::ref_ptr<osg::MatrixTransform> bone;
+                    for (unsigned int i = 0; i < hand->getNumChildren(); ++i)
+                    {
+                        if (auto* child = dynamic_cast<osg::MatrixTransform*>(hand->getChild(i));
+                            child && child->getName() == "Brutal Archer Grip")
+                        {
+                            bone = child;
+                            bone->setMatrix(grip);
+                            break;
+                        }
+                    }
+                    if (!bone)
+                    {
+                        bone = new osg::MatrixTransform(grip);
+                        bone->setName("Brutal Archer Grip");
+                        hand->addChild(bone);
+                    }
+                    mNodeMap.emplace(bone->getName(), bone);
+                }
                 // Both wrists and the weapon morph must have advanced before fitting.
-                mObjectRoot->addUpdateCallback(new ArcherPose(this));
+                if (mObjectRoot)
+                {
+                    bool hasArcherPose = false;
+                    osg::Callback* cb = mObjectRoot->getUpdateCallback();
+                    while (cb)
+                    {
+                        osg::Callback* next = cb->getNestedCallback();
+                        if (auto* pose = dynamic_cast<ArcherPose*>(cb))
+                        {
+                            osg::ref_ptr<NpcAnimation> owner;
+                            if (!hasArcherPose && pose->mOwner.lock(owner) && owner.get() == this)
+                                hasArcherPose = true;
+                            else
+                                mObjectRoot->removeUpdateCallback(cb);
+                        }
+                        cb = next;
+                    }
+                    if (!hasArcherPose)
+                        mObjectRoot->addUpdateCallback(new ArcherPose(this));
+                }
             }
             mArrowMount = mount;
         }
@@ -8580,7 +8648,7 @@ namespace MWRender
 
         const NodeMap& nodeMap = getNodeMap();
         const auto findBone = [&](std::string_view name) -> osg::MatrixTransform* {
-            const auto it = nodeMap.find(Misc::StringUtils::lowerCase(name));
+            const auto it = nodeMap.find(name);
             return it != nodeMap.end() ? it->second.get() : nullptr;
         };
 

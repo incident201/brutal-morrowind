@@ -109,6 +109,10 @@ namespace MWMechanics
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered = false, const MeleeSweepHitInfo* sweepInfo = nullptr);
 
+    /// Unified shield-material classifier (excludes nonmetal families before checking metal keywords).
+    bool isMetalShieldName(std::string_view id, std::string_view model);
+    bool isMetalShield(const MWWorld::ConstPtr& shield);
+
     enum class BrutalAdrenalineCounterKind : std::uint8_t;
 
     enum class BrutalAdrenalineCounterOutcome

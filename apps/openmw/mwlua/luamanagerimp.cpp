@@ -1106,6 +1106,9 @@ namespace MWLua
                 && attackType == ESM::Weapon::AT_Slash && !attacker.isEmpty()
                 && attacker == MWMechanics::getPlayer()
                 && attacker.getClass().getCreatureStats(attacker).mBrutalSlideAttack;
+            if (sourceType == MWMechanics::DamageSourceType::Melee && !attacker.isEmpty()
+                && attacker.getClass().isActor())
+                data["brutalStrokeId"] = attacker.getClass().getCreatureStats(attacker).mBrutalMeleeStrokeId;
             data["brutalNativeImpactSound"] = brutalNativeImpactSound;
             data["brutalBlocked"] = brutalBlocked;
             if (brutalBlocked && guard && !guard->mWeapon.empty())
@@ -1242,15 +1245,6 @@ namespace MWLua
             data["brutalLegsAllowed"] = limbContact.legsAllowed;
             data["brutalArmHit"] = limbContact.armHit;
             data["brutalClosestArm"] = limbContact.closestArm;
-            if (waistContact.hit && headContact.point)
-            {
-                const bool lowWaistHit = waistContact.anatomical
-                    && ((hitPos - waistContact.center) * waistContact.axis <= waistContact.upper * 0.40f);
-                if (!headContact.direct && lowWaistHit)
-                    headContact.point.reset();
-                else
-                    waistContact.hit = false;
-            }
             data["brutalHeadHit"] = headContact.point.has_value();
             data["brutalWaistHit"] = waistContact.hit;
             data["brutalWaistAimAssisted"] = waistContact.aimAssisted;

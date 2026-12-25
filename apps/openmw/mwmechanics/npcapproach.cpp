@@ -49,6 +49,20 @@ namespace MWMechanics
                 return !world->isUnderwater(actor.getCell(), pos + up * 4.f);
             }
 
+            bool safeGroundBetween(const osg::Vec3f& start, const osg::Vec3f& dir, float travel, float drop) const
+            {
+                // No shortcuts across missing floors, deep pits or water.
+                const float down = std::max(0.f, drop) + 48.f;
+                for (int i = 1; i < 6; ++i)
+                {
+                    const auto pt = start + dir * (travel * i / 6.f);
+                    const auto below = rays->castRay(pt + up * 120.f, pt - up * down, solid);
+                    if (!below.mHit || world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
+                        return false;
+                }
+                return true;
+            }
+
             bool arc(NpcApproach& plan, const osg::Vec3f& start) const
             {
                 const float dz = start.z() - plan.landing.z();
@@ -175,14 +189,8 @@ namespace MWMechanics
         p.openGround = !ledge && !barrier.mHit;
         p.targetReach = reach;
 
-        // No shortcuts across missing floors, deep pits or water.
-        for (int i = 1; i < 6; ++i)
-        {
-            const auto pt = start + p.direction * (travel * i / 6.f);
-            const auto below = path.rays->castRay(pt + up * 120.f, pt - up * (std::max(0.f, p.drop) + 48.f), solid);
-            if (!below.mHit || path.world->isUnderwater(actor.getCell(), below.mHitPos + up * 4.f))
-                return {};
-        }
+        if (!path.safeGroundBetween(start, p.direction, travel, p.drop))
+            return {};
         if (lunge)
         {
             p.action = roll < .62f ? BrutalNpcAction::AttackForward : BrutalNpcAction::AttackLong;
@@ -246,33 +254,39 @@ namespace MWMechanics
             if (dist >= 52.f && dist <= MaxDistance + 60.f && start.z() >= liveDest.z() - 48.f
                 && start.z() - liveDest.z() <= 66.f + .75f * skill)
             {
-                const float strike = std::clamp(targetReach * .60f, 54.f, 80.f);
-                const float liveTravel = std::clamp(dist - strike, 44.f, 340.f);
-                const auto liveEnd = start + toTarget * liveTravel;
-                const auto floor = path.rays->castRay(liveEnd + up * (liveDest.z() - start.z() + 44.f),
-                    liveEnd + up * (liveDest.z() - start.z() - 48.f), solid);
-                if (floor.mHit && std::abs(floor.mHitPos.z() - liveDest.z()) <= 36.f)
+                const auto targetHalf = path.world->getHalfExtents(target);
+                const float minSeparation = path.radius + std::max(targetHalf.x(), targetHalf.y()) + 6.f;
+                const float strike = std::max(minSeparation, std::clamp(targetReach * .60f, 54.f, 80.f));
+                const float liveTravel = dist - strike;
+                if (liveTravel >= 44.f && liveTravel <= 340.f)
                 {
-                    const auto liveLanding = floor.mHitPos + up;
-                    const float liveDrop = start.z() - liveLanding.z();
-                    if (liveDrop <= 66.f + .75f * skill && liveDrop >= -48.f && path.supported(liveLanding))
+                    const auto liveEnd = start + toTarget * liveTravel;
+                    const auto floor = path.rays->castRay(liveEnd + up * (liveDest.z() - start.z() + 44.f),
+                        liveEnd + up * (liveDest.z() - start.z() - 48.f), solid);
+                    if (floor.mHit && std::abs(floor.mHitPos.z() - liveDest.z()) <= 36.f)
                     {
-                        NpcApproach updated = *this;
-                        updated.direction = toTarget;
-                        updated.landing = liveLanding;
-                        updated.drop = liveDrop;
-                        const float uphillMin = liveDrop < 0.f ? (-liveDrop + 30.f) : 0.f;
-                        const float desiredLift = openGround
-                            ? std::max(std::clamp(50.f + liveTravel * .14f, 56.f, 88.f), uphillMin)
-                            : std::max(lift, uphillMin);
-                        for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
+                        const auto liveLanding = floor.mHitPos + up;
+                        const float liveDrop = start.z() - liveLanding.z();
+                        if (liveDrop <= 66.f + .75f * skill && liveDrop >= -48.f && path.supported(liveLanding)
+                            && path.safeGroundBetween(start, toTarget, liveTravel, liveDrop))
                         {
-                            updated.lift = candidate;
-                            if (path.arc(updated, start))
+                            NpcApproach updated = *this;
+                            updated.direction = toTarget;
+                            updated.landing = liveLanding;
+                            updated.drop = liveDrop;
+                            const float uphillMin = liveDrop < 0.f ? (-liveDrop + 30.f) : 0.f;
+                            const float desiredLift = openGround
+                                ? std::max(std::clamp(50.f + liveTravel * .14f, 56.f, 88.f), uphillMin)
+                                : std::max(lift, uphillMin);
+                            for (float candidate : { desiredLift, desiredLift + 18.f, std::max(44.f, uphillMin) })
                             {
-                                *this = updated;
-                                path.world->rotateObject(actor, { 0.f, 0.f, std::atan2(direction.x(), direction.y()) });
-                                break;
+                                updated.lift = candidate;
+                                if (path.arc(updated, start))
+                                {
+                                    *this = updated;
+                                    path.world->rotateObject(actor, { 0.f, 0.f, std::atan2(direction.x(), direction.y()) });
+                                    break;
+                                }
                             }
                         }
                     }

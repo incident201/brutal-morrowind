@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <mutex>
+#include <utility>
 #include <vector>
 #include <osg/Billboard>
 #include <osg/Camera>
@@ -39,9 +41,10 @@ namespace MWRender
             setCullingActive(false);
         }
 
-        void setParticles(std::vector<Particle> particles)
+        void setParticles(const std::vector<Particle>& particles)
         {
-            mParticles = std::move(particles);
+            mParticles.assign(particles.begin(), particles.end());
+            std::lock_guard<std::mutex> lock(mBuffersMutex);
             for (auto it = mBuffers.begin(); it != mBuffers.end();)
                 it = it->second.camera.valid() ? std::next(it) : mBuffers.erase(it);
         }
@@ -49,9 +52,29 @@ namespace MWRender
         void traverse(osg::NodeVisitor& visitor) override
         {
             auto* cv = visitor.asCullVisitor();
-            if (!cv || mParticles.empty()) return;
-            auto& view = mBuffers[cv->getCurrentCamera()];
-            view.camera = cv->getCurrentCamera();
+            if (!cv || mParticles.empty() || !mSource || mSource->getNumDrawables() == 0)
+                return;
+            const auto* quad = dynamic_cast<const osg::Geometry*>(mSource->getDrawable(0));
+            if (!quad)
+                return;
+            const auto* cornersArr = dynamic_cast<const osg::Vec3Array*>(quad->getVertexArray());
+            const auto* uvArr = dynamic_cast<const osg::Vec2Array*>(quad->getTexCoordArray(0));
+            if (!cornersArr || !uvArr || cornersArr->size() < 4 || uvArr->size() < 4)
+                return;
+
+            osg::Camera* cam = cv->getCurrentCamera();
+            View* viewPtr = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(mBuffersMutex);
+                auto& entry = mBuffers[cam];
+                if (entry.camera.get() != cam)
+                {
+                    entry = View{};
+                    entry.camera = cam;
+                }
+                viewPtr = &entry;
+            }
+            auto& view = *viewPtr;
             auto& buffer = view.frames[cv->getTraversalNumber() % view.frames.size()];
             if (!buffer.geometry)
             {
@@ -105,15 +128,24 @@ namespace MWRender
                 (*buffer.normals)[0] = camBack;
                 buffer.normals->dirty();
             }
-            mOrderedScratch.assign(mParticles.begin(), mParticles.end());
-            std::stable_sort(mOrderedScratch.begin(), mOrderedScratch.end(), [&](const auto& a, const auto& b) {
-                return (a.position * modelView).z() < (b.position * modelView).z();
-            });
-            const auto* quad = static_cast<const osg::Geometry*>(mSource->getDrawable(0));
-            const auto& corners = *static_cast<const osg::Vec3Array*>(quad->getVertexArray());
-            const auto& uv = *static_cast<const osg::Vec2Array*>(quad->getTexCoordArray(0));
-            for (const auto& particle : mOrderedScratch)
+            const float mv02 = static_cast<float>(modelView(0, 2));
+            const float mv12 = static_cast<float>(modelView(1, 2));
+            const float mv22 = static_cast<float>(modelView(2, 2));
+            const float mv32 = static_cast<float>(modelView(3, 2));
+            auto& ordered = view.orderedScratch;
+            ordered.resize(mParticles.size());
+            for (std::size_t idx = 0; idx < mParticles.size(); ++idx)
             {
+                const auto& pos = mParticles[idx].position;
+                ordered[idx] = { pos.x() * mv02 + pos.y() * mv12 + pos.z() * mv22 + mv32, idx };
+            }
+            std::stable_sort(ordered.begin(), ordered.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            const auto& corners = *cornersArr;
+            const auto& uv = *uvArr;
+            for (const auto& [_, idx] : ordered)
+            {
+                const auto& particle = mParticles[idx];
                 osg::Vec3f dirX = camRight;
                 osg::Vec3f dirY = camUp;
                 float scaleX = particle.size * particle.aspect;
@@ -165,6 +197,7 @@ namespace MWRender
         void releaseGLObjects(osg::State* state = nullptr) const override
         {
             osg::Group::releaseGLObjects(state);
+            std::lock_guard<std::mutex> lock(mBuffersMutex);
             for (const auto& [_, view] : mBuffers)
                 for (const auto& buffer : view.frames)
                     if (buffer.geometry)
@@ -185,12 +218,13 @@ namespace MWRender
         {
             osg::observer_ptr<osg::Camera> camera;
             std::array<Buffer, 3> frames;
+            std::vector<std::pair<float, std::size_t>> orderedScratch;
         };
         osg::ref_ptr<osg::Billboard> mSource;
         osg::ref_ptr<osg::StateSet> mState;
         bool mLit = false;
         std::vector<Particle> mParticles;
-        std::vector<Particle> mOrderedScratch;
+        mutable std::mutex mBuffersMutex;
         std::map<osg::Camera*, View> mBuffers;
     };
 }

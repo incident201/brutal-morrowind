@@ -11,6 +11,7 @@
 #include "context.hpp"
 #include "luamanagerimp.hpp"
 
+#include <atomic>
 #include <format>
 
 namespace
@@ -59,7 +60,8 @@ namespace MWLua
             Action_Enable,
             Action_Disable
         };
-        std::shared_ptr<QueuedAction> mQueuedAction = std::make_shared<QueuedAction>(Action_None);
+        std::shared_ptr<std::atomic<QueuedAction>> mQueuedAction
+            = std::make_shared<std::atomic<QueuedAction>>(Action_None);
     };
 
     template <class T>
@@ -122,10 +124,12 @@ namespace MWLua
                     pos = optPos.value();
 
                 if (self.mShader && self.mShader->isValid())
-                    *self.mQueuedAction = Shader::Action_Enable;
+                    self.mQueuedAction->store(Shader::Action_Enable);
 
                 context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction, pos] {
-                    *queuedAction = Shader::Action_None;
+                    queuedAction->store(Shader::Action_None);
+                    if (!technique)
+                        return;
 
                     if (MWBase::Environment::get().getWorld()->getPostProcessor()->enableTechnique(technique, pos)
                         == MWRender::PostProcessor::Status_Error)
@@ -134,10 +138,12 @@ namespace MWLua
             };
 
             shader["disable"] = [context](Shader& self) {
-                *self.mQueuedAction = Shader::Action_Disable;
+                self.mQueuedAction->store(Shader::Action_Disable);
 
                 context.mLuaManager->addAction([technique = self.mShader, queuedAction = self.mQueuedAction] {
-                    *queuedAction = Shader::Action_None;
+                    queuedAction->store(Shader::Action_None);
+                    if (!technique)
+                        return;
 
                     if (MWBase::Environment::get().getWorld()->getPostProcessor()->disableTechnique(technique)
                         == MWRender::PostProcessor::Status_Error)
@@ -146,16 +152,18 @@ namespace MWLua
             };
 
             shader["isEnabled"] = [](const Shader& self) {
-                if (*self.mQueuedAction == Shader::Action_Enable)
+                const Shader::QueuedAction queued = self.mQueuedAction->load();
+                if (queued == Shader::Action_Enable)
                     return true;
-                else if (*self.mQueuedAction == Shader::Action_Disable)
+                else if (queued == Shader::Action_Disable)
                     return false;
                 return MWBase::Environment::get().getWorld()->getPostProcessor()->isTechniqueEnabled(self.mShader);
             };
 
             shader["setActive"] = [context](const Shader& self, bool active) {
                 context.mLuaManager->addAction([technique = self.mShader, active] {
-                    technique->setActive(active);
+                    if (technique)
+                        technique->setActive(active);
                 }, "SetShaderActive");
             };
 

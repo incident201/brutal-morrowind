@@ -203,12 +203,15 @@ namespace MWWorld
         }
         // Recreate surfaces while the anatomy is connected. Apply the
         // physical pose only after removing the corresponding joints.
-        if (!record.headCut.empty()
-            && (!animation->restoreHeadCutPoseData(record.headCut) || !startNpcDecapitation(owner, {}, {}, CutSource::Restore)))
-            return false;
-        if (record.limbs && !startNpcLimbSevering(owner, record.limbs, {}, {}, {}, CutSource::Restore))
-            return false;
-        return mPhysics->restoreSeparatedPose(owner, record);
+        if ((record.headCut.empty()
+                || (animation->restoreHeadCutPoseData(record.headCut)
+                    && startNpcDecapitation(owner, {}, {}, CutSource::Restore)))
+            && (!record.limbs || startNpcLimbSevering(owner, record.limbs, {}, {}, {}, CutSource::Restore))
+            && mPhysics->restoreSeparatedPose(owner, record))
+            return true;
+        animation->clearCuts();
+        mPhysics->stopNpcRagdoll(owner);
+        return false;
     }
 
     void World::removeFragmentDisplay(const Ptr& owner, SeparatedCorpse& record)

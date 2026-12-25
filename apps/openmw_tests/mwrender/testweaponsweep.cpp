@@ -1,3 +1,4 @@
+#include "apps/openmw/mwmechanics/wristcontact.hpp"
 #include "apps/openmw/mwrender/camera.hpp"
 #include "apps/openmw/mwrender/swordsegmentintersector.hpp"
 #include "apps/openmw/mwrender/weaponsweep.hpp"
@@ -395,7 +396,8 @@ namespace
             EXPECT_TRUE(res.actorContacts.empty());
         }
 
-        // Actor at 0.25 beats wall at 0.40 (prevents wall bounce stealing a real enemy hit).
+        // Pre-wall actors survive sorted in order while post-wall actors are pruned;
+        // wallContact is preserved here so caller reach-validation decides whether an actor suppresses wall bounce.
         {
             MWRender::WeaponSweepResult res;
             MWRender::SweepContact wall;
@@ -414,11 +416,156 @@ namespace
             res.actorContacts.push_back(a1);
 
             MWRender::pruneAndSortSweepContacts(res);
-            EXPECT_FALSE(res.wallContact.has_value());
+            EXPECT_TRUE(res.wallContact.has_value());
             ASSERT_EQ(res.actorContacts.size(), 2u);
             EXPECT_NEAR(res.actorContacts[0].when, 0.25f, 1e-4f);
             EXPECT_NEAR(res.actorContacts[1].when, 0.35f, 1e-4f);
         }
+    }
+
+    TEST(WeaponSweepTest, DynamicPropOverrideRequiresPropAtOrBeforeWallAndPrunesPostWallProps)
+    {
+        // A prop strictly behind/after the wall must NOT override wallContact and must be pruned.
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact wall;
+            wall.kind = MWRender::SweepContactKind::Wall;
+            wall.when = 0.30f;
+            res.wallContact = wall;
+
+            MWRender::SweepContact lateProp;
+            lateProp.kind = MWRender::SweepContactKind::Prop;
+            lateProp.when = 0.65f;
+            res.propContacts.push_back(lateProp);
+
+            EXPECT_FALSE(MWRender::hasPropBeforeOrAtWall(res));
+            MWRender::pruneAndSortSweepContacts(res);
+            EXPECT_TRUE(res.wallContact.has_value());
+            EXPECT_TRUE(res.propContacts.empty());
+        }
+
+        // A prop hit before or at the wall overrides wallContact.
+        {
+            MWRender::WeaponSweepResult res;
+            MWRender::SweepContact wall;
+            wall.kind = MWRender::SweepContactKind::Wall;
+            wall.when = 0.40f;
+            res.wallContact = wall;
+
+            MWRender::SweepContact earlyProp;
+            earlyProp.kind = MWRender::SweepContactKind::Prop;
+            earlyProp.when = 0.25f;
+            res.propContacts.push_back(earlyProp);
+
+            EXPECT_TRUE(MWRender::hasPropBeforeOrAtWall(res));
+            res.wallContact.reset();
+            MWRender::pruneAndSortSweepContacts(res);
+            EXPECT_FALSE(res.wallContact.has_value());
+            ASSERT_EQ(res.propContacts.size(), 1u);
+            EXPECT_NEAR(res.propContacts[0].when, 0.25f, 1e-4f);
+        }
+    }
+
+    TEST(WeaponSweepTest, ParallelSegmentPairHandlesInteriorOverlapAndScaleInvariance)
+    {
+        using MWMechanics::WristContact::closestSegmentPair;
+        using MWMechanics::WristContact::Sweep;
+
+        // Parallel interior overlap: segment B [30..60] strictly inside segment A [0..100] at offset 5.
+        const auto forward = closestSegmentPair(
+            osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(100.f, 0.f, 0.f),
+            osg::Vec3f(30.f, 5.f, 0.f), osg::Vec3f(60.f, 5.f, 0.f));
+        EXPECT_NEAR(forward.distance2, 25.f, 1e-3f);
+        EXPECT_NEAR(forward.s, 0.3f, 1e-3f);
+
+        // Reversed segment B [60..30] still picks the earliest overlap parameter s along segment A.
+        const auto reversed = closestSegmentPair(
+            osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(100.f, 0.f, 0.f),
+            osg::Vec3f(60.f, 5.f, 0.f), osg::Vec3f(30.f, 5.f, 0.f));
+        EXPECT_NEAR(reversed.distance2, 25.f, 1e-3f);
+        EXPECT_NEAR(reversed.s, 0.3f, 1e-3f);
+
+        // Partial parallel overlap where seg.to reaches B.
+        const auto partial = closestSegmentPair(
+            osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(40.f, 0.f, 0.f),
+            osg::Vec3f(30.f, 4.f, 0.f), osg::Vec3f(80.f, 4.f, 0.f));
+        EXPECT_NEAR(partial.distance2, 16.f, 1e-3f);
+        EXPECT_NEAR(partial.s, 0.75f, 1e-3f);
+
+        // Scale-invariant relative parallelism threshold on very long nearly-parallel segments.
+        const auto longNearlyParallel = closestSegmentPair(
+            osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(10000.f, 0.f, 0.f),
+            osg::Vec3f(2000.f, 3.f, 0.f), osg::Vec3f(6000.f, 3.5f, 0.f));
+        EXPECT_TRUE(std::isfinite(longNearlyParallel.distance2));
+        EXPECT_LE(longNearlyParallel.distance2, 9.1f);
+        EXPECT_GE(longNearlyParallel.s, 0.19f);
+        EXPECT_LE(longNearlyParallel.s, 0.61f);
+
+        // WristContact::Sweep::traceSegment must detect a long parallel blade segment spanning across a grip zone.
+        Sweep grip({ -10.f, 80.f, 0.f }, { 10.f, 80.f, 0.f }, 3u, true, 1.f);
+        grip.traceSegment({ -80.f, 85.f, 0.f }, { 80.f, 85.f, 0.f });
+        EXPECT_EQ(grip.hit, 3u);
+    }
+
+    TEST(WeaponSweepTest, FailedRecoilHullDoesNotWipeHistoryEveryFrame)
+    {
+        // Flat coplanar quad in Z=0 plane: ConvexHullBuilder cannot form a 3D hull, so recoilHull stays empty.
+        osg::ref_ptr<osg::MatrixTransform> actorRoot = new osg::MatrixTransform;
+        osg::ref_ptr<osg::MatrixTransform> flatWeapon = new osg::MatrixTransform;
+        {
+            // Collinear degenerate blade: has valid tip/edges, but Jolt ConvexHullBuilder fails (empty recoilHull).
+            osg::ref_ptr<osg::Geometry> g = new osg::Geometry;
+            osg::ref_ptr<osg::Vec3Array> v = new osg::Vec3Array;
+            v->push_back(osg::Vec3f(0.f, 0.f, 0.f));
+            v->push_back(osg::Vec3f(0.f, 20.f, 0.f));
+            v->push_back(osg::Vec3f(0.f, 40.f, 0.f));
+            g->setVertexArray(v);
+            osg::ref_ptr<osg::DrawElementsUInt> idx = new osg::DrawElementsUInt(GL_TRIANGLES);
+            idx->push_back(0);
+            idx->push_back(1);
+            idx->push_back(2);
+            g->addPrimitiveSet(idx);
+            flatWeapon->addChild(g);
+        }
+        actorRoot->addChild(flatWeapon);
+
+        MWRender::WeaponPoseHistory history;
+        std::vector<MWRender::WeaponSweepSegment> segs;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        osg::Matrixf raw, curr, prev, cam;
+        float fov = 1.f, nearClip = 1.f;
+        unsigned subSteps = 0;
+
+        // Frame 1: attempts recoil hull (empty), records history.
+        const bool had1 = MWRender::sampleAndBuildWeaponSegments(history, flatWeapon.get(), actorRoot.get(),
+            osg::Vec3f(), osg::Vec3f(1, 1, 1), osg::Vec3f(), osg::Quat(), nullptr, false, 60.f,
+            /*buildRecoilHull=*/true, ESM::WeaponType::AxeTwoHand, 0.016f, 0.10f, segs, rays, buckets, nullptr, raw,
+            curr, prev, cam, fov, nearClip, subSteps);
+        EXPECT_FALSE(had1);
+        EXPECT_TRUE(history.recoilHullAttempted);
+        EXPECT_TRUE(history.mesh.recoilHull.empty());
+        EXPECT_TRUE(history.history);
+
+        // Frame 2: rotating the same flat mesh must preserve continuous history rather than re-extracting and wiping it.
+        flatWeapon->setMatrix(osg::Matrixf::rotate(osg::DegreesToRadians(25.f), osg::Z_AXIS));
+        const bool had2 = MWRender::sampleAndBuildWeaponSegments(history, flatWeapon.get(), actorRoot.get(),
+            osg::Vec3f(), osg::Vec3f(1, 1, 1), osg::Vec3f(), osg::Quat(), nullptr, false, 60.f,
+            /*buildRecoilHull=*/true, ESM::WeaponType::AxeTwoHand, 0.016f, 0.116f, segs, rays, buckets, nullptr, raw,
+            curr, prev, cam, fov, nearClip, subSteps);
+        EXPECT_TRUE(had2);
+        EXPECT_GE(subSteps, 5u);
+
+        // Switching to a 3D blade resets recoilHullAttempted and builds a valid recoil hull.
+        auto solidBlade = makeSyntheticBladeNode(0.f, 50.f, 3.f, 4);
+        actorRoot->addChild(solidBlade);
+        const bool had3 = MWRender::sampleAndBuildWeaponSegments(history, solidBlade.get(), actorRoot.get(),
+            osg::Vec3f(), osg::Vec3f(1, 1, 1), osg::Vec3f(), osg::Quat(), nullptr, false, 60.f,
+            /*buildRecoilHull=*/true, ESM::WeaponType::AxeTwoHand, 0.016f, 0.132f, segs, rays, buckets, nullptr, raw,
+            curr, prev, cam, fov, nearClip, subSteps);
+        EXPECT_FALSE(had3);
+        EXPECT_TRUE(history.recoilHullAttempted);
+        EXPECT_FALSE(history.mesh.recoilHull.empty());
     }
 
     TEST(WeaponSweepTest, LargeWorldCoordinatesPreservePrecisionAtNarsisScale)
@@ -440,6 +587,27 @@ namespace
         const osg::Vec3f tipOrigin = osg::Vec3f(0.f, 50.f, 0.f) * projOrigin;
         const osg::Vec3f tipBigRelative = (osg::Vec3f(0.f, 50.f, 0.f) * projBig) - bigOrigin;
         EXPECT_NEAR((tipBigRelative - tipOrigin).length(), 0.f, 0.05f);
+
+        // Verify double-precision camera matrices with precomputed inverse and depth scaling at ±350,000+ coordinates.
+        const osg::Vec3d bigOriginD(350000.125, -350000.375, 12000.25);
+        const osg::Matrixd camOriginD = osg::Matrixd::rotate(camRot);
+        const osg::Matrixd camBigD = osg::Matrixd::rotate(camRot) * osg::Matrixd::translate(bigOriginD);
+        const osg::Matrixd invCamOriginD = osg::Matrixd::inverse(camOriginD);
+        const osg::Matrixd invCamBigD = osg::Matrixd::inverse(camBigD);
+        const osg::Matrixd poseOriginD = osg::Matrixd::translate(osg::Vec3d(localOffset)) * camOriginD;
+        const osg::Matrixd poseBigD = osg::Matrixd::translate(osg::Vec3d(localOffset)) * camBigD;
+
+        const osg::Matrixf projPreOrigin = MWRender::projectFirstPersonMatrix(poseOriginD, camOriginD, invCamOriginD, 1.35f);
+        const osg::Matrixf projPreBig = MWRender::projectFirstPersonMatrix(poseBigD, camBigD, invCamBigD, 1.35f);
+        const osg::Vec3f tipPreOrigin = osg::Vec3f(0.f, 50.f, 0.f) * projPreOrigin;
+        const osg::Vec3f tipPreBigRel = osg::Vec3f(osg::Vec3d(0.0, 50.0, 0.0) * osg::Matrixd(projPreBig) - bigOriginD);
+        EXPECT_NEAR((tipPreBigRel - tipPreOrigin).length(), 0.f, 0.05f);
+
+        const osg::Matrixf depthOrigin = MWRender::depthScaleFirstPersonMatrix(projPreOrigin, camOriginD, invCamOriginD, 1.34f);
+        const osg::Matrixf depthBig = MWRender::depthScaleFirstPersonMatrix(projPreBig, camBigD, invCamBigD, 1.34f);
+        const osg::Vec3f depthTipOrigin = osg::Vec3f(0.f, 50.f, 0.f) * depthOrigin;
+        const osg::Vec3f depthTipBigRel = osg::Vec3f(osg::Vec3d(0.0, 50.0, 0.0) * osg::Matrixd(depthBig) - bigOriginD);
+        EXPECT_NEAR((depthTipBigRel - depthTipOrigin).length(), 0.f, 0.05f);
 
         // Also verify full sub-stepped segment generation at Narsis coordinates matches origin ground truth!
         osg::ref_ptr<osg::MatrixTransform> rootOrigin = new osg::MatrixTransform;
@@ -639,5 +807,67 @@ namespace
         EXPECT_EQ(interWall->hits()[0].layerCount, 1u);
         EXPECT_EQ(interWall->hits()[1].layerCount, 0u);
         EXPECT_TRUE(std::isinf(interWall->hits()[1].lowerRatio));
+    }
+
+    TEST(WeaponSweepTest, SwordSegmentIntersectorRequiresConfirmForConservativeEpsilonHits)
+    {
+        // Large 2000u x 2000u triangle at y = 50: barycentricEps = 1e-4 extends ~0.2u past the edge.
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        osg::ref_ptr<osg::Geometry> bigTri = new osg::Geometry;
+        {
+            osg::ref_ptr<osg::Vec3Array> v = new osg::Vec3Array;
+            v->push_back(osg::Vec3f(0.f, 50.f, 0.f));
+            v->push_back(osg::Vec3f(2000.f, 50.f, 0.f));
+            v->push_back(osg::Vec3f(0.f, 50.f, 2000.f));
+            bigTri->setVertexArray(v);
+            osg::ref_ptr<osg::DrawElementsUInt> idx = new osg::DrawElementsUInt(GL_TRIANGLES);
+            idx->push_back(0);
+            idx->push_back(1);
+            idx->push_back(2);
+            bigTri->addPrimitiveSet(idx);
+        }
+        root->addChild(bigTri);
+
+        auto classifier = [](osgUtil::IntersectionVisitor&,
+                              osg::Drawable*) -> MWRender::SwordSegmentIntersector::DrawableClassification {
+            MWRender::SwordSegmentIntersector::DrawableClassification info;
+            info.ownerKey = 777u;
+            return info;
+        };
+
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> segs = {
+            // 0: Clean interior hit -> confirmed directly without needsConfirm.
+            { osg::Vec3f(100.f, 0.f, 100.f), osg::Vec3f(100.f, 100.f, 100.f) },
+            // 1: 0.1u outside x=0 edge (u = -5e-5, within barycentricEps) -> must NOT be admitted silently; needsConfirm!
+            { osg::Vec3f(-0.1f, 0.f, 100.f), osg::Vec3f(-0.1f, 100.f, 100.f) },
+            // 2: Stops 0.005u short of plane (within distanceEps) -> must flag needsConfirm, not direct hit!
+            { osg::Vec3f(100.f, 0.f, 100.f), osg::Vec3f(100.f, 49.995f, 100.f) },
+            // 3: 1.0u outside edge (well outside barycentricEps) -> rejected completely.
+            { osg::Vec3f(-1.0f, 0.f, 100.f), osg::Vec3f(-1.0f, 100.f, 100.f) },
+        };
+        std::vector<unsigned> buckets = { 0u, 0u, 0u, 0u };
+        osg::ref_ptr<MWRender::SwordSegmentIntersector> inter
+            = new MWRender::SwordSegmentIntersector(segs, buckets, classifier);
+        osgUtil::IntersectionVisitor iv(inter);
+        root->accept(iv);
+
+        const auto& hits = inter->hits();
+        ASSERT_EQ(hits.size(), 4u);
+
+        EXPECT_FALSE(hits[0].needsConfirm);
+        ASSERT_EQ(hits[0].layerCount, 1u);
+        EXPECT_NEAR(hits[0].layers[0].ratio, 0.5f, 1e-3f);
+
+        EXPECT_TRUE(hits[1].needsConfirm);
+        EXPECT_EQ(hits[1].layerCount, 0u);
+        EXPECT_TRUE(std::isfinite(hits[1].lowerRatio));
+
+        EXPECT_TRUE(hits[2].needsConfirm);
+        EXPECT_EQ(hits[2].layerCount, 0u);
+        EXPECT_TRUE(std::isfinite(hits[2].lowerRatio));
+
+        EXPECT_FALSE(hits[3].needsConfirm);
+        EXPECT_EQ(hits[3].layerCount, 0u);
+        EXPECT_TRUE(std::isinf(hits[3].lowerRatio));
     }
 }

@@ -1,10 +1,9 @@
 #include "surfacematerial.hpp"
 
 #include <span>
-#include <string>
 #include <utility>
 
-#include <components/misc/strings/lower.hpp>
+#include <components/misc/strings/algorithm.hpp>
 
 // Surface keywords derived from sunspotdark/morrowind-modern-physics
 // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40, apps/openmw/mwworld/materials.cpp), GPLv3.
@@ -31,18 +30,21 @@ namespace MWWorld
             { SurfaceMaterial::Stone, stone }, { SurfaceMaterial::Wood, wood }, { SurfaceMaterial::Cloth, cloth },
             { SurfaceMaterial::Earth, earth } };
 
+        std::string_view fileName(std::string_view name)
+        {
+            // Only the file name: folders such as "textures/" or "meshes/x/" say nothing.
+            const std::size_t slash = name.find_last_of("/\\");
+            return slash == std::string_view::npos ? name : name.substr(slash + 1);
+        }
+
         SurfaceMaterial byName(std::string_view name)
         {
-            if (name.empty())
+            const std::string_view file = fileName(name);
+            if (file.empty())
                 return SurfaceMaterial::Unknown;
-            const std::string lower = Misc::StringUtils::lowerCase(name);
-            // Only the file name: folders such as "textures/" or "meshes/x/" say nothing.
-            const std::size_t slash = lower.find_last_of("/\\");
-            const std::string_view file = slash == std::string::npos ? std::string_view(lower)
-                                                                     : std::string_view(lower).substr(slash + 1);
             for (const auto& [material, words] : keywords)
                 for (const std::string_view word : words)
-                    if (file.find(word) != std::string_view::npos)
+                    if (Misc::StringUtils::ciFind(file, word) != std::string_view::npos)
                         return material;
             return SurfaceMaterial::Unknown;
         }
@@ -79,9 +81,9 @@ namespace MWWorld
         if (mesh == SurfaceMaterial::Metal || record == SurfaceMaterial::Metal)
             return 7.8f;
         const auto hasAny = [](std::string_view name, std::span<const std::string_view> words) {
-            const auto file = Misc::StringUtils::lowerCase(name.substr(name.find_last_of("/\\") + 1));
-            for (const auto word : words)
-                if (file.find(word) != std::string::npos)
+            const std::string_view file = fileName(name);
+            for (const std::string_view word : words)
+                if (Misc::StringUtils::ciFind(file, word) != std::string_view::npos)
                     return true;
             return false;
         };

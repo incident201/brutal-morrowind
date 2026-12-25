@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWPHYSICS_ACTORCONVEXCALLBACK_H
 #define OPENMW_MWPHYSICS_ACTORCONVEXCALLBACK_H
 
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -80,7 +81,8 @@ namespace MWPhysics
 
             // Waterborne ragdolls and severed parts yield in water and must never
             // act as solid surfaces to jump/stand on or immovable underwater walls.
-            if (collisionGroup == Layers::RAGDOLL && mWaterLevel > -1e30f
+            if (collisionGroup == Layers::RAGDOLL && mWaterLevel > -1e30f && std::isfinite(mWaterLevel)
+                && body->GetWorldSpaceBounds().mMin.GetZ() < mWaterLevel + 24.f
                 && isWaterborneRagdoll(mPhysicsSystem->GetNarrowPhaseQuery(), *body, mWaterLevel))
                 return;
 
@@ -101,44 +103,57 @@ namespace MWPhysics
             float earlyOut = inResult.GetEarlyOutFraction();
             if (collisionGroup == Layers::ACTOR)
             {
-                JPH::BodyLockRead selfLock(mPhysicsSystem->GetBodyLockInterfaceNoLock(), mMe);
-                const Actor* actorA = selfLock.Succeeded()
-                    ? dynamic_cast<const Actor*>(
-                        Misc::Convert::toPointerFromUserData<PtrHolder>(selfLock.GetBody().GetUserData()))
-                    : nullptr;
-                const Actor* actorB = dynamic_cast<const Actor*>(
-                    Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData()));
-
-                if (actorA && actorB && actorA->getPeacefulPassRadius() > 0.f && actorB->getPeacefulPassRadius() > 0.f)
+                if (!mSelfActorResolved)
                 {
-                    const osg::Vec3f originB = Misc::Convert::toOsg(body->GetCenterOfMassTransform().GetTranslation());
-                    const PeacefulCylinderHit cylHit = sweepPeacefulCylinders(Misc::Convert::toOsg(mSelfCenterWorld),
-                        actorA->getPeacefulPassRadius(), actorA->getHalfExtents().z(), originB,
-                        actorB->getPeacefulPassRadius(), actorB->getHalfExtents().z(), Misc::Convert::toOsg(mMotion));
-                    if (!cylHit.mHit)
-                        return;
-
-                    if (cylHit.mForceEarlyOut)
+                    mSelfActorResolved = true;
+                    JPH::BodyLockRead selfLock(mPhysicsSystem->GetBodyLockInterfaceNoLock(), mMe);
+                    if (selfLock.Succeeded())
                     {
-                        mHitCollisionObject = body;
-                        mHitCollisionLayer = body->GetObjectLayer();
-                        mHitPointWorld = cylHit.mHitPoint;
-                        mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
-                        mClosestHitFraction = 0.0f;
-                        ForceEarlyOut();
+                        if (const auto* actorA = dynamic_cast<const Actor*>(
+                                Misc::Convert::toPointerFromUserData<PtrHolder>(selfLock.GetBody().GetUserData())))
+                        {
+                            mSelfPeacefulRadius = actorA->getPeacefulPassRadius();
+                            mSelfHalfExtentZ = actorA->getHalfExtents().z();
+                        }
+                    }
+                }
+
+                if (mSelfPeacefulRadius > 0.f)
+                {
+                    // ObjectLayers::ACTOR is exclusively owned by Actor instances.
+                    const auto* holderB = Misc::Convert::toPointerFromUserData<PtrHolder>(body->GetUserData());
+                    const Actor* actorB = holderB ? static_cast<const Actor*>(holderB) : nullptr;
+                    if (actorB && actorB->getPeacefulPassRadius() > 0.f)
+                    {
+                        const osg::Vec3f originB = Misc::Convert::toOsg(body->GetCenterOfMassTransform().GetTranslation());
+                        const PeacefulCylinderHit cylHit = sweepPeacefulCylinders(Misc::Convert::toOsg(mSelfCenterWorld),
+                            mSelfPeacefulRadius, mSelfHalfExtentZ, originB,
+                            actorB->getPeacefulPassRadius(), actorB->getHalfExtents().z(), Misc::Convert::toOsg(mMotion));
+                        if (!cylHit.mHit)
+                            return;
+
+                        if (cylHit.mForceEarlyOut)
+                        {
+                            mHitCollisionObject = body;
+                            mHitCollisionLayer = body->GetObjectLayer();
+                            mHitPointWorld = cylHit.mHitPoint;
+                            mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
+                            mClosestHitFraction = 0.0f;
+                            ForceEarlyOut();
+                            return;
+                        }
+
+                        if (cylHit.mFraction < GetEarlyOutFraction())
+                        {
+                            UpdateEarlyOutFraction(cylHit.mFraction);
+                            mHitCollisionObject = body;
+                            mHitCollisionLayer = body->GetObjectLayer();
+                            mHitPointWorld = cylHit.mHitPoint;
+                            mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
+                            mClosestHitFraction = cylHit.mFraction;
+                        }
                         return;
                     }
-
-                    if (cylHit.mFraction < GetEarlyOutFraction())
-                    {
-                        UpdateEarlyOutFraction(cylHit.mFraction);
-                        mHitCollisionObject = body;
-                        mHitCollisionLayer = body->GetObjectLayer();
-                        mHitPointWorld = cylHit.mHitPoint;
-                        mHitNormalWorld = Misc::Convert::toJolt<JPH::Vec3>(cylHit.mNormal);
-                        mClosestHitFraction = cylHit.mFraction;
-                    }
-                    return;
                 }
 
                 bool isOverlapping = inResult.mPenetrationDepth != 0.0f;
@@ -250,6 +265,9 @@ namespace MWPhysics
         JPH::RVec3 mSelfCenterWorld;
         JPH::RVec3 mOrigin;
         float mWaterLevel = -std::numeric_limits<float>::max();
+        bool mSelfActorResolved = false;
+        float mSelfPeacefulRadius = 0.f;
+        float mSelfHalfExtentZ = 0.f;
     };
 }
 

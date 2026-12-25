@@ -244,15 +244,14 @@ namespace MWRender
         if (!mInterpActive)
             return;
 
-        // Shouldn't happen, but potentially an edge case where a new bone was added
-        // between gatherRecursiveBoneTransforms and this update
-        // currently OpenMW will never do this
-        assert(mBlendBoneTransforms.find(bone) != mBlendBoneTransforms.end());
+        const auto it = mBlendBoneTransforms.find(bone);
+        if (it == mBlendBoneTransforms.end())
+            return;
 
         // Every frame the osgAnimation controller updates this
         // so it is ok that we update it directly below
         const osg::Matrixf& currentSampledMatrix = bone->getMatrix();
-        const osg::Matrixf& lastSampledMatrix = mBlendBoneTransforms.at(bone);
+        const osg::Matrixf& lastSampledMatrix = it->second;
 
         const osg::Vec3f scale = currentSampledMatrix.getScale();
         const osg::Quat rotation = currentSampledMatrix.getRotate();
@@ -290,13 +289,14 @@ namespace MWRender
         float time = static_cast<float>(nv->getFrameStamp()->getSimulationTime());
         assert(node != nullptr);
 
+        const bool useAnimTime = mBlendAnimationTime && mKeyframeTrack && mKeyframeTrack->mTime;
         if (mBlendTrigger)
         {
             mBlendTrigger = false;
-            mBlendStartTime = mBlendAnimationTime ? mAnimState.mStartTime : time;
+            mBlendStartTime = useAnimTime ? mAnimState.mStartTime : time;
         }
 
-        calculateInterpFactor(mBlendAnimationTime ? *mKeyframeTrack->mTime : time);
+        calculateInterpFactor(useAnimTime ? *mKeyframeTrack->mTime : time);
 
         if (mInterpActive)
             applyBoneBlend(node);
@@ -314,14 +314,21 @@ namespace MWRender
         // This controller exploits KeyframeController to get transformations and upon animation change blends from
         // the last known position to the new animated one.
 
+        if (!mKeyframeTrack)
+        {
+            SceneUtil::NodeCallback<NifAnimBlendController, NifOsg::MatrixTransform*>::traverse(node, nv);
+            return;
+        }
+
         auto [translation, rotation, scale] = mKeyframeTrack->getCurrentTransformation(nv);
 
         float time = static_cast<float>(nv->getFrameStamp()->getSimulationTime());
+        const bool useAnimTime = mBlendAnimationTime && mKeyframeTrack->mTime;
 
         if (mBlendTrigger)
         {
             mBlendTrigger = false;
-            mBlendStartTime = mBlendAnimationTime ? mAnimState.mStartTime : time;
+            mBlendStartTime = useAnimTime ? mAnimState.mStartTime : time;
 
             // Start from the animated pose when a later RotateController applies
             // view pitch and eye offsets on top of it.
@@ -339,7 +346,7 @@ namespace MWRender
             }
         }
 
-        calculateInterpFactor(mBlendAnimationTime ? *mKeyframeTrack->mTime : time);
+        calculateInterpFactor(useAnimTime ? *mKeyframeTrack->mTime : time);
 
         if (mInterpActive)
         {

@@ -170,31 +170,7 @@ namespace MWRender
         if (!actorWorld)
             return false;
         const osg::Matrixf itemWorld = pose.meshItemActor * *actorWorld;
-        out.triangles.reserve(pose.triangles.size());
-        const osg::Vec3f pad(padding, padding, padding);
-        for (std::size_t i = 0; i < pose.triangles.size(); ++i)
-        {
-            const auto& local = pose.triangles[i];
-            PreparedNpcGuardMesh::Tri tri;
-            tri.face = i;
-            for (unsigned k = 0; k < 3; ++k)
-                tri.v[k] = local[k] * itemWorld;
-            if (!finite(tri.v[0]) || !finite(tri.v[1]) || !finite(tri.v[2])
-                || ((tri.v[1] - tri.v[0]) ^ (tri.v[2] - tri.v[0])).length2() < 1e-12f)
-                continue;
-            tri.box.expandBy(tri.v[0]);
-            tri.box.expandBy(tri.v[1]);
-            tri.box.expandBy(tri.v[2]);
-            out.bounds.expandBy(tri.box);
-            tri.box._min -= pad;
-            tri.box._max += pad;
-            out.triangles.push_back(tri);
-        }
-        if (!out.bounds.valid())
-            return false;
-        out.bounds._min -= pad;
-        out.bounds._max += pad;
-        return !out.triangles.empty();
+        return buildPreparedGuardMesh(out, pose.triangles, itemWorld, padding);
     }
 
     std::string WeaponActorAnimation::getNpcGuardSurfaceTexture(std::size_t face, bool twoHand) const
@@ -330,6 +306,7 @@ namespace MWRender
         if (!shield && usesNpcTwoHandGuard())
         {
             clearNpcGuardPose();
+            ScopedUrgentGuard urgentScope(urgent);
             setNpcTwoHandGuardTarget(enabled, worldPoint, incomingDirection, strokeDirection);
             return;
         }
@@ -785,7 +762,8 @@ namespace MWRender
         {
             const auto localPoint = pose.point * actorInverse;
             auto localDirection = osg::Matrixf::transform3x3(pose.direction, actorInverse);
-            localDirection.normalize();
+            if (localDirection.normalize() < 1e-5f)
+                localDirection = osg::Vec3f(0.f, -1.f, 0.f);
             const auto localStroke = osg::Matrixf::transform3x3(pose.stroke, actorInverse);
             if (!pose.prepared)
             {
@@ -797,7 +775,8 @@ namespace MWRender
             const float response = 1.f - std::exp(-duration / (pose.urgent ? .020f : .055f));
             pose.localPoint += (localPoint - pose.localPoint) * response;
             pose.localDirection += (localDirection - pose.localDirection) * response;
-            pose.localDirection.normalize();
+            if (pose.localDirection.normalize() < 1e-4f)
+                pose.localDirection = localDirection;
             // Snap discrete stroke plane directly so the IK solver converges on frame 1 and hits cache
             // on frames 2..N instead of re-searching 768 candidates across lagging intermediate angles;
             // filteredTurn + the anatomical joint-speed limiter still smooth the arm's actual motion!
@@ -818,7 +797,8 @@ namespace MWRender
         if (!pose.prepared || (weight <= .0001f && !pose.published))
             return;
         auto direction = osg::Matrixf::transform3x3(pose.localDirection, *actorWorld);
-        direction.normalize();
+        if (direction.normalize() < 1e-5f)
+            direction = pose.direction;
         const osg::Vec3f requested = pose.localPoint * *actorWorld;
         const auto rawAxis = [&](const osg::Matrixf& matrix) {
             osg::Vec3f result = osg::Matrixf::transform3x3(pose.axis, matrix);
@@ -835,7 +815,8 @@ namespace MWRender
         rig.shieldNormalSign = normalSign;
         rig.forwardActor = osg::Matrixf::transform3x3(-direction, actorInverse);
         rig.forwardActor.z() = 0.f;
-        rig.forwardActor.normalize();
+        if (rig.forwardActor.normalize() < 1e-5f)
+            rig.forwardActor = osg::Vec3f(0.f, 1.f, 0.f);
         const auto worldAxis = [&](const osg::Matrixf& matrix) { return rawAxis(matrix) * normalSign; };
         const auto normalToMetric = [&](const osg::Vec3f& normal) {
             osg::Vec3f result;
@@ -1594,6 +1575,7 @@ namespace MWRender
                 = pose.urgent ? std::array<float, 3>{ 420.f, 600.f, 600.f }
                               : std::array<float, 3>{ 240.f, 360.f, 360.f };
             const float handSpeed = pose.urgent ? 600.f : 360.f;
+            const float handLinearSpeed = pose.urgent ? 600.f : 360.f;
             float fraction = 1.f;
             for (unsigned joint = 0; joint < 3; ++joint)
             {
@@ -1606,6 +1588,10 @@ namespace MWRender
                 = rotationDistanceDegrees(previous.world[2].getRotate(), solved.world[2].getRotate());
             if (handDistance > .001f)
                 fraction = std::min(fraction, handSpeed * stepDuration / handDistance);
+            const float handLinearDistance
+                = (solved.world[2].getTrans() - previous.world[2].getTrans()).length();
+            if (handLinearDistance > .001f)
+                fraction = std::min(fraction, handLinearSpeed * stepDuration / handLinearDistance);
             const auto desired = solved;
             bool accepted = false;
             for (unsigned attempt = 0; attempt < 12; ++attempt)
@@ -1630,7 +1616,8 @@ namespace MWRender
                 bool withinSpeed
                     = rotationDistanceDegrees(previous.world[2].getRotate(), candidate.world[2].getRotate())
                         <= handSpeed * stepDuration + .01f
-                    && (candidate.world[2].getTrans() - previous.world[2].getTrans()).length() <= 10.f;
+                    && (candidate.world[2].getTrans() - previous.world[2].getTrans()).length()
+                        <= handLinearSpeed * stepDuration + .05f;
                 for (unsigned joint = 0; joint < 3; ++joint)
                     withinSpeed = withinSpeed
                         && rotationDistanceDegrees(
@@ -1684,13 +1671,7 @@ namespace MWRender
         }
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
-        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-        bounds.setTraversalNumber(visitor.getTraversalNumber());
-        if (visitor.getFrameStamp())
-            bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
-        bounds.setNodeMaskOverride(~0u);
-        mObjectRoot->accept(bounds);
+        refreshBoundsAfterPose(mObjectRoot.get(), visitor);
 
         const auto actualItem = nodeWorld(item);
         const auto actualShoulder = nodeWorld(arm.bones[0]);

@@ -16,7 +16,7 @@ namespace MWPhysics
             float mass = 0;
             for (const auto* body : bodies)
             {
-                if (!body->IsDynamic())
+                if (!body || !body->IsDynamic())
                     continue;
                 const float inv = inverseMass(*body);
                 if (!(inv > 0.f) || !std::isfinite(inv))
@@ -75,6 +75,8 @@ namespace MWPhysics
         std::vector<float> shares(bodies.size(), float(1));
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
+            if (!bodies[i] || !bodies[i]->IsDynamic())
+                continue;
             const float invM = inverseMass(*bodies[i]);
             const float m = invM > float(0) ? float(1) / invM : float(0);
             const float dist = (centerOfMass(*bodies[i]) - chestCenter).Length();
@@ -84,11 +86,16 @@ namespace MWPhysics
         }
         const float norm = (totalMass > float(0) && weightedMass > float(0))
             ? (totalMass / weightedMass) : float(1);
+        const bool spinFinite = SuperKick::finite(spin);
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             auto* body = bodies[i];
+            if (!body || !body->IsDynamic())
+                continue;
             const auto linear = projectile.velocity * (shares[i] * norm)
                 + spin.Cross(centerOfMass(*body) - projectile.initialCenter);
+            if (!SuperKick::finite(linear) || !spinFinite)
+                continue;
             mWorld.GetBodyInterfaceNoLock().SetLinearAndAngularVelocity(body->GetID(), linear, spin);
         }
     }

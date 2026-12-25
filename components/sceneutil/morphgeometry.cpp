@@ -8,7 +8,8 @@ namespace SceneUtil
 {
 
     MorphGeometry::MorphGeometry()
-        : mLastFrameNumber(0)
+        : mActiveBuffer(0)
+        , mLastFrameNumber(0)
         , mDirty(true)
         , mMorphedBoundingBox(false)
     {
@@ -17,6 +18,7 @@ namespace SceneUtil
     MorphGeometry::MorphGeometry(const MorphGeometry& copy, const osg::CopyOp& copyop)
         : osg::Drawable(copy, copyop)
         , mMorphTargets(copy.mMorphTargets)
+        , mActiveBuffer(0)
         , mLastFrameNumber(0)
         , mDirty(true)
         , mMorphedBoundingBox(false)
@@ -30,6 +32,9 @@ namespace SceneUtil
             mSurfaceDecals->clear();
         for (unsigned int i = 0; i < 2; ++i)
             mGeometry[i] = nullptr;
+        mActiveBuffer = 0;
+        mLastFrameNumber = 0;
+        mDirty = true;
 
         mSourceGeometry = sourceGeom;
 
@@ -119,7 +124,7 @@ namespace SceneUtil
 
     void MorphGeometry::accept(osg::PrimitiveFunctor& func) const
     {
-        getGeometry(mLastFrameNumber)->accept(func);
+        mGeometry[mActiveBuffer]->accept(func);
     }
 
     osg::BoundingBox MorphGeometry::computeBoundingBox() const
@@ -182,7 +187,7 @@ namespace SceneUtil
     {
         if (mLastFrameNumber == nv->getTraversalNumber() || !mDirty || mMorphTargets.size() == 0)
         {
-            osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+            osg::Geometry& geom = *mGeometry[mActiveBuffer];
             nv->pushOntoNodePath(&geom);
             nv->apply(geom);
             nv->popFromNodePath();
@@ -193,7 +198,10 @@ namespace SceneUtil
 
         mDirty = false;
         mLastFrameNumber = nv->getTraversalNumber();
-        osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+        // Flip to the inactive slot so DrawThreadPerContext never reads the
+        // buffer being overwritten after a clean frame.
+        mActiveBuffer ^= 1u;
+        osg::Geometry& geom = *mGeometry[mActiveBuffer];
 
         const osg::Vec3Array* positionSrc = mMorphTargets[0].getOffsets();
         osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
@@ -220,11 +228,6 @@ namespace SceneUtil
         nv->popFromNodePath();
         if (mSurfaceDecals)
             mSurfaceDecals->cull(geom, *static_cast<osgUtil::CullVisitor*>(nv));
-    }
-
-    osg::Geometry* MorphGeometry::getGeometry(unsigned int frame) const
-    {
-        return mGeometry[frame % 2];
     }
 
 }

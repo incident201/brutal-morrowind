@@ -155,10 +155,19 @@ namespace MWRender
         {
             std::shared_ptr<const ProtoGeometry> proto;
             osg::observer_ptr<osg::Geometry> sourceGeom;
+            osg::observer_ptr<osg::Group> directParent;
+            const osg::StateSet* stateSet = nullptr;
             TileKey cachedTile{};
             std::uint64_t cachedTileGen = 0;
             PartitionBucket* cachedPart = nullptr;
             std::uint32_t cachedProtoIdx = UINT32_MAX;
+        };
+
+        struct WatchedGroup
+        {
+            osg::observer_ptr<osg::Group> group;
+            unsigned int numChildren = 0;
+            const osg::StateSet* stateSet = nullptr;
         };
 
         struct PropEntry
@@ -167,11 +176,14 @@ namespace MWRender
             const MWWorld::CellStore* cell = nullptr;
             osg::observer_ptr<osg::Node> baseNode;
             osg::observer_ptr<ObjectAnimation> animation;
+            const osg::StateSet* baseStateSet = nullptr;
             std::vector<PropPiece> pieces;
             std::vector<HiddenNodeRecord> hiddenNodes;
+            std::vector<WatchedGroup> watchedGroups;
             bool fullNodeHidden = false;
             bool corpseBatched = false;
             bool hiddenActive = false;
+            bool needsRecollect = false;
         };
 
         struct ActorPiece
@@ -231,7 +243,39 @@ namespace MWRender
             std::uint32_t emptyFrames = 0;
         };
 
-        struct MergedPlan;
+        struct MergedPlan
+        {
+            PartitionBucket* part = nullptr;
+            SceneUtil::DynamicRigidBatchDrawable::FrameSlot* slot = nullptr;
+            std::uint32_t totalVerts = 0;
+            std::uint32_t totalIndices = 0;
+            std::uintptr_t posOffset = 0;
+            std::uintptr_t normOffset = 0;
+            std::uintptr_t tangOffset = 0;
+            std::uintptr_t colorOffset = 0;
+            std::array<std::uintptr_t, 4> uvOffsets{};
+            std::uint8_t uvMask = 0;
+            bool hasNormals = false;
+            bool hasTangents = false;
+            bool hasColors = false;
+            std::uint32_t indexBaseOffset = 0;
+        };
+        struct MergedTargetPtrs
+        {
+            osg::Vec3f* posBase = nullptr;
+            osg::Vec3f* normBase = nullptr;
+            osg::Vec4f* tangBase = nullptr;
+            osg::Vec4f* colorBase = nullptr;
+            std::array<osg::Vec2f*, 4> uvBase{};
+            std::uint32_t* idxBase = nullptr;
+        };
+        struct MergedInstanceJob
+        {
+            std::uint32_t planIdx = 0;
+            std::uint32_t pendingIdx = 0;
+            std::uint32_t vDst = 0;
+            std::uint32_t iDst = 0;
+        };
         void gatherProps();
         std::uint32_t gatherActors(unsigned int frameNumber);
         void publishMerged(std::uint64_t frameTag, const std::vector<MergedPlan>& plans,
@@ -273,6 +317,10 @@ namespace MWRender
         std::vector<std::uint32_t> mScratchSubIdxCounts;
         std::vector<std::uint32_t> mScratchSubVertCursor;
         std::vector<std::uint32_t> mScratchSubIdxCursor;
+        std::vector<MergedPlan> mScratchMergedPlans;
+        std::vector<osg::BoundingBoxf> mScratchPlanBounds;
+        std::vector<MergedTargetPtrs> mScratchPlanPtrs;
+        std::vector<MergedInstanceJob> mScratchMergedJobs;
     };
 }
 

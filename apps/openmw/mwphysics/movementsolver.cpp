@@ -287,12 +287,28 @@ namespace MWPhysics
             actor.mLocomotionVelocity = osg::Vec3f();
 
         // Now that we have the effective movement vector, apply wind forces to it
-        if (worldData.mIsInStorm && velocity.length() > 0)
+        const float velLen = velocity.length();
+        if (worldData.mIsInStorm && velLen > 0.f)
         {
-            const MWWorld::ESMStore& store = *MWBase::Environment::get().getESMStore();
-            const float fStromWalkMult = store.get<ESM::GameSetting>().find("fStromWalkMult")->mValue.getFloat();
-            const float angleCos = worldData.mStormDirection * velocity / velocity.length();
-            velocity *= 1.f + fStromWalkMult * angleCos;
+            const MWWorld::ESMStore* store = MWBase::Environment::get().getESMStore();
+            thread_local const MWWorld::ESMStore* cachedStore = nullptr;
+            thread_local float cachedStormWalkMult = 1.f;
+            if (store != cachedStore)
+            {
+                cachedStore = store;
+                cachedStormWalkMult = 1.f;
+                if (store)
+                {
+                    if (const ESM::GameSetting* gmst = store->get<ESM::GameSetting>().search("fStromWalkMult"))
+                    {
+                        const float value = gmst->mValue.getFloat();
+                        if (std::isfinite(value))
+                            cachedStormWalkMult = value;
+                    }
+                }
+            }
+            const float angleCos = worldData.mStormDirection * velocity / velLen;
+            velocity *= 1.f + cachedStormWalkMult * angleCos;
         }
 
         Stepper stepper(collisionWorld, actor.mCollisionObject->GetID(), actor.mWaterlevel);

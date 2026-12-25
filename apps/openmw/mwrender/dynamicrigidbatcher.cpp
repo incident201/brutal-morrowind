@@ -245,12 +245,25 @@ namespace MWRender
             return true;
         }
 
+        bool hasZeroMaskInChain(const osg::Node* leaf, const osg::Node* stop) noexcept
+        {
+            const osg::Node* cur = leaf;
+            for (int depth = 0; cur && cur != stop && depth < 32; ++depth)
+            {
+                if (cur->getNodeMask() == 0)
+                    return true;
+                cur = cur->getNumParents() == 1 ? cur->getParent(0) : nullptr;
+            }
+            return false;
+        }
+
         // Collects eligible static opaque osg::Geometry leaves under a prop's baseNode.
         struct PropCollector : public osg::NodeVisitor
         {
             struct RawPiece
             {
                 osg::Geometry* geom = nullptr;
+                osg::Group* directParent = nullptr;
                 osg::Matrixd localToBase;
                 osg::ref_ptr<const osg::StateSet> effectiveSS;
                 bool flipWinding = false;
@@ -259,9 +272,11 @@ namespace MWRender
             const osg::Node* rootBaseNode = nullptr;
             const osg::Node* objectRoot = nullptr;
             std::vector<RawPiece> pieces;
+            std::vector<std::pair<osg::Group*, unsigned int>> visitedGroups;
             bool hadIneligible = false;
 
             std::vector<const osg::StateSet*> ssStack;
+            std::vector<osg::Group*> groupStack;
             osg::Matrixd curMat;
 
             PropCollector(const osg::Node* base, const osg::Node* objRoot)
@@ -306,7 +321,15 @@ namespace MWRender
                     ssStack.push_back(node.getStateSet());
                 }
 
+                osg::Group* grp = node.asGroup();
+                if (grp)
+                {
+                    visitedGroups.emplace_back(grp, grp->getNumChildren());
+                    groupStack.push_back(grp);
+                }
                 traverse(node);
+                if (grp)
+                    groupStack.pop_back();
 
                 if (pushedSS)
                     ssStack.pop_back();
@@ -327,7 +350,10 @@ namespace MWRender
                         }
                         ssStack.push_back(xform.getStateSet());
                     }
+                    visitedGroups.emplace_back(&xform, xform.getNumChildren());
+                    groupStack.push_back(&xform);
                     traverse(xform);
+                    groupStack.pop_back();
                     if (pushedSS)
                         ssStack.pop_back();
                     return;
@@ -356,7 +382,10 @@ namespace MWRender
 
                 const osg::Matrixd prevMat = curMat;
                 xform.computeLocalToWorldMatrix(curMat, this);
+                visitedGroups.emplace_back(&xform, xform.getNumChildren());
+                groupStack.push_back(&xform);
                 traverse(xform);
+                groupStack.pop_back();
                 curMat = prevMat;
 
                 if (pushedSS)
@@ -401,6 +430,7 @@ namespace MWRender
 
                 RawPiece rp;
                 rp.geom = geom;
+                rp.directParent = groupStack.empty() ? nullptr : groupStack.back();
                 rp.localToBase = curMat;
                 rp.effectiveSS = std::move(effSS);
                 rp.flipWinding = strippedCW;
@@ -693,10 +723,16 @@ namespace MWRender
             return;
         if (hide)
         {
-            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            for (HiddenNodeRecord& rec : entry.hiddenNodes)
             {
                 if (auto node = rec.node.get())
-                    node->setNodeMask(Mask_ObjectPickOnly);
+                {
+                    const osg::Node::NodeMask cur = node->getNodeMask();
+                    if (cur == 0)
+                        continue; // Never clobber an externally hidden node (NodeMask == 0).
+                    rec.savedMask = cur;
+                    node->setNodeMask(Mask_ObjectPickOnly | (cur & Mask_UpdateVisitor));
+                }
             }
             entry.hiddenActive = true;
         }
@@ -707,7 +743,7 @@ namespace MWRender
                 if (auto node = rec.node.get())
                 {
                     // Preserve external disable (NodeMask == 0) if someone explicitly hid the node.
-                    if (node->getNodeMask() == Mask_ObjectPickOnly)
+                    if ((node->getNodeMask() & Mask_ObjectPickOnly) != 0)
                         node->setNodeMask(rec.savedMask);
                 }
             }
@@ -721,10 +757,16 @@ namespace MWRender
             return;
         if (hide)
         {
-            for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+            for (HiddenNodeRecord& rec : entry.hiddenNodes)
             {
                 if (auto node = rec.node.get())
-                    node->setNodeMask(Mask_ActorPickOnly | (rec.savedMask & Mask_UpdateVisitor));
+                {
+                    const osg::Node::NodeMask cur = node->getNodeMask();
+                    if (cur == 0)
+                        continue; // Never clobber an externally hidden node (NodeMask == 0).
+                    rec.savedMask = cur;
+                    node->setNodeMask(Mask_ActorPickOnly | (cur & Mask_UpdateVisitor));
+                }
             }
             entry.hiddenActive = true;
         }
@@ -908,10 +950,16 @@ namespace MWRender
 
         entry.pieces.clear();
         entry.hiddenNodes.clear();
+        entry.watchedGroups.clear();
+        entry.baseStateSet = base->getStateSet();
         entry.fullNodeHidden = false;
 
         if (collector.pieces.empty())
             return false;
+
+        entry.watchedGroups.reserve(collector.visitedGroups.size());
+        for (const auto& [grp, count] : collector.visitedGroups)
+            entry.watchedGroups.push_back(WatchedGroup{ grp, count, grp->getStateSet() });
 
         bool allPiecesBuilt = !collector.hadIneligible;
         std::vector<osg::Geometry*> batchedGeoms;
@@ -925,7 +973,7 @@ namespace MWRender
                 allPiecesBuilt = false;
                 continue;
             }
-            entry.pieces.push_back(PropPiece{ std::move(proto), rp.geom });
+            entry.pieces.push_back(PropPiece{ std::move(proto), rp.geom, rp.directParent, rp.geom->getStateSet() });
             batchedGeoms.push_back(rp.geom);
         }
 
@@ -1498,12 +1546,87 @@ namespace MWRender
             // If externally hidden (NodeMask == 0) or glowing/fading, skip emitting.
             const osg::Node::NodeMask curMask = base->getNodeMask();
             if (curMask == 0)
+            {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
                 continue;
+            }
             if (anim->hasGlowUpdater() || anim->getAlpha() < 0.999f)
             {
                 applyHiddenState(entry, false);
+                entry.needsRecollect = true;
                 continue;
             }
+
+            // Re-validate prop subtree mutations (child mask changes, detached/replaced
+            // children, dynamic StateSet callbacks, or rigid blood decals).
+            if (!entry.pieces.empty() || entry.needsRecollect)
+            {
+                osg::Group* objRoot = anim->getObjectRoot();
+                bool dirty = entry.needsRecollect || base->getStateSet() != entry.baseStateSet
+                    || SceneUtil::BatchStateUtil::hasDynamicCallbacks(base->getStateSet());
+                if (!dirty)
+                {
+                    for (const HiddenNodeRecord& rec : entry.hiddenNodes)
+                    {
+                        auto* n = rec.node.get();
+                        if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0)
+                        {
+                            dirty = true;
+                            break;
+                        }
+                    }
+                }
+                if (!dirty)
+                {
+                    for (const WatchedGroup& wg : entry.watchedGroups)
+                    {
+                        auto* grp = wg.group.get();
+                        if (!grp || grp->getNumChildren() != wg.numChildren || grp->getStateSet() != wg.stateSet
+                            || SceneUtil::BatchStateUtil::hasDynamicCallbacks(grp->getStateSet()))
+                        {
+                            dirty = true;
+                            break;
+                        }
+                        if (grp != base
+                            && (grp->getNodeMask() == 0 || grp->getUpdateCallback() || grp->getEventCallback()
+                                || (grp->getCullCallback()
+                                    && !(grp == objRoot && isHarmlessRootCullCallback(grp->getCullCallback())))))
+                        {
+                            dirty = true;
+                            break;
+                        }
+                    }
+                }
+                if (!dirty)
+                {
+                    for (const PropPiece& piece : entry.pieces)
+                    {
+                        auto* geom = piece.sourceGeom.get();
+                        auto* parent = piece.directParent.get();
+                        if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
+                            || isRigidBloodSurface(geom) || geom->getStateSet() != piece.stateSet
+                            || SceneUtil::BatchStateUtil::hasDynamicCallbacks(geom->getStateSet())
+                            || geom->getUpdateCallback() || geom->getEventCallback() || geom->getCullCallback()
+                            || geom->getDrawCallback()
+                            || (parent
+                                && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
+                                                               : !parent->containsNode(geom))))
+                        {
+                            dirty = true;
+                            break;
+                        }
+                    }
+                }
+                if (dirty)
+                {
+                    applyHiddenState(entry, false);
+                    entry.needsRecollect = false;
+                    collectPropEntry(entry);
+                }
+            }
+            if (entry.pieces.empty())
+                continue;
             osg::Matrixd worldMat;
             worldMat.makeIdentity();
             if (const auto* xf = base->asTransform())
@@ -1597,7 +1720,11 @@ namespace MWRender
 
             // Respect actor visibility, fade/Chameleon/Invisibility, glow, and dismemberment.
             if (base->getNodeMask() == 0)
+            {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
                 continue;
+            }
             if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
                 || actor->getSeveredLimbsMask() != 0
                 || actor->getAlpha() < 0.999f || actor->hasGlowUpdater())
@@ -1620,7 +1747,7 @@ namespace MWRender
                 for (const HiddenNodeRecord& rec : entry.hiddenNodes)
                 {
                     auto n = rec.node.get();
-                    if (!n || n->getNumParents() == 0)
+                    if (!n || n->getNumParents() == 0 || n->getNodeMask() == 0)
                     {
                         dirty = true;
                         break;
@@ -1633,7 +1760,8 @@ namespace MWRender
                 {
                     if (auto morph = piece.morphNode.get())
                     {
-                        if (morph->getNumParents() == 0)
+                        if (morph->getNumParents() == 0 || morph->getNodeMask() == 0
+                            || hasZeroMaskInChain(piece.directParent.get(), skel))
                         {
                             dirty = true;
                             break;
@@ -1648,7 +1776,8 @@ namespace MWRender
                     {
                         auto geom = piece.sourceGeom.get();
                         auto parent = piece.directParent.get();
-                        if (!geom || geom->getNumParents() == 0
+                        if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
+                            || hasZeroMaskInChain(parent, skel)
                             || (parent
                                 && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
                                                                : !parent->containsNode(geom))))
@@ -1747,31 +1876,14 @@ namespace MWRender
         return debugCollects;
     }
 
-    struct DynamicRigidBatcher::MergedPlan
-    {
-        PartitionBucket* part = nullptr;
-        SceneUtil::DynamicRigidBatchDrawable::FrameSlot* slot = nullptr;
-        std::uint32_t totalVerts = 0;
-        std::uint32_t totalIndices = 0;
-        std::uintptr_t posOffset = 0;
-        std::uintptr_t normOffset = 0;
-        std::uintptr_t tangOffset = 0;
-        std::uintptr_t colorOffset = 0;
-        std::array<std::uintptr_t, 4> uvOffsets{};
-        std::uint8_t uvMask = 0;
-        bool hasNormals = false;
-        bool hasTangents = false;
-        bool hasColors = false;
-        std::uint32_t indexBaseOffset = 0;
-    };
-
     void DynamicRigidBatcher::publishMerged(std::uint64_t frameTag, const std::vector<MergedPlan>& mergedPlans,
         std::size_t totalStreamVertBytes, std::size_t totalStreamIndices, std::size_t totalMergedVerts)
     {
         const auto streamRes = SceneUtil::BatchStream::rigid().beginFrame(
             frameTag, totalStreamVertBytes, totalStreamIndices);
 
-        std::vector<osg::BoundingBoxf> planBounds(mergedPlans.size());
+        auto& planBounds = mScratchPlanBounds;
+        planBounds.resize(mergedPlans.size());
 
         if (!streamRes.valid)
         {
@@ -1783,29 +1895,15 @@ namespace MWRender
         }
         else
         {
-            struct MergedTargetPtrs
-            {
-                osg::Vec3f* posBase = nullptr;
-                osg::Vec3f* normBase = nullptr;
-                osg::Vec4f* tangBase = nullptr;
-                osg::Vec4f* colorBase = nullptr;
-                std::array<osg::Vec2f*, 4> uvBase{};
-                std::uint32_t* idxBase = nullptr;
-            };
-            struct MergedInstanceJob
-            {
-                std::uint32_t planIdx = 0;
-                std::uint32_t pendingIdx = 0;
-                std::uint32_t vDst = 0;
-                std::uint32_t iDst = 0;
-            };
-
-            std::vector<MergedTargetPtrs> planPtrs(mergedPlans.size());
+            auto& planPtrs = mScratchPlanPtrs;
+            planPtrs.resize(mergedPlans.size());
             std::size_t totalJobs = 0;
             for (const MergedPlan& p : mergedPlans)
                 totalJobs += p.part->pending.size();
-            std::vector<MergedInstanceJob> jobs;
-            jobs.reserve(totalJobs);
+            auto& jobs = mScratchMergedJobs;
+            jobs.clear();
+            if (jobs.capacity() < totalJobs)
+                jobs.reserve(totalJobs);
             auto& subVertCounts = mScratchSubVertCounts;
             auto& subIdxCounts = mScratchSubIdxCounts;
             auto& subVertCursor = mScratchSubVertCursor;
@@ -1862,6 +1960,7 @@ namespace MWRender
                 pt.normBase = plan.hasNormals ? reinterpret_cast<osg::Vec3f*>(streamRes.vertexBase + plan.normOffset) : nullptr;
                 pt.tangBase = plan.hasTangents ? reinterpret_cast<osg::Vec4f*>(streamRes.vertexBase + plan.tangOffset) : nullptr;
                 pt.colorBase = plan.hasColors ? reinterpret_cast<osg::Vec4f*>(streamRes.vertexBase + plan.colorOffset) : nullptr;
+                pt.uvBase.fill(nullptr);
                 for (unsigned int u = 0; u < 4; ++u)
                     if (plan.uvMask & (1u << u))
                         pt.uvBase[u] = reinterpret_cast<osg::Vec2f*>(streamRes.vertexBase + plan.uvOffsets[u]);
@@ -2001,7 +2100,8 @@ namespace MWRender
 
         // 3. Rebuild any dirty partition snapshots, plan single-upload merged streaming slices,
         //    and publish frame slots to DrawThread.
-        std::vector<MergedPlan> mergedPlans;
+        auto& mergedPlans = mScratchMergedPlans;
+        mergedPlans.clear();
         std::size_t totalStreamVertBytes = 0;
         std::size_t totalStreamIndices = 0;
         std::size_t totalMergedVerts = 0;

@@ -24,8 +24,16 @@
 #include <osgUtil/RenderLeaf>
 #include <osgUtil/RenderStage>
 
+#include <cmath>
+#include <cstdint>
+#include <type_traits>
+
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
+#include <apps/openmw/mwmechanics/combat.hpp>
+#include <apps/openmw/mwmechanics/creaturestats.hpp>
 #include <apps/openmw/mwmechanics/npcapproach.hpp>
+#include <apps/openmw/mwphysics/mtphysics.hpp>
+#include <apps/openmw/mwphysics/projectile.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
 #include <apps/openmw/mwworld/refdata.hpp>
 #include <components/esm3/creaturestats.hpp>
@@ -569,5 +577,85 @@ namespace
         EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 20, 80.f, 50.f, 20.f));  // Golden Saint
         EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 16, 90.f, 75.f, 75.f));  // Worm Lord
         EXPECT_TRUE(NpcApproach::canOpenGroundLeap(false, 20, 100.f, 100.f, 20.f)); // BM Skeleton Champion
+    }
+
+    TEST(BrutalShieldClassification, UnifiesNonmetalExclusionsAndMetalKeywords)
+    {
+        using MWMechanics::isMetalShieldName;
+
+        // Metal families (including Imperial/Templar/Dragonscale/Nordic/Indoril/HerHand/Royal/Dwrv).
+        EXPECT_TRUE(isMetalShieldName("iron_shield", "a\\a_iron_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("steel_towershield", "a\\a_steel_towershield.nif"));
+        EXPECT_TRUE(isMetalShieldName("silver_shield", "a\\a_silver_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("ebony_shield", "a\\a_ebony_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("dwemer_shield", "a\\a_dwrv_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("daedric_towershield", "a\\a_daedric_towershield.nif"));
+        EXPECT_TRUE(isMetalShieldName("adamantium_shield", "a\\a_adamantium_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("orcish_towershield", "a\\a_orcish_towershield.nif"));
+        EXPECT_TRUE(isMetalShieldName("imperial_shield", "a\\a_imperial_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("imperial_templar_shield", "a\\a_templar_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("dragonscale_towershield", "a\\a_dragonscale_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("indoril_shield", "a\\a_indoril_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("her_hand_shield", "a\\a_herhand_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("royal_guard_shield", "a\\a_royal_shield.nif"));
+        EXPECT_TRUE(isMetalShieldName("custom_buckler", "a\\a_steel_buckler.nif"));
+
+        // Nonmetal exclusions must take precedence even when a metal family word also appears.
+        EXPECT_FALSE(isMetalShieldName("nordic_fur_shield", "a\\a_nordic_fur_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("imperial_studded_leather_shield", "a\\a_imp_leather.nif"));
+        EXPECT_FALSE(isMetalShieldName("ironwood_shield", "a\\a_wood_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("glass_shield", "a\\a_glass_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("chitin_shield", "a\\a_chitin_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("bonemold_shield", "a\\a_bonemold_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("dreugh_shield", "a\\a_dreugh_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("netch_leather_shield", "a\\a_netch_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("wooden_shield", "a\\a_wood_shield.nif"));
+        EXPECT_FALSE(isMetalShieldName("custom_buckler", "a\\a_nordic_leather_shield.nif"));
+
+        // Empty Ptr must safely classify as non-metal.
+        EXPECT_FALSE(MWMechanics::isMetalShield(MWWorld::Ptr()));
+    }
+
+    TEST(BrutalProjectileWaterCrossing, AverageVerticalVelocityGuardsZeroAndComputesAccurateDryTime)
+    {
+        MWPhysics::PhysicsTaskScheduler scheduler(1.f / 60.f);
+        MWPhysics::ProjectileMedium medium(scheduler.bodies());
+
+        // Zero average vertical velocity (v0.z = +50, airEnd.z = -50 -> avgVz = 0) must never divide by zero.
+        {
+            const auto step = medium.step(osg::Vec3f(0.f, 0.f, 1.f), osg::Vec3f(0.f, 1000.f, 50.f), 0.1f, 1000.f, 0.f, false);
+            EXPECT_TRUE(std::isfinite(step.mVelocity.x()) && std::isfinite(step.mVelocity.y())
+                && std::isfinite(step.mVelocity.z()));
+            EXPECT_TRUE(std::isfinite(step.mSweepVelocity.x()) && std::isfinite(step.mSweepVelocity.y())
+                && std::isfinite(step.mSweepVelocity.z()));
+            EXPECT_FALSE(step.mInWater);
+        }
+
+        // Slightly positive average vertical velocity with negative airEnd.z must remain finite and not snap underwater.
+        {
+            const auto step = medium.step(osg::Vec3f(0.f, 0.f, 0.5f), osg::Vec3f(0.f, 1000.f, 60.f), 0.1f, 1000.f, 0.f, false);
+            EXPECT_TRUE(std::isfinite(step.mVelocity.z()));
+            EXPECT_TRUE(std::isfinite(step.mSweepVelocity.z()));
+            EXPECT_FALSE(step.mInWater);
+        }
+
+        // Falling from rest vertically (v0.z = 0, g = 1000, dt = 0.2 -> airEnd.z = -200, avgVz = -100):
+        // crossing z = 0 from z = 10 uses avgVz = -100 (dryTime = 0.1s), leaving 0.1s underwater instead of 0.15s.
+        {
+            const auto air = medium.step(osg::Vec3f(0.f, 0.f, 10.f), osg::Vec3f(0.f, 1000.f, 0.f), 0.2f, 1000.f, std::nullopt, false);
+            const auto split = medium.step(osg::Vec3f(0.f, 0.f, 10.f), osg::Vec3f(0.f, 1000.f, 0.f), 0.2f, 1000.f, 0.f, false);
+            const auto allWet = medium.step(osg::Vec3f(0.f, 0.f, -0.01f), osg::Vec3f(0.f, 1000.f, 0.f), 0.2f, 1000.f, 0.f, false);
+            EXPECT_TRUE(split.mTouchedWater);
+            EXPECT_TRUE(split.mInWater);
+            EXPECT_LT(split.mVelocity.y(), air.mVelocity.y());
+            EXPECT_GT(split.mVelocity.y(), allWet.mVelocity.y());
+        }
+    }
+
+    TEST(BrutalCombatContracts, CreatureStatsExposesMonotonicBlockSerialAndStrokeId)
+    {
+        static_assert(std::is_same_v<decltype(MWMechanics::CreatureStats::mBrutalLastBlockSerial), std::uint64_t>);
+        static_assert(std::is_same_v<decltype(MWMechanics::CreatureStats::mBrutalMeleeStrokeId), std::uint64_t>);
+        SUCCEED();
     }
 }

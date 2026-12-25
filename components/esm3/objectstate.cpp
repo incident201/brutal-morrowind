@@ -14,6 +14,16 @@ namespace ESM
 {
     namespace
     {
+        std::string loadReleasedString(ESMReader& esm, NAME name, std::size_t maxSize = 4096)
+        {
+            esm.getSubNameIs(name);
+            esm.getSubHeader();
+            const std::size_t bytes = esm.getSubSize();
+            if (bytes > maxSize)
+                esm.fail("Invalid released equipment string size");
+            return std::string(esm.getStringView(bytes));
+        }
+
         template <std::size_t N>
         void loadReleasedArray(ESMReader& esm, NAME name, std::vector<std::array<float, N>>& target,
             std::size_t maxCount = ReleasedEquipmentState::MaxVertices)
@@ -150,7 +160,7 @@ namespace ESM
         esm.getHNT("RELS", version);
         if (version != 1)
             esm.fail("Unsupported released equipment snapshot version");
-        mModel = esm.getHNString("RMDL");
+        mModel = loadReleasedString(esm, "RMDL");
         esm.getHNT("RMS_", mMass);
         uint32_t count = 0;
         esm.getHNT("RNUM", count);
@@ -161,7 +171,7 @@ namespace ESM
         for (uint32_t i = 0; i < count; ++i)
         {
             Drawable drawable;
-            drawable.mSourceName = esm.getHNString("RDGN");
+            drawable.mSourceName = loadReleasedString(esm, "RDGN");
             esm.getHNT("RORD", drawable.mSourceOrdinal);
             esm.getHNT("RRID", drawable.mSourceRecordIndex);
             esm.getHNT("RVCT", drawable.mSourceVertexCount);

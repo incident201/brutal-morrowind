@@ -1,6 +1,7 @@
 #include "camera.hpp"
 #include "griparms.hpp"
 #include "npcanimation.hpp"
+#include "npcguardik.hpp"
 #include "rotatecontroller.hpp"
 
 #include <algorithm>
@@ -435,7 +436,7 @@ namespace MWRender
 
         const auto cameraBefore = getBoneWorldMatrix("Camera");
         const auto clavicleNode = [&](std::string_view name) -> osg::MatrixTransform* {
-            const auto found = getNodeMap().find(std::string(name));
+            const auto found = getNodeMap().find(name);
             return found == getNodeMap().end() ? nullptr : found->second.get();
         };
         std::array<osg::MatrixTransform*, 2> clavicles{ clavicleNode("Bip01 L Clavicle"),
@@ -448,6 +449,10 @@ namespace MWRender
         // than in the authored pose.
         audit.exposureScale = 1.f;
         const bool pairedGrip = hasPairedViewmodel() || polearm;
+        constexpr std::array<std::array<std::string_view, 3>, 2> sideBones{ {
+            { "Bip01 L Clavicle", "Bip01 L UpperArm", "Bip01 L Forearm" },
+            { "Bip01 R Clavicle", "Bip01 R UpperArm", "Bip01 R Forearm" },
+        } };
         if (auto* camera = world->getCamera(); camera && !pairedGrip)
         {
             const osg::Matrixf view = camera->getViewMatrix();
@@ -456,11 +461,11 @@ namespace MWRender
             const float tanY = std::tan(osg::DegreesToRadians(float(mFirstPersonFieldOfView)) * .5f) * 1.05f;
             const float tanX = tanY * float(aspect);
             std::vector<osg::Vec3f> points;
-            for (const char* side : { "Bip01 L ", "Bip01 R " })
+            for (const auto& [clavicleName, upperName, foreName] : sideBones)
             {
-                const auto clavicle = getBoneWorldMatrix(std::string(side) + "Clavicle");
-                const auto upper = getBoneWorldMatrix(std::string(side) + "UpperArm");
-                const auto fore = getBoneWorldMatrix(std::string(side) + "Forearm");
+                const auto clavicle = getBoneWorldMatrix(clavicleName);
+                const auto upper = getBoneWorldMatrix(upperName);
+                const auto fore = getBoneWorldMatrix(foreName);
                 if (!clavicle || !upper || !fore)
                     continue;
                 for (float t : { .5f, 1.f })
@@ -558,13 +563,13 @@ namespace MWRender
             // shoulders to the player's body and span only the upper arm to
             // the existing elbow. Forearms, palms, grips and blades retain
             // their evaluated world transforms, including the contact fit.
-            for (const char* prefix : { "Bip01 L ", "Bip01 R " })
+            for (const auto& [clavicleName, upperName, foreName] : sideBones)
             {
-                auto* clavicle = clavicleNode(std::string(prefix) + "Clavicle");
-                auto* upper = clavicleNode(std::string(prefix) + "UpperArm");
-                auto* fore = clavicleNode(std::string(prefix) + "Forearm");
-                const auto bodyClavicle = mBodyAwarenessAnimation->getBoneWorldMatrix(std::string(prefix) + "Clavicle");
-                const auto bodyUpper = mBodyAwarenessAnimation->getBoneWorldMatrix(std::string(prefix) + "UpperArm");
+                auto* clavicle = clavicleNode(clavicleName);
+                auto* upper = clavicleNode(upperName);
+                auto* fore = clavicleNode(foreName);
+                const auto bodyClavicle = mBodyAwarenessAnimation->getBoneWorldMatrix(clavicleName);
+                const auto bodyUpper = mBodyAwarenessAnimation->getBoneWorldMatrix(upperName);
                 const auto clavicleWorld = nodeWorld(clavicle), upperWorld = nodeWorld(upper), foreWorld = nodeWorld(fore);
                 if (!clavicle || !upper || !fore || !bodyClavicle || !bodyUpper || !clavicleWorld || !upperWorld || !foreWorld)
                     continue;
@@ -600,12 +605,7 @@ namespace MWRender
             mSkeleton->bumpPoseVersion();
         // Refresh skin bounds with the fitted transforms but do not invoke any
         // keyframe/controller callbacks again. Actual skinning follows in CULL.
-        osg::NodeVisitor bounds(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        bounds.setVisitorType(osg::NodeVisitor::UPDATE_VISITOR);
-        bounds.setTraversalNumber(visitor.getTraversalNumber());
-        bounds.setFrameStamp(new osg::FrameStamp(*visitor.getFrameStamp()));
-        bounds.setNodeMaskOverride(~0u);
-        mObjectRoot->accept(bounds);
+        NpcGuardIk::refreshBoundsAfterPose(mObjectRoot.get(), visitor);
 
         const auto cameraAfter = getBoneWorldMatrix("Camera");
         audit.cameraError

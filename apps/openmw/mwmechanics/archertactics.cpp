@@ -64,7 +64,7 @@ namespace MWMechanics
 
         // Check the whole short, direct corridor, including intermediate ground.
         // Leave routes around walls and longer journeys to the normal pathfinder.
-        bool stepTo(const MWWorld::Ptr& actor, const osg::Vec3f& start, osg::Vec3f& end)
+        bool stepTo(const MWWorld::Ptr& actor, const osg::Vec3f& start, osg::Vec3f& end, int* queries = nullptr)
         {
             const auto* rays = world().getRayCasting();
             const int count = std::max(1, static_cast<int>(std::ceil((end - start).length() / 42.f)));
@@ -73,10 +73,14 @@ namespace MWMechanics
             {
                 auto p = start + (end - start) * (float(i) / count);
                 p.z() = prev.z();
+                if (queries)
+                    *queries += 1;
                 const auto floor = rays->castRay(p + osg::Z_AXIS * 25.f, p - osg::Z_AXIS * 32.f, WORLD | HEIGHTMAP);
                 if (!floor.mHit || floor.mHitNormal.z() < .68f || world().isUnderwater(actor.getCell(), floor.mHitPos))
                     return false;
                 p = floor.mHitPos + osg::Z_AXIS * 5.f;
+                if (queries)
+                    *queries += 1;
                 if (!rays->isActorPathClear(actor, prev + osg::Z_AXIS * 5.f, p))
                     return false;
                 prev = floor.mHitPos;
@@ -85,14 +89,45 @@ namespace MWMechanics
             return true;
         }
 
-        bool protectedFrom(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const osg::Vec3f& p)
+        bool protectedFrom(
+            const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const osg::Vec3f& p, int* queries = nullptr)
         {
             const auto from = position(target) + osg::Z_AXIS * (world().getHalfExtents(target).z() * 1.7f);
             const auto to = p + osg::Z_AXIS * (world().getHalfExtents(actor).z() * 1.85f);
             // Trace outwards so the nearest shelter wins even if there is
             // another obstacle closer to the shooter.
+            if (queries)
+                *queries += 1;
             const auto hit = world().getRayCasting()->castRay(to, from, Solid);
             return hit.mHit && (to - hit.mHitPos).length() < 210.f;
+        }
+
+        bool clearShotInternal(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const osg::Vec3f& origin,
+            float strength, const osg::Vec3f& lead, int* queries)
+        {
+            const auto from = origin + osg::Z_AXIS * (world().getHalfExtents(actor).z() * 1.72f);
+            const auto to = position(target) + lead + osg::Z_AXIS * (world().getHalfExtents(target).z() * 1.35f);
+            ESM::RefId type;
+            getActiveWeapon(actor, &type);
+            const bool thrown = type == ESM::WeaponType::MarksmanThrown;
+            const float speed = std::max(1.f, getProjectileLaunchSpeed(
+                thrown, type == ESM::WeaponType::MarksmanCrossbow ? 1.f : strength));
+            const float flight = (to - from).length() / speed;
+            const float drop = MWMechanics::physicalProjectiles() ? .5f * getProjectileGravity() * flight * flight : 0.f;
+            const int steps = std::clamp(static_cast<int>(std::ceil(std::sqrt(std::max(0.f, drop) / 4.f))), 1, 12);
+            const std::array<MWWorld::ConstPtr, 2> ignore{ actor, target };
+            auto prev = from;
+            for (int i = 1; i <= steps; ++i)
+            {
+                const float t = float(i) / steps;
+                const auto p = from + (to - from) * t + osg::Z_AXIS * (drop * t * (1.f - t));
+                if (queries)
+                    *queries += 1;
+                if (world().getRayCasting()->castSphere(prev, p, 2.f, Solid | ACTOR, 0xff, ignore).mHit)
+                    return false;
+                prev = p;
+            }
+            return true;
         }
 
         // A snapshot lives for one planning tick. Claims belong to the combat
@@ -110,9 +145,24 @@ namespace MWMechanics
             bool mMoving = false;
             bool mCovering = false;
 
+            void clear()
+            {
+                mArchers.clear();
+                mShields.clear();
+                mMoving = false;
+                mCovering = false;
+            }
+
             void observe(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, double now)
             {
-                std::vector<MWWorld::Ptr> neighbors;
+                clear();
+                thread_local std::vector<MWWorld::Ptr> neighbors;
+                neighbors.clear();
+                struct ClearNeighbors
+                {
+                    std::vector<MWWorld::Ptr>& vec;
+                    ~ClearNeighbors() { vec.clear(); }
+                } guard{ neighbors };
                 MWBase::Environment::get().getMechanicsManager()->getActorsInRange(position(actor), 720.f, neighbors);
                 for (const auto& other : neighbors)
                 {
@@ -374,27 +424,7 @@ namespace MWMechanics
     bool ArcherTactics::clearShot(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const osg::Vec3f& origin,
         float strength, const osg::Vec3f& lead)
     {
-        const auto from = origin + osg::Z_AXIS * (world().getHalfExtents(actor).z() * 1.72f);
-        const auto to = position(target) + lead + osg::Z_AXIS * (world().getHalfExtents(target).z() * 1.35f);
-        ESM::RefId type;
-        getActiveWeapon(actor, &type);
-        const bool thrown = type == ESM::WeaponType::MarksmanThrown;
-        const float speed = std::max(1.f, getProjectileLaunchSpeed(
-            thrown, type == ESM::WeaponType::MarksmanCrossbow ? 1.f : strength));
-        const float flight = (to - from).length() / speed;
-        const float drop = .5f * getProjectileGravity() * flight * flight;
-        const int steps = std::clamp(static_cast<int>(std::ceil(std::sqrt(std::max(0.f, drop) / 4.f))), 1, 12);
-        const std::array<MWWorld::ConstPtr, 2> ignore{ actor, target };
-        auto prev = from;
-        for (int i = 1; i <= steps; ++i)
-        {
-            const float t = float(i) / steps;
-            const auto p = from + (to - from) * t + osg::Z_AXIS * (drop * t * (1.f - t));
-            if (world().getRayCasting()->castSphere(prev, p, 2.f, Solid | ACTOR, 0xff, ignore).mHit)
-                return false;
-            prev = p;
-        }
-        return true;
+        return clearShotInternal(actor, target, origin, strength, lead, nullptr);
     }
 
     void ArcherTactics::resetMovement(AiCombatStorage& storage)
@@ -538,7 +568,13 @@ namespace MWMechanics
                 }
             }
 
-            Allies allies;
+            thread_local Allies allies;
+            allies.clear();
+            struct ClearAllies
+            {
+                Allies& ref;
+                ~ClearAllies() { ref.clear(); }
+            } alliesGuard{ allies };
             if (!takeCover && visible && gap > 155.f && distance < storage.mAttackRange && !storage.mAttack
                 && mPhase == Phase::Free
                 && ((gap > 270.f && now >= mNextFlank) || ((!clear || ranged) && now >= mNextCover)))
@@ -579,31 +615,149 @@ namespace MWMechanics
             {
                 mNextCover = now + 1.15;
                 float best = -1.e6f;
+                constexpr int MaxCoverQueries = 56;
+                int queries = 0;
+                bool negBlocked = false;
+                bool posBlocked = false;
+                bool hasNeg95 = false;
+                bool hasPos95 = false;
+                osg::Vec3f spotNeg95;
+                osg::Vec3f spotPos95;
                 for (float offset : { 0.f, -95.f, 95.f, -185.f, 185.f })
                 {
-                    auto spot = pos + side * offset;
-                    if (!allies.available(spot, now) || (offset != 0.f && !stepTo(actor, pos, spot)))
+                    if (queries >= MaxCoverQueries)
+                        break;
+                    if (offset < -100.f && negBlocked)
                         continue;
-                    const bool sheltered = ranged && protectedFrom(actor, target, spot);
-                    if (!sheltered && clear)
+                    if (offset > 100.f && posBlocked)
                         continue;
-                    for (float step : { 0.f, -92.f, 92.f, -165.f, 165.f })
+                    const float maxOuterClimb = std::ceil(std::abs(offset) / 42.f) * 25.f + (ranged ? 100.f : 0.f);
+                    const float maxOuterScore = (ranged ? 300.f : 0.f) - std::abs(offset)
+                        - (ranged ? .55f * 92.f : 0.f) + .5f * maxOuterClimb;
+                    if (maxOuterScore <= best)
+                        continue;
+
+                    osg::Vec3f spot = pos + side * offset;
+                    if (!allies.available(spot, now))
+                        continue;
+                    if (offset != 0.f)
                     {
-                        if (!sheltered && step != 0.f)
-                            continue;
-                        auto firing = spot + side * step;
-                        if (!allies.available(firing, now) || (step != 0.f && !stepTo(actor, spot, firing))
-                            || !clearShot(actor, target, firing, .9f))
-                            continue;
-                        const float score = (sheltered ? 300.f : 0.f) - std::abs(offset) - .55f * std::abs(step)
-                            + .5f * (firing.z() - pos.z()) - .12f * std::abs((enemy - firing).length() - 600.f);
-                        if (score > best)
+                        osg::Vec3f stepStart = pos;
+                        if (offset < -100.f && hasNeg95)
                         {
-                            best = score;
-                            mCover = spot;
-                            mFiringPoint = firing;
-                            mHasCover = sheltered;
+                            stepStart = spotNeg95;
+                            spot = spotNeg95 + side * (offset + 95.f);
                         }
+                        else if (offset > 100.f && hasPos95)
+                        {
+                            stepStart = spotPos95;
+                            spot = spotPos95 + side * (offset - 95.f);
+                        }
+                        if (!stepTo(actor, stepStart, spot, &queries))
+                        {
+                            if (offset < 0.f)
+                                negBlocked = true;
+                            else
+                                posBlocked = true;
+                            continue;
+                        }
+                        if (offset == -95.f)
+                        {
+                            spotNeg95 = spot;
+                            hasNeg95 = true;
+                        }
+                        else if (offset == 95.f)
+                        {
+                            spotPos95 = spot;
+                            hasPos95 = true;
+                        }
+                        if (!allies.available(spot, now))
+                            continue;
+                    }
+
+                    const bool sheltered = ranged && protectedFrom(actor, target, spot, &queries);
+                    if (!sheltered)
+                    {
+                        // pos itself was already tested as `clear`; skip redundant re-check.
+                        if (clear || offset == 0.f || queries >= MaxCoverQueries)
+                            continue;
+                        const float score = -std::abs(offset) + .5f * (spot.z() - pos.z())
+                            - .12f * std::abs((enemy - spot).length() - 600.f);
+                        if (score <= best || !clearShotInternal(actor, target, spot, .9f, {}, &queries))
+                            continue;
+                        best = score;
+                        mCover = spot;
+                        mFiringPoint = spot;
+                        mHasCover = false;
+                        continue;
+                    }
+
+                    // Step back toward `pos` first when offset != 0, as that edge is most likely open.
+                    const std::array<float, 4> steps = offset < 0.f
+                        ? std::array<float, 4>{ 92.f, -92.f, 165.f, -165.f }
+                        : std::array<float, 4>{ -92.f, 92.f, -165.f, 165.f };
+                    bool stepNegBlocked = false;
+                    bool stepPosBlocked = false;
+                    bool hasStepNeg92 = false;
+                    bool hasStepPos92 = false;
+                    osg::Vec3f stepNeg92;
+                    osg::Vec3f stepPos92;
+                    for (float step : steps)
+                    {
+                        if (queries >= MaxCoverQueries)
+                            break;
+                        if (step < -100.f && stepNegBlocked)
+                            continue;
+                        if (step > 100.f && stepPosBlocked)
+                            continue;
+                        const float maxStepClimb = std::ceil(std::abs(step) / 42.f) * 25.f;
+                        const float maxScore = 300.f - std::abs(offset) - .55f * std::abs(step)
+                            + .5f * (spot.z() - pos.z() + maxStepClimb);
+                        if (maxScore <= best)
+                            continue;
+
+                        osg::Vec3f firing = spot + side * step;
+                        if (!allies.available(firing, now))
+                            continue;
+                        osg::Vec3f stepStart = spot;
+                        if (step < -100.f && hasStepNeg92)
+                        {
+                            stepStart = stepNeg92;
+                            firing = stepNeg92 + side * (step + 92.f);
+                        }
+                        else if (step > 100.f && hasStepPos92)
+                        {
+                            stepStart = stepPos92;
+                            firing = stepPos92 + side * (step - 92.f);
+                        }
+                        if (!stepTo(actor, stepStart, firing, &queries))
+                        {
+                            if (step < 0.f)
+                                stepNegBlocked = true;
+                            else
+                                stepPosBlocked = true;
+                            continue;
+                        }
+                        if (step == -92.f)
+                        {
+                            stepNeg92 = firing;
+                            hasStepNeg92 = true;
+                        }
+                        else if (step == 92.f)
+                        {
+                            stepPos92 = firing;
+                            hasStepPos92 = true;
+                        }
+                        if (!allies.available(firing, now))
+                            continue;
+                        const float score = 300.f - std::abs(offset) - .55f * std::abs(step)
+                            + .5f * (firing.z() - pos.z()) - .12f * std::abs((enemy - firing).length() - 600.f);
+                        if (score <= best || !clearShotInternal(actor, target, firing, .9f, {}, &queries))
+                            continue;
+                        best = score;
+                        mCover = spot;
+                        mFiringPoint = firing;
+                        mHasCover = true;
                     }
                 }
                 if (best > -1.e6f)

@@ -190,6 +190,7 @@ namespace MWRender
             // while DrawThreadPerContext is compiling/drawing surviving geometries.
             std::vector<osg::ref_ptr<osg::Object>> retainedObjects;
             bool dirty = false;
+            bool needsCompact = false; // >50% dead via index patches; amortized compaction desired.
             bool urgent = false; // Full rebuild needed synchronously.
             bool urgentIndexPatch = false; // Lightweight index-only swap needed synchronously.
         };
@@ -215,6 +216,9 @@ namespace MWRender
         std::array<std::vector<osg::ref_ptr<osg::Object>>, 3> mDeferredDrops;
         std::size_t mDropSlot = 0;
         std::size_t mCorpseRegistrationsThisFrame = 0;
+        std::vector<std::uint64_t> mScratchUrgentIds;
+        std::vector<std::uint64_t> mScratchPatchIds;
+        std::vector<std::uint64_t> mScratchDeferredIds;
     };
 }
 

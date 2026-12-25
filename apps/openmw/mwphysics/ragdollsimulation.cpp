@@ -16,6 +16,7 @@
 #include "dynamics.hpp"
 #include "joltfilters.hpp"
 #include "limbsevering.hpp"
+#include "ragdollcontrol.hpp"
 #include "ragdollenhancement.hpp"
 
 namespace MWPhysics
@@ -1024,6 +1025,8 @@ namespace MWPhysics
         const JPH::Vec3& cutVelocity, const JPH::Vec3& headAngularImpulse, bool corpseCut)
     {
         RagdollDetachSnapshot result;
+        if (!constraint || !oldAction || !newAction || !detachedBody)
+            return result;
         newAction->inherit(*oldAction, constraint, &mWorld);
         result.before = detachedBody->GetCenterOfMassTransform();
         result.linearBefore = detachedBody->GetLinearVelocity();
@@ -1031,6 +1034,9 @@ namespace MWPhysics
         result.requestedVelocity = cutVelocity;
         result.requestedHeadImpulse = headAngularImpulse;
         result.launched = cutVelocity.LengthSq() > 0;
+        std::vector<JPH::Vec3> expectedPartLinear(bodies.size());
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+            expectedPartLinear[i] = bodies[i]->GetLinearVelocity();
         struct PartSnapshot
         {
             JPH::Body* body;
@@ -1061,7 +1067,10 @@ namespace MWPhysics
                 if (!split.affected(i) || split.detached(i) || inverseMass(*body) <= 0)
                     continue;
                 // Spin plus orbital angular momentum about the retained body's COM.
-                state.angular += body->GetInverseInertia().Inversed3x3().Multiply3x3(body->GetAngularVelocity())
+                JPH::Mat44 bodyInertia;
+                const JPH::Vec3 spinMomentum = safeInverse3x3(body->GetInverseInertia(), bodyInertia, 1e-30f)
+                    ? bodyInertia.Multiply3x3(body->GetAngularVelocity()) : JPH::Vec3::sZero();
+                state.angular += spinMomentum
                     + (centerOfMass(*body) - state.center)
                         .Cross(body->GetLinearVelocity() / inverseMass(*body));
             }
@@ -1076,8 +1085,7 @@ namespace MWPhysics
         result.headAngularExpected = result.angularBefore;
         if (result.launched)
         {
-            const bool isCreature = newAction
-                && newAction->isCreature();
+            const bool isCreature = newAction->isCreature();
             if (corpseCut)
             {
                 // On an already-lying corpse, leave the resting torso and previously
@@ -1088,7 +1096,10 @@ namespace MWPhysics
                     if (!split.affected(i))
                         continue;
                     if (body == detachedBody)
-                        body->SetLinearVelocityClamped(body->GetLinearVelocity() + cutVelocity);
+                    {
+                        expectedPartLinear[i] = body->GetLinearVelocity() + cutVelocity;
+                        body->SetLinearVelocityClamped(expectedPartLinear[i]);
+                    }
                     mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
                 }
             }
@@ -1129,13 +1140,17 @@ namespace MWPhysics
                     if (!split.affected(i))
                         continue;
                     if (split.detached(i))
-                        body->SetLinearVelocityClamped(cutVelocity);
+                    {
+                        expectedPartLinear[i] = cutVelocity;
+                        body->SetLinearVelocityClamped(expectedPartLinear[i]);
+                    }
                     else
                     {
                         const JPH::Vec3 p = centerOfMass(*body);
                         const float hFrac = std::clamp((p.GetZ() - zMin) / zSpan, float(0), float(1));
                         const float velShare = float(0.30) + float(0.70) * hFrac;
-                        body->SetLinearVelocityClamped(cutVelocity * velShare + tipSpin.Cross(p - retCom));
+                        expectedPartLinear[i] = cutVelocity * velShare + tipSpin.Cross(p - retCom);
+                        body->SetLinearVelocityClamped(expectedPartLinear[i]);
                         body->SetAngularVelocityClamped(tipSpin);
                     }
                     mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
@@ -1147,7 +1162,8 @@ namespace MWPhysics
                 {
                     if (!split.affected(i))
                         continue;
-                    bodies[i]->SetLinearVelocityClamped(cutVelocity);
+                    expectedPartLinear[i] = cutVelocity;
+                    bodies[i]->SetLinearVelocityClamped(expectedPartLinear[i]);
                     mWorld.GetBodyInterfaceNoLock().ActivateBody(bodies[i]->GetID());
                 }
             }
@@ -1156,7 +1172,12 @@ namespace MWPhysics
             const float headLift = corpseCut ? float(55) : float(Misc::BrutalHeadSeparationSpeed);
             const float detachedInvMass = inverseMass(*detachedBody);
             if (detachedInvMass > 0.f)
+            {
                 detachedBody->AddImpulse(JPH::Vec3(0, 0, headLift) / detachedInvMass);
+                for (std::size_t i = 0; i < bodies.size(); ++i)
+                    if (bodies[i] == detachedBody)
+                        expectedPartLinear[i] += JPH::Vec3(0, 0, headLift);
+            }
             if (isCreature)
             {
                 // Some heads carry articulated jaws, horns or ears. Spinning
@@ -1181,9 +1202,12 @@ namespace MWPhysics
                         if (split.detached(i) && inverseMass(*bodies[i]) > 0)
                         {
                             const auto& body = *bodies[i];
+                            JPH::Mat44 bodyInertia;
+                            if (!safeInverse3x3(body.GetInverseInertia(), bodyInertia, 1e-30f))
+                                continue;
                             JPH::MassProperties part;
                             part.mMass = 1.f / inverseMass(body);
-                            part.mInertia = body.GetInverseInertia().Inversed3x3();
+                            part.mInertia = bodyInertia;
                             part.Translate(centerOfMass(body) - origin - offset);
                             inertia += part.mInertia;
                             limit = std::min(limit, body.GetMotionProperties()->GetMaxAngularVelocity());
@@ -1192,7 +1216,9 @@ namespace MWPhysics
                     // work of the cut. In particular a human torque on a tiny
                     // animal must not propel its ears across the room.
                     const auto linear = detachedBody->GetLinearVelocity();
-                    auto delta = inertia.Inversed3x3().Multiply3x3(headAngularImpulse);
+                    JPH::Mat44 invInertia;
+                    JPH::Vec3 delta = safeInverse3x3(inertia, invInertia)
+                        ? invInertia.Multiply3x3(headAngularImpulse) : JPH::Vec3::sZero();
                     result.unclampedHeadAngularSpeed = (result.angularBefore + delta).Length();
                     const float energy = delta.Dot(headAngularImpulse);
                     const float budget = totalMass * cutVelocity.LengthSq();
@@ -1204,7 +1230,8 @@ namespace MWPhysics
                         if (split.detached(i) && inverseMass(*bodies[i]) > 0)
                         {
                             auto* body = bodies[i];
-                            body->SetLinearVelocityClamped(linear + spin.Cross(centerOfMass(*body) - origin - offset));
+                            expectedPartLinear[i] = linear + spin.Cross(centerOfMass(*body) - origin - offset);
+                            body->SetLinearVelocityClamped(expectedPartLinear[i]);
                             body->SetAngularVelocityClamped(spin);
                             mWorld.GetBodyInterfaceNoLock().ActivateBody(body->GetID());
                         }
@@ -1223,16 +1250,17 @@ namespace MWPhysics
         result.after = detachedBody->GetCenterOfMassTransform();
         result.linearAfter = detachedBody->GetLinearVelocity();
         result.angularAfter = detachedBody->GetAngularVelocity();
-        result.appliedHeadImpulse = detachedBody->GetInverseInertia().Inversed3x3().Multiply3x3(
-            result.angularAfter - result.angularBefore);
+        JPH::Mat44 detachedInertia;
+        result.appliedHeadImpulse = safeInverse3x3(detachedBody->GetInverseInertia(), detachedInertia, 1e-30f)
+            ? detachedInertia.Multiply3x3(result.angularAfter - result.angularBefore)
+            : JPH::Vec3::sZero();
         for (std::size_t i = 0; i < bodies.size(); ++i)
         {
             JPH::Body* body = bodies[i];
             result.partLinearAfter.push_back(body->GetLinearVelocity());
             if (result.launched && split.affected(i) && (!split.detached(i) || body == detachedBody))
                 result.targetLinearVelocityError = std::max(result.targetLinearVelocityError,
-                    (body->GetLinearVelocity() - cutVelocity
-                        - (body == detachedBody ? JPH::Vec3(0, 0, Misc::BrutalHeadSeparationSpeed) : JPH::Vec3(0, 0, 0))).Length());
+                    (body->GetLinearVelocity() - expectedPartLinear[i]).Length());
         }
         result.retainedAfter = momentum(false);
         for (const PartSnapshot& part : retained)

@@ -926,24 +926,34 @@ namespace MWRender
     {
         if ((fresh & 3u) == 3u)
         {
-            // Ordered by bit. Recompute the same joint-relative height on
-            // both legs even if only one knee was bent at impact.
-            auto& left = cuts[0];
-            auto& right = cuts[1];
+            // Recompute the same joint-relative height on both legs even if
+            // only one knee was bent at impact.
+            if (cuts.size() < 2)
+                return false;
+            Cut* left = nullptr;
+            Cut* right = nullptr;
+            for (auto& cut : cuts)
+            {
+                if (cut.bit == 1u)
+                    left = &cut;
+                else if (cut.bit == 2u)
+                    right = &cut;
+            }
+            if (!left || !right || !(left->length > 1e-6f) || !(right->length > 1e-6f))
+                return false;
             const auto variation = CutVariation::sample(seed, 3u);
-            const float fraction = std::clamp(std::max(left.distance / left.length, right.distance / right.length)
+            const float fraction = std::clamp(std::max(left->distance / left->length, right->distance / right->length)
                     + .08f * (variation.height * strength + offset), .035f, animal ? .88f : .35f);
             std::array<osg::Vec3f, 2> normals;
             std::array<float, 2> distances;
-            if (!variation.paired({ left.childWorld.getTrans(), left.normal, left.length },
-                    { right.childWorld.getTrans(), right.normal, right.length }, fraction, .22f * strength,
+            if (!variation.paired({ left->childWorld.getTrans(), left->normal, left->length },
+                    { right->childWorld.getTrans(), right->normal, right->length }, fraction, .22f * strength,
                     normals, distances))
                 return false;
-            for (unsigned i = 0; i < 2; ++i)
-            {
-                cuts[i].normal = normals[i];
-                cuts[i].distance = distances[i];
-            }
+            left->normal = normals[0];
+            left->distance = distances[0];
+            right->normal = normals[1];
+            right->distance = distances[1];
         }
         for (auto& cut : cuts)
         {

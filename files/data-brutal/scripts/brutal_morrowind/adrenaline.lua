@@ -56,7 +56,7 @@ local C={
 }
 local S={
     decayElapsed=0,outOfCombatElapsed=0,actionPauseElapsed=0,
-    tempo=C.TEMPO_BASE,
+    tempo=C.TEMPO_BASE,lastTempoStrokeId=0,
     lastHitLandedAt=-1e9,healLockoutUntil=-1e9,clinchLossIgnoreUntil=-1e9,
     recentHealedPct=0,
     wasInCombat=false,
@@ -151,6 +151,7 @@ local function getTargetEntry(target,now,create)
 end
 local function clearTransientCombatState()
     S.tempo=C.TEMPO_BASE
+    S.lastTempoStrokeId=0
     S.lastHitLandedAt,S.healLockoutUntil,S.clinchLossIgnoreUntil=-1e9,-1e9,-1e9
     S.recentHealedPct=0
     S.actionPauseElapsed=0
@@ -285,7 +286,7 @@ local function deduct(amount)
     local actual=math.min(meter,amount)
     meter=math.max(0,meter-actual)
     if meter<C.CAPACITY then
-        local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+        local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
         if not reservationProtected(weapon) then clearReservation() end
     end
     if meter<=0 then meter,S.decayElapsed=0,0 end
@@ -423,7 +424,7 @@ local function update(dt)
             S.outOfCombatElapsed=0
         end
     end
-    local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+    local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
     if not settings.get('superKickEnabled') then pendingKick=nil end
     local ranged=projectile(weapon)
     local eligible=settings.get('finisherEnabled') and available and not pendingKick and not pendingThrow
@@ -541,7 +542,11 @@ local function damaged(e)
         local totalMult=math.min(C.COMBINED_MULT_CAP,styleMult*S.tempo+multiBonus+strongBonus+lowHpBonus)
         add(baseGain*totalMult)
         local step=e.fast==true and C.TEMPO_STEP_FAST or C.TEMPO_STEP_HEAVY
-        S.tempo=math.min(C.TEMPO_MAX,S.tempo+step)
+        local strokeId=type(e.strokeId)=='number' and e.strokeId>0 and e.strokeId or nil
+        if not (strokeId and strokeId==S.lastTempoStrokeId) then
+            S.tempo=math.min(C.TEMPO_MAX,S.tempo+step)
+            if strokeId then S.lastTempoStrokeId=strokeId end
+        end
         -- Claim any riposte bonus banked on this target from a recent clinch or perfect shield block.
         local entry=getTargetEntry(e.target,now,false)
         if entry then
@@ -804,7 +809,7 @@ return {
             -- Menus may pause simulation updates, so cancel and hide here too.
             local show=visible()
             if not show then
-                local weapon=types.Actor.getEquipment(self)[types.Actor.EQUIPMENT_SLOT.CarriedRight]
+                local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
                 if not reservationProtected(weapon,true) then clearReservation() end
                 cancelSlowMotion('hidden')
             end

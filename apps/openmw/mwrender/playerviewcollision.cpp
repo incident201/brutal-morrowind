@@ -136,33 +136,12 @@ namespace MWRender
                     piece.mShape.mShape = hull.Get();
                 }
             }
-            // A triangle spanning two bones moves between their hulls.
-            // Query the current skinned positions without copying materials
-            // or building a mesh shape every frame.
+            // Update rigid piece world bounds first; skinned cross-joint geometry is snapshotted
+            // lazily in resolve() only for attachments near the camera eye.
             for (auto& skin : attachment.mSkins)
             {
                 skin.mVertices.clear();
                 skin.mBounds.SetEmpty();
-                auto* rig = skin.mRig.get();
-                if (!rig)
-                    continue;
-                const auto paths = rig->getParentalNodePaths();
-                const auto path = std::find_if(paths.begin(), paths.end(), [&](const osg::NodePath& candidate) {
-                    return std::find(candidate.begin(), candidate.end(), node) != candidate.end();
-                });
-                if (path == paths.end())
-                    continue;
-                const auto posed = rig->snapshotWorldGeometry(*path, bones, true);
-                const auto* positions = posed ? dynamic_cast<const osg::Vec3Array*>(posed->getVertexArray()) : nullptr;
-                if (!positions)
-                    continue;
-                skin.mVertices.reserve(positions->size());
-                for (const auto& position : *positions)
-                {
-                    const auto vertex = Misc::Convert::toJolt<JPH::Vec3>(position);
-                    skin.mVertices.push_back(vertex);
-                    skin.mBounds.Encapsulate(vertex);
-                }
             }
             for (auto& piece : attachment.mPieces)
             {
@@ -212,7 +191,7 @@ namespace MWRender
 
     JPH::Vec3 PlayerViewSkin::escapeFromInside(JPH::Vec3Arg eye, float radius) const
     {
-        if (!mBounds.Contains(eye))
+        if (mVertices.empty() || !mBounds.Contains(eye))
             return JPH::Vec3::sZero();
 
         // A second impact during get-up can carry the eye all the way
@@ -250,6 +229,70 @@ namespace MWRender
         const MWPhysics::RayCastingInterface& world, int mask, const PlayerViewGaze& gaze)
     {
         updateParts(player);
+        const DecapitationGeometry::BoneWorld bones
+            = [&player](std::string_view name) { return player.getBoneWorldMatrix(name); };
+        const JPH::Vec3 eyeJolt(float(eye.x()), float(eye.y()), float(eye.z()));
+        const double searchReach = std::max(
+            48.0, double(radius) * 6.0 + mPreviousShift.length() + gaze.correction(eye).length() + 24.0);
+        const float searchReach2 = static_cast<float>(searchReach * searchReach);
+        for (int slot = 0; slot < ESM::PRT_Count; ++slot)
+        {
+            auto& attachment = mParts[slot];
+            osg::Node* node = attachment.mSource.get();
+            if (!node || attachment.mSkins.empty())
+                continue;
+            JPH::AABox coarseBounds;
+            for (const auto& piece : attachment.mPieces)
+                if (piece.mBounds.IsValid())
+                    coarseBounds.Encapsulate(piece.mBounds);
+            if (coarseBounds.IsValid())
+            {
+                if (coarseBounds.GetSqDistanceTo(eyeJolt) > searchReach2)
+                    continue;
+            }
+            else
+            {
+                const osg::BoundingSphere& localSphere = node->getBound();
+                const auto nodePaths = node->getParentalNodePaths();
+                if (localSphere.valid() && !nodePaths.empty())
+                {
+                    const osg::Matrixd localToWorld = SceneUtil::computeLocalToWorldUnmasked(nodePaths.front());
+                    const osg::Vec3d center = osg::Vec3d(localSphere.center()) * localToWorld;
+                    const double scale = std::max({ localToWorld.getScale().x(), localToWorld.getScale().y(),
+                        localToWorld.getScale().z(), 1.0 });
+                    const double boundRadius = double(localSphere.radius()) * scale;
+                    const double maxDist = boundRadius + searchReach;
+                    if ((center - eye).length2() > maxDist * maxDist)
+                        continue;
+                }
+            }
+            // A triangle spanning two bones moves between their hulls.
+            // Query the current skinned positions without copying materials
+            // or building a mesh shape every frame.
+            for (auto& skin : attachment.mSkins)
+            {
+                auto* rig = skin.mRig.get();
+                if (!rig)
+                    continue;
+                const auto paths = rig->getParentalNodePaths();
+                const auto path = std::find_if(paths.begin(), paths.end(), [&](const osg::NodePath& candidate) {
+                    return std::find(candidate.begin(), candidate.end(), node) != candidate.end();
+                });
+                if (path == paths.end())
+                    continue;
+                const auto posed = rig->snapshotWorldGeometry(*path, bones, true);
+                const auto* positions = posed ? dynamic_cast<const osg::Vec3Array*>(posed->getVertexArray()) : nullptr;
+                if (!positions)
+                    continue;
+                skin.mVertices.reserve(positions->size());
+                for (const auto& position : *positions)
+                {
+                    const auto vertex = Misc::Convert::toJolt<JPH::Vec3>(position);
+                    skin.mVertices.push_back(vertex);
+                    skin.mBounds.Encapsulate(vertex);
+                }
+            }
+        }
         JPH::SphereShape camera(radius);
         camera.SetEmbedded();
         JPH::CollideShapeSettings settings;
@@ -271,7 +314,7 @@ namespace MWRender
                 // Reuse the topology, and reject entire distant skins at once.
                 for (const auto& skin : attachment.mSkins)
                 {
-                    if (skin.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) >= radius * radius)
+                    if (skin.mVertices.empty() || skin.mBounds.GetSqDistanceTo(JPH::Vec3(origin)) >= radius * radius)
                         continue;
                     const auto& v = skin.mVertices;
                     for (const auto& face : skin.mFaces)
