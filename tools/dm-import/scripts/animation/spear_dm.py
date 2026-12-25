@@ -867,40 +867,40 @@ def build(arms, body=None):
                   "    easing: sineInOut\n    duration: 0.12\n    clock: animation\n")
     (target / 'weapononehand.yaml').write_text(rules)
 
-    # The rear hand regrips during the raise while the lead hand guides the
-    # spear. Reverse the same path on lower, including after an interrupted raise.
+    guard_rotation = LocalPose(rig, guard_local).world(ITEM)[:3, :3]
+
+    # Reuse the staff's held guard pose verbatim so brutal_blockhit1..3 and
+    # brutal_parrybreak match with zero pose jump, while smoothly raising from
+    # and lowering back to the spear ready guard.
     block = folder / 'brutal_block.kf'
     block_marks = native_starts(block)
     start, hold, lower, end = (block_marks[f'brutal_block: {key}']
                                 for key in ('start', 'loop start', 'lower start', 'stop'))
-    guard_rotation = LocalPose(rig, guard_local).world(ITEM)[:3, :3]
-
-    def block_pose_at(phase):
-        w = ease(phase)
-        yaw = 52. * w
-        pitch = 14. * w
-        roll = -20. * w
-        rot = (turn_about((0., 0., 1.), yaw) @ turn_about((1., 0., 0.), pitch)
-               @ turn_about(drive_axis, roll) @ guard_rotation)
-        # Smooth upward-left defensive parry bar across the view; a subtle
-        # outward arc keeps the shaft clear of the camera mid-raise.
-        anchor_off = np.array((-10.5, 3.0, 7.5)) * w + np.array((0., 2.0, -1.5)) * np.sin(np.pi * w)
-        item = matrix(rot, eye + rest + anchor_off - lead_station * rot[:, 1])
-        regrip = ease((phase - .07) / .83)
-        return fitted_grip(item, lead_slide=5.5 * w, r_clav_yaw=4. * w, regrip=regrip)
+    block_channels = tracks(block)
+    staff_hold_pose = at(hold, block_channels)
+    block_mix = Mix(dip=(0., 2., -2.5), follow_elbows=True, regrip='L')
 
     phases = np.linspace(0., 1., int(np.ceil(max(hold - start, end - lower) * (2 * RATE))) + 1)
-    poses = [guard_local, *(block_pose_at(p) for p in phases[1:])]
+    poses = [guard_local, *(block_mix(guard_local, staff_hold_pose, ease(p)) for p in phases[1:-1]), staff_hold_pose]
     block_samples = dict(zip(lerp(start, hold, phases), poses))
-    # Keep the completed regrip through the held loop.
-    hold_pose = poses[-1]
-    for t in np.linspace(hold, lower, max(2, int(np.ceil((lower - hold) * 15.)) + 1)):
-        block_samples[float(t)] = hold_pose
     block_samples.update(zip(lerp(lower, end, phases), reversed(poses)))
     block_stream = load(block)
-    replace_frames(block_stream, block_samples, [(start, end)])
+    replace_frames(block_stream, block_samples, [(start, hold), (lower, end)])
     block_stream.save(target / block.name)
-    shutil.copyfile(block.with_suffix('.yaml'), target / block.with_suffix('.yaml').name)
+    block_yaml = block.with_suffix('.yaml').read_text()
+    if "to: 'brutal_block:lower start'" not in block_yaml:
+        block_yaml += (
+            "  - from: '*'\n"
+            "    to: 'brutal_block:lower start'\n"
+            "    easing: sineOut\n"
+            "    duration: 0.08\n"
+            "    clock: simulation\n"
+            "  - from: ''\n"
+            "    to: 'brutal_block:lower start'\n"
+            "    easing: linear\n"
+            "    duration: 0\n"
+        )
+    (target / block.with_suffix('.yaml').name).write_text(block_yaml)
 
     # Sprint rush attack (brutal_rush.kf): replaces the staff's wild two-swing
     # flurry with a single explosive, full-body one-handed extended spear lunge.

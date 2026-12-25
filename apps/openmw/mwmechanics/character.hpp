@@ -726,7 +726,7 @@ namespace MWMechanics
         void updateBrutalNpcAction();
         void handleBrutalNpcActionKey(std::string_view action);
         bool hasBrutalNpcActionWeapon() const;
-        void hitBrutalNpcGuardBreaker();
+        bool hitBrutalNpcGuardBreaker();
         void hitBrutalNpcActionStrike(float strength, float extraPush);
         void updateBrutalWounded();
         void updateBrutalPickup();

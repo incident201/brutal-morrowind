@@ -25,6 +25,7 @@ namespace MWPhysics
 {
     JPH::Vec3 authoredWallOffset(const JPH::PhysicsSystem& world, const JPH::Body& body,
         const std::optional<osg::Vec3f>& roomHint);
+    JPH::Vec3 authoredFloorOffset(const JPH::PhysicsSystem& world, const JPH::Body& body);
 
     inline void configureDynamicBody(JPH::BodyCreationSettings& settings, float mass)
     {

@@ -180,7 +180,7 @@ namespace MWMechanics::CharacterBrutal
         // Close the gap during the split step. The left foot lands at .35
         // and stays put through impact, even if proximity cut the step short.
         static constexpr BrutalNpcWaypoint kShoulder[] = {
-            { .18f, 0.f, 0.f }, { .22f, 0.f, 4.f }, { .30f, 0.f, 24.f }, { .35f, 0.f, 28.f }
+            { .18f, 0.f, 0.f }, { .22f, 0.f, 6.f }, { .30f, 0.f, 28.f }, { .35f, 0.f, 36.f }
         };
         static constexpr BrutalNpcWaypoint kBlockAttack[] = {
             { 0.f, 0.f, 0.f }, { 0.292f, 4.1f, -12.0f }, { 0.583f, 5.2f, -11.2f },
@@ -910,12 +910,12 @@ namespace MWMechanics
             if (action == BrutalNpcAction::Shove)
                 return 54.f;
             if (action == BrutalNpcAction::ShoulderBash)
-                return 42.f;
+                return 66.f;
             return action == BrutalNpcAction::WeaponCheck ? 56.f : 66.f;
         }
 
         std::optional<osg::Vec3f> bowKickDirection(const MWWorld::Ptr& attacker, const MWWorld::Ptr& target,
-            float reach)
+            float reach, float minDot = .5f)
         {
             const auto world = MWBase::Environment::get().getWorld();
             if (target.isEmpty() || !target.getRefData().isEnabled() || !target.getRefData().getBaseNode()
@@ -929,7 +929,7 @@ namespace MWMechanics
             osg::Vec3f away = target.getRefData().getPosition().asVec3() - pos.asVec3();
             away.z() = 0.f;
             const osg::Vec3f forward(std::sin(pos.rot[2]), std::cos(pos.rot[2]), 0.f);
-            if (away.normalize() < .001f || forward * away < .5f || !world->getLOS(attacker, target)
+            if (away.normalize() < .001f || forward * away < minDot || !world->getLOS(attacker, target)
                 || isNpcMeleeOccluded(attacker, target, getMeleeTorsoPosition(target)))
                 return std::nullopt;
             // Eye-level visibility can miss low cover between the kicking leg and its target.
@@ -1429,7 +1429,7 @@ namespace MWMechanics
         {
             const auto candidate = shoveFor(mPtr, mWeaponTypeId, mWeapon);
             const bool shoulder = candidate == BrutalNpcAction::ShoulderBash;
-            if (isShove(candidate) && getDistanceToBounds(mPtr, target) <= (shoulder ? 64.f : 66.f)
+            if (isShove(candidate) && getDistanceToBounds(mPtr, target) <= (shoulder ? 78.f : 66.f)
                 && hasBrutalNpcAction(candidate) && chooseShove(stats, candidate, shoulder ? .55f : .60f))
                 action = candidate;
         }
@@ -1786,6 +1786,15 @@ namespace MWMechanics
         }
         else
             stats.mBrutalBlockAttackBracing = false;
+        // Keep the shoulder-check hitbox active through peak forward torso extension
+        // (0.44..0.56s) if the initial hit-key frame narrowly missed while closing.
+        if (mBrutalNpcAction == BrutalNpcAction::ShoulderBash && mBrutalNpcActionHit1Done && !mBrutalNpcActionHit2Done)
+        {
+            const float hitTime = mAnimation->getTextKeyTime(mBrutalNpcActionGroup, "hit");
+            const float curTime = mAnimation->getCurrentTime(mBrutalNpcActionGroup);
+            if (hitTime >= 0.f && curTime >= hitTime && curTime <= hitTime + 0.12f)
+                mBrutalNpcActionHit2Done = hitBrutalNpcGuardBreaker();
+        }
     }
 
     void CharacterController::handleBrutalNpcActionKey(std::string_view action)
@@ -1865,7 +1874,9 @@ namespace MWMechanics
                 mBrutalNpcActionHit1Done = true;
                 mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, 1.f);
                 mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing = false;
-                hitBrutalNpcGuardBreaker();
+                const bool landed = hitBrutalNpcGuardBreaker();
+                if (mBrutalNpcAction == BrutalNpcAction::ShoulderBash)
+                    mBrutalNpcActionHit2Done = landed;
             }
             return;
         }
@@ -1932,7 +1943,7 @@ namespace MWMechanics
         }
     }
 
-    void CharacterController::hitBrutalNpcGuardBreaker()
+    bool CharacterController::hitBrutalNpcGuardBreaker()
     {
         const auto impact = mBrutalNpcAction == BrutalNpcAction::ShieldBash ? GuardImpact::Shield
             : mBrutalNpcAction == BrutalNpcAction::Shove ? GuardImpact::Shove
@@ -1940,30 +1951,32 @@ namespace MWMechanics
             : mBrutalNpcAction == BrutalNpcAction::WeaponCheck ? GuardImpact::Haft
             : mBrutalNpcAction == BrutalNpcAction::KickSwing ? GuardImpact::OpeningKick : GuardImpact::Kick;
         if ((impact == GuardImpact::Haft || impact == GuardImpact::OpeningKick) && !hasBrutalNpcActionWeapon())
-            return;
+            return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const MWWorld::Ptr target = mBrutalNpcActionTarget.ptrOrEmpty();
         if (target.isEmpty() || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.getDrawState() != (mBrutalSpellShove ? DrawState::Spell : DrawState::Weapon))
-            return;
+            return false;
         if (isShove(mBrutalNpcAction) && (shoveFor(mPtr, mWeaponTypeId, mWeapon) != mBrutalNpcAction
                 || (mBrutalNpcActionWeapon.isSet() && !hasBrutalNpcActionWeapon())))
-            return;
+            return false;
         if (impact == GuardImpact::Shield)
         {
             const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
             const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (left == inv.end() || !mBrutalNpcActionShield.isSet()
                 || left->getCellRef().getRefNum() != mBrutalNpcActionShield)
-                return;
+                return false;
         }
         const float reach = guardBreakerReach(mBrutalNpcAction);
-        const auto away = bowKickDirection(mPtr, target, reach);
+        const float minDot = impact == GuardImpact::Shoulder ? .35f : .5f;
+        const auto away = bowKickDirection(mPtr, target, reach, minDot);
         if (!away)
-            return;
+            return false;
         stats.mBrutalBlockedByTarget = 0;
         applyBrutalNpcGuardBreakerHit(mPtr, target, impact, *away, mBrutalNpcActionAdrenalineCounter);
+        return true;
     }
 
     void CharacterController::hitBrutalNpcActionStrike(float strength, float extraPush)

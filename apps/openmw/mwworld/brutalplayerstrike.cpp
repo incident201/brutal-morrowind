@@ -1312,9 +1312,24 @@ namespace MWWorld
             const float reducedMass = strikingMass * mass / (strikingMass + mass);
             constexpr float restitution = 0.25f;
             const float impulse = (1.f + restitution) * reducedMass * impactSpeed;
+            osg::Vec3f kickDir = direction;
+            const float minKickZ = furniture ? 0.05f : 0.14f;
+            if (kickDir.z() < minKickZ)
+            {
+                // A downward boot or shield strike against an item resting on the
+                // ground glances it forward instead of pile-driving it into terrain.
+                osg::Vec3f horiz(kickDir.x(), kickDir.y(), 0.f);
+                if (horiz.normalize() < 1e-3f)
+                {
+                    const float yaw = player.getRefData().getPosition().rot[2];
+                    horiz.set(std::sin(yaw), std::cos(yaw), 0.f);
+                }
+                kickDir = horiz + osg::Vec3f(0.f, 0.f, minKickZ);
+                kickDir.normalize();
+            }
             try
             {
-                applyObjectImpulse(target, direction * impulse, mass, contact);
+                applyObjectImpulse(target, kickDir * impulse, mass, contact);
             }
             catch (const std::exception&)
             {

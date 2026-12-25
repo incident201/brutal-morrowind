@@ -1603,8 +1603,7 @@ namespace MWPhysics
             {
                 for (const auto& [body, prop] : mDynamicTransforms)
                 {
-                    if (prop.thinShape && !prop.isSheet && body->IsDynamic()
-                        && body->GetObjectLayer() == ObjectLayers::PROP)
+                    if (!prop.isSheet && body->IsDynamic() && body->GetObjectLayer() == ObjectLayers::PROP)
                         thinProps.push_back({ body, body->GetCenterOfMassPosition(), body->GetRotation() });
                     if (activePropBodies == 0 || collisionSteps >= propStepCap)
                         continue;

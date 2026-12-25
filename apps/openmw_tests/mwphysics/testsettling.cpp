@@ -3315,6 +3315,48 @@ namespace
         }
     }
 
+    TEST_F(JoltWorld, AuthoredFloorOffsetLiftsTerrainBuriedWeaponAndIgnoresOverheadShelf)
+    {
+        // Sloped single-sided terrain mesh on HEIGHTMAP: z = 0.5 * x.
+        JPH::MeshShapeSettings slope;
+        slope.mTriangleVertices = { { -100, -100, -50 }, { 100, -100, 50 }, { 100, 100, 50 }, { -100, 100, -50 } };
+        slope.mIndexedTriangles.emplace_back(0, 1, 2);
+        slope.mIndexedTriangles.emplace_back(0, 2, 3);
+        const auto slopeShape = slope.Create();
+        ASSERT_FALSE(slopeShape.HasError());
+        add(slopeShape.Get(), RVec3::sZero(), ObjectLayers::HEIGHTMAP);
+
+        // Horizontal 120u battle axe placed at x=0, z=3 (bottom z=0): its uphill +x tip at x=+60
+        // sits at z=0 while the terrain is at z=+30 (buried 30u underground).
+        auto* axe = add(new JPH::BoxShape(Vec3(60, 4, 3)), RVec3(0, 0, 3), ObjectLayers::PROP);
+        const auto shift = authoredFloorOffset(mWorld, *axe);
+        EXPECT_NEAR(shift.GetX(), 0.f, 0.001f);
+        EXPECT_NEAR(shift.GetY(), 0.f, 0.001f);
+        EXPECT_NEAR(shift.GetZ(), 30.25f, 0.2f);
+        mScheduler.bodies().SetPosition(axe->GetID(), axe->GetPosition() + shift, JPH::EActivation::Activate);
+        EXPECT_TRUE(authoredFloorOffset(mWorld, *axe).IsNearZero());
+
+        // Fast downward battle axe (innerRadius = 3 > 2, so not "thin") still escalates
+        // collision substeps when closing on the slope and rolls back a floor crossing.
+        mScheduler.bodies().SetPosition(axe->GetID(), RVec3(0, 0, 5), JPH::EActivation::Activate);
+        axe->SetLinearVelocity(Vec3(0, 0, -1200));
+        EXPECT_GT(propCollisionSteps(mWorld, *axe, 1.f / 60.f, 1), 1);
+        const ThinPropSweep sweep{ axe, axe->GetCenterOfMassPosition(), axe->GetRotation() };
+        mScheduler.bodies().SetPosition(axe->GetID(), RVec3(0, 0, -12), JPH::EActivation::Activate);
+        EXPECT_TRUE(sweep.recoverFloorCrossing(mWorld));
+
+        // Shelf overhead on WORLD must NOT pull a resting bottle upward.
+        JPH::MeshShapeSettings shelf;
+        shelf.mTriangleVertices = { { 200, -50, 20 }, { 300, -50, 20 }, { 300, 50, 20 }, { 200, 50, 20 } };
+        shelf.mIndexedTriangles.emplace_back(0, 1, 2);
+        shelf.mIndexedTriangles.emplace_back(0, 2, 3);
+        const auto shelfShape = shelf.Create();
+        ASSERT_FALSE(shelfShape.HasError());
+        add(shelfShape.Get(), RVec3::sZero(), ObjectLayers::WORLD);
+        auto* bottle = add(new JPH::BoxShape(Vec3(3, 3, 5)), RVec3(250, 0, 5), ObjectLayers::PROP);
+        EXPECT_TRUE(authoredFloorOffset(mWorld, *bottle).IsNearZero());
+    }
+
     TEST_F(JoltWorld, FallingLimbsFollowTheSurfaceAcrossWeldedEdges)
     {
         JPH::MeshShapeSettings mesh;

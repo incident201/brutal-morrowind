@@ -16,6 +16,7 @@
 #include <components/settings/values.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -155,11 +156,13 @@ namespace MWPhysics
             }
         }
 
-        // A fast, slender prop can start spinning on first impact. Subdivide only
-        // when its centre would cross a floor in this step, respecting the world cap.
+        // A fast prop can start spinning on first impact or be kicked downward into
+        // a single-sided heightfield. Subdivide whenever its centre would cross a
+        // floor in this step, respecting the world cap.
         const auto* shape = body.GetShape();
         const float diameter = 2.f * shape->GetInnerRadius();
-        if (-displacement.GetZ() > diameter * currentSteps && ThinPropSweep::applies(body))
+        if (diameter > 0.f && -displacement.GetZ() > diameter * currentSteps
+            && body.GetObjectLayer() == ObjectLayers::PROP)
         {
             JPH::Vec3 normal;
             if (crossesFloor(world, body.GetCenterOfMassPosition(), displacement, normal))
@@ -336,6 +339,129 @@ namespace MWPhysics
         return shift;
     }
 
+    JPH::Vec3 authoredFloorOffset(const JPH::PhysicsSystem& world, const JPH::Body& body)
+    {
+        if (body.GetObjectLayer() != ObjectLayers::PROP)
+            return JPH::Vec3::sZero();
+        const auto* shape = body.GetShape();
+        const auto localBounds = shape->GetLocalBounds();
+        const auto worldBounds = body.GetWorldSpaceBounds();
+        if (!localBounds.IsValid() || !worldBounds.IsValid())
+            return JPH::Vec3::sZero();
+
+        struct HeightmapOnly final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == ObjectLayers::HEIGHTMAP;
+            }
+        };
+        struct StaticMeshFloor final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == ObjectLayers::WORLD || layer == ObjectLayers::RIGID_SURFACE;
+            }
+        };
+
+        const auto& narrow = world.GetNarrowPhaseQuery();
+        const auto& noLock = world.GetBodyLockInterfaceNoLock();
+        const JPH::SpecifiedBroadPhaseLayerFilter worldBroad(BroadPhaseLayers::WORLD);
+        const auto comTransform = body.GetCenterOfMassTransform();
+
+        float maxLift = 0.f;
+
+        // 1. Single-sided terrain heightfield: test the actual oriented shape corners so
+        //    an uphill tip buried beneath a slope is lifted out cleanly without pulling
+        //    leaning items upward toward unrelated ground.
+        JPH::RayCastSettings raySettings;
+        raySettings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+        const JPH::Vec3 localCenter = localBounds.GetCenter();
+        const std::array<JPH::Vec3, 9> localSamples = {
+            JPH::Vec3(localCenter.GetX(), localCenter.GetY(), localBounds.mMin.GetZ()),
+            JPH::Vec3(localBounds.mMin.GetX(), localBounds.mMin.GetY(), localBounds.mMin.GetZ()),
+            JPH::Vec3(localBounds.mMax.GetX(), localBounds.mMin.GetY(), localBounds.mMin.GetZ()),
+            JPH::Vec3(localBounds.mMin.GetX(), localBounds.mMax.GetY(), localBounds.mMin.GetZ()),
+            JPH::Vec3(localBounds.mMax.GetX(), localBounds.mMax.GetY(), localBounds.mMin.GetZ()),
+            JPH::Vec3(localBounds.mMin.GetX(), localBounds.mMin.GetY(), localBounds.mMax.GetZ()),
+            JPH::Vec3(localBounds.mMax.GetX(), localBounds.mMin.GetY(), localBounds.mMax.GetZ()),
+            JPH::Vec3(localBounds.mMin.GetX(), localBounds.mMax.GetY(), localBounds.mMax.GetZ()),
+            JPH::Vec3(localBounds.mMax.GetX(), localBounds.mMax.GetY(), localBounds.mMax.GetZ()),
+        };
+        const float terrainTop = worldBounds.mMax.GetZ() + 48.f;
+        const float terrainBottom = worldBounds.mMin.GetZ() - 1.f;
+        const float terrainSpan = terrainTop - terrainBottom;
+        for (const JPH::Vec3& localP : localSamples)
+        {
+            const JPH::RVec3 worldP = comTransform * localP;
+            const float sampleZ = static_cast<float>(worldP.GetZ());
+            const JPH::RRayCast ray(
+                JPH::RVec3(worldP.GetX(), worldP.GetY(), terrainTop), JPH::Vec3(0.f, 0.f, -terrainSpan));
+            JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> hit;
+            narrow.CastRay(ray, raySettings, hit, worldBroad, HeightmapOnly{});
+            if (!hit.HadHit() || hit.mHit.mFraction <= 0.f || hit.mHit.mFraction >= 1.f)
+                continue;
+            const auto* floor = noLock.TryGetBody(hit.mHit.mBodyID);
+            if (!floor || !floor->IsStatic() || floor->IsSensor())
+                continue;
+            const auto point = ray.GetPointOnRay(hit.mHit.mFraction);
+            const auto normal = floor->GetWorldSpaceSurfaceNormal(hit.mHit.mSubShapeID2, point);
+            if (normal.GetZ() < 0.5f)
+                continue;
+            const float floorZ = static_cast<float>(point.GetZ());
+            const float deficit = floorZ - sampleZ;
+            if (deficit <= 0.05f || deficit + 0.25f <= maxLift)
+                continue;
+            // Do not lift out of an exterior structure that intentionally sits beneath terrain.
+            if (floorZ > worldBounds.mMax.GetZ() + 0.5f)
+            {
+                JPH::RayCastSettings blockerSettings;
+                blockerSettings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+                JPH::AnyHitCollisionCollector<JPH::CastRayCollector> blocker;
+                const JPH::RRayCast upRay(JPH::RVec3(worldP.GetX(), worldP.GetY(), worldBounds.mMax.GetZ()),
+                    JPH::Vec3(0.f, 0.f, floorZ - worldBounds.mMax.GetZ()));
+                narrow.CastRay(upRay, blockerSettings, blocker, worldBroad, StaticMeshFloor{});
+                if (blocker.HadHit())
+                    continue;
+            }
+            maxLift = std::max(maxLift, deficit + 0.25f);
+        }
+
+        // 2. Static mesh floors: use actual shape overlap so empty AABB corners beside
+        //    nearby furniture or overhead shelves never cause false upward pops.
+        const auto origin = body.GetCenterOfMassPosition();
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        JPH::CollideShapeSettings settings;
+        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        narrow.CollideShape(
+            shape, JPH::Vec3::sReplicate(1), comTransform, settings, origin, hits, worldBroad, StaticMeshFloor{});
+        const float supportZ = shapeBottom(*shape, comTransform);
+        const float maxMeshLift = std::min(16.f, worldBounds.GetSize().GetZ() + 2.f);
+        for (const auto& hit : hits.mHits)
+        {
+            const auto* other = noLock.TryGetBody(hit.mBodyID2);
+            if (!other || !other->IsStatic() || other->IsSensor() || hit.mPenetrationDepth <= 0.f)
+                continue;
+            JPH::SubShapeID remainder;
+            const auto* leaf = other->GetShape()->GetLeafShape(hit.mSubShapeID2, remainder);
+            if (!leaf || leaf->GetSubType() != JPH::EShapeSubType::Mesh)
+                continue;
+            if (other->GetObjectLayer() == ObjectLayers::RIGID_SURFACE
+                && PhysicsSystemHelpers::getSurfaceSide(static_cast<const JPH::MeshShape&>(*leaf), remainder)
+                    == PhysicsSystemHelpers::SurfaceSide::Back)
+                continue;
+            const auto point = origin + hit.mContactPointOn2;
+            const auto normal = other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+            if (normal.GetZ() < 0.5f)
+                continue;
+            const float deficit = static_cast<float>(point.GetZ()) - supportZ;
+            if (deficit > 0.05f && deficit <= maxMeshLift)
+                maxLift = std::max(maxLift, deficit + 0.15f);
+        }
+
+        return maxLift > 0.f ? JPH::Vec3(0.f, 0.f, maxLift) : JPH::Vec3::sZero();
+    }
+
     void PhysicsTaskScheduler::placeWakingProp(JPH::Body& body, DynamicProp& prop)
     {
         if (prop.wallOffset.IsNearZero())
@@ -344,7 +470,16 @@ namespace MWPhysics
         const auto normal = prop.wallOffset.Normalized();
         const float distance = normal.Dot(prop.wallOffset - delta);
         if (distance > 0.f)
+        {
             bodies().SetPosition(body.GetID(), body.GetPosition() + normal * distance, JPH::EActivation::DontActivate);
+            if (normal.GetZ() > 0.5f)
+            {
+                const auto vel = body.GetLinearVelocity();
+                if (vel.GetZ() < 0.f)
+                    bodies().SetLinearVelocity(body.GetID(), JPH::Vec3(vel.GetX(), vel.GetY(), 0.f));
+            }
+            bodies().InvalidateContactCache(body.GetID());
+        }
         prop.publishedSleep = false;
         prop.history.reset(body.GetCenterOfMassTransform());
         prop.wallOffset = JPH::Vec3::sZero();
@@ -364,7 +499,8 @@ namespace MWPhysics
                 object->makeGrabbableDynamic(mass, vertices);
             auto* body = object->getCollisionObject();
             trackDynamicProp(*object, body);
-            mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, contactOrigin);
+            mDynamicTransforms.at(body).wallOffset
+                = authoredWallOffset(mWorld, *body, contactOrigin) + authoredFloorOffset(mWorld, *body);
         }
         auto* body = object->getCollisionObject();
         placeWakingProp(*body, mDynamicTransforms.at(body));
@@ -663,7 +799,8 @@ namespace MWPhysics
             object->enableSackJoint();
         trackDynamicProp(*object, body);
         if (!object->getScenery() && !object->getPtr().getRefData().getReleasedMotion())
-            mDynamicTransforms.at(body).wallOffset = authoredWallOffset(mWorld, *body, roomHint);
+            mDynamicTransforms.at(body).wallOffset
+                = authoredWallOffset(mWorld, *body, roomHint) + authoredFloorOffset(mWorld, *body);
     }
 
     void PhysicsTaskScheduler::excludeInitialOverlap(const JPH::Body& a, const JPH::Body& b)

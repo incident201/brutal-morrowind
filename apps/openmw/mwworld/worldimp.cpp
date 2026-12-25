@@ -1,11 +1,13 @@
 #include "worldimp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdlib>
 #include <optional>
 #include <vector>
 
+#include <osg/ComputeBoundsVisitor>
 #include <osg/Group>
 #include <osg/MatrixTransform>
 
@@ -2328,8 +2330,84 @@ namespace MWWorld
                     pos.pos[0] -= (bounds.xMin() + bounds.xMax()) / 2;
                     pos.pos[1] -= (bounds.yMin() + bounds.yMax()) / 2;
                 }
+                const float baseZ = pos.pos[2];
                 pos.pos[2] -= bounds.zMin();
+
+                bool slopedGroundLift = false;
+                if (notifyScripts && mPhysics)
+                {
+                    // Sample the object's oriented horizontal footprint against scenery so
+                    // long items dropped on sloped terrain do not spawn half-buried in the slope.
+                    SceneUtil::PositionAttitudeTransform* baseNode = object.getRefData().getBaseNode();
+                    osg::ComputeBoundsVisitor localVisitor;
+                    localVisitor.setTraversalMask(~MWRender::Mask_ParticleSystem);
+                    for (unsigned int i = 0; i < baseNode->getNumChildren(); ++i)
+                        baseNode->getChild(i)->accept(localVisitor);
+                    const osg::BoundingBox localBounds = localVisitor.getBoundingBox();
+
+                    std::array<osg::Vec2f, 9> footprint;
+                    const osg::Vec3f origin = pos.asVec3();
+                    if (localBounds.valid())
+                    {
+                        const osg::Vec3f scale = baseNode->getScale();
+                        const osg::Quat attitude = baseNode->getAttitude();
+                        const std::array<float, 3> xs{ localBounds.xMin(), 0.5f * (localBounds.xMin() + localBounds.xMax()),
+                            localBounds.xMax() };
+                        const std::array<float, 3> ys{ localBounds.yMin(), 0.5f * (localBounds.yMin() + localBounds.yMax()),
+                            localBounds.yMax() };
+                        const float localZ = localBounds.zMin() * scale.z();
+                        std::size_t idx = 0;
+                        for (float lx : xs)
+                            for (float ly : ys)
+                            {
+                                const osg::Vec3f worldP = origin + attitude * osg::Vec3f(lx * scale.x(), ly * scale.y(), localZ);
+                                footprint[idx++] = osg::Vec2f(worldP.x(), worldP.y());
+                            }
+                    }
+                    else
+                    {
+                        const std::array<float, 3> xs{ pos.pos[0] + bounds.xMin(),
+                            pos.pos[0] + 0.5f * (bounds.xMin() + bounds.xMax()), pos.pos[0] + bounds.xMax() };
+                        const std::array<float, 3> ys{ pos.pos[1] + bounds.yMin(),
+                            pos.pos[1] + 0.5f * (bounds.yMin() + bounds.yMax()), pos.pos[1] + bounds.yMax() };
+                        std::size_t idx = 0;
+                        for (float wx : xs)
+                            for (float wy : ys)
+                                footprint[idx++] = osg::Vec2f(wx, wy);
+                    }
+
+                    const osg::Vec2f centerXY = footprint[4];
+                    float maxGroundZ = baseZ;
+                    for (const osg::Vec2f& pt : footprint)
+                    {
+                        const float dist = (pt - centerXY).length();
+                        const float maxRise = std::min(48.f, std::max(4.f, dist * 0.9f + 2.f));
+                        const osg::Vec3f rayFrom(pt.x(), pt.y(), baseZ + maxRise);
+                        const osg::Vec3f rayTo(pt.x(), pt.y(), baseZ - maxRise - 8.f);
+                        const MWPhysics::RayCastingResult hit
+                            = mPhysics->castRay(rayFrom, rayTo, { object }, {}, MWPhysics::Layers::SCENERY);
+                        if (hit.mHit && hit.mHitNormal.z() >= 0.5f && hit.mHitPos.z() < rayFrom.z() - 0.05f)
+                            maxGroundZ = std::max(maxGroundZ, hit.mHitPos.z());
+                    }
+
+                    if (maxGroundZ > baseZ + 0.05f)
+                    {
+                        pos.pos[2] += (maxGroundZ - baseZ) + 0.5f;
+                        slopedGroundLift = (maxGroundZ - baseZ) > 1.0f;
+                    }
+                }
+
                 moveObject(object, pos.asVec3());
+
+                // On sloped/uneven surfaces where the dropped item had to be lifted clear
+                // of uphill ground, wake movable dynamic props so they settle flush onto
+                // the slope instead of floating horizontally.
+                if (slopedGroundLift && mPhysics && Settings::game().mBrutalEnabled
+                    && Settings::game().mBrutalDynamicProps && object.getType() != ESM::REC_STAT
+                    && object.getType() != ESM::REC_CONT)
+                {
+                    mPhysics->wakeDynamicProp(object);
+                }
             }
         }
     }

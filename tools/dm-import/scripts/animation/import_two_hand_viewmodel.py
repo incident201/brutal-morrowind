@@ -422,7 +422,7 @@ class Retarget:
             result[ITEM] = mount
         return result
 
-    def fit(self, turn, position, weight, contest):
+    def fit(self, turn, position, weight, contest, guard_weight=0.):
         # Keep the same, rigid item-space offsets for both palms. Bring the
         # entire pair into reach before solving either arm.
         item = matrix(scale_turn(turn, weight) @ self.idle[:3, :3],
@@ -433,7 +433,7 @@ class Retarget:
             turn = turn_about((0, 1, 0), -34 * contest) @ turn_about((1, 0, 0), 9 * contest)
             item[:3, :3] = turn @ item[:3, :3]
             item[:3, 3] += np.array((-3., -2., -4.)) * contest
-        return self.fit_item(item)
+        return self.fit_item(item, guard_weight=guard_weight)
 
     def shoulder_shifts(self, item, weight):
         if weight <= 1e-6:
@@ -450,7 +450,7 @@ class Retarget:
             shifts.append(shift)
         return shifts
 
-    def fit_item(self, item, swing=False, one_hand=False, shoulder_weight=0.):
+    def fit_item(self, item, swing=False, one_hand=False, shoulder_weight=0., guard_weight=0.):
         grasps = self.grasps[:1] if one_hand else self.grasps
         shifts = self.shoulder_shifts(item, shoulder_weight if swing and not one_hand else 0.)
         shoulders = [grasp.shoulder_pose(shift)[1] for grasp, shift in zip(grasps, shifts)]
@@ -461,8 +461,14 @@ class Retarget:
                 length = norm(delta)
                 reachable = np.clip(length, 11. if swing else 8., sum(grasp.segments) - 1.3)
                 item[:3, 3] += delta * (reachable / length - 1.)
-        arms = [grasp.fit(item, smooth_bend=swing, shoulder_shift=shift)
-                for grasp, shift in zip(grasps, shifts)]
+        hints = [None] * len(grasps)
+        if guard_weight > 1e-6 and len(grasps) > 1:
+            # Drop the left elbow out of the HUD corner into a natural tucked guard angle,
+            # matching the right elbow and straightening the left wrist flex.
+            l_grasp = grasps[1]
+            hints[1] = l_grasp.shoulder + l_grasp.pole * 16.0 + np.array((10.0, 2.0, -34.0)) * guard_weight
+        arms = [grasp.fit(item, elbow_hint=hint, smooth_bend=swing, shoulder_shift=shift)
+                for grasp, shift, hint in zip(grasps, shifts, hints)]
         return item, arms
 
     def pack_arms(self, pose, arms):
@@ -566,7 +572,8 @@ class Retarget:
         return matrix(scale_turn(turn, travel) @ carry, position)
 
     def adapt(self, pose, turn, attacking, contest, swing, falling, *,
-              windup, running, sprint_start, slashright_arc=None, fast_swing=False):
+              windup, running, sprint_start, slashright_arc=None, fast_swing=False,
+              guard_offset=None, guard_weight=0.):
         source = pose.world(ITEM)
         delta = source[:3, 3] - self.source_idle[:3, 3]
         # Transfer the sword's world-space swing about our different idle
@@ -585,12 +592,14 @@ class Retarget:
         else:
             travel = (.66, .53, .66) if attacking else (.47, .52, .53)
             position = self.idle[:3, 3] + delta * travel
+            if guard_offset is not None:
+                position = position + guard_offset
             position[1] = max(17., position[1])
             weight = .32 if running else .78 if attacking else .80
-            _, arms = self.fit(turn, position, weight, contest)
+            _, arms = self.fit(turn, position, weight, contest, guard_weight=guard_weight)
             excess = max(0., max(flex for _, flex in arms) - .88)
             if excess:
-                _, arms = self.fit(turn, position, weight / (1. + .75 * excess), contest)
+                _, arms = self.fit(turn, position, weight / (1. + .75 * excess), contest, guard_weight=guard_weight)
         return self.pack_arms(pose, arms)
 
 
@@ -720,6 +729,13 @@ def convert(source, target, retarget):
     else:
         dst_times = src_times.copy()
 
+    block_marks = None
+    if group == 'brutal_block':
+        block_marks = {lbl.removeprefix('brutal_block: '): t for t, lbl in source_keys if lbl.startswith('brutal_block: ')}
+    claymore_guard = retarget.empty is not None and (
+        group == 'brutal_block' or group.startswith('brutal_blockhit') or group == 'brutal_parrybreak')
+    claymore_guard_drop = np.array((0., 2.5, -6.5))
+
     paired_guards = {}
     poses = []
     previous = None
@@ -743,6 +759,27 @@ def convert(source, target, retarget):
             if group != 'brutal_clinch':
                 t = max(0., 1. - time / .45)
                 contest = t * t * (3. - 2. * t)
+        guard_offset = None
+        guard_weight = 0.
+        if claymore_guard:
+            if group == 'brutal_block' and block_marks is not None:
+                b_start = block_marks['start']
+                b_hold = block_marks['loop start']
+                b_lower = block_marks['lower start']
+                b_stop = block_marks['stop']
+                if time <= b_hold:
+                    gw = smoothstep((time - b_start) / max(1e-6, b_hold - b_start))
+                elif time < b_lower:
+                    gw = 1.
+                else:
+                    gw = 1. - smoothstep((time - b_lower) / max(1e-6, b_stop - b_lower))
+            elif group == 'brutal_parrybreak':
+                gw = 1. - smoothstep(time / .45)
+            else:
+                gw = 1.
+            if gw > 1e-6:
+                guard_offset = claymore_guard_drop * gw
+                guard_weight = gw
         windup = None
         for section, offset, tilt, follow in windup_sections:
             weight = charge_weight(time, section, .28, section['min hit'], section['hit'] + follow)
@@ -760,7 +797,8 @@ def convert(source, target, retarget):
         fast_swing = any(s0 - 1e-5 <= time <= s1 + 1e-5 for s0, s1 in fast_src_ranges)
         result = retarget.adapt(pose, turn, attacking, contest, time >= swing_start,
                                 falling, windup=windup, running=running, sprint_start=sprint_start,
-                                slashright_arc=slashright_arc, fast_swing=fast_swing)
+                                slashright_arc=slashright_arc, fast_swing=fast_swing,
+                                guard_offset=guard_offset, guard_weight=guard_weight)
         for attack, section in single_hand_sections.items():
             recover, end = section['hit'] + .25, section['large follow stop']
             if abs(time - section['start']) < 1e-6:
