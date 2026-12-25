@@ -133,7 +133,7 @@ In original Morrowind, almost nothing in a scene moves dynamically except NPCs, 
 
 To keep frame rates high even in demanding areas like Tamriel Rebuilt's Old Ebonheart and Narsis, Brutal Morrowind combines two things:
 
-* **Jolt Physics 5.7.0 is rarely the bottleneck.** Replacing Bullet with multithreaded Jolt cuts background physics time dramatically. In crowded Narsis (103 NPCs + 36 creatures), the physics worker drops from `5.16–5.92 ms` in stock OpenMW 0.52 RC4 to `0.26–0.31 ms` during walking and combat, and `0.91 ms` while six ragdolls are actively falling. Even in a 378-body free-fall and mass-collision stress test, Jolt `Update()` averages `0.14 ms` in free fall, `0.58 ms` at peak impact, and `0.03–0.04 ms` once settled.
+* **Jolt Physics 5.7.0 is rarely the bottleneck.** Replacing Bullet with multithreaded Jolt cuts background physics time dramatically. In crowded Narsis (103 NPCs + 36 creatures), the physics worker drops from `5.62–7.31 ms` in stock OpenMW 0.52.0 to `0.34–0.43 ms` during walking and combat, and `1.17 ms` while six ragdolls are actively falling. Even in a 378-body free-fall and mass-collision stress test, Jolt `Update()` averages `0.22 ms` in free fall, `0.85 ms` at peak impact, and `0.00 ms` once settled.
 * **Additional rendering optimizations offset the cost of Brutal Morrowind's subsystems:**
   * **Sleeping corpse and prop batching:** Merges resting ragdolls and settled dynamic props into static batched drawables, cutting draw calls as bodies and clutter come to rest (waking restores the original nodes).
   * **Dynamic rigid prop and attachment batching:** Batches active dynamic rigid props and rigid equipment attachments into shared draw streams.
@@ -144,15 +144,15 @@ To keep frame rates high even in demanding areas like Tamriel Rebuilt's Old Ebon
 
 Every rendering optimization can be disabled individually via environment variables for diagnostics or A/B testing — see [`docs/render-batching.md`](docs/render-batching.md).
 
-### Benchmarks: OpenMW 0.52 RC4 vs Brutal Morrowind
+### Benchmarks: OpenMW 0.52.0 vs Brutal Morrowind
 
 Measured on AMD Ryzen 7 6800H + NVIDIA RTX 3060 Laptop (Linux, 1920×1080, VSync off, `3 × 2048` shadows at `8192` distance, distant terrain at `16384` viewing distance, water reflection detail `4`, post-processing enabled) with Tamriel Rebuilt (`TR_Mainland.esm`) and Better Bodies 2.5. Both builds were compiled with the same GCC 14.2 `-O3` / OSG 3.6.5 toolchain; Brutal Morrowind was tested with combat, dynamic props, ragdolls, and gore enabled.
 
 These numbers reflect real measurements on a single hardware and software configuration — actual results and relative gains will vary across different CPUs, GPUs, graphics settings, mod lists, and scenes.
 
-![OpenMW 0.52 RC4 vs Brutal Morrowind — Frame Rate](docs/images/perf-fps-comparison.png)
+![OpenMW 0.52.0 vs Brutal Morrowind — Frame Rate](docs/images/perf-fps-comparison.png)
 
-![OpenMW 0.52 RC4 vs Brutal Morrowind — Frame Pipeline and Physics Breakdown](docs/images/perf-frame-breakdown.png)
+![OpenMW 0.52.0 vs Brutal Morrowind — Frame Pipeline and Physics Breakdown](docs/images/perf-frame-breakdown.png)
 
 ---
 
