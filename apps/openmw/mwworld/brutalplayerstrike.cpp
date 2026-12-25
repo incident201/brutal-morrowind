@@ -21,9 +21,11 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm/util.hpp>
 #include <components/esm3/cellref.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadstat.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/rng.hpp>
