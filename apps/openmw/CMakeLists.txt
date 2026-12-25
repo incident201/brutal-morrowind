@@ -77,7 +77,7 @@ add_openmw_dir (mwsound
     )
 
 add_openmw_dir (mwworld
-    refdata worldimp sceneryplacement separatedcorpse scene globals class action nullaction actionteleport
+    refdata worldimp brutalwallpins brutalplayerstrike brutaldynamicprops sceneryplacement separatedcorpse scene globals class action nullaction actionteleport
     containerstore actiontalk actiontake manualref player cellvisitors failedaction
     worldmodel localscripts customdata inventorystore ptr actionopen actionread actionharvest
     actionequip timestamp actionalchemy cellstore actionapply actioneat
@@ -103,7 +103,7 @@ add_openmw_dir (mwmechanics
     drawstate spells activespells npcstats aipackage aisequence aipursue alchemy aiwander aitravel aifollow aiavoiddoor aiyield aibreathe
     aicast aiescort aiface aiactivate aicombat archertactics recharge repair enchanting pathfinding pathgrid security spellcasting spellresistance
     disease pickpocket levelledlist combat steering obstacle autocalcspell difficultyscaling aicombataction summoning
-    character actors swordclinch playergrab npcapproach npcpairedcombat objects aistate weaponpriority spellpriority weapontype spellutil brutalfootsteps
+    character characterfinishers characternpcactions characterbrutalcombat actors swordclinch playergrab npcapproach npcpairedcombat objects aistate weaponpriority spellpriority weapontype spellutil brutalfootsteps
     spelleffects
     )
 
