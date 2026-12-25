@@ -245,18 +245,6 @@ namespace MWRender
             return true;
         }
 
-        bool hasZeroMaskInChain(const osg::Node* leaf, const osg::Node* stop) noexcept
-        {
-            const osg::Node* cur = leaf;
-            for (int depth = 0; cur && cur != stop && depth < 32; ++depth)
-            {
-                if (cur->getNodeMask() == 0)
-                    return true;
-                cur = cur->getNumParents() == 1 ? cur->getParent(0) : nullptr;
-            }
-            return false;
-        }
-
         // Collects eligible static opaque osg::Geometry leaves under a prop's baseNode.
         struct PropCollector : public osg::NodeVisitor
         {
@@ -1041,6 +1029,7 @@ namespace MWRender
 
         entry.pieces.clear();
         entry.hiddenNodes.clear();
+        entry.watchedAncestors.clear();
         entry.structureVersion = skel->getStructureVersion();
 
         if (actor->hasDetachedVisibility() || actor->isHeadSevered() || actor->isTorsoSevered()
@@ -1085,6 +1074,7 @@ namespace MWRender
         entry.hiddenNodes.reserve(builtPieces.size());
 
         std::unordered_map<osg::Node*, bool> hiddenAdded;
+        std::unordered_set<osg::Node*> ancestorSeen;
         for (auto& bp : builtPieces)
         {
             const auto& rp = *bp.raw;
@@ -1106,6 +1096,18 @@ namespace MWRender
             entry.pieces.push_back(ActorPiece{ std::move(bp.proto), rp.bone, rp.geom, rp.directParent, rp.morphNode });
             if (hiddenAdded.emplace(hideTarget, true).second)
                 entry.hiddenNodes.push_back(HiddenNodeRecord{ hideTarget, hideTarget->getNodeMask() });
+
+            // Record each unique ancestor between directParent and skel once per actor
+            // so gatherActors() catches runtime setNodeMask(0) without per-piece parent walks.
+            osg::Node* cur = rp.directParent;
+            for (int depth = 0; cur && cur != skel && depth < 32; ++depth)
+            {
+                if (!ancestorSeen.insert(cur).second)
+                    break;
+                if (!hiddenAdded.contains(cur))
+                    entry.watchedAncestors.emplace_back(cur);
+                cur = cur->getNumParents() == 1 ? cur->getParent(0) : nullptr;
+            }
         }
 
         return !entry.pieces.empty();
@@ -1759,12 +1761,23 @@ namespace MWRender
             }
             if (!dirty)
             {
+                for (const auto& anc : entry.watchedAncestors)
+                {
+                    auto* n = anc.get();
+                    if (!n || n->getNodeMask() == 0)
+                    {
+                        dirty = true;
+                        break;
+                    }
+                }
+            }
+            if (!dirty)
+            {
                 for (const ActorPiece& piece : entry.pieces)
                 {
                     if (auto morph = piece.morphNode.get())
                     {
-                        if (morph->getNumParents() == 0 || morph->getNodeMask() == 0
-                            || hasZeroMaskInChain(piece.directParent.get(), skel))
+                        if (morph->getNumParents() == 0 || morph->getNodeMask() == 0)
                         {
                             dirty = true;
                             break;
@@ -1780,7 +1793,6 @@ namespace MWRender
                         auto geom = piece.sourceGeom.get();
                         auto parent = piece.directParent.get();
                         if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
-                            || hasZeroMaskInChain(parent, skel)
                             || (parent
                                 && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
                                                                : !parent->containsNode(geom))))

@@ -209,6 +209,7 @@ namespace MWRender
             std::uint64_t structureVersion = 0;
             std::vector<ActorPiece> pieces;
             std::vector<HiddenNodeRecord> hiddenNodes;
+            std::vector<osg::observer_ptr<osg::Node>> watchedAncestors;
             bool corpseBatched = false;
             bool hiddenActive = false;
             bool needsRecollect = false;
