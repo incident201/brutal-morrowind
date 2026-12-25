@@ -478,6 +478,8 @@ namespace MWBase
             std::span<const MWWorld::Ptr> ignoreList = {},
             bool skipRagdolls = true) = 0;
 
+        virtual int getObjectCollisionGroup(const MWWorld::Ptr& /*ptr*/) const { return 0; }
+
         virtual void setActorCollisionMode(const MWWorld::Ptr& ptr, bool internal, bool external) = 0;
         virtual bool isActorCollisionEnabled(const MWWorld::Ptr& ptr) = 0;
 

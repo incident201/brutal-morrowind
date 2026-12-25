@@ -107,6 +107,7 @@ namespace MWRender
 
     class EffectManager;
     class BrutalBlood;
+    struct SwordSegmentHit;
     class WeaponSweepDebug;
     class ScreenshotManager;
     class FogManager;
@@ -235,6 +236,17 @@ namespace MWRender
             bool ignoreActors = true,
             std::span<const MWWorld::Ptr> ignoreList = {},
             bool skipRagdolls = true);
+
+        std::vector<SwordSegmentHit> findSegmentHits(
+            std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments,
+            std::span<const unsigned> buckets,
+            bool ignorePlayer = true,
+            bool ignoreActors = true,
+            std::span<const MWWorld::Ptr> ignoreList = {},
+            bool skipRagdolls = true,
+            bool actorsOnly = false,
+            std::span<const std::uint8_t> segmentCombatOnly = {},
+            const std::vector<MWWorld::Ptr>* allowedActors = nullptr);
 
         /// Return the object under the mouse cursor / crosshair position, given by nX and nY normalized screen
         /// coordinates, where (0,0) is the top left corner.

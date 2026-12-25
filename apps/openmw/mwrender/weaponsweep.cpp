@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <limits>
 #include <set>
+#include <unordered_map>
 
 #include <osg/Geometry>
 #include <osg/TriangleIndexFunctor>
@@ -35,6 +36,7 @@
 #include "camera.hpp"
 #include "npcguardik.hpp"
 #include "renderingmanager.hpp"
+#include "swordsegmentintersector.hpp"
 #include "vismask.hpp"
 #include "weaponactoranimation.hpp"
 
@@ -1047,10 +1049,48 @@ namespace MWRender
         if (config.alreadyHitRagdolls)
             candidateIgnore.insert(
                 candidateIgnore.end(), config.alreadyHitRagdolls->begin(), config.alreadyHitRagdolls->end());
-        const std::vector<float> candidates = legacy
-            ? std::vector<float>()
-            : world->findRenderingSegmentCandidates(
-                rays, buckets, ignorePlayerInPass, ignoreActorsInPass, candidateIgnore, skipRagdollsInPass);
+        const bool actorsOnly = !config.checkWallBounce && !config.checkProps && !config.checkRagdolls;
+        // When an NPC swings strictly at targets that are already handled outside OSG
+        // (e.g. 1st-person player defender handled in Step 2), skip the OSG scene pass completely.
+        bool skipOsgPass = false;
+        if (!legacy && actorsOnly && config.allowedTargets)
+        {
+            skipOsgPass = true;
+            for (const auto& t : *config.allowedTargets)
+            {
+                if (t.isEmpty() || t == config.attacker)
+                    continue;
+                if (ignorePlayerInPass && t == playerPtr)
+                    continue;
+                if (std::find(candidateIgnore.begin(), candidateIgnore.end(), t) != candidateIgnore.end())
+                    continue;
+                if (!t.getClass().isActor() || t.getClass().getCreatureStats(t).isDead())
+                    continue;
+                skipOsgPass = false;
+                break;
+            }
+        }
+        std::vector<std::uint8_t> segmentCombatOnly;
+        if (!legacy && !skipOsgPass && !actorsOnly)
+        {
+            segmentCombatOnly.resize(segments.size());
+            for (std::size_t i = 0; i < segments.size(); ++i)
+                segmentCombatOnly[i] = segments[i].combatOnly ? 1u : 0u;
+        }
+        auto* rendering = world->getRenderingManager();
+        const std::vector<SwordSegmentHit> osgHits = (legacy || skipOsgPass || !rendering)
+            ? std::vector<SwordSegmentHit>()
+            : rendering->findSegmentHits(rays, buckets, ignorePlayerInPass, ignoreActorsInPass, candidateIgnore,
+                skipRagdollsInPass, actorsOnly, segmentCombatOnly, actorsOnly ? config.allowedTargets : nullptr);
+        std::unordered_map<const MWWorld::LiveCellRefBase*, int> collisionGroupCache;
+        const auto getCachedCollisionGroup = [&](const MWWorld::Ptr& ptr) {
+            if (ptr.isEmpty())
+                return 0;
+            auto [it, inserted] = collisionGroupCache.emplace(ptr.mRef, 0);
+            if (inserted)
+                it->second = world->getObjectCollisionGroup(ptr);
+            return it->second;
+        };
 
         // Wall-bounce directional & corridor filtering (preserves swordwallcontact.cpp behavior cleanly).
         const float minContactDepth = std::max(config.nearClip + 4.f, 10.f);
@@ -1110,6 +1150,7 @@ namespace MWRender
             ? std::span<const MWWorld::Ptr>(*config.allowedTargets) : std::span<const MWWorld::Ptr>();
         float earliestWall = std::numeric_limits<float>::infinity();
         float earliestStop = std::numeric_limits<float>::infinity();
+        float earliestRagdoll = std::numeric_limits<float>::infinity();
 
         const auto recordAuxContact = [](std::vector<SweepContact>& list, const SweepContact& candidate,
                                           const std::vector<MWWorld::Ptr>* alreadyHit) {
@@ -1128,6 +1169,31 @@ namespace MWRender
 
         const auto recordActorContact = [&](const SweepContact& candidate) {
             mergeActorContact(result.actorContacts, candidate, config.allowFollowThrough, earliestStop);
+        };
+
+        const auto canImproveActorContact
+            = [&](const MWWorld::Ptr& target, float when, bool isGuard, WeaponZone zone) {
+                  auto existing = std::find_if(result.actorContacts.begin(), result.actorContacts.end(),
+                      [&](const SweepContact& c) { return c.target == target; });
+                  if (existing == result.actorContacts.end())
+                      return true;
+                  if (when + 0.001f < existing->when)
+                      return true;
+                  const bool tie = std::abs(when - existing->when) <= 0.025f;
+                  if (!tie)
+                      return false;
+                  const bool existingGuard = existing->kind == SweepContactKind::Guard;
+                  return (isGuard && !existingGuard)
+                      || (isGuard == existingGuard && zone == WeaponZone::Blade && existing->zone != WeaponZone::Blade);
+              };
+
+        const auto canImproveAuxContact = [](const std::vector<SweepContact>& list, const MWWorld::Ptr& target,
+                                              float when, const std::vector<MWWorld::Ptr>* alreadyHit) {
+            if (alreadyHit && std::find(alreadyHit->begin(), alreadyHit->end(), target) != alreadyHit->end())
+                return false;
+            auto existing = std::find_if(
+                list.begin(), list.end(), [&](const SweepContact& c) { return c.target == target; });
+            return existing == list.end() || when + 0.001f < existing->when;
         };
 
         const auto acceptWallBounce = [&](const MWPhysics::RayCastingResult& hit, const WeaponSweepSegment& seg,
@@ -1223,7 +1289,26 @@ namespace MWRender
         if (!playerPtr.isEmpty())
             playerTargetOne.push_back(playerPtr);
 
-        const auto testSegment = [&](const WeaponSweepSegment& seg, bool osgCandidate) {
+        osg::BoundingBoxf npcGuardsUnionBox;
+        for (const auto& guard : npcGuards)
+            npcGuardsUnionBox.expandBy(guard.mesh.bounds);
+        osg::BoundingBoxf ragdollsUnionBox;
+        for (const auto& rBox : nearbyRagdollBoxes)
+            ragdollsUnionBox.expandBy(rBox);
+        osg::BoundingBoxf specialUnionBox;
+        if (npcGuardsUnionBox.valid())
+            specialUnionBox.expandBy(npcGuardsUnionBox);
+        if (checkPlayerFirstPersonBody)
+        {
+            if (playerBodyBox.valid())
+                specialUnionBox.expandBy(playerBodyBox);
+            if (playerGuardBox.valid())
+                specialUnionBox.expandBy(playerGuardBox);
+        }
+        if (config.checkRagdolls && ragdollsUnionBox.valid())
+            specialUnionBox.expandBy(ragdollsUnionBox);
+
+        const auto testSegment = [&](const WeaponSweepSegment& seg, bool osgCandidate, const SwordSegmentHit* directHit) {
             if (seg.t0 > earliestStop + 1e-3f)
                 return;
             const osg::Vec3f segVec = seg.to - seg.from;
@@ -1236,6 +1321,7 @@ namespace MWRender
             segBox.expandBy(seg.to);
 
             // 1. Test pre-transformed adaptive NPC guard meshes with tight mesh & per-triangle AABB culling!
+            if (!npcGuards.empty() && segBox.intersects(npcGuardsUnionBox))
             for (const auto& guard : npcGuards)
             {
                 if (!segBox.intersects(guard.mesh.bounds))
@@ -1475,7 +1561,8 @@ namespace MWRender
             }
 
             // 2b. Test nearby Jolt ragdolls (tight AABB-culled so corpses outside the blade arc cost zero Jolt rays!).
-            if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion)
+            if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion && seg.t0 <= earliestRagdoll + 1e-3f
+                && segBox.intersects(ragdollsUnionBox))
             {
                 bool touchesRagBox = false;
                 for (const auto& rBox : nearbyRagdollBoxes)
@@ -1495,10 +1582,14 @@ namespace MWRender
                     {
                         const float ratio = std::clamp(((ragHit.mHitPos - seg.from) * segVec) / segLen2, 0.f, 1.f);
                         const float when = seg.t0 + ratio * (seg.t1 - seg.t0);
-                        if (when <= earliestWall + 1e-3f
+                        if (when <= earliestWall + 1e-3f && when < earliestRagdoll
+                            && canImproveAuxContact(
+                                result.ragdollContacts, ragHit.mHitObject, when, config.alreadyHitRagdolls)
                             && (!config.checkWallOcclusion
-                                || isClearSceneryLine(*world, config.eye, ragHit.mHitPos, ragHit.mHitObject, sceneryIgnoreScratch)))
+                                || isClearSceneryLine(
+                                    *world, config.eye, ragHit.mHitPos, ragHit.mHitObject, sceneryIgnoreScratch)))
                         {
+                            earliestRagdoll = std::min(earliestRagdoll, when);
                             osg::Vec3f n = ragHit.mHitNormal;
                             if (n.normalize() < 1e-4f)
                                 n = -sweepDir;
@@ -1524,7 +1615,143 @@ namespace MWRender
             if (!osgCandidate)
                 return;
 
-            // 3. Confirm OSG rendering ray (unified for walls, living actors, shields, ragdolls, props!).
+            // 3. Process OSG hit. SwordSegmentIntersector records up to kMaxLayers distinct-owner
+            // hits in front-to-back order (including paged RefnumMarkers and creature RigGeometry),
+            // eliminating per-segment castRenderingRay() scene-graph traversals. Fall back to
+            // castRenderingRay() only when >kMaxLayers distinct owners overlap one segment.
+            if (directHit && directHit->layerCount > 0 && !directHit->needsConfirm)
+            {
+                for (std::uint8_t li = 0; li < directHit->layerCount; ++li)
+                {
+                    const auto& layer = directHit->layers[li];
+                    const MWWorld::Ptr& hitObj = layer.object;
+                    if (!hitObj.isEmpty()
+                        && std::find(baseSegIgnore.begin(), baseSegIgnore.end(), hitObj) != baseSegIgnore.end())
+                        continue;
+
+                    const float ratio = layer.ratio;
+                    const osg::Vec3f materialPt = seg.localFrom * (1.f - ratio) + seg.localTo * ratio;
+                    const float when = seg.motion ? seg.t0 + ratio * (seg.t1 - seg.t0) : seg.t1;
+                    osg::Vec3f normal = layer.normal;
+                    if (normal.normalize() < 1e-4f)
+                        normal = -sweepDir;
+
+                    if (!hitObj.isEmpty() && hitObj.getClass().isActor())
+                    {
+                        const auto& targetStats = hitObj.getClass().getCreatureStats(hitObj);
+                        if (!targetStats.isDead())
+                        {
+                            const bool eligible = config.checkActors && isAllowedActor(hitObj);
+                            bool hitGuardSurface = false;
+                            if (eligible && when <= earliestWall + 1e-3f)
+                            {
+                                const bool guardActive
+                                    = targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing;
+                                hitGuardSurface = guardActive
+                                    && (layer.hitPart == ESM::PRT_Shield || layer.hitPart == ESM::PRT_Weapon);
+                                if (canImproveActorContact(hitObj, when, hitGuardSurface, seg.zone)
+                                    && (!config.checkWallOcclusion
+                                        || isClearSceneryLine(
+                                            *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch))
+                                    && (config.isPlayer
+                                        || !MWMechanics::isNpcMeleeOccluded(
+                                            config.attacker, hitObj, layer.position, sweepTargets)))
+                                {
+                                    SweepContact contact;
+                                    contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
+                                    contact.target = hitObj;
+                                    contact.position = layer.position;
+                                    contact.normal = normal;
+                                    contact.sweepFrom = seg.from;
+                                    contact.sweepTo = seg.to;
+                                    contact.sweepDir = sweepDir;
+                                    contact.materialPoint = materialPt;
+                                    contact.when = when;
+                                    contact.fraction = ratio;
+                                    contact.hitPart = layer.hitPart;
+                                    contact.zone = seg.zone;
+                                    contact.motion = seg.motion;
+                                    recordActorContact(contact);
+                                }
+                            }
+                            if (config.allowFollowThrough && eligible && !hitGuardSurface)
+                                continue;
+                            break;
+                        }
+                        else if (config.checkRagdolls && when <= earliestWall + 1e-3f
+                            && canImproveAuxContact(result.ragdollContacts, hitObj, when, config.alreadyHitRagdolls)
+                            && (!config.checkWallOcclusion
+                                || isClearSceneryLine(
+                                    *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch)))
+                        {
+                            SweepContact contact;
+                            contact.kind = SweepContactKind::Ragdoll;
+                            contact.target = hitObj;
+                            contact.position = layer.position;
+                            contact.normal = normal;
+                            contact.sweepFrom = seg.from;
+                            contact.sweepTo = seg.to;
+                            contact.sweepDir = sweepDir;
+                            contact.materialPoint = materialPt;
+                            contact.when = when;
+                            contact.fraction = ratio;
+                            contact.hitPart = layer.hitPart;
+                            contact.zone = seg.zone;
+                            contact.motion = seg.motion;
+                            recordAuxContact(result.ragdollContacts, contact, config.alreadyHitRagdolls);
+                        }
+                        break;
+                    }
+
+                    const bool isDynamicProp = !hitObj.isEmpty() && hitObj != world->getHeldObject()
+                        && ((hitObj.getClass().isItem(hitObj) && world->canHoldObject(hitObj))
+                            || world->getSceneryMass(hitObj) > 0.f);
+                    if (isDynamicProp)
+                    {
+                        if (config.checkProps && when <= earliestWall + 1e-3f
+                            && canImproveAuxContact(result.propContacts, hitObj, when, config.alreadyHitProps)
+                            && (!config.checkWallOcclusion
+                                || isClearSceneryLine(
+                                    *world, config.eye, layer.position, hitObj, sceneryIgnoreScratch)))
+                        {
+                            SweepContact contact;
+                            contact.kind = SweepContactKind::Prop;
+                            contact.target = hitObj;
+                            contact.position = layer.position;
+                            contact.normal = normal;
+                            contact.sweepFrom = seg.from;
+                            contact.sweepTo = seg.to;
+                            contact.sweepDir = sweepDir;
+                            contact.materialPoint = materialPt;
+                            contact.when = when;
+                            contact.fraction = ratio;
+                            contact.zone = seg.zone;
+                            contact.motion = seg.motion;
+                            recordAuxContact(result.propContacts, contact, config.alreadyHitProps);
+                        }
+                        continue;
+                    }
+
+                    MWPhysics::RayCastingResult hit{};
+                    hit.mHit = true;
+                    hit.mHitPos = layer.position;
+                    hit.mHitNormal = layer.normal;
+                    hit.mHitObject = hitObj;
+                    hit.mHitPart = layer.hitPart;
+                    hit.mCollisionGroup = getCachedCollisionGroup(hitObj);
+                    if (isSolidSceneryHit(hit))
+                    {
+                        if (config.checkWallBounce && !seg.combatOnly)
+                            acceptWallBounce(hit, seg, ratio, when, materialPt);
+                        break;
+                    }
+                    if (hitObj.isEmpty())
+                        break;
+                }
+                return;
+            }
+
+            // Fallback confirmation OSG rendering ray (multi-object segments, paged RefnumMarkers, creature cuts).
             // Keep ignores local to this segment. Other segments can still find an
             // earlier or better contact on the same actor. Adaptive guards were tested above.
             MWPhysics::RayCastingResult hit{};
@@ -1555,18 +1782,20 @@ namespace MWRender
                         bool hitGuardSurface = false;
                         if (eligible && when <= earliestWall + 1e-3f)
                         {
+                            const bool guardActive
+                                = targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing;
+                            hitGuardSurface = guardActive
+                                && (hit.mHitPart == ESM::PRT_Shield || hit.mHitPart == ESM::PRT_Weapon);
                             // Verify no solid scenery wall or living bystander sits between the attacker and this contact point.
-                            if ((!config.checkWallOcclusion
-                                    || isClearSceneryLine(*world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch))
+                            if (canImproveActorContact(hit.mHitObject, when, hitGuardSurface, seg.zone)
+                                && (!config.checkWallOcclusion
+                                    || isClearSceneryLine(
+                                        *world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch))
                                 && (config.isPlayer
                                     || !MWMechanics::isNpcMeleeOccluded(
                                         config.attacker, hit.mHitObject, hit.mHitPos, sweepTargets)))
                             {
                                 SweepContact contact;
-                                const bool guardActive
-                                    = targetStats.mBrutalBlockRaised || targetStats.mBrutalBlockAttackBracing;
-                                hitGuardSurface = guardActive
-                                    && (hit.mHitPart == ESM::PRT_Shield || hit.mHitPart == ESM::PRT_Weapon);
                                 contact.kind = hitGuardSurface ? SweepContactKind::Guard : SweepContactKind::Actor;
                                 contact.target = hit.mHitObject;
                                 contact.position = hit.mHitPos;
@@ -1593,6 +1822,7 @@ namespace MWRender
                         break;
                     }
                     else if (config.checkRagdolls && when <= earliestWall + 1e-3f
+                        && canImproveAuxContact(result.ragdollContacts, hit.mHitObject, when, config.alreadyHitRagdolls)
                         && (!config.checkWallOcclusion
                             || isClearSceneryLine(*world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch)))
                     {
@@ -1623,6 +1853,7 @@ namespace MWRender
                 if (isDynamicProp)
                 {
                     if (config.checkProps && when <= earliestWall + 1e-3f
+                        && canImproveAuxContact(result.propContacts, hit.mHitObject, when, config.alreadyHitProps)
                         && (!config.checkWallOcclusion
                             || isClearSceneryLine(*world, config.eye, hit.mHitPos, hit.mHitObject, sceneryIgnoreScratch)))
                     {
@@ -1670,28 +1901,52 @@ namespace MWRender
         for (std::size_t index = 0; index < segments.size(); ++index)
         {
             const auto& segment = segments[index];
-            if (segment.bucket != currentBucket && std::isfinite(earliestStop))
-                break;
-            currentBucket = segment.bucket;
+            if (segment.bucket != currentBucket)
+            {
+                if (std::isfinite(earliestStop))
+                    break;
+                currentBucket = segment.bucket;
+                // Once time moves past an already-recorded actor's tie window, no later bucket can
+                // improve that contact; ignore it so follow-through recasts skip it completely.
+                for (const auto& c : result.actorContacts)
+                {
+                    if (segment.t0 > c.when + 0.026f
+                        && std::find(baseSegIgnore.begin(), baseSegIgnore.end(), c.target) == baseSegIgnore.end())
+                        baseSegIgnore.push_back(c.target);
+                }
+                if (config.checkRagdolls)
+                {
+                    for (const auto& c : result.ragdollContacts)
+                    {
+                        if (segment.t0 > c.when + 0.001f
+                            && std::find(ragIgnore.begin(), ragIgnore.end(), c.target) == ragIgnore.end())
+                            ragIgnore.push_back(c.target);
+                    }
+                }
+            }
 
             bool osgCandidate = legacy;
-            if (!legacy && index < candidates.size() && std::isfinite(candidates[index]))
+            const SwordSegmentHit* directHit = nullptr;
+            if (!legacy && index < osgHits.size() && std::isfinite(osgHits[index].lowerRatio))
             {
                 ++result.sweepCandidates;
                 const float candidateTime = segment.motion
-                    ? segment.t0 + candidates[index] * (segment.t1 - segment.t0)
+                    ? segment.t0 + osgHits[index].lowerRatio * (segment.t1 - segment.t0)
                     : segment.t1;
                 if (candidateTime <= earliestStop + 1e-3f)
+                {
                     osgCandidate = true;
+                    directHit = &osgHits[index];
+                }
             }
 
             const bool needsSpecialTest
-                = !npcGuards.empty() || checkPlayerFirstPersonBody || (config.checkRagdolls && hasNearbyDeadRagdoll && segment.motion);
+                = specialUnionBox.valid() && segmentHitsBox(segment.from, segment.to, specialUnionBox);
             if (!osgCandidate && !needsSpecialTest)
                 continue;
 
             ++result.sweepConfirmed;
-            testSegment(segment, osgCandidate);
+            testSegment(segment, osgCandidate, directHit);
         }
 
         // Preserve loose dynamic prop override on shelves BEFORE pruning post-wall contacts:

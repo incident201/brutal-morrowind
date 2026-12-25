@@ -624,4 +624,106 @@ namespace
         EXPECT_NEAR(boundsVisitor.mBoundingBox.xMin(), 245.f, 0.5f);
         EXPECT_NEAR(boundsVisitor.mBoundingBox.xMax(), 255.f, 0.5f);
     }
+
+    // -------------------------------------------------------------------------
+    // Performance regression: Skeleton::tryComputeDynamicSkinBound() must stay
+    // active when rigid parts are masked out of main cull (e.g. Mask_ActorPickOnly
+    // from DynamicRigidBatcher) and still include their animated bounds.
+    // -------------------------------------------------------------------------
+    TEST(UpstreamRc4Wave3, SkeletonDynamicSkinBoundIncludesExcludedPickOnlyRigidParts)
+    {
+        osg::ref_ptr<SceneUtil::Skeleton> skeleton = new SceneUtil::Skeleton();
+        skeleton->setActive(SceneUtil::Skeleton::Active);
+
+        osg::ref_ptr<osg::MatrixTransform> pelvis = new osg::MatrixTransform();
+        pelvis->setName("bip01");
+        pelvis->setMatrix(osg::Matrix::translate(100.0, 0.0, 0.0));
+        skeleton->addChild(pelvis.get());
+
+        osg::ref_ptr<osg::MatrixTransform> headBone = new osg::MatrixTransform();
+        headBone->setName("bip01 head");
+        headBone->setMatrix(osg::Matrix::translate(0.0, 0.0, 60.0));
+        pelvis->addChild(headBone.get());
+
+        // Rigid head geometry hidden from main cull mask (0x1) via pick-only mask (0x80).
+        osg::ref_ptr<osg::Geometry> rigidHead = new osg::Geometry();
+        osg::ref_ptr<osg::Vec3Array> headVerts = new osg::Vec3Array();
+        headVerts->push_back(osg::Vec3f(-6.f, -6.f, -6.f));
+        headVerts->push_back(osg::Vec3f(6.f, -6.f, -6.f));
+        headVerts->push_back(osg::Vec3f(6.f, 6.f, 6.f));
+        rigidHead->setVertexArray(headVerts.get());
+        osg::ref_ptr<osg::DrawElementsUShort> headPrim = new osg::DrawElementsUShort(GL_TRIANGLES);
+        headPrim->push_back(0);
+        headPrim->push_back(1);
+        headPrim->push_back(2);
+        rigidHead->addPrimitiveSet(headPrim.get());
+        rigidHead->setNodeMask(0x80u);
+        headBone->addChild(rigidHead.get());
+
+        osg::ref_ptr<osg::Geometry> src = new osg::Geometry();
+        osg::ref_ptr<osg::Vec3Array> verts = new osg::Vec3Array();
+        verts->push_back(osg::Vec3f(-5.f, -5.f, -5.f));
+        verts->push_back(osg::Vec3f(5.f, -5.f, -5.f));
+        verts->push_back(osg::Vec3f(5.f, 5.f, 5.f));
+        src->setVertexArray(verts.get());
+        osg::ref_ptr<osg::DrawElementsUShort> prim = new osg::DrawElementsUShort(GL_TRIANGLES);
+        prim->push_back(0);
+        prim->push_back(1);
+        prim->push_back(2);
+        src->addPrimitiveSet(prim.get());
+
+        osg::ref_ptr<SceneUtil::RigGeometry> rig = new SceneUtil::RigGeometry();
+        osg::ref_ptr<osg::StateSet> rigSS = new osg::StateSet();
+        rigSS->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
+        rig->setStateSet(rigSS.get());
+        rig->setSourceGeometry(src.get());
+        rig->setRootBone("bip01");
+        rig->setTransform(osg::Matrixf::identity());
+
+        std::vector<SceneUtil::RigGeometry::BoneInfo> bones(1);
+        bones[0].mName = "bip01";
+        bones[0].mBoundSphere = osg::BoundingSpheref(osg::Vec3f(0.f, 0.f, 0.f), 5.f);
+        bones[0].mInvBindMatrix = osg::Matrixf::identity();
+        rig->setBoneInfo(std::move(bones));
+        std::vector<SceneUtil::RigGeometry::BoneWeights> influences(3, { { 0, 1.0f } });
+        rig->setInfluences(influences);
+        skeleton->addChild(rig.get());
+
+        osg::ref_ptr<osgUtil::UpdateVisitor> uv = new osgUtil::UpdateVisitor();
+        osg::ref_ptr<osgUtil::CullVisitor> cv = new osgUtil::CullVisitor();
+        osg::ref_ptr<osgUtil::StateGraph> sg = new osgUtil::StateGraph();
+        osg::ref_ptr<osgUtil::RenderStage> rs = new osgUtil::RenderStage();
+        osg::ref_ptr<osg::Viewport> vp = new osg::Viewport(0, 0, 512, 512);
+        rs->setViewport(vp.get());
+        cv->setStateGraph(sg.get());
+        cv->setRenderStage(rs.get());
+        cv->setTraversalMask(0x1u);
+        auto runCull = [&](unsigned frame) {
+            cv->reset();
+            cv->setCurrentRenderBin(rs.get());
+            cv->setCullingMode(osg::CullSettings::NO_CULLING);
+            cv->setTraversalNumber(frame);
+            cv->pushViewport(vp.get());
+            cv->pushProjectionMatrix(new osg::RefMatrix(osg::Matrixd::perspective(60.0, 1.0, 1.0, 10000.0)));
+            cv->pushModelViewMatrix(new osg::RefMatrix(osg::Matrixd::lookAt(
+                                        osg::Vec3d(100, -300, 30), osg::Vec3d(100, 0, 30), osg::Vec3d(0, 0, 1))),
+                osg::Transform::RELATIVE_RF);
+            skeleton->accept(*cv);
+        };
+
+        uv->setTraversalNumber(1);
+        skeleton->accept(*uv);
+        runCull(1);
+        uv->setTraversalNumber(2);
+        skeleton->accept(*uv);
+        SceneUtil::RigGeometry::flushParallelSkinning(2);
+        runCull(2); // Builds cull fast-path cache and captures excluded rigidHead.
+
+        // Move headBone far out to z = 140; fast bound must stay active and encompass it.
+        headBone->setMatrix(osg::Matrix::translate(0.0, 0.0, 140.0));
+        osg::BoundingSphere bs;
+        ASSERT_TRUE(SceneUtil::RigGeometry::tryComputeDynamicSkinBound(*skeleton, bs));
+        EXPECT_TRUE(bs.contains(osg::Vec3f(100.f, 0.f, 0.f)));
+        EXPECT_TRUE(bs.contains(osg::Vec3f(100.f, 0.f, 140.f)));
+    }
 }

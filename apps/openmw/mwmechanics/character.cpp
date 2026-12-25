@@ -10610,7 +10610,7 @@ namespace MWMechanics
             const bool charged = isBrutalChargedAttack(mPtr, mActiveStroke.mStrength);
             const bool weak = isBrutalWeakMeleeStrike(mPtr);
             const osg::Vec3f aimDir = getMeleeAim(mPtr).second;
-            if (Settings::game().mBrutalRagdoll)
+            if (Settings::game().mBrutalRagdoll && mActiveStroke.mHitRagdolls.empty())
             {
                 for (const auto& rc : result.ragdollContacts)
                 {
@@ -10625,6 +10625,7 @@ namespace MWMechanics
                     if (Settings::game().mBrutalMeleeSweepDebug)
                         Log(Debug::Info) << "SWEEP_DEBUG: RAGDOLL target=" << rc.target.getCellRef().getRefId()
                                          << " when=" << rc.when;
+                    break;
                 }
             }
             if (Settings::game().mBrutalDynamicProps)

@@ -80,6 +80,7 @@
 #include "../mwworld/groundcoverstore.hpp"
 #include "../mwworld/scene.hpp"
 #include "../mwworld/weather.hpp"
+#include "../mwworld/worldmodel.hpp"
 
 #include "../mwgui/postprocessorhud.hpp"
 
@@ -1406,18 +1407,23 @@ namespace MWRender
                             traverseCell(group);
                             return;
                         }
-                        if (mMelee && group.getName() == "Cell Static")
+                        if (group.getName() == "Cell Static")
                         {
-                            // Static groups normally go through IntersectionVisitor::apply.
-                            // Preserve its per-ray culling before visiting the shortlist.
-                            if (enter(group))
+                            if (mActorsOnly)
+                                return;
+                            if (mMelee)
                             {
-                                mMelee->mInStaticCell = true;
-                                traverseCell(group);
-                                mMelee->mInStaticCell = false;
-                                leave();
+                                // Static groups normally go through IntersectionVisitor::apply.
+                                // Preserve its per-ray culling before visiting the shortlist.
+                                if (enter(group))
+                                {
+                                    mMelee->mInStaticCell = true;
+                                    traverseCell(group);
+                                    mMelee->mInStaticCell = false;
+                                    leave();
+                                }
+                                return;
                             }
-                            return;
                         }
                     }
                 }
@@ -1468,6 +1474,7 @@ namespace MWRender
         void setContainsPagedRefs(bool contains) { mContainsPagedRefs = contains; }
         void setIgnoreMissileItems(bool ignore) { mIgnoreMissileItems = ignore; }
         void setSkipRagdolls(bool skip) { mSkipRagdolls = skip; }
+        void setActorsOnly(bool actorsOnly) { mActorsOnly = actorsOnly; }
         void setCorpseBatchRoot(const osg::Group* root) { mCorpseBatchRoot = root; }
         void setPropBatchRoot(const osg::Group* root) { mPropBatchRoot = root; }
         void setDynamicRigidBatchRoot(const osg::Group* root) { mDynamicRigidBatchRoot = root; }
@@ -1503,6 +1510,7 @@ namespace MWRender
         bool mContainsPagedRefs = false;
         bool mIgnoreMissileItems = false;
         bool mSkipRagdolls = false;
+        bool mActorsOnly = false;
     };
 
     osg::ref_ptr<osgUtil::IntersectionVisitor> RenderingManager::getIntersectionVisitor(
@@ -1517,6 +1525,7 @@ namespace MWRender
         mIntersectionVisitor->setContainsPagedRefs(false);
         mIntersectionVisitor->setIgnoreMissileItems(ignoreMissileItems);
         mIntersectionVisitor->setSkipRagdolls(false);
+        mIntersectionVisitor->setActorsOnly(false);
         mIntersectionVisitor->setCorpseBatchRoot(
             mObjects && mObjects->getCorpseBatcher() ? mObjects->getCorpseBatcher()->getBatchRoot() : nullptr);
         mIntersectionVisitor->setPropBatchRoot(
@@ -1862,6 +1871,241 @@ namespace MWRender
         mIntersectionVisitor->setSkipRagdolls(skipRagdolls || ignoreActors);
         intersectWorld(*mRootNode, *visitor, segments.front().first);
         return intersector->ratios();
+    }
+
+    std::vector<SwordSegmentHit> RenderingManager::findSegmentHits(
+        std::span<const std::pair<osg::Vec3f, osg::Vec3f>> segments, std::span<const unsigned> buckets,
+        bool ignorePlayer, bool ignoreActors, std::span<const MWWorld::Ptr> ignoreList, bool skipRagdolls,
+        bool actorsOnly, std::span<const std::uint8_t> segmentCombatOnly,
+        const std::vector<MWWorld::Ptr>* allowedActors)
+    {
+        if (segments.empty())
+            return {};
+
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        const MWWorld::Ptr playerPtr = MWMechanics::getPlayer();
+        const bool dmNpcCombat = Settings::game().mDarkMessiahNpcCombat;
+        const bool animalCutsEnabled = Settings::game().mBrutalEnabled && Settings::game().mBrutalDismemberment
+            && Settings::game().mBrutalRagdoll;
+
+        auto classifier = [&](osgUtil::IntersectionVisitor& iv,
+                              osg::Drawable* drawable) -> SwordSegmentIntersector::DrawableClassification {
+            constexpr auto nonObjectWorldMask = Mask_Terrain | Mask_Water;
+            SwordSegmentIntersector::DrawableClassification info;
+            const osg::NodePath& path = iv.getNodePath();
+            const MWWorld::Ptr* hitPtr = nullptr;
+            bool hasNonObjectWorld = false;
+            bool hasStaticMask = false;
+            bool hasActorOrObjectMask = false;
+            std::vector<const RefnumMarker*> refnumMarkers;
+            auto scanNode = [&](osg::Node* node) {
+                const auto nodeMask = node->getNodeMask();
+                if (nodeMask != ~0u)
+                {
+                    if (nodeMask & nonObjectWorldMask)
+                        hasNonObjectWorld = true;
+                    if (nodeMask & Mask_Static)
+                        hasStaticMask = true;
+                    if (nodeMask & (Mask_Actor | Mask_Player | Mask_Object | Mask_ActorPickOnly | Mask_ObjectPickOnly))
+                        hasActorOrObjectMask = true;
+                }
+                SceneUtil::forEachUserData<MWWorld::Ptr>(*node, [&](const MWWorld::Ptr& ptr) {
+                    if (std::find(ignoreList.begin(), ignoreList.end(), ptr) == ignoreList.end())
+                        hitPtr = &ptr;
+                });
+                SceneUtil::forEachUserData<RefnumMarker>(
+                    *node, [&](const RefnumMarker& marker) { refnumMarkers.push_back(&marker); });
+            };
+            for (osg::Node* node : path)
+                scanNode(node);
+            if (drawable && (path.empty() || path.back() != drawable))
+                scanNode(drawable);
+
+            info.nonObjectWorld = hasNonObjectWorld;
+
+            if (!refnumMarkers.empty())
+            {
+                // ObjectPaging (Mask_Static only) excludes movable scenery, items, and actors,
+                // while CorpseBatcher uses Mask_Actor and PropBatcher uses Mask_Object.
+                // Requiring hasStaticMask && !hasActorOrObjectMask ensures combatOnly reach/margin
+                // segments only skip pure static geometry and never batched corpses or sleeping props.
+                info.wallOnly = hasNonObjectWorld || (hasStaticMask && !hasActorOrObjectMask);
+                if (refnumMarkers[0]->mNumVertices == 0)
+                {
+                    const ESM::RefNum target = refnumMarkers[0]->mRefnum;
+                    const bool ignored = std::any_of(ignoreList.begin(), ignoreList.end(),
+                        [target](const auto& ptr) { return target == ptr.getCellRef().getRefNum(); });
+                    if (ignored)
+                    {
+                        if (!info.nonObjectWorld)
+                        {
+                            info.skip = true;
+                            return info;
+                        }
+                        info.ownerKey = 2u;
+                        return info;
+                    }
+                    info.singleRefnum = target;
+                    info.ownerKey = SwordSegmentIntersector::refnumOwnerKey(target);
+                    return info;
+                }
+                unsigned int vertexCounter = 0;
+                info.refnumSpans.reserve(refnumMarkers.size());
+                bool anyUnignored = false;
+                for (const RefnumMarker* marker : refnumMarkers)
+                {
+                    const bool ignored = std::any_of(ignoreList.begin(), ignoreList.end(),
+                        [target = marker->mRefnum](const auto& ptr) { return target == ptr.getCellRef().getRefNum(); });
+                    if (!ignored)
+                        anyUnignored = true;
+                    if (marker->mNumVertices == 0)
+                    {
+                        info.refnumSpans.push_back({ 0u, marker->mRefnum, ignored });
+                        break;
+                    }
+                    vertexCounter += marker->mNumVertices;
+                    info.refnumSpans.push_back({ vertexCounter, marker->mRefnum, ignored });
+                }
+                if (!anyUnignored && !info.nonObjectWorld)
+                {
+                    info.skip = true;
+                    return info;
+                }
+                return info;
+            }
+
+            if (hitPtr && !hitPtr->isEmpty())
+            {
+                if (actorsOnly && allowedActors
+                    && std::find(allowedActors->begin(), allowedActors->end(), *hitPtr) == allowedActors->end())
+                {
+                    info.skip = true;
+                    return info;
+                }
+                if (!hitPtr->getClass().isActor() && !hitPtr->getClass().isItem(*hitPtr) && world
+                    && world->getSceneryMass(*hitPtr) <= 0.f)
+                {
+                    info.wallOnly = true;
+                }
+                int part = -1;
+                const auto* animation = world ? world->getAnimation(*hitPtr) : nullptr;
+                if (const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation))
+                {
+                    part = npc->getPartForNodePath(path);
+                    if (part == ESM::PRT_Shield
+                        && (hitPtr->getClass().isNpc() || npc->usesCreatureMelee()
+                            || npc->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard)))
+                    {
+                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
+                        const bool activeGuard = stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing;
+                        if (!activeGuard)
+                        {
+                            info.skip = true;
+                            return info;
+                        }
+                        if (*hitPtr != playerPtr && dmNpcCombat
+                            && ((stats.mBrutalNpcGuardRequested && stats.mBrutalBlockRaised)
+                                || stats.mBrutalBlockAttackBracing)
+                            && npc->hasNpcGuardMeshForCombat())
+                        {
+                            info.skip = true;
+                            return info;
+                        }
+                    }
+                }
+                if (part < 0 && animation && hitPtr->getType() == ESM::REC_CREA && animalCutsEnabled)
+                {
+                    if (const auto* rig = MWPhysics::classifyDismemberment(*hitPtr, animation).animal)
+                    {
+                        if (const auto* skin = dynamic_cast<const SceneUtil::RigGeometry*>(drawable))
+                        {
+                            info.animalSkin = skin;
+                            info.animalRig = rig;
+                        }
+                        else
+                        {
+                            const auto& cuts = rig->mAnimalCuts;
+                            for (auto it = path.rbegin(); it != path.rend(); ++it)
+                                if ((part = cuts.hitPart(*rig, (*it)->getName())) >= 0)
+                                    break;
+                        }
+                    }
+                }
+                if (part == ESM::PRT_Weapon)
+                {
+                    bool activeParryMesh = false;
+                    if (hitPtr->getClass().isActor())
+                    {
+                        const auto& stats = hitPtr->getClass().getCreatureStats(*hitPtr);
+                        const bool parrying = (stats.mBrutalBlockRaised || stats.mBrutalBlockAttackBracing)
+                            && stats.mBrutalParry;
+                        const auto* npc = dynamic_cast<const WeaponActorAnimation*>(animation);
+                        if (parrying && !(dmNpcCombat && npc && npc->hasNpcGuardMeshForCombat()))
+                            activeParryMesh = true;
+                    }
+                    if (!activeParryMesh)
+                    {
+                        info.skip = true;
+                        return info;
+                    }
+                }
+
+                info.object = *hitPtr;
+                info.hitPart = part;
+                info.ownerKey = reinterpret_cast<std::uintptr_t>(hitPtr->mRef);
+                return info;
+            }
+
+            if (info.nonObjectWorld)
+            {
+                info.wallOnly = true;
+                info.ownerKey = 2u;
+                return info;
+            }
+
+            info.skip = true;
+            return info;
+        };
+
+        osg::ref_ptr<SwordSegmentIntersector> intersector
+            = new SwordSegmentIntersector(segments, buckets, std::move(classifier), segmentCombatOnly);
+        auto visitor = getIntersectionVisitor(intersector, ignorePlayer, ignoreActors, actorsOnly, ignoreList);
+        mIntersectionVisitor->setSkipRagdolls(skipRagdolls || ignoreActors);
+        if (actorsOnly)
+        {
+            mIntersectionVisitor->setActorsOnly(true);
+            visitor->setTraversalMask(
+                visitor->getTraversalMask() & ~(Mask_Static | Mask_Terrain | Mask_Object | Mask_ObjectPickOnly));
+        }
+        intersectWorld(*mRootNode, *visitor, segments.front().first);
+        auto hits = intersector->takeHits();
+
+        // Post-pass: resolve RefNum -> Ptr (cached per unique RefNum) and creature RigGeometry
+        // animal-cut hit parts only for the surviving layer hits, never per triangle.
+        auto worldModel = MWBase::Environment::get().getWorldModel();
+        std::unordered_map<std::uintptr_t, MWWorld::Ptr> refnumCache;
+        for (auto& h : hits)
+        {
+            if (h.needsConfirm)
+                continue;
+            for (std::uint8_t li = 0; li < h.layerCount; ++li)
+            {
+                auto& layer = h.layers[li];
+                if (layer.object.isEmpty() && layer.refnum.isSet())
+                {
+                    auto [it, inserted] = refnumCache.try_emplace(layer.ownerKey);
+                    if (inserted)
+                        it->second = worldModel->getPtr(layer.refnum);
+                    layer.object = it->second;
+                }
+                if (layer.animalSkin && layer.animalRig && layer.hitPart < 0)
+                {
+                    layer.hitPart = layer.animalRig->mAnimalCuts.hitPart(*layer.animalRig,
+                        layer.animalSkin->getHitBone(layer.primitiveIndex, osg::Vec3d(layer.localPoint)));
+                }
+            }
+        }
+        return hits;
     }
 
     RenderingManager::RayResult RenderingManager::castCameraToViewportRay(

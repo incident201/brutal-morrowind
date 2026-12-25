@@ -3868,5 +3868,18 @@ namespace
         rig.mFootWoken[1] = false;
         rig.collectGlobalCrowdSleepBodies(eligible, false, 0.f);
         EXPECT_EQ(eligible.size(), 3u);
+
+        // Once settled, a briefly re-woken ragdoll is exempt during the 0.35s grace window
+        // and becomes eligible again after 0.35s so bumped piles can return to sleep quickly.
+        rig.mHasSettled = true;
+        rig.mActiveAge = 0.10f;
+        eligible.clear();
+        rig.collectGlobalCrowdSleepBodies(eligible, false, 0.f);
+        EXPECT_TRUE(eligible.empty());
+
+        rig.mActiveAge = 0.40f;
+        eligible.clear();
+        rig.collectGlobalCrowdSleepBodies(eligible, false, 0.f);
+        EXPECT_EQ(eligible.size(), 3u);
     }
 }

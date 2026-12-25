@@ -6137,6 +6137,16 @@ namespace MWWorld
         return mRendering->findSegmentCandidates(segments, buckets, ignorePlayer, ignoreActors, ignoreList, skipRagdolls);
     }
 
+    int World::getObjectCollisionGroup(const Ptr& ptr) const
+    {
+        if (ptr.isEmpty() || !mPhysics)
+            return 0;
+        if (const auto* object = mPhysics->getObject(ptr))
+            if (const auto* body = object->getCollisionObject())
+                return MWPhysics::Layers::group(body->GetObjectLayer());
+        return 0;
+    }
+
     bool World::isCellExterior() const
     {
         const CellStore* currentCell = mWorldScene->getCurrentCell();

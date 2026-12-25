@@ -1081,7 +1081,10 @@ namespace MWPhysics
         void collectGlobalCrowdSleepBodies(
             std::vector<JPH::Body*>& outSleep, bool waterEnabled, float waterHeight) const override
         {
-            if (mSimulatedAge < sSettlingTime || (mHasSettled && mActiveAge < sSettlingTime) || mWallPinned
+            // PhysicsTaskScheduler only calls this after the entire active crowd (>160 bodies)
+            // has been globally calm for 0.75s. Requiring the full 2.5s per-ragdoll sSettlingTime
+            // after a neighbour bump leaves calm bodies awake to re-wake the entire island.
+            if (mSimulatedAge < 1.0f || (mHasSettled && mActiveAge < 0.35f) || mWallPinned
                 || mWallPinCarry.status == WallPinCarryStatus::Carrying
                 || mWallPinCarry.status == WallPinCarryStatus::Arrived)
                 return;
@@ -1427,7 +1430,7 @@ namespace MWPhysics
                     continue;
                 }
                 mFragActiveAge[i] += dt;
-                if (mFootWoken[i] && mActiveAge >= 1.5f && peakVel[i] < 10.f && minVelZ[i] > -20.f)
+                if (mFootWoken[i] && mFragActiveAge[i] >= 0.45f && peakVel[i] < 12.f && minVelZ[i] > -20.f)
                     mFootWoken[i] = false;
                 if (fragInWater[i])
                 {

@@ -1411,7 +1411,8 @@ namespace MWRender
         sweepCfg.checkWallBounce = allowWallOnThisFrame;
         sweepCfg.checkWallOcclusion = true;
         sweepCfg.checkActors = wantMeleeThisMount;
-        sweepCfg.checkRagdolls = wantMeleeThisMount && Settings::game().mBrutalRagdoll;
+        sweepCfg.checkRagdolls
+            = wantMeleeThisMount && Settings::game().mBrutalRagdoll && mSweepRequest.alreadyHitRagdolls.empty();
         sweepCfg.checkProps = wantMeleeThisMount && Settings::game().mBrutalDynamicProps;
         sweepCfg.allowFollowThrough = mSweepRequest.allowFollowThrough;
         sweepCfg.isHalberd = halberd;

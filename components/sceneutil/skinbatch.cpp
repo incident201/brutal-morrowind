@@ -440,6 +440,12 @@ namespace SceneUtil
             std::vector<osg::observer_ptr<osg::Node>> chain;
         };
 
+        struct ExcludedBoundNode
+        {
+            osg::observer_ptr<osg::Node> node;
+            std::vector<osg::observer_ptr<osg::Transform>> transforms;
+        };
+
         unsigned int structureVersion = 0;
         unsigned int lastStreamedFrame = 0;
         unsigned int lastValidatedFrame = 0;
@@ -451,9 +457,11 @@ namespace SceneUtil
         // Cached Cull fast-path state (lazily built on cullCacheVersion changes).
         bool cullFastPathBuilt = false;
         bool cullFastPathValid = false;
+        bool excludedBoundsValid = false;
         unsigned int cullFastPathVersion = 0;
         osg::Node::NodeMask cullExcludedMaskUnion = 0;
         std::vector<UnbatchedLeaf> unbatchedLeaves;
+        std::vector<ExcludedBoundNode> excludedBoundNodes;
 
         // Cached Update fast-path state (skips bone MatrixTransform traversal when Skeleton
         // has no Group/Transform UpdateCallbacks beneath it, running any leaf Drawable
@@ -573,8 +581,10 @@ namespace SceneUtil
             batch->cullFastPathBuilt = true;
             batch->cullFastPathVersion = cullVer;
             batch->cullFastPathValid = true;
+            batch->excludedBoundsValid = true;
             batch->cullExcludedMaskUnion = 0;
             batch->unbatchedLeaves.clear();
+            batch->excludedBoundNodes.clear();
 
             struct FastPathCollector : osg::NodeVisitor
             {
@@ -582,8 +592,10 @@ namespace SceneUtil
                 osg::Node::NodeMask mask;
                 std::vector<osg::Node*> stack;
                 bool ok = true;
+                bool excludedBoundsOk = true;
                 osg::Node::NodeMask excludedUnion = 0;
                 std::vector<DynamicSkinBatch::UnbatchedLeaf> leaves;
+                std::vector<DynamicSkinBatch::ExcludedBoundNode> excludedNodes;
 
                 FastPathCollector(const DynamicSkinBatch& b, osg::Node::NodeMask m)
                     : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
@@ -597,7 +609,29 @@ namespace SceneUtil
                     const osg::Node::NodeMask nm = node.getNodeMask();
                     if ((nm & mask) == 0)
                     {
-                        excludedUnion |= nm;
+                        if (nm != 0)
+                        {
+                            excludedUnion |= nm;
+                            const auto* grp = node.asGroup();
+                            if (!grp || grp->getNumChildren() > 0)
+                            {
+                                DynamicSkinBatch::ExcludedBoundNode entry;
+                                entry.node = &node;
+                                for (osg::Node* anc : stack)
+                                {
+                                    if (auto* xf = anc->asTransform())
+                                    {
+                                        if (xf->getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                                        {
+                                            excludedBoundsOk = false;
+                                            return false;
+                                        }
+                                        entry.transforms.emplace_back(xf);
+                                    }
+                                }
+                                excludedNodes.push_back(std::move(entry));
+                            }
+                        }
                         return false;
                     }
                     if (node.getCullCallback() != nullptr)
@@ -659,8 +693,13 @@ namespace SceneUtil
             skeleton.osg::Group::traverse(collector);
             batch->cullFastPathValid = collector.ok;
             batch->cullExcludedMaskUnion = collector.excludedUnion;
+            batch->excludedBoundsValid = collector.excludedBoundsOk;
             if (collector.ok)
+            {
                 batch->unbatchedLeaves = std::move(collector.leaves);
+                if (collector.excludedBoundsOk)
+                    batch->excludedBoundNodes = std::move(collector.excludedNodes);
+            }
         }
 
         if (!batch->cullFastPathValid)
@@ -970,8 +1009,9 @@ namespace SceneUtil
         const auto& batch = skeleton.getDynamicSkinBatch();
         if (!batch || batch->incomplete || batch->structureVersion != skeleton.getStructureVersion()
             || !batch->cullFastPathBuilt || batch->cullFastPathVersion != skeleton.getCullCacheVersion()
-            || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty()
-            || batch->cullExcludedMaskUnion != 0u || batch->partitions.empty())
+            || !batch->cullFastPathValid || !batch->unbatchedLeaves.empty() || batch->partitions.empty())
+            return false;
+        if (batch->cullExcludedMaskUnion != 0u && !batch->excludedBoundsValid)
             return false;
 
         osg::BoundingBox totalBox;
@@ -993,6 +1033,36 @@ namespace SceneUtil
                         totalBox.expandBy(b.corner(ci) * r->mBatchLocalToSkeleton);
                 }
             }
+        }
+        for (const auto& ex : batch->excludedBoundNodes)
+        {
+            osg::ref_ptr<osg::Node> node;
+            if (!ex.node.lock(node))
+                return false;
+            const osg::BoundingSphere& localBs = node->getBound();
+            if (!localBs.valid())
+                continue;
+            osg::BoundingSpheref bs(localBs.center(), localBs.radius());
+            if (!ex.transforms.empty())
+            {
+                osg::Matrixf mat;
+                for (const auto& weakT : ex.transforms)
+                {
+                    osg::ref_ptr<osg::Transform> xf;
+                    if (!weakT.lock(xf) || xf->getReferenceFrame() != osg::Transform::RELATIVE_RF)
+                        return false;
+                    if (const auto* mt = xf->asMatrixTransform())
+                        mat.preMult(osg::Matrixf(mt->getMatrix()));
+                    else
+                    {
+                        osg::Matrix md(mat);
+                        xf->computeLocalToWorldMatrix(md, nullptr);
+                        mat.set(md);
+                    }
+                }
+                transformBoundingSphere(mat, bs);
+            }
+            totalBox.expandBy(bs);
         }
         if (!totalBox.valid())
             return false;

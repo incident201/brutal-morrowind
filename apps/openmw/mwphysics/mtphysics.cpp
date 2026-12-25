@@ -1183,10 +1183,12 @@ namespace MWPhysics
                 }
                 else if (numSteps > 1)
                 {
-                    if (heavyDynamics && !slidingPlayer && pushes.motors().empty() && !anyKinematicActorActive)
+                    if (heavyDynamics && !slidingPlayer && pushes.motors().empty())
                     {
                         // Heavy crowd catch-up: run ONE coalesced Jolt step on the final
-                        // actor tick instead of 2-4 full Jolt updates in the same frame.
+                        // actor tick instead of 2-4 full Jolt updates in the same frame,
+                        // even when an actor is walking through the pile (velScale bounds
+                        // kinematic push velocity to [0.5x, 2x] below).
                         if (stepsLeft == 1)
                         {
                             const float maxDynDt = mDefaultPhysicsDt * 2.0f;
@@ -1240,11 +1242,12 @@ namespace MWPhysics
                     dynDt = anyKinematicActorActive ? immediateDt : dynamicsTargetDt;
                     mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
-                else if (anyKinematicActorActive)
+                else if (anyKinematicActorActive && (!heavyDynamics || mDynamicsTimeAccum >= dynamicsTargetDt * 0.5f))
                 {
                     // Player/NPC actively pushing dynamic props via MoveKinematic: run at least
                     // one dynamicsTargetDt step rather than skipping or stepping a tiny remainder
-                    // that would spike kinematic velocities.
+                    // that would spike kinematic velocities. Under heavy crowd load (>120 bodies),
+                    // avoid unscheduled extra full-pile updates when dynamics debt is near zero.
                     dynDt = immediateDt;
                     mDynamicsTimeAccum = std::max(0.f, mDynamicsTimeAccum - dynDt);
                 }
@@ -1569,9 +1572,11 @@ namespace MWPhysics
                             toSleep.push_back(body->GetID());
                         }
                         if (!toSleep.empty())
+                        {
                             iface.DeactivateBodies(toSleep.data(), static_cast<int>(toSleep.size()));
+                            mCrowdSleepCooldown = toSleep.size() >= activeNow ? 2.0f : 0.5f;
+                        }
                         mCrowdCalmTime = 0.f;
-                        mCrowdSleepCooldown = 2.0f;
                     }
                 }
                 else

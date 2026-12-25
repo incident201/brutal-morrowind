@@ -1,4 +1,5 @@
 #include "apps/openmw/mwrender/camera.hpp"
+#include "apps/openmw/mwrender/swordsegmentintersector.hpp"
 #include "apps/openmw/mwrender/weaponsweep.hpp"
 
 #include <algorithm>
@@ -490,5 +491,153 @@ namespace
             maxErr = std::max(maxErr, ((sB[i].to - bigOrigin) - sO[i].to).length());
         }
         EXPECT_LT(maxErr, 0.05f);
+    }
+
+    TEST(WeaponSweepTest, SwordSegmentIntersectorResolvesMultiLayerAndRefnumSpans)
+    {
+        auto makeQuadAtY = [](float y) {
+            osg::ref_ptr<osg::Geometry> g = new osg::Geometry;
+            osg::ref_ptr<osg::Vec3Array> v = new osg::Vec3Array;
+            v->push_back(osg::Vec3f(-10.f, y, -10.f));
+            v->push_back(osg::Vec3f(10.f, y, -10.f));
+            v->push_back(osg::Vec3f(10.f, y, 10.f));
+            v->push_back(osg::Vec3f(-10.f, y, 10.f));
+            g->setVertexArray(v);
+            osg::ref_ptr<osg::DrawElementsUInt> idx = new osg::DrawElementsUInt(GL_TRIANGLES);
+            idx->push_back(0);
+            idx->push_back(1);
+            idx->push_back(2);
+            idx->push_back(0);
+            idx->push_back(2);
+            idx->push_back(3);
+            g->addPrimitiveSet(idx);
+            return g;
+        };
+
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        auto nearQuad = makeQuadAtY(20.f);
+        auto skippedQuad = makeQuadAtY(30.f);
+        // Combined paged-like quad with two vertex spans: vertices [0..3] at y=40 (ignored) and [4..7] at y=60.
+        osg::ref_ptr<osg::Geometry> pagedQuad = new osg::Geometry;
+        {
+            osg::ref_ptr<osg::Vec3Array> v = new osg::Vec3Array;
+            for (float y : { 40.f, 60.f })
+            {
+                v->push_back(osg::Vec3f(-10.f, y, -10.f));
+                v->push_back(osg::Vec3f(10.f, y, -10.f));
+                v->push_back(osg::Vec3f(10.f, y, 10.f));
+                v->push_back(osg::Vec3f(-10.f, y, 10.f));
+            }
+            pagedQuad->setVertexArray(v);
+            osg::ref_ptr<osg::DrawElementsUInt> idx = new osg::DrawElementsUInt(GL_TRIANGLES);
+            for (unsigned base : { 0u, 4u })
+            {
+                idx->push_back(base + 0);
+                idx->push_back(base + 1);
+                idx->push_back(base + 2);
+                idx->push_back(base + 0);
+                idx->push_back(base + 2);
+                idx->push_back(base + 3);
+            }
+            pagedQuad->addPrimitiveSet(idx);
+        }
+
+        root->addChild(pagedQuad);
+        root->addChild(skippedQuad);
+        root->addChild(nearQuad);
+
+        const ESM::RefNum ignoredRef{ .mIndex = 10, .mContentFile = 0 };
+        const ESM::RefNum activeRef{ .mIndex = 20, .mContentFile = 0 };
+
+        auto classifier = [&](osgUtil::IntersectionVisitor&,
+                              osg::Drawable* drawable) -> MWRender::SwordSegmentIntersector::DrawableClassification {
+            MWRender::SwordSegmentIntersector::DrawableClassification info;
+            if (drawable == skippedQuad.get())
+            {
+                info.skip = true;
+                return info;
+            }
+            if (drawable == pagedQuad.get())
+            {
+                info.refnumSpans = {
+                    { 4u, ignoredRef, /*ignored=*/true },
+                    { 8u, activeRef, /*ignored=*/false },
+                };
+                return info;
+            }
+            info.ownerKey = 100u;
+            info.hitPart = 7;
+            return info;
+        };
+
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> segs = { { osg::Vec3f(0, 0, 0), osg::Vec3f(0, 100, 0) } };
+        std::vector<unsigned> buckets = { 0u };
+        osg::ref_ptr<MWRender::SwordSegmentIntersector> inter
+            = new MWRender::SwordSegmentIntersector(segs, buckets, classifier);
+        osgUtil::IntersectionVisitor iv(inter);
+        root->accept(iv);
+
+        const auto& hits = inter->hits();
+        ASSERT_EQ(hits.size(), 1u);
+        EXPECT_FALSE(hits[0].needsConfirm);
+        ASSERT_EQ(hits[0].layerCount, 2u);
+        // Layer 0 must be nearQuad at y=20 (ratio 0.2), layer 1 must be activeRef at y=60 (ratio 0.6).
+        EXPECT_EQ(hits[0].layers[0].ownerKey, 100u);
+        EXPECT_EQ(hits[0].layers[0].hitPart, 7);
+        EXPECT_NEAR(hits[0].layers[0].ratio, 0.2f, 1e-3f);
+        EXPECT_EQ(hits[0].layers[1].refnum, activeRef);
+        EXPECT_NEAR(hits[0].layers[1].ratio, 0.6f, 1e-3f);
+        EXPECT_EQ(inter->stats().skippedDrawables, 1u);
+
+        // Adding 3 more distinct owners (> kMaxLayers = 4 total) must flag needsConfirm.
+        auto extra1 = makeQuadAtY(70.f);
+        auto extra2 = makeQuadAtY(80.f);
+        auto extra3 = makeQuadAtY(90.f);
+        root->addChild(extra1);
+        root->addChild(extra2);
+        root->addChild(extra3);
+        auto classifier5 = [&](osgUtil::IntersectionVisitor& iv2,
+                               osg::Drawable* drawable) -> MWRender::SwordSegmentIntersector::DrawableClassification {
+            if (drawable == extra1.get() || drawable == extra2.get() || drawable == extra3.get())
+            {
+                MWRender::SwordSegmentIntersector::DrawableClassification info;
+                info.ownerKey = reinterpret_cast<std::uintptr_t>(drawable);
+                return info;
+            }
+            return classifier(iv2, drawable);
+        };
+        osg::ref_ptr<MWRender::SwordSegmentIntersector> inter5
+            = new MWRender::SwordSegmentIntersector(segs, buckets, classifier5);
+        osgUtil::IntersectionVisitor iv5(inter5);
+        root->accept(iv5);
+        EXPECT_TRUE(inter5->hits()[0].needsConfirm);
+
+        // wallOnly drawables must skip combatOnly segments while still hitting non-combatOnly segments.
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> twoSegs = {
+            { osg::Vec3f(0, 0, 0), osg::Vec3f(0, 100, 0) },
+            { osg::Vec3f(0, 0, 0), osg::Vec3f(0, 100, 0) },
+        };
+        std::vector<unsigned> twoBuckets = { 0u, 0u };
+        std::vector<std::uint8_t> combatFlags = { 0u, 1u };
+        auto wallClassifier = [&](osgUtil::IntersectionVisitor&,
+                                  osg::Drawable* drawable) -> MWRender::SwordSegmentIntersector::DrawableClassification {
+            MWRender::SwordSegmentIntersector::DrawableClassification info;
+            if (drawable == nearQuad.get())
+            {
+                info.ownerKey = 200u;
+                info.wallOnly = true;
+                return info;
+            }
+            info.skip = true;
+            return info;
+        };
+        osg::ref_ptr<MWRender::SwordSegmentIntersector> interWall
+            = new MWRender::SwordSegmentIntersector(twoSegs, twoBuckets, wallClassifier, combatFlags);
+        osgUtil::IntersectionVisitor ivWall(interWall);
+        root->accept(ivWall);
+        ASSERT_EQ(interWall->hits().size(), 2u);
+        EXPECT_EQ(interWall->hits()[0].layerCount, 1u);
+        EXPECT_EQ(interWall->hits()[1].layerCount, 0u);
+        EXPECT_TRUE(std::isinf(interWall->hits()[1].lowerRatio));
     }
 }
