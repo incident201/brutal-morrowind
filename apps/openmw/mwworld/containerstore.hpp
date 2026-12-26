@@ -421,6 +421,9 @@ namespace MWWorld
         virtual void clear();
         ///< Empty container.
 
+        /// Clear Lua scripts on every stored item (including zero-count tombstones), optionally unsetting RefNums.
+        void clearAllItemLuaScripts(bool unsetRefNums = false);
+
         float getWeight() const;
         ///< Return total weight of the items contained in *this.
 

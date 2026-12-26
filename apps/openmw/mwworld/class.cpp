@@ -407,15 +407,10 @@ namespace MWWorld
             // Both operations copy the storage. Only a new object needs new item IDs and scripts.
             auto& store = ptr.getClass().getContainerStore(ptr);
             store.setPtr(ptr);
+            if (copy)
+                store.clearAllItemLuaScripts(true);
             for (const Ptr& item : store)
-            {
-                if (copy)
-                {
-                    item.getCellRef().unsetRefNum();
-                    item.getRefData().setLuaScripts(nullptr);
-                }
                 model.registerPtr(item);
-            }
         }
     }
 
@@ -437,10 +432,7 @@ namespace MWWorld
         Ptr newPtr = copyToCellImpl(ptr, cell);
         ptr.getRefData().setLuaScripts(nullptr);
         if (ptr.getRefData().getCustomData() && (ptr.getClass().isActor() || ptr.getType() == ESM::REC_CONT))
-        {
-            for (const Ptr& item : ptr.getClass().getContainerStore(ptr))
-                item.getRefData().setLuaScripts(nullptr);
-        }
+            ptr.getClass().getContainerStore(ptr).clearAllItemLuaScripts(false);
         registerInsertedObject(newPtr, false);
         return newPtr;
     }

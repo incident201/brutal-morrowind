@@ -176,6 +176,7 @@ namespace MWInput
         if (arg.button == SDL_CONTROLLER_BUTTON_A && mGamepadMousePressed)
         {
             mGamepadMousePressed = false;
+            mBindingsManager->resetControllerButton(arg.button);
             const bool handled = mMouseManager->injectMouseButtonRelease(SDL_BUTTON_LEFT);
             if (mBindingsManager->isDetectingBindingState())
                 return; // Do not bind the click that started binding detection.
@@ -196,7 +197,7 @@ namespace MWInput
 
         if (!Settings::input().mEnableController || MWBase::Environment::get().getInputManager()->controlsDisabled())
         {
-            mBindingsManager->controllerButtonReleased(deviceID, arg);
+            mBindingsManager->resetControllerButton(arg.button);
             return;
         }
 

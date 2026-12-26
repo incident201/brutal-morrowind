@@ -74,6 +74,7 @@ namespace MWInput
         void controllerRemoved(const SDL_ControllerDeviceEvent& arg);
         void controllerButtonPressed(int deviceID, const SDL_ControllerButtonEvent& arg);
         void controllerButtonReleased(int deviceID, const SDL_ControllerButtonEvent& arg);
+        void resetControllerButton(Uint8 button);
         void controllerAxisMoved(int deviceID, const SDL_ControllerAxisEvent& arg);
         void resetControllerAxis(Uint8 axis);
 

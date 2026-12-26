@@ -820,15 +820,7 @@ namespace MWInput
         for (Uint8 axis = 0; axis < mActiveControllerAxes.size(); ++axis)
             resetControllerAxis(axis);
         for (Uint8 button = 0; button < mActiveControllerButtons.size(); ++button)
-        {
-            if (!mActiveControllerButtons[button])
-                continue;
-            mActiveControllerButtons[button] = false;
-            SDL_ControllerButtonEvent release{};
-            release.button = button;
-            release.state = SDL_RELEASED;
-            mInputBinder->buttonReleased(sFakeDeviceId, release);
-        }
+            resetControllerButton(button);
         mInputBinder->controllerRemoved(arg);
     }
 
@@ -846,6 +838,20 @@ namespace MWInput
         mInputBinder->buttonReleased(deviceID, arg);
     }
 
+    void BindingsManager::resetControllerButton(Uint8 button)
+    {
+        // An inactive button may share its action with a held mouse button or key.
+        if (button >= mActiveControllerButtons.size() || !mActiveControllerButtons[button])
+            return;
+        mActiveControllerButtons[button] = false;
+        if (isDetectingBindingState())
+            return; // Never feed synthetic releases into binding detection.
+        SDL_ControllerButtonEvent release{};
+        release.button = button;
+        release.state = SDL_RELEASED;
+        mInputBinder->buttonReleased(sFakeDeviceId, release);
+    }
+
     void BindingsManager::controllerAxisMoved(int deviceID, const SDL_ControllerAxisEvent& arg)
     {
         if (arg.axis < mActiveControllerAxes.size() && !isDetectingBindingState())
@@ -859,6 +865,8 @@ namespace MWInput
         if (axis >= mActiveControllerAxes.size() || !mActiveControllerAxes[axis])
             return;
         mActiveControllerAxes[axis] = false;
+        if (isDetectingBindingState())
+            return;
         SDL_ControllerAxisEvent neutral{};
         neutral.axis = axis;
         mInputBinder->axisMoved(sFakeDeviceId, neutral);

@@ -878,6 +878,31 @@ void MWWorld::ContainerStore::clearActiveForResolution(const LiveCellRefBase* pr
     clearList(mLists.mWeapons);
 }
 
+void MWWorld::ContainerStore::clearAllItemLuaScripts(bool unsetRefNums)
+{
+    auto clearList = [unsetRefNums](auto& refList) {
+        for (auto& entry : refList.mList)
+        {
+            entry.mData.setLuaScripts(nullptr);
+            if (unsetRefNums)
+                entry.mRef.unsetRefNum();
+        }
+    };
+
+    clearList(mLists.mPotions);
+    clearList(mLists.mAppas);
+    clearList(mLists.mArmors);
+    clearList(mLists.mBooks);
+    clearList(mLists.mClothes);
+    clearList(mLists.mIngreds);
+    clearList(mLists.mLights);
+    clearList(mLists.mLockpicks);
+    clearList(mLists.mMiscItems);
+    clearList(mLists.mProbes);
+    clearList(mLists.mRepairs);
+    clearList(mLists.mWeapons);
+}
+
 void MWWorld::ContainerStore::resolveImpl(const LiveCellRefBase* preserve)
 {
     const Ptr& container = getPtr();

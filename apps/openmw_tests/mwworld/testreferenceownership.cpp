@@ -181,12 +181,31 @@ namespace
         after.getRefData().setLuaScripts(std::make_shared<MWLua::LocalScripts>(&lua, MWLua::LObject(after)));
         ASSERT_NE(after.getRefData().getLuaScripts(), nullptr);
 
+        // Also test a zero-count tombstone item carrying a Lua script.
+        ESM::Miscellaneous zeroItem;
+        zeroItem.blank();
+        zeroItem.mId = ESM::RefId::stringRefId("zero_item");
+        mStore.insertStatic(zeroItem);
+        ESM::InventoryList extra;
+        extra.mList.push_back({ 1, zeroItem.mId });
+        cloned.fill(extra, {}, mWorld.getPrng());
+        const Ptr zeroPtr = cloned.search(zeroItem.mId);
+        ASSERT_FALSE(zeroPtr.isEmpty());
+        auto zeroScripts = std::make_shared<MWLua::LocalScripts>(&lua, MWLua::LObject(zeroPtr));
+        zeroPtr.getRefData().setLuaScripts(std::shared_ptr<MWLua::LocalScripts>(zeroScripts));
+        zeroPtr.getCellRef().setCount(0);
+        EXPECT_EQ(zeroScripts.use_count(), 2);
+
         const Ptr moved = copy.getClass().moveToCell(copy, mFrom);
         auto& transferred = moved.getClass().getContainerStore(moved);
         ASSERT_NE(transferred.begin(), transferred.end());
         EXPECT_EQ(after.getRefData().getLuaScripts(), nullptr);
+        EXPECT_EQ(zeroPtr.getRefData().getLuaScripts(), nullptr);
+        EXPECT_EQ(zeroScripts.use_count(), 2); // Only our local ref + moved container's tombstone, not old copy.
         EXPECT_NE(transferred.begin()->getRefData().getLuaScripts(), nullptr);
-        transferred.begin()->getRefData().setLuaScripts(nullptr);
+        transferred.clearAllItemLuaScripts(false);
+        EXPECT_EQ(zeroScripts.use_count(), 1);
+        zeroScripts.reset();
         EXPECT_EQ(transferred.begin()->getCellRef().getRefNum(), after.getCellRef().getRefNum());
         EXPECT_EQ(mModel.getPtr(after.getCellRef().getRefNum()), *transferred.begin());
         EXPECT_EQ(transferred.getPtr(), moved);
