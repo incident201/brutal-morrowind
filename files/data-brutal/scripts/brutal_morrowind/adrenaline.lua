@@ -62,6 +62,8 @@ local S={
     wasInCombat=false,
     prevEffectiveHealth=nil,
     prevActiveHealed=nil,
+    prevGameTime=nil,
+    prevSimTime=nil,
     dmgLossTotal=0,healLossTotal=0,clinchLossTotal=0,lullLossTotal=0,
     critterKills=0,critterLastKillAt=-1e9,
 }
@@ -282,6 +284,7 @@ local function cancelSlowMotion(reason)
 end
 local function disable()
     meter,S.decayElapsed,S.outOfCombatElapsed,S.actionPauseElapsed,pendingKick,pendingThrow=0,0,0,0,nil,nil
+    S.prevGameTime,S.prevSimTime=nil,nil
     clearTransientCombatState()
     clearReservation(true)
     cancelSlowMotion('disabled')
@@ -303,6 +306,59 @@ local function deduct(amount)
     if meter<=0 then meter,S.decayElapsed=0,0 end
     return actual
 end
+local function applyOutOfCombatDecay(elapsed)
+    if not (elapsed>0) or meter<=0 then return end
+    if S.outOfCombatElapsed<C.OUT_OF_COMBAT_GRACE then
+        S.outOfCombatElapsed=S.outOfCombatElapsed+elapsed
+        if S.outOfCombatElapsed>=C.OUT_OF_COMBAT_GRACE then
+            local overflow=S.outOfCombatElapsed-C.OUT_OF_COMBAT_GRACE
+            S.outOfCombatElapsed=C.OUT_OF_COMBAT_GRACE
+            meter=math.max(0,meter-C.DECAY_AMOUNT)
+            S.decayElapsed=overflow
+        end
+    else
+        S.decayElapsed=S.decayElapsed+elapsed
+    end
+    if S.outOfCombatElapsed>=C.OUT_OF_COMBAT_GRACE and S.decayElapsed>=C.OUT_OF_COMBAT_INTERVAL then
+        local ticks=math.floor(S.decayElapsed/C.OUT_OF_COMBAT_INTERVAL)
+        S.decayElapsed=S.decayElapsed-ticks*C.OUT_OF_COMBAT_INTERVAL
+        meter=math.max(0,meter-ticks*C.DECAY_AMOUNT)
+    end
+    if meter<=0 then
+        meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0
+    end
+    if meter<C.CAPACITY then
+        local weapon=types.Actor.getEquipment(self,types.Actor.EQUIPMENT_SLOT.CarriedRight)
+        if not reservationProtected(weapon,true) then clearReservation() end
+    end
+end
+local function applyGameTimeSkip()
+    local gameNow=core.getGameTime()
+    local simNow=core.getSimulationTime()
+    if S.prevGameTime==nil or S.prevSimTime==nil then
+        S.prevGameTime,S.prevSimTime=gameNow,simNow
+        return
+    end
+    local gameDelta=gameNow-S.prevGameTime
+    local simDelta=math.max(0,simNow-S.prevSimTime)
+    S.prevGameTime,S.prevSimTime=gameNow,simNow
+    if gameDelta<=0 then return end
+    local scale=core.getGameTimeScale()
+    local expectedGameDelta=simDelta*math.max(0,scale)
+    local extraGameSeconds=gameDelta-expectedGameDelta
+    if extraGameSeconds<=0 then return end
+    local effectiveScale=scale>0 and scale or 30
+    local skippedSeconds=extraGameSeconds/effectiveScale
+    if skippedSeconds<=5 then return end
+    if meter>0 and not pendingKick and not pendingThrow and settings.get('adrenalineDecay') then
+        applyOutOfCombatDecay(skippedSeconds)
+    end
+    S.tempo=C.TEMPO_BASE
+    S.recentHealedPct=0
+    S.actionPauseElapsed=0
+    S.healLockoutUntil=-1e9
+    S.clinchLossIgnoreUntil=-1e9
+end
 local function update(dt)
     if not dt or dt <= 0 then return end
     -- Loaded events are delivered before onUpdate. A release that succeeded
@@ -310,6 +366,7 @@ local function update(dt)
     if loadingThrow then pendingThrow,loadingThrow=nil,false end
     if not settings.get('adrenalineEnabled') then disable();return end
     if not settings.get('slowMotionEnabled') or not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
+    applyGameTimeSkip()
     local now=core.getSimulationTime()
     local aggressive=isAggressive()
     if types.Actor.isDead(self) then
@@ -412,23 +469,7 @@ local function update(dt)
                     end
                 end
             else
-                if S.outOfCombatElapsed<C.OUT_OF_COMBAT_GRACE then
-                    S.outOfCombatElapsed=S.outOfCombatElapsed+dt
-                    if S.outOfCombatElapsed>=C.OUT_OF_COMBAT_GRACE then
-                        local overflow=S.outOfCombatElapsed-C.OUT_OF_COMBAT_GRACE
-                        S.outOfCombatElapsed=C.OUT_OF_COMBAT_GRACE
-                        meter=math.max(0,meter-C.DECAY_AMOUNT)
-                        S.decayElapsed=overflow
-                    end
-                else
-                    S.decayElapsed=S.decayElapsed+dt
-                end
-                if S.outOfCombatElapsed>=C.OUT_OF_COMBAT_GRACE then
-                    while S.decayElapsed>=C.OUT_OF_COMBAT_INTERVAL do
-                        S.decayElapsed=S.decayElapsed-C.OUT_OF_COMBAT_INTERVAL
-                        meter=math.max(0,meter-C.DECAY_AMOUNT)
-                    end
-                end
+                applyOutOfCombatDecay(dt)
             end
             if meter<=0 then meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0 end
         else
@@ -665,6 +706,7 @@ local function fill(amount)
     local before=meter
     meter,S.decayElapsed,S.outOfCombatElapsed,S.actionPauseElapsed=math.max(0,math.min(C.CAPACITY,tonumber(amount) or C.CAPACITY)),0,0,0
     S.lastHitLandedAt=core.getSimulationTime()
+    S.prevGameTime,S.prevSimTime=core.getGameTime(),S.lastHitLandedAt
     if meter<C.CAPACITY then clearReservation() end
     if before<C.CAPACITY and meter>=C.CAPACITY then self:sendEvent('BrutalAdrenalineReady',{}) end
     syncArrestEffect(visible())
@@ -827,6 +869,7 @@ return {
             if not settings.get('finisherEnabled') then clearReservation() end
             if not settings.get('superKickEnabled') then pendingKick=nil end
             if not settings.get('slowMotionEnabled') or not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
+            applyGameTimeSkip()
             -- Menus may pause simulation updates, so cancel and hide here too.
             local show=visible()
             if not show then
@@ -861,6 +904,7 @@ return {
             local ooc=data and data.outOfCombatElapsed or 0
             S.outOfCombatElapsed=type(ooc)=='number' and ooc==ooc and math.max(0,math.min(C.OUT_OF_COMBAT_GRACE,ooc)) or 0
             S.lastHitLandedAt=core.getSimulationTime()
+            S.prevGameTime,S.prevSimTime=core.getGameTime(),S.lastHitLandedAt
             gains,spent,serial=0,0,0
             slowStarted,slowEnded=0,0
             seen,seenOrder={},{}
