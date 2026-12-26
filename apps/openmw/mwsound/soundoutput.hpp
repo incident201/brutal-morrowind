@@ -1,6 +1,7 @@
 #ifndef GAME_SOUND_SOUNDOUTPUT_H
 #define GAME_SOUND_SOUNDOUTPUT_H
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -77,7 +78,7 @@ namespace MWSound
         SoundOutput(const SoundOutput& rhs);
 
     protected:
-        bool mInitialized;
+        std::atomic_bool mInitialized;
 
         SoundOutput(SoundManager& mgr)
             : mManager(mgr)

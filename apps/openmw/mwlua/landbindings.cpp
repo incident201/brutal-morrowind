@@ -1,6 +1,9 @@
 #include "landbindings.hpp"
 
-#include <span>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include <string>
 
 #include <sol/object.hpp>
@@ -9,7 +12,8 @@
 
 #include <components/esm/refid.hpp>
 #include <components/esm/util.hpp>
-#include <components/esmterrain/storage.hpp>
+#include <components/esm3/loadland.hpp>
+#include <components/esm3/loadltex.hpp>
 #include <components/lua/luastate.hpp>
 #include <components/vfs/pathutil.hpp>
 
@@ -24,28 +28,23 @@
 
 namespace
 {
-    // Takes in a corrected world pos to match the visuals.
-    ESMTerrain::UniqueTextureId getTextureAt(const std::span<const std::uint16_t> landData, const int plugin,
-        const osg::Vec3f& correctedWorldPos, const float cellSize)
+    struct TextureCoordinate
     {
-        int cellX = static_cast<int>(std::floor(correctedWorldPos.x() / cellSize));
-        int cellY = static_cast<int>(std::floor(correctedWorldPos.y() / cellSize));
+        int mCell;
+        int mIndex;
+    };
 
-        // Normalized position in the cell
-        float nX = (correctedWorldPos.x() - (cellX * cellSize)) / cellSize;
-        float nY = (correctedWorldPos.y() - (cellY * cellSize)) / cellSize;
+    std::optional<TextureCoordinate> textureCoordinate(double position, int cellSize)
+    {
+        const double normalized = position / cellSize;
+        const double cell = std::floor(normalized);
+        if (!std::isfinite(cell) || cell < std::numeric_limits<int>::min() || cell > std::numeric_limits<int>::max())
+            return std::nullopt;
 
-        int startX = static_cast<int>(nX * ESM::Land::LAND_TEXTURE_SIZE);
-        int startY = static_cast<int>(nY * ESM::Land::LAND_TEXTURE_SIZE);
-
-        assert(startX < ESM::Land::LAND_TEXTURE_SIZE);
-        assert(startY < ESM::Land::LAND_TEXTURE_SIZE);
-
-        const std::uint16_t tex = landData[startY * ESM::Land::LAND_TEXTURE_SIZE + startX];
-        if (tex == 0)
-            return { 0, 0 }; // vtex 0 is always the base texture, regardless of plugin
-
-        return { tex, plugin };
+        // Immediately below zero, the fractional part can round up to one.
+        constexpr int size = ESM::Land::LAND_TEXTURE_SIZE;
+        const int index = static_cast<int>((normalized - cell) * size);
+        return TextureCoordinate{ static_cast<int>(cell), std::min(index, size - 1) };
     }
 
     const ESM::RefId worldspaceAt(sol::object cellOrId)
@@ -91,41 +90,30 @@ namespace MWLua
                 return values;
 
             const int cellSize = ESM::getCellSize(worldspace);
-            const float offset = (cellSize / ESM::LandRecordData::sLandTextureSize) * 0.25f;
-            const osg::Vec3f correctedPos = pos + osg::Vec3f{ -offset, +offset, 0.0f };
-
-            const ESM::Land* land = nullptr;
-            const ESM::Land::LandData* landData = nullptr;
-
-            int cellX = static_cast<int>(std::floor(correctedPos.x() / cellSize));
-            int cellY = static_cast<int>(std::floor(correctedPos.y() / cellSize));
-
-            land = landStore.search(cellX, cellY);
-
-            if (land != nullptr)
-                landData = land->getLandData(ESM::Land::DATA_VTEX);
-
-            // If we fail to preload land data, return, we need to be able to get *any* land to know how to correct
-            // the position used to sample terrain
-            if (landData == nullptr)
+            const double offset = (cellSize / ESM::LandRecordData::sLandTextureSize) * 0.25;
+            const auto x = textureCoordinate(pos.x() - offset, cellSize);
+            const auto y = textureCoordinate(pos.y() + offset, cellSize);
+            if (!x || !y)
                 return values;
 
-            const ESMTerrain::UniqueTextureId textureId
-                = getTextureAt(landData->mTextures, land->getPlugin(), correctedPos, static_cast<float>(cellSize));
-
-            // Need to check for 0, 0 so that we can safely subtract 1 later, as per documentation on UniqueTextureId
-            if (textureId.first == 0)
+            const ESM::Land* land = landStore.search(x->mCell, y->mCell);
+            const auto* landData = land ? land->getLandData(ESM::Land::DATA_VTEX) : nullptr;
+            if (!landData)
                 return values;
 
-            const ESM::Path* const texturePath
-                = store.get<ESM::LandTexture>().search(textureId.first - 1, textureId.second);
+            const auto texture = landData->mTextures[y->mIndex * ESM::Land::LAND_TEXTURE_SIZE + x->mIndex];
+            if (texture == 0) // The base texture has no palette entry.
+                return values;
+
+            const int plugin = land->getPlugin();
+            const ESM::Path* const texturePath = store.get<ESM::LandTexture>().search(texture - 1, plugin);
             if (texturePath == nullptr)
                 return values;
 
             values.push_back(sol::make_object<std::string>(lua, texturePath->getOriginal()));
             const std::vector<std::string>& contentList = MWBase::Environment::get().getWorld()->getContentFiles();
-            if (textureId.second >= 0 && static_cast<size_t>(textureId.second) < contentList.size())
-                values.push_back(sol::make_object<std::string>(lua, contentList[textureId.second]));
+            if (plugin >= 0 && static_cast<size_t>(plugin) < contentList.size())
+                values.push_back(sol::make_object<std::string>(lua, contentList[plugin]));
 
             return values;
         };

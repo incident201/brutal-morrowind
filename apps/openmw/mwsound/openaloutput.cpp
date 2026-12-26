@@ -457,6 +457,8 @@ namespace MWSound
             {
                 {
                     const std::lock_guard<std::mutex> openLock(mOutput.mReopenMutex);
+                    if (!mOutput.isInitialized())
+                        return;
                     std::basic_string_view<ALCchar> defaultName = getDeviceName(nullptr);
                     if (mCurrentName != defaultName)
                     {
@@ -763,9 +765,11 @@ namespace MWSound
 
     void OpenALOutput::onDisconnect()
     {
-        if (!mInitialized || !alcReopenDeviceSOFT)
+        if (!isInitialized())
             return;
         const std::lock_guard<std::mutex> lock(mReopenMutex);
+        if (!isInitialized() || !mDevice || !alcReopenDeviceSOFT)
+            return;
         Log(Debug::Warning) << "Audio device disconnected, attempting to reopen...";
         ALCboolean reopened = alcReopenDeviceSOFT(mDevice, mDeviceName.c_str(), mContextAttributes.data());
         if (reopened == AL_FALSE && !mDeviceName.empty())
@@ -880,7 +884,7 @@ namespace MWSound
         }
         if (alcIsExtensionPresent(mDevice, "ALC_SOFT_reopen_device"))
             getALFunc(alcReopenDeviceSOFT, "alcReopenDeviceSOFT");
-        if (alEventControlSOFT)
+        if (alEventControlSOFT && alEventCallbackSOFT)
         {
             static const std::array<ALenum, 1> events{ { AL_EVENT_TYPE_DISCONNECTED_SOFT } };
             alEventControlSOFT(static_cast<ALsizei>(events.size()), events.data(), AL_TRUE);
@@ -1075,9 +1079,21 @@ namespace MWSound
 
     void OpenALOutput::deinit()
     {
-        mStreamThread->removeAll();
-        mDefaultDeviceThread.reset();
+        std::unique_ptr<DefaultDeviceThread> defaultDeviceThread;
+        {
+            std::lock_guard lock(mReopenMutex);
+            mInitialized = false;
+            defaultDeviceThread = std::move(mDefaultDeviceThread);
+        }
 
+        // Both unregistering the OpenAL callback and joining the device watcher can
+        // wait on a thread that needs mReopenMutex. Keep the device alive until both finish.
+        if (mContext && alEventCallbackSOFT)
+            alEventCallbackSOFT(nullptr, nullptr);
+        defaultDeviceThread.reset();
+        mStreamThread->removeAll();
+
+        std::lock_guard lock(mReopenMutex);
         for (ALuint source : mFreeSources)
             alDeleteSources(1, &source);
         mFreeSources.clear();
@@ -1099,18 +1115,15 @@ namespace MWSound
         mExhaustionFilter = 0;
         mExhaustionMuffle = 0.0f;
 
-        if (alEventCallbackSOFT)
-            alEventCallbackSOFT(nullptr, nullptr);
-
-        alcMakeContextCurrent(nullptr);
         if (mContext)
+        {
+            alcMakeContextCurrent(nullptr);
             alcDestroyContext(mContext);
+        }
         mContext = nullptr;
         if (mDevice)
             alcCloseDevice(mDevice);
         mDevice = nullptr;
-
-        mInitialized = false;
     }
 
     std::vector<std::string> OpenALOutput::enumerateHrtf()

@@ -830,7 +830,8 @@ namespace MWLua
             if (!target.getClass().isActor())
                 throw std::runtime_error("Actor expected");
 
-            if (target.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace())
+            if (!target.isInCell() || !player.isInCell()
+                || target.getCell()->getCell()->getWorldSpace() != player.getCell()->getCell()->getWorldSpace())
                 return false;
 
             const int actorsProcessingRange = Settings::game().mActorsProcessingRange;

@@ -282,11 +282,10 @@ namespace MWMechanics
             return;
         }
 
-        auto* package = mPackages.front().get();
-        if (!package->alwaysActive() && outOfRange)
+        if (outOfRange && !mPackages.front()->alwaysActive())
             return;
 
-        auto packageTypeId = package->getTypeId();
+        auto packageTypeId = mPackages.front()->getTypeId();
         // workaround ai packages not being handled as in the vanilla engine
         if (isActualAiPackage(packageTypeId))
             mLastAiPackage = packageTypeId;
@@ -356,31 +355,29 @@ namespace MWMechanics
                 std::rotate(mPackages.begin(), itActualCombat, std::next(itActualCombat));
             }
 
-            package = mPackages.front().get();
-            packageTypeId = package->getTypeId();
+            packageTypeId = mPackages.front()->getTypeId();
         }
 
         try
         {
+            // Dialogue scripts can move or remove the executing package, e.g. StartCombat during pursuit.
+            const auto package = mPackages.front();
             if (package->execute(actor, characterController, mAiState, duration))
             {
-                // Put repeating non-combat AI packages on the end of the stack so they can be used again
-                if (isActualAiPackage(packageTypeId) && package->getRepeat())
-                {
-                    package->reset();
-                    mPackages.push_back(package->clone());
-                }
+                const auto active = std::find(mPackages.begin(), mPackages.end(), package);
+                if (active == mPackages.end())
+                    return;
 
-                // The active package is typically the first entry, this is however not always the case
-                // e.g. AiPursue executing a dialogue script that uses startCombat adds a combat package to the front
-                // due to the priority.
-                auto activePackageIt = std::find_if(
-                    mPackages.begin(), mPackages.end(), [&](auto& entry) { return entry.get() == package; });
-
-                erase(activePackageIt);
-
+                erase(active);
                 if (isActualAiPackage(packageTypeId))
+                {
+                    if (package->getRepeat())
+                    {
+                        package->reset();
+                        mPackages.push_back(package->clone());
+                    }
                     mDone = true;
+                }
             }
             else
             {

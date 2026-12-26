@@ -71,6 +71,13 @@ namespace ESM
         FormatVersion getFormatVersion() const { return mHeader.mFormatVersion; }
         const NAME& retSubName() const { return mCtx.subName; }
         uint32_t getSubSize() const { return mCtx.leftSub; }
+        // Validate the fixed fields before reading any part of a mixed subrecord.
+        std::size_t getSubSizeMinus(std::size_t fixedSize)
+        {
+            if (fixedSize > mCtx.leftSub)
+                fail("Fixed fields do not fit subrecord");
+            return mCtx.leftSub - fixedSize;
+        }
         const std::filesystem::path& getName() const { return mCtx.filename; }
         bool isOpen() const { return mEsm != nullptr; }
 
@@ -335,7 +342,7 @@ namespace ESM
 
         std::string getMaybeFixedStringSize(std::size_t size);
 
-        RefId getMaybeFixedRefIdSize(std::size_t size);
+        RefId getMaybeFixedRefIdSize(std::size_t size, std::size_t otherFieldsSize);
 
         // Read the next 'size' bytes and return them as a string. Converts
         // them from native encoding to UTF8 in the process.

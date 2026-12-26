@@ -49,24 +49,28 @@ namespace LuaUtil
         {
             std::queue<Node> nodeQueue;
             std::vector<bool> complete(size(), false);
-            for (Node root = 0; root < size(); ++root)
+            // Registration during a callback may append nodes. They start on the next update.
+            for (Node root = 0; root < complete.size(); ++root)
             {
                 if (!complete[root])
                     nodeQueue.push(root);
                 while (!nodeQueue.empty())
                 {
-                    Node node = nodeQueue.back();
+                    const Node node = nodeQueue.front();
                     nodeQueue.pop();
+                    if (complete[node])
+                        continue;
 
                     bool isComplete = true;
                     for (Node parent : mParents[node])
-                        isComplete = isComplete && complete[parent];
+                        isComplete = isComplete && parent < complete.size() && complete[parent];
                     complete[node] = isComplete;
                     if (isComplete)
                     {
                         callback(node);
                         for (Node child : mChildren[node])
-                            nodeQueue.push(child);
+                            if (child < complete.size())
+                                nodeQueue.push(child);
                     }
                 }
             }
@@ -199,32 +203,34 @@ namespace LuaUtil
             std::vector<sol::object> dependencyValues;
             mBindingTree.traverse([this, &dependencyValues, dt](Id node) {
                 sol::main_object newValue = mValues[node];
-                std::vector<Binding>& bindings = mBindings[node];
-                bindings.erase(std::remove_if(bindings.begin(), bindings.end(),
-                                   [&](const Binding& binding) {
-                                       if (!binding.mCallback.isValid())
-                                           return true;
-
-                                       dependencyValues.clear();
-                                       for (Id parent : binding.mDependencies)
-                                           dependencyValues.push_back(mValues[parent]);
-                                       try
-                                       {
-                                           newValue = sol::main_object(
-                                               binding.mCallback.call(dt, newValue, sol::as_args(dependencyValues)));
-                                       }
-                                       catch (std::exception& e)
-                                       {
-                                           if (!validateActionValue(newValue, mInfo[node].mType))
-                                               Log(Debug::Error)
-                                                   << "Error due to invalid value of action \"" << mKeys[node]
-                                                   << "\"(\"" << LuaUtil::toString(newValue) << "\"): " << e.what();
-                                           else
-                                               Log(Debug::Error) << "Error in callback: " << e.what();
-                                       }
-                                       return false;
-                                   }),
-                    bindings.end());
+                // Callbacks can append actions and bindings. The deques and lists keep the
+                // active callable alive and the initial count bounds this dispatch.
+                auto& bindings = mBindings[node];
+                auto it = bindings.begin();
+                for (std::size_t remaining = bindings.size(); remaining != 0; --remaining)
+                {
+                    if (!it->mCallback.isValid())
+                    {
+                        it = bindings.erase(it);
+                        continue;
+                    }
+                    const auto& binding = *it++;
+                    dependencyValues.clear();
+                    for (Id parent : binding.mDependencies)
+                        dependencyValues.push_back(mValues[parent]);
+                    try
+                    {
+                        newValue = sol::main_object(binding.mCallback.call(dt, newValue, sol::as_args(dependencyValues)));
+                    }
+                    catch (const std::exception& e)
+                    {
+                        if (!validateActionValue(newValue, mInfo[node].mType))
+                            Log(Debug::Error) << "Error due to invalid value of action \"" << mKeys[node] << "\"(\""
+                                              << LuaUtil::toString(newValue) << "\"): " << e.what();
+                        else
+                            Log(Debug::Error) << "Error in callback: " << e.what();
+                    }
+                }
 
                 if (!validateActionValue(newValue, mInfo[node].mType))
                     Log(Debug::Error) << "Invalid value of action \"" << mKeys[node]
@@ -232,15 +238,15 @@ namespace LuaUtil
                 if (mValues[node] != newValue)
                 {
                     mValues[node] = sol::object(newValue);
-                    std::vector<LuaUtil::Callback>& handlers = mHandlers[node];
-                    handlers.erase(std::remove_if(handlers.begin(), handlers.end(),
-                                       [&](const LuaUtil::Callback& handler) {
-                                           if (!handler.isValid())
-                                               return true;
-                                           handler.tryCall(newValue);
-                                           return false;
-                                       }),
-                        handlers.end());
+                    auto& handlers = mHandlers[node];
+                    auto handler = handlers.begin();
+                    for (std::size_t remaining = handlers.size(); remaining != 0; --remaining)
+                    {
+                        if (handler->isValid())
+                            (handler++)->tryCall(newValue);
+                        else
+                            handler = handlers.erase(handler);
+                    }
                 }
             });
         }
@@ -310,15 +316,12 @@ namespace LuaUtil
         void Registry::activate(std::string_view key)
         {
             Id id = safeIdByKey(key);
-            std::vector<LuaUtil::Callback>& handlers = mHandlers[id];
-            handlers.erase(std::remove_if(handlers.begin(), handlers.end(),
-                               [&](const LuaUtil::Callback& handler) {
-                                   if (!handler.isValid())
-                                       return true;
-                                   handler.tryCall();
-                                   return false;
-                               }),
-                handlers.end());
+            // Triggers can activate themselves recursively and register new triggers.
+            auto& handlers = mHandlers[id];
+            std::erase_if(handlers, [](const Callback& handler) { return !handler.isValid(); });
+            const auto snapshot = handlers;
+            for (const auto& handler : snapshot)
+                handler.tryCall();
         }
 
         void Registry::clear(bool force)

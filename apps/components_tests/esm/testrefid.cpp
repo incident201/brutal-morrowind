@@ -131,6 +131,17 @@ namespace ESM
             EXPECT_LT(a, b);
         }
 
+        TEST(ESMRefIdTest, malformedTypedIdsDoNotReadPastTheView)
+        {
+            for (std::string_view text : { "Index:ARMO:0x1", "FormId:0x1", "Generated:0x1" })
+            {
+                for (std::size_t n = text.find(':') + 1; n < text.size(); ++n)
+                    EXPECT_THROW(RefId::deserializeText(text.substr(0, n)), std::runtime_error) << text.substr(0, n);
+            }
+            EXPECT_THROW(RefId::deserializeText("Index:ARMOA0x1"), std::runtime_error);
+            EXPECT_THROW(RefId::deserializeText("Generated:xx1"), std::runtime_error);
+        }
+
         TEST(ESMRefIdTest, stringRefIdDeserializationReturnsEmptyRefIdForNonExistentValues)
         {
             RefId id = RefId::deserializeText("this stringrefid should not exist");

@@ -61,6 +61,18 @@ namespace
             EXPECT_EQ(get<int>(lua, "ro:get('y')"), 7);
 
             EXPECT_THAT(get<std::string>(lua, "table.concat(callbackCalls, ', ')"), "test_x, test_*, test_*");
+            lua.safe_script(R"(
+                calls = 0
+                local function increment() calls = calls + 1 end
+                ro:subscribe(async:callback(function()
+                    for i = 1, 16 do ro:subscribe(async:callback(increment)) end
+                end))
+                ro:subscribe(async:callback(increment))
+                mutable:set('x', 6)
+            )");
+            EXPECT_EQ(get<int>(lua, "calls"), 1);
+            lua.safe_script("mutable:set('x', 7)");
+            EXPECT_EQ(get<int>(lua, "calls"), 18);
         });
     }
 

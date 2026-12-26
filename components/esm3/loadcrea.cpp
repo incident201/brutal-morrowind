@@ -136,8 +136,9 @@ namespace ESM
                         {
                             esm.getSubHeader();
                             int32_t value;
+                            const auto idSize = esm.getSubSizeMinus(sizeof(value));
                             esm.getT(value);
-                            ESM::RefId attribute = esm.getRefId(esm.getSubSize() - sizeof(value));
+                            ESM::RefId attribute = esm.getRefId(idSize);
                             mData.mAttributes.emplace(attribute, value);
                         }
                     }

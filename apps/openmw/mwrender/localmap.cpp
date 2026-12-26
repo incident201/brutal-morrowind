@@ -1,6 +1,9 @@
 #include "localmap.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <mutex>
 
 #include <osg/ComputeBoundsVisitor>
 #include <osg/Fog>
@@ -12,6 +15,7 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/fogstate.hpp>
 #include <components/esm3/loadcell.hpp>
+#include <components/esm3/saverecovery.hpp>
 #include <components/files/memorystream.hpp>
 #include <components/misc/constants.hpp>
 #include <components/myguiplatform/myguitexture.hpp>
@@ -53,6 +57,39 @@ namespace
 
 namespace MWRender
 {
+    // Keep the map used by exploration and saves private to the game thread. Publish
+    // only changed 32x32 tiles, without replacing an image that draw may still be uploading.
+    class LocalMap::FogOfWarTexture final : public osg::Texture2D
+    {
+    public:
+        explicit FogOfWarTexture(const osg::Image& image)
+            : osg::Texture2D(new osg::Image(image, osg::CopyOp::DEEP_COPY_ALL))
+        {
+            setTextureSize(image.s(), image.t());
+            setFilter(MIN_FILTER, LINEAR);
+            setFilter(MAG_FILTER, LINEAR);
+            setWrap(WRAP_S, CLAMP_TO_EDGE);
+            setWrap(WRAP_T, CLAMP_TO_EDGE);
+            setUnRefImageDataAfterApply(false);
+        }
+
+        void publish(const osg::Image& image)
+        {
+            std::scoped_lock lock(mMutex);
+            std::memcpy(getImage()->data(), image.data(), image.getTotalSizeInBytes());
+            getImage()->dirty();
+        }
+
+        void apply(osg::State& state) const override
+        {
+            std::scoped_lock lock(mMutex);
+            osg::Texture2D::apply(state);
+        }
+
+    private:
+        mutable std::mutex mMutex;
+    };
+
     class LocalMapRenderToTexture : public SceneUtil::RTTNode
     {
     public:
@@ -124,9 +161,8 @@ namespace MWRender
                 auto fog = std::make_unique<ESM::FogState>();
                 fog->mFogTextures.emplace_back();
 
-                segment.saveFogOfWar(fog->mFogTextures.back());
-
-                cell->setFog(std::move(fog));
+                if (segment.saveFogOfWar(fog->mFogTextures.back()))
+                    cell->setFog(std::move(fog));
             }
         }
         else
@@ -156,7 +192,8 @@ namespace MWRender
                     if (!segment.mHasFogState)
                         continue;
                     ESM::FogTexture& texture = fog->mFogTextures.emplace_back();
-                    segment.saveFogOfWar(texture);
+                    if (!segment.saveFogOfWar(texture))
+                        return; // Keep the last complete snapshot on an encoder failure.
                     texture.mX = x;
                     texture.mY = y;
                 }
@@ -565,7 +602,7 @@ namespace MWRender
                 if (changed)
                 {
                     segment.mHasFogState = true;
-                    segment.mFogOfWarImage->dirty();
+                    segment.mFogOfWarTexture->publish(*segment.mFogOfWarImage);
                 }
             }
         }
@@ -599,34 +636,14 @@ namespace MWRender
         return { -1, -1, segments.first, segments.second };
     }
 
-    void LocalMap::MapSegment::createFogOfWarTexture()
-    {
-        if (mFogOfWarTexture)
-            return;
-        mFogOfWarTexture = new osg::Texture2D;
-        // TODO: synchronize access? for now, the worst that could happen is the draw thread jumping a frame ahead.
-        // mFogOfWarTexture->setDataVariance(osg::Object::DYNAMIC);
-        mFogOfWarTexture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
-        mFogOfWarTexture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
-        mFogOfWarTexture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
-        mFogOfWarTexture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
-        mFogOfWarTexture->setUnRefImageDataAfterApply(false);
-        mFogOfWarTexture->setImage(mFogOfWarImage);
-    }
-
     void LocalMap::MapSegment::initFogOfWar()
     {
+        mHasFogState = false;
         mFogOfWarImage = new osg::Image;
-        // Assign a PixelBufferObject for asynchronous transfer of data to the GPU
-        mFogOfWarImage->setPixelBufferObject(new osg::PixelBufferObject);
         mFogOfWarImage->allocateImage(sFogOfWarResolution, sFogOfWarResolution, 1, GL_RGBA, GL_UNSIGNED_BYTE);
-        assert(mFogOfWarImage->isDataContiguous());
-        std::vector<uint32_t> data;
-        data.resize(sFogOfWarResolution * sFogOfWarResolution, 0xff000000);
-
-        memcpy(mFogOfWarImage->data(), data.data(), data.size() * 4);
-
-        createFogOfWarTexture();
+        std::fill_n(reinterpret_cast<std::uint32_t*>(mFogOfWarImage->data()),
+            sFogOfWarResolution * sFogOfWarResolution, 0xff000000u);
+        mFogOfWarTexture = new FogOfWarTexture(*mFogOfWarImage);
     }
 
     void LocalMap::MapSegment::loadFogOfWar(const ESM::FogTexture& esm)
@@ -647,30 +664,33 @@ namespace MWRender
         if (!readerwriter)
         {
             Log(Debug::Error) << "Error: Unable to load fog, can't find a " << extension << " ReaderWriter";
+            initFogOfWar();
             return;
         }
 
         Files::IMemStream in(data.data(), data.size());
 
         osgDB::ReaderWriter::ReadResult result = readerwriter->readImage(in);
-        if (!result.success())
+        const osg::Image* image = result.getImage();
+        if (!result.success() || !image || !image->data() || image->s() != sFogOfWarResolution
+            || image->t() != sFogOfWarResolution || image->r() != 1 || image->getPixelFormat() != GL_RGBA
+            || image->getDataType() != GL_UNSIGNED_BYTE || !image->isDataContiguous())
         {
-            Log(Debug::Error) << "Error: Failed to read fog: " << result.message() << " code " << result.status();
+            ESM::SaveRecovery::discard("invalid local map fog texture");
+            initFogOfWar();
             return;
         }
 
         mFogOfWarImage = result.getImage();
         mFogOfWarImage->flipVertical();
-        mFogOfWarImage->dirty();
-
-        createFogOfWarTexture();
+        mFogOfWarTexture = new FogOfWarTexture(*mFogOfWarImage);
         mHasFogState = true;
     }
 
-    void LocalMap::MapSegment::saveFogOfWar(ESM::FogTexture& fog) const
+    bool LocalMap::MapSegment::saveFogOfWar(ESM::FogTexture& fog) const
     {
         if (!mFogOfWarImage)
-            return;
+            return false;
 
         std::ostringstream ostream;
 
@@ -678,21 +698,23 @@ namespace MWRender
         if (!readerwriter)
         {
             Log(Debug::Error) << "Error: Unable to write fog, can't find a png ReaderWriter";
-            return;
+            return false;
         }
 
-        // extra flips are unfortunate, but required for compatibility with older versions
-        mFogOfWarImage->flipVertical();
-        osgDB::ReaderWriter::WriteResult result = readerwriter->writeImage(*mFogOfWarImage, ostream);
+        // The on-disk orientation is inverted. Never flip the live tile, even temporarily.
+        osg::ref_ptr<osg::Image> snapshot = new osg::Image(*mFogOfWarImage, osg::CopyOp::DEEP_COPY_ALL);
+        snapshot->flipVertical();
+        osgDB::ReaderWriter::WriteResult result = readerwriter->writeImage(*snapshot, ostream);
         if (!result.success())
         {
             Log(Debug::Error) << "Error: Unable to write fog: " << result.message() << " code " << result.status();
-            return;
+            return false;
         }
-        mFogOfWarImage->flipVertical();
 
-        std::string data = ostream.str();
-        fog.mImageData = std::vector<char>(data.begin(), data.end());
+        const auto data = ostream.view();
+        fog.mImageData.assign(data.begin(), data.end());
+        fog.mLegacyTgaImageData = false;
+        return true;
     }
 
     LocalMapRenderToTexture::LocalMapRenderToTexture(osg::Node* sceneRoot, int res, int mapWorldSize, float x, float y,

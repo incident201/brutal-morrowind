@@ -74,10 +74,11 @@ void ESM::LuaScriptsCfg::load(ESMReader& esm)
         while (esm.isNextSub("LUAR"))
         {
             esm.getSubHeader();
+            const auto idSize = esm.getSubSizeMinus(sizeof(char));
             script.mRecords.emplace_back();
             ESM::LuaScriptCfg::PerRecordCfg& recordCfg = script.mRecords.back();
             recordCfg.mAttach = readBool(esm);
-            recordCfg.mRecordId = esm.getRefId(esm.getSubSize() - 1);
+            recordCfg.mRecordId = esm.getRefId(idSize);
             recordCfg.mInitializationData = loadLuaBinaryData(esm);
         }
         while (esm.isNextSub("LUAI"))

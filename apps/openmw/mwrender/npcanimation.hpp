@@ -169,7 +169,7 @@ namespace MWRender
         PartHolderPtr mObjectParts[ESM::PRT_Count];
         std::array<std::string, ESM::PRT_Count> mPartModels;
         std::array<std::string, ESM::PRT_Count> mFirstPersonWristCoverage;
-        std::array<MWSound::Sound*, ESM::PRT_Count> mSounds;
+        std::array<ESM::RefId, ESM::PRT_Count> mSoundIds;
 
         const ESM::NPC* mNpc;
         VFS::Path::Normalized mHeadModel;
@@ -549,6 +549,7 @@ namespace MWRender
             std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight);
 
         void removeIndividualPart(ESM::PartReferenceType type);
+        void stopPartSounds();
         void reserveIndividualPart(ESM::PartReferenceType type, int group, int priority);
 
         void fitFirstPersonRobe(osg::Node& node);

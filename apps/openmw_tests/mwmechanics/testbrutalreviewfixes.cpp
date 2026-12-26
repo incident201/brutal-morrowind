@@ -51,6 +51,7 @@
 #include <map>
 #include <span>
 #include <utility>
+#include <apps/openmw/mwphysics/actor.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <apps/openmw/mwphysics/projectile.hpp>
 #include <apps/openmw/mwstate/statemanagerimp.hpp>
@@ -70,6 +71,9 @@
 #include <components/esm3/projectilestate.hpp>
 #include <components/esm3/spellstate.hpp>
 #include <components/misc/convert.hpp>
+#include <components/resource/physicsshape.hpp>
+#include <components/settings/values.hpp>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/shadowcullcapture.hpp>
 #include <components/sceneutil/util.hpp>
@@ -890,6 +894,61 @@ namespace
         std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*>& mStatsByRef;
     };
 
+    TEST(BrutalUpstreamFixes, LineOfSightRespectsFrameBoundariesAndActorLifetime)
+    {
+        struct NoStats : Misc::FrameStats
+        {
+            bool collectStats(const std::string&) const override { return false; }
+            void setAttribute(unsigned int, const std::string&, double) override {}
+        } stats;
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+        MWClass::Npc::registerSelf();
+        ESM::NPC npc;
+        npc.blank();
+        ESM::CellRef ref;
+        ref.blank();
+        MWWorld::LiveCellRef<ESM::NPC> live(ref, &npc);
+        MWMechanics::NpcStats npcStats;
+        std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*> lookup{ { &live, &npcStats } };
+        TestNpcStubClass stub(lookup);
+        live.mClass = &stub;
+        Resource::PhysicsShape shape;
+        shape.mCollisionBox.mExtents = { 5, 5, 10 };
+        MWPhysics::PhysicsTaskScheduler scheduler(1.f / 60.f);
+        JPH::BodyCreationSettings wall(new JPH::BoxShape({ 2, 20, 40 }), { 50, 0, 0 }, JPH::Quat::sIdentity(),
+            JPH::EMotionType::Static, MWPhysics::ObjectLayers::WORLD);
+        auto* body = scheduler.createPhysicsBody(wall);
+        scheduler.addCollisionObject(body);
+        const auto makeActor = [&](float x) {
+            auto actor = std::make_shared<MWPhysics::Actor>(MWWorld::Ptr(&live), shape, &scheduler, false,
+                DetourNavigator::CollisionShapeType::Aabb);
+            actor->setSimulationPosition({ x, 0, 0 }); // Leave the initial teleport state.
+            actor->setPosition({ x, 0, 0 });
+            return actor;
+        };
+        auto first = makeActor(0);
+        auto second = makeActor(100);
+        EXPECT_FALSE(scheduler.getLineOfSight(first, second));
+        second->setPosition({ 25, 0, 0 });
+        EXPECT_FALSE(scheduler.getLineOfSight(second, first)); // Same pair within this frame.
+        float accumulated = 0.f;
+        std::vector<MWPhysics::Simulation> simulations;
+        scheduler.applyQueuedMovements(0.f, accumulated, simulations, Misc::FrameClock::now(), 1, stats);
+        second->setPosition({ 100, 0, 0 });
+        EXPECT_FALSE(scheduler.getLineOfSight(first, second)); // Default expiry must not precompute the next frame.
+
+        scheduler.resetSimulation({});
+        // Keep the address fixed while replacing the owner, as in a reused allocation.
+        auto oldOwner = std::shared_ptr<MWPhysics::Actor>(second.get(), [](auto*) {});
+        EXPECT_FALSE(scheduler.getLineOfSight(first, oldOwner));
+        oldOwner.reset();
+        second->setPosition({ 25, 0, 0 });
+        EXPECT_TRUE(scheduler.getLineOfSight(first, second));
+        scheduler.destroyCollisionObject(body);
+    }
+
     void insertFloatGmst(MWWorld::ESMStore& store, std::string_view id, float value)
     {
         ESM::GameSetting gmst;
@@ -906,6 +965,41 @@ namespace
         gmst.mId = ESM::RefId::stringRefId(id);
         gmst.mValue = ESM::Variant(value);
         store.insertStatic(gmst);
+    }
+
+    TEST(BrutalUpstreamFixes, RestoreFatigueNeedsAPositiveMaximum)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+        MWClass::Npc::registerSelf();
+        insertFloatGmst(store, "fEffectCostMult", 0.5f);
+        insertFloatGmst(store, "iAlchemyMod", 2.f);
+        ESM::MagicEffect restore;
+        restore.blank();
+        restore.mId = ESM::MagicEffect::RestoreFatigue;
+        restore.mData.mBaseCost = 2.f;
+        restore.mData.mFlags = ESM::MagicEffect::CastSelf;
+        store.insertStatic(restore);
+        store.setUp();
+        ESM::NPC actor;
+        actor.blank();
+        ESM::CellRef ref;
+        ref.blank();
+        MWWorld::LiveCellRef<ESM::NPC> live(ref, &actor);
+        MWMechanics::NpcStats stats;
+        std::map<const MWWorld::LiveCellRefBase*, MWMechanics::NpcStats*> lookup{ { &live, &stats } };
+        TestNpcStubClass stub(lookup);
+        live.mClass = &stub;
+        const ESM::ENAMstruct effect{ restore.mId, {}, {}, ESM::RT_Self, 0, 1, 10, 10 };
+        MWMechanics::DynamicStat<float> fatigue(0.f);
+        fatigue.setCurrent(-10.f, true);
+        stats.setFatigue(fatigue);
+        EXPECT_EQ(MWMechanics::rateEffect(effect, MWWorld::Ptr(&live), {}), 0.f);
+        fatigue = MWMechanics::DynamicStat<float>(100.f);
+        fatigue.setCurrent(10.f);
+        stats.setFatigue(fatigue);
+        EXPECT_GT(MWMechanics::rateEffect(effect, MWWorld::Ptr(&live), {}), 0.f);
     }
 
     TEST(BrutalUpstreamFixes, MagicEffectsQuantizationEliminatesDriftAndRoundTrips)

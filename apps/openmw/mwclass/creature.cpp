@@ -738,13 +738,7 @@ namespace MWClass
     MWWorld::Ptr Creature::copyToCellImpl(const MWWorld::ConstPtr& ptr, MWWorld::CellStore& cell) const
     {
         const MWWorld::LiveCellRef<ESM::Creature>* ref = ptr.get<ESM::Creature>();
-        MWWorld::Ptr newPtr(cell.insert(ref), &cell);
-        if (newPtr.getRefData().getCustomData())
-        {
-            MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
-            newPtr.getClass().getContainerStore(newPtr).setPtr(newPtr);
-        }
-        return newPtr;
+        return MWWorld::Ptr(cell.insert(ref), &cell);
     }
 
     bool Creature::isBipedal(const MWWorld::ConstPtr& ptr) const

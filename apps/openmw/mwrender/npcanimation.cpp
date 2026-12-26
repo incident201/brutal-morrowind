@@ -1124,8 +1124,6 @@ namespace MWRender
             mPartPriorities[i] = 0;
         }
 
-        std::fill(mSounds.begin(), mSounds.end(), nullptr);
-
         updateNpcBase();
     }
 
@@ -2042,7 +2040,8 @@ namespace MWRender
 
     void NpcAnimation::removeFromScene()
     {
-        // Release requests before the deferred destruction of this animation.
+        // Release requests and stop looping part sounds on the main thread before deferred destruction.
+        stopPartSounds();
         mWeaponPreloads.clear();
         mWeaponPreloader.reset();
         ActorAnimation::removeFromScene();
@@ -7641,10 +7640,25 @@ namespace MWRender
         mObjectParts[type].reset();
         mPartModels[type].clear();
         mFirstPersonWristCoverage[type].clear();
-        if (mSounds[type] != nullptr && !mSoundsDisabled)
+        if (!mSoundIds[type].empty() && !mSoundsDisabled)
         {
-            MWBase::Environment::get().getSoundManager()->stopSound(mSounds[type]);
-            mSounds[type] = nullptr;
+            MWBase::Environment::get().getSoundManager()->stopSound3D(mPtr, mSoundIds[type]);
+            mSoundIds[type] = ESM::RefId();
+        }
+    }
+
+    void NpcAnimation::stopPartSounds()
+    {
+        if (mSoundsDisabled)
+            return;
+        const auto soundManager = MWBase::Environment::get().getSoundManager();
+        for (ESM::RefId& soundId : mSoundIds)
+        {
+            if (!soundId.empty())
+            {
+                soundManager->stopSound3D(mPtr, soundId);
+                soundId = ESM::RefId();
+            }
         }
     }
 
@@ -7899,8 +7913,9 @@ namespace MWRender
                 const auto soundId = csi->getClass().getSound(*csi);
                 if (!soundId.empty())
                 {
-                    mSounds[type] = MWBase::Environment::get().getSoundManager()->playSound3D(
-                        mPtr, soundId, 1.0f, 1.0f, MWSound::Type::Sfx, MWSound::PlayMode::Loop);
+                    if (MWBase::Environment::get().getSoundManager()->playSound3D(
+                            mPtr, soundId, 1.0f, 1.0f, MWSound::Type::Sfx, MWSound::PlayMode::Loop))
+                        mSoundIds[type] = soundId;
                 }
             }
         }

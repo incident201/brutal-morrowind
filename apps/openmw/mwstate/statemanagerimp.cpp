@@ -74,6 +74,7 @@
 
 void MWState::StateManager::cleanup(bool force)
 {
+    mAskLoadRecent = false;
     mSaveAsNew = false;
     mPendingPostLoadRecovery.reset();
     if (auto* lua = dynamic_cast<MWLua::LuaManager*>(&*MWBase::Environment::get().getLuaManager()))

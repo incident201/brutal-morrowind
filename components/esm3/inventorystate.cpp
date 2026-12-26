@@ -79,11 +79,8 @@ namespace ESM
 
         while (esm.isNextSub("EQUI"))
         {
-            esm.getSubHeader();
-            int32_t equipIndex;
-            esm.getT(equipIndex);
-            int32_t slot;
-            esm.getT(slot);
+            int32_t equipIndex, slot;
+            esm.getHT(equipIndex, slot);
             mEquipmentSlots[equipIndex] = slot;
         }
 
@@ -91,7 +88,11 @@ namespace ESM
         {
             esm.getSubHeader();
             uint32_t slotsCount = 0;
+            const auto payload = esm.getSubSizeMinus(sizeof(slotsCount));
             esm.getT(slotsCount);
+            constexpr std::size_t entrySize = 2 * sizeof(int32_t);
+            if (payload % entrySize != 0 || slotsCount != payload / entrySize)
+                esm.fail("Equipment slot count does not match EQIP size");
             for (; slotsCount > 0; --slotsCount)
             {
                 int32_t equipIndex;

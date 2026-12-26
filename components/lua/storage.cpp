@@ -54,23 +54,17 @@ namespace LuaUtil
 
     void LuaStorage::Section::runCallbacks(sol::optional<std::string_view> changedKey)
     {
+        // A subscriber may add subscribers to either list, including during compaction.
+        const auto invalid = [](const Callback& callback) { return !callback.isValid(); };
+        std::erase_if(mCallbacks, invalid);
+        std::erase_if(mMenuScriptsCallbacks, invalid);
+        const auto callbacks = mCallbacks;
+        const auto menuCallbacks = mMenuScriptsCallbacks;
         mStorage->mRunningCallbacks.insert(this);
-        mCallbacks.erase(std::remove_if(mCallbacks.begin(), mCallbacks.end(),
-                             [&](const Callback& callback) {
-                                 bool valid = callback.isValid();
-                                 if (valid)
-                                     callback.tryCall(mSectionName, changedKey);
-                                 return !valid;
-                             }),
-            mCallbacks.end());
-        mMenuScriptsCallbacks.erase(std::remove_if(mMenuScriptsCallbacks.begin(), mMenuScriptsCallbacks.end(),
-                                        [&](const Callback& callback) {
-                                            bool valid = callback.isValid();
-                                            if (valid)
-                                                callback.tryCall(mSectionName, changedKey);
-                                            return !valid;
-                                        }),
-            mMenuScriptsCallbacks.end());
+        for (const auto& callback : callbacks)
+            callback.tryCall(mSectionName, changedKey);
+        for (const auto& callback : menuCallbacks)
+            callback.tryCall(mSectionName, changedKey);
         mStorage->mRunningCallbacks.erase(this);
     }
 

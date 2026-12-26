@@ -144,8 +144,8 @@ namespace MWInput
                 // Temporary mouse binding until keyboard controls are available:
                 if (arg.button == SDL_CONTROLLER_BUTTON_A) // We'll pretend that A is left click.
                 {
-                    bool mousePressSuccess = mMouseManager->injectMouseButtonPress(SDL_BUTTON_LEFT);
                     mGamepadMousePressed = true;
+                    bool mousePressSuccess = mMouseManager->injectMouseButtonPress(SDL_BUTTON_LEFT);
                     if (MyGUI::InputManager::getInstance().getMouseFocusWidget())
                     {
                         MyGUI::Button* b
@@ -172,6 +172,16 @@ namespace MWInput
 
     void ControllerManager::buttonReleased(int deviceID, const SDL_ControllerButtonEvent& arg)
     {
+        // The press itself can close the GUI or change the cursor mode.
+        if (arg.button == SDL_CONTROLLER_BUTTON_A && mGamepadMousePressed)
+        {
+            mGamepadMousePressed = false;
+            const bool handled = mMouseManager->injectMouseButtonRelease(SDL_BUTTON_LEFT);
+            if (mBindingsManager->isDetectingBindingState())
+                return; // Do not bind the click that started binding detection.
+            mBindingsManager->setPlayerControlsEnabled(!handled);
+        }
+
         if (mBindingsManager->isDetectingBindingState())
         {
             mBindingsManager->controllerButtonReleased(deviceID, arg);
@@ -188,24 +198,7 @@ namespace MWInput
             return;
 
         mJoystickLastUsed = true;
-        if (MWBase::Environment::get().getWindowManager()->isGuiMode())
-        {
-            if (mGamepadGuiCursorEnabled && (!Settings::gui().mControllerMenus || mGamepadMousePressed))
-            {
-                // Temporary mouse binding until keyboard controls are available:
-                if (arg.button == SDL_CONTROLLER_BUTTON_A) // We'll pretend that A is left click.
-                {
-                    bool mousePressSuccess = mMouseManager->injectMouseButtonRelease(SDL_BUTTON_LEFT);
-                    mGamepadMousePressed = false;
-                    if (mBindingsManager->isDetectingBindingState()) // If the player just triggered binding, don't let
-                                                                     // button release bind.
-                        return;
-
-                    mBindingsManager->setPlayerControlsEnabled(!mousePressSuccess);
-                }
-            }
-        }
-        else
+        if (!MWBase::Environment::get().getWindowManager()->isGuiMode())
             mBindingsManager->setPlayerControlsEnabled(true);
 
         // esc, to leave initial movie screen
@@ -224,19 +217,30 @@ namespace MWInput
         }
 
         if (!Settings::input().mEnableController || MWBase::Environment::get().getInputManager()->controlsDisabled())
+        {
+            mBindingsManager->resetControllerAxis(arg.axis);
             return;
+        }
 
         mJoystickLastUsed = true;
         if (MWBase::Environment::get().getWindowManager()->isGuiMode())
         {
             if (gamepadToGuiControl(arg))
+            {
+                mBindingsManager->resetControllerAxis(arg.axis);
                 return;
+            }
         }
-        else if (mBindingsManager->actionIsActive(A_TogglePOV)
-            && (arg.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT || arg.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT))
+        else if (arg.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT || arg.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT)
         {
-            // Preview Mode Gamepad Zooming; do not propagate to mBindingsManager
-            return;
+            if (arg.value <= Settings::gui().mControllerTriggerReleaseThreshold)
+                (arg.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? mRightTriggerGuiPressed : mLeftTriggerGuiPressed) = false;
+            if (mBindingsManager->actionIsActive(A_TogglePOV))
+            {
+                // Preview mode gamepad zooming.
+                mBindingsManager->resetControllerAxis(arg.axis);
+                return;
+            }
         }
         mBindingsManager->controllerAxisMoved(deviceID, arg);
     }
@@ -249,7 +253,16 @@ namespace MWInput
 
     void ControllerManager::controllerRemoved(const SDL_ControllerDeviceEvent& arg)
     {
+        if (mGamepadMousePressed)
+        {
+            mGamepadMousePressed = false;
+            mMouseManager->injectMouseButtonRelease(SDL_BUTTON_LEFT);
+        }
+        mLeftTriggerGuiPressed = false;
+        mRightTriggerGuiPressed = false;
+        mJoystickLastUsed = false;
         mBindingsManager->controllerRemoved(arg);
+        enableGyroSensor();
     }
 
     bool ControllerManager::gamepadToGuiControl(const SDL_ControllerButtonEvent& arg)

@@ -520,9 +520,8 @@ namespace MWMechanics
                     std::string_view marker
                         = (effect.mEffectId == ESM::MagicEffect::DivineIntervention) ? "divinemarker" : "templemarker";
                     world->teleportToClosestMarker(target, ESM::RefId::stringRefId(marker));
-                    if (!caster.isEmpty())
+                    if (auto* anim = caster.isEmpty() ? nullptr : world->getAnimation(caster))
                     {
-                        MWRender::Animation* anim = world->getAnimation(caster);
                         anim->removeEffect(effect.mEffectId.getRefIdString());
                         const ESM::Static* fx
                             = world->getStore().get<ESM::Static>().search(ESM::RefId::stringRefId("VFX_Summon_end"));
@@ -561,11 +560,8 @@ namespace MWMechanics
                         ESM::RefId dest = markedCell->getCell()->getId();
                         MWWorld::ActionTeleport action(dest, markedPosition, false);
                         action.execute(target);
-                        if (!caster.isEmpty())
-                        {
-                            MWRender::Animation* anim = world->getAnimation(caster);
+                        if (auto* anim = caster.isEmpty() ? nullptr : world->getAnimation(caster))
                             anim->removeEffect(effect.mEffectId.getRefIdString());
-                        }
                     }
                 }
                 else if (caster == getPlayer())

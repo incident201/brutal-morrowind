@@ -2081,6 +2081,10 @@ namespace MWGui
 
     void WindowManager::clear()
     {
+        // InventoryWindow::clear destroys the model that holds the drag filter.
+        if (mDragAndDrop)
+            mDragAndDrop->finish(false);
+
         mPlayerBounty = -1;
         mPlayerDeathFading = false;
         mDamageVignetteTime = 0.f;

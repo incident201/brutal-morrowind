@@ -1355,6 +1355,8 @@ namespace NifOsg
                 ParticleAgeSetter particletemplate(std::max(0.f, particle.mAge));
 
                 osgParticle::Particle* created = partsys->createParticle(&particletemplate);
+                if (!created) // Some meshes declare more active particles than the system's quota.
+                    break;
                 created->setLifeTime(particle.mLifespan);
 
                 // Note this position and velocity is not correct for a particle system with absolute reference frame,

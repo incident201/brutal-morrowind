@@ -37,7 +37,7 @@ namespace MWGui
         void onItemConsumed();
         void onFrame();
 
-        void finish();
+        void finish(bool updateView = true);
 
     private:
         void updateDraggedCount(std::size_t desiredCount);

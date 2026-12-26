@@ -55,6 +55,7 @@ namespace DetourNavigator
         std::chrono::steady_clock::time_point mProcessTime;
         ChangeType mChangeType;
         JobState mState = JobState::Initial;
+        std::size_t mWorldspaceGeneration = 0;
         std::vector<std::byte> mInput;
         std::shared_ptr<RecastMesh> mRecastMesh;
         std::optional<TileData> mCachedTileData;
@@ -198,6 +199,9 @@ namespace DetourNavigator
             OffMeshConnectionsManager& offMeshConnectionsManager, std::unique_ptr<NavMeshDb>&& db);
         ~AsyncNavMeshUpdater();
 
+        // Called when NavMeshManager replaces all per-agent meshes, including when returning to an earlier cell.
+        void resetWorldspace();
+
         void post(const AgentBounds& agentBounds, const SharedNavMeshCacheItem& navMeshCacheItem,
             const TilePosition& playerTile, ESM::RefId worldspace,
             const std::map<TilePosition, ChangeType>& changedTiles);
@@ -220,13 +224,13 @@ namespace DetourNavigator
         mutable std::mutex mMutex;
         std::condition_variable mHasJob;
         std::condition_variable mDone;
-        std::condition_variable mProcessed;
+        std::size_t mWorldspaceGeneration = 0;
         std::list<Job> mJobs;
         JobQueue mWaiting;
         std::set<std::tuple<AgentBounds, TilePosition>> mPushed;
         Misc::ScopeGuarded<TilePosition> mPlayerTile;
         NavMeshTilesCache mNavMeshTilesCache;
-        Misc::ScopeGuarded<std::set<std::tuple<AgentBounds, TilePosition>>> mProcessingTiles;
+        std::set<std::tuple<AgentBounds, TilePosition>> mProcessingTiles;
         std::map<std::tuple<AgentBounds, TilePosition>, std::chrono::steady_clock::time_point> mLastUpdates;
         std::set<std::tuple<AgentBounds, TilePosition>> mPresentTiles;
         std::vector<std::thread> mThreads;
@@ -253,7 +257,9 @@ namespace DetourNavigator
 
         bool lockTile(std::size_t jobId, const AgentBounds& agentBounds, const TilePosition& changedTile);
 
-        void unlockTile(std::size_t jobId, const AgentBounds& agentBounds, const TilePosition& changedTile);
+        void unlockTile(const Job& job);
+
+        void setTilePresent(const Job& job, bool present);
 
         inline std::size_t getTotalJobs() const;
 

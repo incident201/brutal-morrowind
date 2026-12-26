@@ -22,10 +22,29 @@
 
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
 {
+    // A result can outlive the scene, even for a synchronous ray kept by a script.
+    struct LuaRayResult
+    {
+        bool mHit;
+        osg::Vec3f mHitPos;
+        osg::Vec3f mHitNormal;
+        std::optional<MWLua::ObjectId> mHitObject;
+
+        explicit LuaRayResult(const MWPhysics::RayCastingResult& result)
+            : mHit(result.mHit)
+            , mHitPos(result.mHitPos)
+            , mHitNormal(result.mHitNormal)
+        {
+            if (!result.mHitObject.isEmpty())
+                mHitObject = MWLua::getId(result.mHitObject);
+        }
+    };
+
     template <class T = MWWorld::Ptr>
     std::vector<T> parseIgnoreList(const sol::table& options)
     {
@@ -34,12 +53,12 @@ namespace
         if (const auto& ignoreObj = options.get<sol::optional<sol::object>>("ignore"))
         {
             if (ignoreObj->is<MWLua::LObject>())
-                ignore.push_back(ignoreObj->as<MWLua::LObject>().ptr());
+                ignore.emplace_back(ignoreObj->as<MWLua::LObject>().ptr());
             else if (ignoreObj->is<MWLua::LObjectList>())
             {
                 for (const MWLua::ObjectId& id : *ignoreObj->as<MWLua::LObjectList>().mIds)
                 {
-                    ignore.push_back(MWLua::LObject(id).ptr());
+                    ignore.emplace_back(MWLua::LObject(id).ptr());
                 }
             }
             else
@@ -47,7 +66,7 @@ namespace
                 // ignoreObj->as throws if the type doesn't match, but an unchecked value.as crashes...
                 ignoreObj->as<sol::lua_table>().for_each([&](sol::object _, sol::object value) {
                     if (value.is<MWLua::LObject>())
-                        ignore.push_back(value.as<MWLua::LObject>().ptr());
+                        ignore.emplace_back(value.as<MWLua::LObject>().ptr());
                     else
                         throw std::runtime_error("Table value is not a GameObject");
                 });
@@ -77,7 +96,7 @@ namespace
 namespace sol
 {
     template <>
-    struct is_automagical<MWPhysics::RayCastingResult> : std::false_type
+    struct is_automagical<LuaRayResult> : std::false_type
     {
     };
 }
@@ -90,29 +109,29 @@ namespace MWLua
         sol::table api(lua, sol::create);
         ObjectLists* objectLists = context.mObjectLists;
 
-        sol::usertype<MWPhysics::RayCastingResult> rayResult
-            = lua.new_usertype<MWPhysics::RayCastingResult>("RayCastingResult");
-        rayResult["hit"] = sol::readonly_property([](const MWPhysics::RayCastingResult& r) { return r.mHit; });
+        sol::usertype<LuaRayResult> rayResult
+            = lua.new_usertype<LuaRayResult>("RayCastingResult");
+        rayResult["hit"] = sol::readonly_property([](const LuaRayResult& r) { return r.mHit; });
         rayResult["hitPos"]
-            = sol::readonly_property([](const MWPhysics::RayCastingResult& r) -> sol::optional<osg::Vec3f> {
+            = sol::readonly_property([](const LuaRayResult& r) -> sol::optional<osg::Vec3f> {
                   if (r.mHit)
                       return r.mHitPos;
                   else
                       return sol::nullopt;
               });
         rayResult["hitNormal"]
-            = sol::readonly_property([](const MWPhysics::RayCastingResult& r) -> sol::optional<osg::Vec3f> {
+            = sol::readonly_property([](const LuaRayResult& r) -> sol::optional<osg::Vec3f> {
                   if (r.mHit)
                       return r.mHitNormal;
                   else
                       return sol::nullopt;
               });
         rayResult["hitObject"]
-            = sol::readonly_property([](const MWPhysics::RayCastingResult& r) -> sol::optional<LObject> {
-                  if (r.mHitObject.isEmpty())
+            = sol::readonly_property([](const LuaRayResult& r) -> sol::optional<LObject> {
+                  if (!r.mHitObject)
                       return sol::nullopt;
                   else
-                      return LObject(getId(r.mHitObject));
+                      return LObject(*r.mHitObject);
               });
 
         api["COLLISION_TYPE"] = LuaUtil::makeStrictReadOnly(LuaUtil::tableFromPairs<std::string_view, uint16_t>(lua,
@@ -143,7 +162,7 @@ namespace MWLua
             const MWPhysics::RayCastingInterface* rayCasting = MWBase::Environment::get().getWorld()->getRayCasting();
             if (radius <= 0)
             {
-                return rayCasting->castRay(from, to, ignore, {}, collisionType);
+                return LuaRayResult(rayCasting->castRay(from, to, ignore, {}, collisionType));
             }
             else
             {
@@ -152,7 +171,7 @@ namespace MWLua
                     if (!ptr.isEmpty())
                         throw std::logic_error("Currently castRay doesn't support `ignore` when radius > 0");
                 }
-                return rayCasting->castSphere(from, to, radius, collisionType);
+                return LuaRayResult(rayCasting->castSphere(from, to, radius, collisionType));
             }
         };
         // TODO: async raycasting
@@ -188,22 +207,27 @@ namespace MWLua
 
             MWPhysics::RayCastingResult res;
             MWBase::Environment::get().getWorld()->castRenderingRay(res, from, to, false, false, false, ignore);
-            return res;
+            return LuaRayResult(res);
         };
         api["asyncCastRenderingRay"] = [context](const sol::table& callback, const osg::Vec3f& from,
                                            const osg::Vec3f& to, const sol::optional<sol::table>& options) {
-            std::vector<MWWorld::Ptr> ignore;
-            if (options.has_value())
-            {
-                ignore = parseIgnoreList(*options);
-            }
+            std::vector<MWWorld::SafePtr> ignoredObjects;
+            if (options)
+                ignoredObjects = parseIgnoreList<MWWorld::SafePtr>(*options);
 
             context.mLuaManager->addAction(
-                [context, ignore = std::move(ignore), callback = LuaUtil::Callback::fromLua(callback), from, to] {
+                [context, ignoredObjects = std::move(ignoredObjects), callback = LuaUtil::Callback::fromLua(callback),
+                    from, to] {
+                    std::vector<MWWorld::Ptr> ignore;
+                    ignore.reserve(ignoredObjects.size());
+                    for (const auto& object : ignoredObjects)
+                        if (const auto& ptr = object.ptrOrEmpty(); !ptr.isEmpty())
+                            ignore.push_back(ptr);
+
                     MWPhysics::RayCastingResult res;
                     MWBase::Environment::get().getWorld()->castRenderingRay(res, from, to, false, false, false, ignore);
                     context.mLuaManager->queueCallback(
-                        callback, sol::main_object(context.mLua->unsafeState(), sol::in_place, res));
+                        callback, sol::main_object(context.mLua->unsafeState(), sol::in_place, LuaRayResult(res)));
                 });
         };
 

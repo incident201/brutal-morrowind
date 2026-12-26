@@ -222,9 +222,11 @@ namespace ESM
         if (value.starts_with(indexRefIdPrefix))
         {
             ESM::RecNameInts recordType{};
+            constexpr std::size_t separator = indexRefIdPrefix.size() + sizeof(recordType);
+            if (value.size() <= separator || value[separator] != ':')
+                throw std::runtime_error("Invalid IndexRefId format");
             std::memcpy(&recordType, value.data() + indexRefIdPrefix.size(), sizeof(recordType));
-            return ESM::RefId::index(recordType,
-                deserializeHexIntegral<std::uint32_t>(indexRefIdPrefix.size() + sizeof(recordType) + 1, value));
+            return ESM::RefId::index(recordType, deserializeHexIntegral<std::uint32_t>(separator + 1, value));
         }
 
         if (value.starts_with(esm3ExteriorCellRefIdPrefix))

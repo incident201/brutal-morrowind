@@ -427,6 +427,8 @@ namespace MWMechanics
 
                 const MWMechanics::CreatureStats& stats = actor.getClass().getCreatureStats(actor);
                 const DynamicStat<float>& current = stats.getDynamic(targetStat);
+                if (current.getModified() <= 0.f)
+                    return 0.f;
                 // NB: this currently assumes the hardcoded magic effect flags are used
                 const float magnitude = (effect.mMagnMin + effect.mMagnMax) / 2.f;
                 const float toHeal = magnitude * std::max(1, effect.mDuration);

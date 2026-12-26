@@ -92,16 +92,18 @@ namespace ESM
             {
                 esm.getSubHeader();
                 float value;
+                const auto idSize = esm.getSubSizeMinus(sizeof(value));
                 esm.getT(value);
-                ESM::RefId attribute = esm.getRefId(esm.getSubSize() - sizeof(value));
+                ESM::RefId attribute = esm.getRefId(idSize);
                 mSaveAttributes[attribute] = value;
             }
             while (esm.isNextSub("WWSK"))
             {
                 esm.getSubHeader();
                 float value;
+                const auto idSize = esm.getSubSizeMinus(sizeof(value));
                 esm.getT(value);
-                ESM::RefId skill = esm.getRefId(esm.getSubSize() - sizeof(value));
+                ESM::RefId skill = esm.getRefId(idSize);
                 mSaveSkills[skill] = value;
             }
         }

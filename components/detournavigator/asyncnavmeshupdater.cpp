@@ -54,7 +54,7 @@ namespace DetourNavigator
         bool isAbsentTileTooClose(const TilePosition& position, int distance,
             const std::set<std::tuple<AgentBounds, TilePosition>>& pushedTiles,
             const std::set<std::tuple<AgentBounds, TilePosition>>& presentTiles,
-            const Misc::ScopeGuarded<std::set<std::tuple<AgentBounds, TilePosition>>>& processingTiles)
+            const std::set<std::tuple<AgentBounds, TilePosition>>& processingTiles)
         {
             const auto isAbsentAndCloserThan = [&](const std::tuple<AgentBounds, TilePosition>& v) {
                 return presentTiles.find(v) == presentTiles.end()
@@ -62,10 +62,7 @@ namespace DetourNavigator
             };
             if (std::any_of(pushedTiles.begin(), pushedTiles.end(), isAbsentAndCloserThan))
                 return true;
-            if (const auto locked = processingTiles.lockConst();
-                std::any_of(locked->begin(), locked->end(), isAbsentAndCloserThan))
-                return true;
-            return false;
+            return std::any_of(processingTiles.begin(), processingTiles.end(), isAbsentAndCloserThan);
         }
 
         auto getAgentAndTile(const Job& job) noexcept
@@ -307,6 +304,17 @@ namespace DetourNavigator
         stop();
     }
 
+    void AsyncNavMeshUpdater::resetWorldspace()
+    {
+        const std::scoped_lock lock(mMutex);
+        ++mWorldspaceGeneration;
+        mPushed.clear();
+        mProcessingTiles.clear();
+        mLastUpdates.clear();
+        mPresentTiles.clear();
+        mDone.notify_all();
+    }
+
     void AsyncNavMeshUpdater::post(const AgentBounds& agentBounds, const SharedNavMeshCacheItem& navMeshCacheItem,
         const TilePosition& playerTile, ESM::RefId worldspace, const std::map<TilePosition, ChangeType>& changedTiles)
     {
@@ -343,6 +351,7 @@ namespace DetourNavigator
 
                 const JobIt it = mJobs.emplace(
                     mJobs.end(), agentBounds, navMeshCacheItem, worldspace, changedTile, changeType, processTime);
+                it->mWorldspaceGeneration = mWorldspaceGeneration;
 
                 Log(Debug::Debug) << "Post job " << it->mId << " for agent=(" << it->mAgentBounds << ")"
                                   << " changedTile=(" << it->mChangedTile << ")"
@@ -449,11 +458,8 @@ namespace DetourNavigator
 
     void AsyncNavMeshUpdater::waitUntilAllJobsDone()
     {
-        {
-            std::unique_lock<std::mutex> lock(mMutex);
-            mDone.wait(lock, [this] { return mJobs.empty(); });
-        }
-        mProcessingTiles.wait(mProcessed, [](const auto& v) { return v.empty(); });
+        std::unique_lock<std::mutex> lock(mMutex);
+        mDone.wait(lock, [this] { return mJobs.empty(); });
     }
 
     AsyncNavMeshUpdaterStats AsyncNavMeshUpdater::getStats() const
@@ -464,8 +470,8 @@ namespace DetourNavigator
             result.mJobs = mJobs.size();
             result.mWaiting = mWaiting.getStats();
             result.mPushed = mPushed.size();
+            result.mProcessing = mProcessingTiles.size();
         }
-        result.mProcessing = mProcessingTiles.lockConst()->size();
         if (mDbWorker != nullptr)
             result.mDb = mDbWorker->getStats();
         result.mCache = mNavMeshTilesCache.getStats();
@@ -490,14 +496,14 @@ namespace DetourNavigator
                     switch (status)
                     {
                         case JobStatus::Done:
-                            unlockTile(job->mId, job->mAgentBounds, job->mChangedTile);
+                            unlockTile(*job);
                             if (job->mGeneratedNavMeshData != nullptr)
                                 mDbWorker->enqueueJob(job);
                             else
                                 removeJob(job);
                             break;
                         case JobStatus::Fail:
-                            unlockTile(job->mId, job->mAgentBounds, job->mChangedTile);
+                            unlockTile(*job);
                             removeJob(job);
                             break;
                         case JobStatus::MemoryCacheMiss:
@@ -514,7 +520,7 @@ namespace DetourNavigator
                                         << " changedTile=(" << job->mChangedTile << ")"
                                         << " changeType=" << job->mChangeType
                                         << " by thread=" << std::this_thread::get_id() << ": " << e.what();
-                    unlockTile(job->mId, job->mAgentBounds, job->mChangedTile);
+                    unlockTile(*job);
                     removeJob(job);
                 }
             }
@@ -545,6 +551,7 @@ namespace DetourNavigator
             Log(Debug::Debug) << "Ignore add tile by job " << job.mId << ": too far from player";
             job.mChangeType = ChangeType::remove;
             navMeshCacheItem->lock()->removeTile(job.mChangedTile);
+            setTilePresent(job, false);
             return JobStatus::Done;
         }
 
@@ -561,11 +568,8 @@ namespace DetourNavigator
 
     JobStatus AsyncNavMeshUpdater::markAsEmpty(const Job& job, GuardedNavMeshCacheItem& navMeshCacheItem)
     {
-        {
-            const std::scoped_lock lock(mMutex);
-            mPresentTiles.erase(getAgentAndTile(job));
-        }
         navMeshCacheItem.lock()->markAsEmpty(job.mChangedTile);
+        setTilePresent(job, false);
         return JobStatus::Done;
     }
 
@@ -705,15 +709,9 @@ namespace DetourNavigator
         mRecastMeshManager.get().reportNavMeshChange(job.mChangedTile, recastMesh.getVersion(), navMeshVersion);
 
         if (status == UpdateNavMeshStatus::removed || status == UpdateNavMeshStatus::lost)
-        {
-            const std::scoped_lock lock(mMutex);
-            mPresentTiles.erase(std::make_tuple(job.mAgentBounds, job.mChangedTile));
-        }
+            setTilePresent(job, false);
         else if (isSuccess(status) && status != UpdateNavMeshStatus::ignored)
-        {
-            const std::scoped_lock lock(mMutex);
-            mPresentTiles.insert(std::make_tuple(job.mAgentBounds, job.mChangedTile));
-        }
+            setTilePresent(job, true);
 
         try
         {
@@ -759,6 +757,15 @@ namespace DetourNavigator
 
         Log(Debug::Debug) << "Pop job " << job->mId << " by thread=" << std::this_thread::get_id();
 
+        // A DB read may also have put an old job back on the queue.
+        if (job->mWorldspaceGeneration != mWorldspaceGeneration)
+        {
+            mJobs.erase(job);
+            if (mJobs.empty())
+                mDone.notify_all();
+            return mJobs.end();
+        }
+
         if (job->mRecastMesh != nullptr)
             return job;
 
@@ -782,18 +789,28 @@ namespace DetourNavigator
     {
         Log(Debug::Debug) << "Locking tile by job " << jobId << " agent=" << agentBounds << " changedTile=("
                           << changedTile << ")";
-        return mProcessingTiles.lock()->emplace(agentBounds, changedTile).second;
+        return mProcessingTiles.emplace(agentBounds, changedTile).second;
     }
 
-    void AsyncNavMeshUpdater::unlockTile(
-        std::size_t jobId, const AgentBounds& agentBounds, const TilePosition& changedTile)
+    void AsyncNavMeshUpdater::unlockTile(const Job& job)
     {
-        auto locked = mProcessingTiles.lock();
-        locked->erase(std::tie(agentBounds, changedTile));
-        Log(Debug::Debug) << "Unlocked tile by job " << jobId << " agent=" << agentBounds << " changedTile=("
-                          << changedTile << ")";
-        if (locked->empty())
-            mProcessed.notify_all();
+        const std::scoped_lock lock(mMutex);
+        if (job.mWorldspaceGeneration != mWorldspaceGeneration)
+            return;
+        mProcessingTiles.erase(getAgentAndTile(job));
+        Log(Debug::Debug) << "Unlocked tile by job " << job.mId << " agent=" << job.mAgentBounds << " changedTile=("
+                          << job.mChangedTile << ")";
+    }
+
+    void AsyncNavMeshUpdater::setTilePresent(const Job& job, bool present)
+    {
+        const std::scoped_lock lock(mMutex);
+        if (job.mWorldspaceGeneration != mWorldspaceGeneration)
+            return;
+        if (present)
+            mPresentTiles.insert(getAgentAndTile(job));
+        else
+            mPresentTiles.erase(getAgentAndTile(job));
     }
 
     std::size_t AsyncNavMeshUpdater::getTotalJobs() const
@@ -830,6 +847,8 @@ namespace DetourNavigator
         Log(Debug::Debug) << "Removing job " << job->mId << " by thread=" << std::this_thread::get_id();
         const std::lock_guard lock(mMutex);
         mJobs.erase(job);
+        if (mJobs.empty())
+            mDone.notify_all();
     }
 
     void DbJobQueue::push(JobIt job)

@@ -1375,7 +1375,9 @@ namespace MWWorld
         const osg::Vec3f& playerPos, std::vector<PositionCellGrid>& exteriorPositions)
     {
         ListFastTravelDestinationsVisitor listVisitor(mPreloadDistance, playerPos);
-        ESM::RefId extWorldspace = mWorld.getCurrentWorldspace();
+        const ESM::RefId extWorldspace
+            = mWorld.isCellExterior() ? mWorld.getCurrentWorldspace() : ESM::Cell::sDefaultWorldspaceId;
+        auto* terrain = mRendering.getTerrain();
         for (MWWorld::CellStore* cellStore : mActiveCells)
         {
             cellStore->forEachType<ESM::NPC>(listVisitor);
@@ -1392,7 +1394,9 @@ namespace MWWorld
                 const ESM::ExteriorCellLocation cellIndex
                     = ESM::positionToExteriorCellLocation(pos.x(), pos.y(), extWorldspace);
                 preloadCellWithSurroundings(mWorld.getWorldModel().getExterior(cellIndex));
-                exteriorPositions.push_back(PositionCellGrid{ pos, gridCenterToBounds(getNewGridCenter(pos)) });
+                if (terrain)
+                    appendExteriorDoorTerrainPreload(exteriorPositions, pos, true, { cellIndex.mX, cellIndex.mY },
+                        extWorldspace, terrain->getWorldspace());
             }
         }
     }

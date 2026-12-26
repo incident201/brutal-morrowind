@@ -8,9 +8,11 @@
 #include <apps/openmw/mwworld/scene.hpp>
 
 #include <components/esm3/loadcell.hpp>
+#include <components/fx/technique.hpp>
 #include <components/lua/luastate.hpp>
 #include <components/misc/constants.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/sceneutil/mwshadowtechnique.hpp>
 #include <components/sceneutil/workqueue.hpp>
 #include <components/testing/util.hpp>
 
@@ -18,6 +20,7 @@
 #include <osg/Group>
 #include <osg/Image>
 #include <osg/Texture2D>
+#include <osgUtil/CullVisitor>
 
 #include <gtest/gtest.h>
 
@@ -427,6 +430,64 @@ namespace
     // #9446: GlobalMap::clear() and read()'s image adoption must never mutate
     // an osg::Image buffer still owned by a live Texture2D / DrawThread.
     // -------------------------------------------------------------------------
+    TEST(UpstreamRenderFixes, PostProcessingCanvasesHaveIndependentMutableState)
+    {
+        Fx::DispatchArray source(1);
+        osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D;
+        auto& root = *source.front().mRootStateSet;
+        root.addUniform(new osg::Uniform("intensity", 0.25f));
+        root.setTextureAttribute(0, texture);
+
+        Fx::DispatchArray first(source);
+        Fx::DispatchArray second(1);
+        second = source;
+        auto& draw = *first.front().mRootStateSet;
+        auto& cull = *second.front().mRootStateSet;
+        EXPECT_NE(&draw, &root);
+        EXPECT_NE(&cull, &root);
+        ASSERT_NE(cull.getUniform("intensity"), nullptr);
+        ASSERT_NE(draw.getUniform("intensity"), nullptr);
+        EXPECT_NE(cull.getUniform("intensity"), draw.getUniform("intensity"));
+        cull.getUniform("intensity")->set(0.75f);
+        draw.setTextureAttribute(0, new osg::Texture2D);
+        float value = 0.f;
+        ASSERT_TRUE(draw.getUniform("intensity")->get(value));
+        EXPECT_FLOAT_EQ(value, 0.25f);
+        EXPECT_EQ(cull.getTextureAttribute(0, osg::StateAttribute::TEXTURE), texture.get());
+        EXPECT_EQ(root.getTextureAttribute(0, osg::StateAttribute::TEXTURE), texture.get());
+    }
+
+    TEST(UpstreamRenderFixes, ShadowCameraRejectsDisjointAndCollapsedBounds)
+    {
+        osg::ref_ptr<osgUtil::CullVisitor> visitor = new osgUtil::CullVisitor;
+        visitor->setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
+        visitor->pushViewport(new osg::Viewport(0, 0, 800, 600));
+        visitor->pushProjectionMatrix(new osg::RefMatrix(osg::Matrix::perspective(60., 1., 0.1, 100.)));
+        visitor->pushModelViewMatrix(new osg::RefMatrix, osg::Transform::ABSOLUTE_RF);
+        SceneUtil::MWShadowTechnique::Frustum frustum(visitor, 0.1, 100.);
+        frustum.init();
+        visitor->popModelViewMatrix();
+        visitor->popProjectionMatrix();
+        visitor->popViewport();
+
+        osg::ref_ptr<SceneUtil::MWShadowTechnique> shadows = new SceneUtil::MWShadowTechnique;
+        osg::ref_ptr<osg::Camera> camera = new osg::Camera;
+        std::vector<osg::Plane> planes;
+        for (const auto& projection : { osg::Matrixd::ortho(1000., 1010., -100., 100., 0.1, 100.),
+                 osg::Matrixd::scale(0., 1., 1.) })
+        {
+            camera->setProjectionMatrix(projection);
+            EXPECT_FALSE(shadows->cropShadowCameraToMainFrustum(frustum, camera, 1., 10., planes));
+            EXPECT_EQ(camera->getProjectionMatrix(), projection);
+            EXPECT_TRUE(planes.empty());
+        }
+
+        camera->setProjectionMatrixAsOrtho(-100., 100., -100., 100., 0.1, 100.);
+        EXPECT_TRUE(shadows->cropShadowCameraToMainFrustum(frustum, camera, 1., 10., planes));
+        EXPECT_EQ(planes.size(), 5u);
+        EXPECT_TRUE(camera->getProjectionMatrix().valid());
+    }
+
     TEST(UpstreamRenderFixes, GlobalMapClearAndCloneDoNotMutateSubmittedTextureImage)
     {
         osg::ref_ptr<osg::Group> root = new osg::Group;

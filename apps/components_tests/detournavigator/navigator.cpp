@@ -18,6 +18,8 @@
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
+#include <DetourAlloc.h>
+
 #include <osg/io_utils>
 #include <osg/ref_ptr>
 
@@ -26,6 +28,7 @@
 
 #include <array>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -1259,8 +1262,22 @@ namespace
 
         const osg::Vec3f position(250, 250, 0);
         const osg::Vec3f searchAreaHalfExtents(1000, 1000, 1000);
-        EXPECT_THAT(findNearestNavMeshPosition(*mNavigator, mAgentBounds, position, searchAreaHalfExtents, Flag_walk),
-            Optional(Vec3fEq(250, 250, -69.1256)));
+        // Detour's allocator is process-wide. Drain the workers before measuring the query.
+        mNavigator->wait(WaitConditionType::allJobsDone, &mListener);
+        static std::size_t allocations;
+        allocations = 0;
+        struct ResetAllocator
+        {
+            ~ResetAllocator() { dtAllocSetCustom(nullptr, nullptr); }
+        } resetAllocator;
+        dtAllocSetCustom([](std::size_t size, dtAllocHint) {
+            ++allocations;
+            return std::malloc(size);
+        }, nullptr);
+        for (int i = 0; i < 10; ++i)
+            EXPECT_THAT(findNearestNavMeshPosition(*mNavigator, mAgentBounds, position, searchAreaHalfExtents, Flag_walk),
+                Optional(Vec3fEq(250, 250, -69.1256)));
+        EXPECT_EQ(allocations, 0u);
     }
 
     TEST_F(DetourNavigatorNavigatorTest, find_nearest_nav_mesh_position_should_return_nullopt_when_too_far)

@@ -66,15 +66,17 @@ namespace ESM
             for (size_t i = 0; i < mBonus.size() && esm.isNextSub("SKIL"); ++i)
             {
                 esm.getSubHeader();
+                const auto idSize = esm.getSubSizeMinus(sizeof(mBonus[i].mBonus));
                 esm.getT(mBonus[i].mBonus);
-                mBonus[i].mSkill = esm.getRefId(esm.getSubSize() - sizeof(mBonus[i].mBonus));
+                mBonus[i].mSkill = esm.getRefId(idSize);
             }
             while (esm.isNextSub("ATTR"))
             {
                 esm.getSubHeader();
                 AttributeValues value;
+                const auto idSize = esm.getSubSizeMinus(getCompositeSize(value));
                 esm.getComposite(value);
-                ESM::RefId attribute = esm.getRefId(esm.getSubSize() - getCompositeSize(value));
+                ESM::RefId attribute = esm.getRefId(idSize);
                 mAttributeValues.emplace(attribute, value);
             }
         }

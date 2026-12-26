@@ -2722,8 +2722,8 @@ namespace MWMechanics
 
                     MWBase::LuaManager::ActorControls* actorControls
                         = MWBase::Environment::get().getLuaManager()->getActorControls(mPtr);
-                    const bool aiInactive
-                        = actorControls->mDisableAI || !MWBase::Environment::get().getMechanicsManager()->isAIActive();
+                    const bool aiInactive = (actorControls && actorControls->mDisableAI)
+                        || !MWBase::Environment::get().getMechanicsManager()->isAIActive();
                     if (mWeaponTypeId != ESM::WeaponType::PickProbe && !isRandomAttackAnimation(mCurrentWeapon))
                     {
                         if (weapclass == ESM::WeaponType::Ranged || weapclass == ESM::WeaponType::Thrown)
@@ -4612,10 +4612,13 @@ namespace MWMechanics
                 entry.mTime = animation.mTime;
                 if (animation.mAbsolute)
                 {
-                    float start = mAnimation->getTextKeyTime(animation.mGroup + ": start");
-                    float stop = mAnimation->getTextKeyTime(animation.mGroup + ": stop");
-                    float time = std::clamp(animation.mTime, start, stop);
-                    entry.mTime = (time - start) / (stop - start);
+                    const float start = mAnimation->getTextKeyTime(animation.mGroup + ": start");
+                    const float stop = mAnimation->getTextKeyTime(animation.mGroup + ": stop");
+                    // Missing text keys return -1. A replacement animation may also have an empty interval.
+                    if (start >= 0.f && stop > start && std::isfinite(stop) && std::isfinite(animation.mTime))
+                        entry.mTime = (std::clamp(animation.mTime, start, stop) - start) / (stop - start);
+                    else
+                        entry.mTime = 0.f;
                 }
 
                 mAnimQueue.push_back(std::move(entry));

@@ -89,8 +89,9 @@ namespace ESM
                     else
                     {
                         uint8_t chance;
+                        const auto idSize = esm.getSubSizeMinus(sizeof(chance));
                         esm.getT(chance);
-                        ESM::RefId weather = esm.getRefId(esm.getSubSize() - sizeof(chance));
+                        ESM::RefId weather = esm.getRefId(idSize);
                         mData.mProbabilities[weather] = chance;
                     }
                     break;
@@ -105,7 +106,7 @@ namespace ESM
                 {
                     esm.getSubHeader();
                     SoundRef sr;
-                    sr.mSound = esm.getMaybeFixedRefIdSize(32);
+                    sr.mSound = esm.getMaybeFixedRefIdSize(32, sizeof(sr.mChance));
                     esm.getT(sr.mChance);
                     mSoundList.push_back(sr);
                     break;

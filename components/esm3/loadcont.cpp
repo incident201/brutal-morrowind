@@ -13,7 +13,7 @@ namespace ESM
         esm.getSubHeader();
         ContItem ci;
         esm.getT(ci.mCount);
-        ci.mItem = esm.getMaybeFixedRefIdSize(32);
+        ci.mItem = esm.getMaybeFixedRefIdSize(32, sizeof(ci.mCount));
         mList.push_back(ci);
     }
 

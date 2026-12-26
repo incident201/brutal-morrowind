@@ -395,6 +395,30 @@ namespace MWWorld
         throw std::runtime_error("unable to copy class to cell");
     }
 
+    namespace
+    {
+        void registerInsertedObject(const Ptr& ptr, bool copy)
+        {
+            auto& model = *MWBase::Environment::get().getWorldModel();
+            model.registerPtr(ptr);
+            if (!ptr.getRefData().getCustomData() || (!ptr.getClass().isActor() && ptr.getType() != ESM::REC_CONT))
+                return;
+
+            // Both operations copy the storage. Only a new object needs new item IDs and scripts.
+            auto& store = ptr.getClass().getContainerStore(ptr);
+            store.setPtr(ptr);
+            for (const Ptr& item : store)
+            {
+                if (copy)
+                {
+                    item.getCellRef().unsetRefNum();
+                    item.getRefData().setLuaScripts(nullptr);
+                }
+                model.registerPtr(item);
+            }
+        }
+    }
+
     MWWorld::Ptr Class::copyToCell(const ConstPtr& ptr, CellStore& cell, int count) const
     {
         Ptr newPtr = copyToCellImpl(ptr, cell);
@@ -404,7 +428,7 @@ namespace MWWorld
         auto& animation = newPtr.getRefData().getAnimationState();
         animation.mShieldProjectiles.clear();
         animation.mEquippedShieldProjectiles.clear();
-        MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
+        registerInsertedObject(newPtr, true);
         return newPtr;
     }
 
@@ -412,7 +436,7 @@ namespace MWWorld
     {
         Ptr newPtr = copyToCellImpl(ptr, cell);
         ptr.getRefData().setLuaScripts(nullptr);
-        MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
+        registerInsertedObject(newPtr, false);
         return newPtr;
     }
 

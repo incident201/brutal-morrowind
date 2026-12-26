@@ -6,17 +6,21 @@
 #include "apps/openmw/mwlua/luamanagerimp.hpp"
 #include "apps/openmw/mwlua/mwscriptbindings.hpp"
 #include "apps/openmw/mwscript/globalscripts.hpp"
+#include "apps/openmw/mwscript/interpretercontext.hpp"
+#include "apps/openmw/mwscript/miscextensions.hpp"
 #include "apps/openmw/mwscript/scriptmanagerimp.hpp"
 #include "apps/openmw/mwworld/esmstore.hpp"
 #include "apps/openmw/mwworld/livecellref.hpp"
 #include "apps/openmw/mwworld/worldimp.hpp"
 #include "apps/openmw/mwworld/worldmodel.hpp"
 
+#include <components/compiler/generator.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loaddial.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadscpt.hpp>
+#include <components/interpreter/program.hpp>
 #include <components/lua/luastate.hpp>
 #include <components/translation/translation.hpp>
 
@@ -129,6 +133,29 @@ namespace MWLua
                 return MWWorld::LiveCellRef<ESM::NPC>(ref, mStore.get<ESM::NPC>().find(mActorId));
             }
         };
+
+        TEST_F(MWLuaMWScriptBindingsTest, showReadsTheTargetsScriptAfterPoppingTheVariable)
+        {
+            struct Reporter : MWScript::InterpreterContext
+            {
+                using InterpreterContext::InterpreterContext;
+                std::string mOutput;
+                void report(const std::string& message) override { mOutput = message; }
+            };
+            auto actor = makeActor();
+            actor.mData.setLocals(*mStore.get<ESM::Script>().find(mScriptId));
+            ASSERT_TRUE(actor.mData.getLocals().setVarByInt(mScriptId, "runs", 17));
+            Reporter context(&actor.mData.getLocals(), MWWorld::Ptr(&actor));
+            Interpreter::Interpreter interpreter;
+            Interpreter::installOpcodes(interpreter);
+            MWScript::Misc::installOpcodes(interpreter);
+            Interpreter::Program program;
+            program.mStrings = { "runs" };
+            program.mInstructions
+                = { Compiler::Generator::segment0(0, 0), Compiler::Generator::segment5(Compiler::Misc::opcodeShow) };
+            interpreter.run(program, context);
+            EXPECT_EQ(context.mOutput, "result_actor.runs = 17");
+        }
 
         TEST_F(MWLuaMWScriptBindingsTest, shouldInitializeResultScriptLocalsOnlyWhenApplyingDelayedActions)
         {

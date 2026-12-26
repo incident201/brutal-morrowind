@@ -1790,31 +1790,52 @@ namespace MWPhysics
     bool PhysicsTaskScheduler::getLineOfSight(
         const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2)
     {
+        LOSPair key{ actor1.get(), actor2.get() };
+        if (std::less<const Actor*>{}(key.second, key.first))
+            std::swap(key.first, key.second);
 
-        auto req = LOSRequest(actor1, actor2);
-        auto result = std::find(mLOSCache.begin(), mLOSCache.end(), req);
-        if (result == mLOSCache.end())
+        auto [it, inserted] = mLOSCache.try_emplace(key);
+        auto& request = it->second;
+        // A new actor may reuse an address before the next physics step.
+        if (inserted || request.expired())
         {
-            req.mResult = hasLineOfSight(actor1.get(), actor2.get());
-            mLOSCache.push_back(req);
-            return req.mResult;
+            request.mFirst = actor1;
+            request.mSecond = actor2;
+            request.mResult = hasLineOfSight(actor1.get(), actor2.get());
         }
-        result->mAge = 0;
-        return result->mResult;
+        request.mAge = 0;
+        return request.mResult;
     }
 
     void PhysicsTaskScheduler::refreshLOSCache()
     {
-        parallelFor(*mJobs, mLOSCache.size(), [&](std::size_t i) {
-            auto& request = mLOSCache[i];
-            auto first = request.mActors[0].lock();
-            auto second = request.mActors[1].lock();
-            if (request.mAge++ > mLOSCacheExpiry || !first || !second)
-                request.mStale = true;
-            else
-                request.mResult = hasLineOfSight(first.get(), second.get());
+        if (mLOSCacheExpiry <= 0)
+        {
+            // Frame-local queries are computed on demand. Reuse the buckets across frames.
+            mLOSCache.ClearAndKeepMemory();
+            return;
+        }
+
+        // Erasing entries does not move survivors. Keep the table unchanged while the jobs run.
+        for (auto it = mLOSCache.begin(); it != mLOSCache.end();)
+        {
+            auto& request = it->second;
+            if (request.mAge >= mLOSCacheExpiry || request.expired())
+            {
+                mLOSCache.erase(it++);
+                continue;
+            }
+            ++request.mAge;
+            mLOSRefresh.push_back(&request);
+            ++it;
+        }
+        parallelFor(*mJobs, mLOSRefresh.size(), [&](std::size_t i) {
+            auto& request = *mLOSRefresh[i];
+            const auto first = request.mFirst.lock();
+            const auto second = request.mSecond.lock();
+            request.mResult = first && second && hasLineOfSight(first.get(), second.get());
         });
-        std::erase_if(mLOSCache, [](const auto& request) { return request.mStale; });
+        mLOSRefresh.clear();
     }
 
     bool PhysicsTaskScheduler::hasLineOfSight(const Actor* actor1, const Actor* actor2) const

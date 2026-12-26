@@ -26,6 +26,8 @@
 #include <osg/Depth>
 #include <osg/ClipControl>
 
+#include <cmath>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <vector>
@@ -2766,6 +2768,13 @@ bool MWShadowTechnique::cropShadowCameraToMainFrustum(Frustum& frustum, osg::Cam
         zMax = osg::minimum(1.0, convexHull.max(2));
     }
     else
+        return false;
+
+    // Clipping against the light volume can leave an empty or flat intersection.
+    const auto validExtent = [](double extent) {
+        return extent > std::numeric_limits<double>::epsilon() && std::isfinite(extent);
+    };
+    if (!validExtent(xMax - xMin) || !validExtent(yMax - yMin) || !validExtent(zMax - zMin))
         return false;
 
     if (xMin != -1.0 || yMin != -1.0 || zMin != -1.0 ||

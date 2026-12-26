@@ -2,6 +2,7 @@
 
 #include "esmreader.hpp"
 #include "esmwriter.hpp"
+#include "saverecovery.hpp"
 
 namespace ESM
 {
@@ -20,11 +21,18 @@ namespace ESM
         {
             esm.getSubHeader();
             FogTexture tex;
+            constexpr std::size_t coordsSize = sizeof(tex.mX) + sizeof(tex.mY);
+            if (esm.getSubSize() < coordsSize)
+            {
+                esm.skip(esm.getSubSize());
+                SaveRecovery::discard("truncated fog texture coordinates");
+                continue;
+            }
 
             esm.getT(tex.mX);
             esm.getT(tex.mY);
 
-            const std::size_t imageSize = esm.getSubSize() - sizeof(int32_t) * 2;
+            const std::size_t imageSize = esm.getSubSize() - coordsSize;
             tex.mImageData.resize(imageSize);
             esm.getExact(tex.mImageData.data(), imageSize);
 

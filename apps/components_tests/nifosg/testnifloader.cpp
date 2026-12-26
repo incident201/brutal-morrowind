@@ -19,6 +19,7 @@
 #include <osgParticle/ParticleSystem>
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -296,6 +297,49 @@ osg::Group {
 
     INSTANTIATE_TEST_SUITE_P(
         Params, NifOsgLoaderBSLightingShaderPrefixTest, ValuesIn(NifOsgLoaderBSLightingShaderPrefixTest::sParams));
+
+    TEST_F(NifOsgLoaderTest, shouldLimitInitialParticlesToTheDeclaredQuota)
+    {
+        Nif::NiParticlesData data;
+        data.mActiveCount = 2;
+        data.mVertices = { osg::Vec3f(1, 0, 0), osg::Vec3f(2, 0, 0) };
+        Nif::NiParticleSystemController controller{};
+        init(controller);
+        controller.mRecordType = Nif::RC_NiParticleSystemController;
+        controller.mFlags = Nif::NiTimeController::Flag_Active;
+        controller.mEmitter = nullptr;
+        controller.mModifier = nullptr;
+        controller.mCollider = nullptr;
+        for (std::uint16_t i = 0; i < data.mActiveCount; ++i)
+        {
+            auto& particle = controller.mParticles.emplace_back();
+            particle.mLifespan = 2.f;
+            particle.mCode = i;
+        }
+
+        Nif::NiParticles particles;
+        init(particles);
+        particles.mRecordType = Nif::RC_NiParticles;
+        particles.mData = Nif::NiGeometryDataPtr(&data);
+        particles.mController = &controller;
+        Nif::NIFFile file(testNif);
+        file.mRoots.push_back(&particles);
+        for (int quota : { 2, 1, 0 })
+        {
+            SCOPED_TRACE(quota);
+            data.mNumParticles = quota;
+            auto result = Loader::load(file, &mImageManager, &mMaterialManager);
+            SceneUtil::FindByClassVisitor find("ParticleSystem");
+            result->accept(find);
+            ASSERT_EQ(find.mFoundNodes.size(), 1u);
+            const auto& system = static_cast<const osgParticle::ParticleSystem&>(*find.mFoundNodes.front());
+            ASSERT_EQ(system.numParticles(), quota);
+            if (quota > 0)
+            {
+                EXPECT_FLOAT_EQ(system.getParticle(0)->getPosition().x(), 1.f);
+            }
+        }
+    }
 
     TEST_F(NifOsgLoaderTest, shouldApplyAgeAffectorsToSavedParticlesOnLoad)
     {

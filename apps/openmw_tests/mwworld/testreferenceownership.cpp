@@ -1,0 +1,273 @@
+#include <gtest/gtest.h>
+
+#include <apps/openmw/mwbase/environment.hpp>
+#include <apps/openmw/mwclass/armor.hpp>
+#include <apps/openmw/mwclass/container.hpp>
+#include <apps/openmw/mwclass/misc.hpp>
+#include <apps/openmw/mwclass/static.hpp>
+#include <apps/openmw/mwclass/weapon.hpp>
+#include <apps/openmw/mwlua/localscripts.hpp>
+#include <apps/openmw/mwlua/luamanagerimp.hpp>
+#include <apps/openmw/mwworld/cell.hpp>
+#include <apps/openmw/mwworld/cellstore.hpp>
+#include <apps/openmw/mwworld/esmstore.hpp>
+#include <apps/openmw/mwworld/inventorystore.hpp>
+#include <apps/openmw/mwworld/worldimp.hpp>
+#include <apps/openmw/mwworld/worldmodel.hpp>
+
+#include <components/esm3/loadcont.hpp>
+#include <components/esm3/loadskil.hpp>
+#include <components/esm3/loadstat.hpp>
+#include <components/esm3/readerscache.hpp>
+
+namespace
+{
+    using namespace MWWorld;
+
+    ESM::Cell makeCell(std::string_view name)
+    {
+        ESM::Cell cell;
+        cell.blank();
+        cell.mData.mFlags = ESM::Cell::Interior;
+        cell.mName = name;
+        return cell;
+    }
+
+    ESM::CellRef makeRef(ESM::RefId id)
+    {
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = id;
+        return ref;
+    }
+
+    struct ReferenceOwnership : testing::Test
+    {
+        MWBase::Environment mEnv;
+        World mWorld{ nullptr, -1, {}, {} };
+        ESMStore& mStore = mWorld.getStore();
+        WorldModel& mModel = mWorld.getWorldModel();
+        ESM::ReadersCache mReaders;
+        ESM::Cell mFirst = makeCell("first");
+        ESM::Cell mSecond = makeCell("second");
+        CellStore mFrom{ Cell(mFirst), mStore, mReaders };
+        CellStore mTo{ Cell(mSecond), mStore, mReaders };
+        ESM::Static mStatic;
+
+        void SetUp() override
+        {
+            mEnv.setWorld(mWorld);
+            mEnv.setWorldModel(mModel);
+            mEnv.setESMStore(mStore);
+            MWClass::Static::registerSelf();
+            mStatic.blank();
+            mStatic.mId = ESM::RefId::stringRefId("fixture");
+            mFrom.load();
+            mTo.load();
+        }
+
+        Ptr addStatic()
+        {
+            LiveCellRef<ESM::Static> live(makeRef(mStatic.mId), &mStatic);
+            Ptr ptr(mFrom.insert(&live), &mFrom);
+            mModel.registerPtr(ptr);
+            return ptr;
+        }
+    };
+
+    TEST_F(ReferenceOwnership, OrdinaryLookupBeforeUnloadDoesNotHideRemovedReferences)
+    {
+        const auto removed = addStatic();
+        removed.getCellRef().setCount(0);
+        EXPECT_FALSE(mFrom.hasId(mStatic.mId));
+        EXPECT_EQ(mFrom.count(), 1u);
+        int visited = 0;
+        auto visit = [&](const ConstPtr& ptr) {
+            EXPECT_EQ(ptr, removed);
+            ++visited;
+            return true;
+        };
+        mFrom.forEach(visit);
+        EXPECT_EQ(visited, 0);
+        mFrom.forEach(visit, true);
+        mFrom.forEachConst(visit, true);
+        EXPECT_EQ(visited, 2);
+        removed.getCellRef().setCount(1);
+        EXPECT_EQ(mFrom.searchConst(mStatic.mId), removed);
+        removed.getCellRef().setCount(0);
+        // Vanilla scripts can still access a content reference whose count is zero.
+        auto fromFile = makeRef(mStatic.mId);
+        fromFile.mRefNum = { 7, 0 };
+        fromFile.mCount = 0;
+        LiveCellRef<ESM::Static> original(fromFile, &mStatic);
+        const auto* inserted = mFrom.insert(&original);
+        EXPECT_EQ(mFrom.search(mStatic.mId).getBase(), inserted);
+    }
+
+    TEST_F(ReferenceOwnership, TypedVisitsUseTheSameFilterAfterCellTransfer)
+    {
+        const auto moved = mFrom.moveTo(addStatic(), &mTo);
+        moved.getCellRef().setCount(0);
+        int visited = 0;
+        auto visit = [&](const Ptr&) { ++visited; return true; };
+        mTo.forEachType<ESM::Static>(visit);
+        EXPECT_EQ(visited, 0);
+        mTo.forEachType<ESM::Static>(visit, true);
+        EXPECT_EQ(visited, 1);
+    }
+
+    TEST_F(ReferenceOwnership, StoreCopiesDoNotBorrowAnimationListeners)
+    {
+        ContainerStoreListener source, destination;
+        InventoryStoreListener first, second;
+        InventoryStore original;
+        original.setContListener(&source);
+        original.setInvListener(&first);
+        InventoryStore copy(original);
+        EXPECT_EQ(copy.getContListener(), nullptr);
+        EXPECT_EQ(copy.getInvListener(), nullptr);
+        copy.setContListener(&destination);
+        copy.setInvListener(&second);
+        copy = original;
+        EXPECT_EQ(copy.getContListener(), &destination);
+        EXPECT_EQ(copy.getInvListener(), &second);
+    }
+
+    TEST_F(ReferenceOwnership, ContainerCopyPreservesSourceAndGivesItemsIndependentIds)
+    {
+        MWClass::Container::registerSelf();
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("item");
+        mStore.insertStatic(item);
+        ESM::Container container;
+        container.blank();
+        container.mId = ESM::RefId::stringRefId("owner");
+        container.mInventory.mList.push_back({ 3, item.mId });
+        mStore.insertStatic(container);
+        LiveCellRef<ESM::Container> live(makeRef(container.mId), &container);
+        const Ptr original(&live, &mFrom);
+        auto& store = original.getClass().getContainerStore(original);
+        ASSERT_NE(store.begin(), store.end());
+        const Ptr before = *store.begin();
+        const auto id = before.getCellRef().getRefNum();
+        const auto ownerId = original.getCellRef().getRefNum();
+
+        const Ptr copy = original.getClass().copyToCell(original, mTo, 1);
+        auto& cloned = copy.getClass().getContainerStore(copy);
+        ASSERT_NE(cloned.begin(), cloned.end());
+        const Ptr after = *cloned.begin();
+        EXPECT_NE(after.getCellRef().getRefNum(), id);
+        EXPECT_EQ(mModel.getPtr(id), before);
+        EXPECT_EQ(mModel.getPtr(ownerId), original);
+        EXPECT_EQ(mModel.getPtr(after.getCellRef().getRefNum()), after);
+        EXPECT_EQ(cloned.getPtr(), copy);
+        EXPECT_EQ(store.getPtr(), original);
+        EXPECT_EQ(after.getCellRef().getCount(), 3);
+
+        const Ptr moved = copy.getClass().moveToCell(copy, mFrom);
+        auto& transferred = moved.getClass().getContainerStore(moved);
+        ASSERT_NE(transferred.begin(), transferred.end());
+        EXPECT_EQ(transferred.begin()->getCellRef().getRefNum(), after.getCellRef().getRefNum());
+        EXPECT_EQ(mModel.getPtr(after.getCellRef().getRefNum()), *transferred.begin());
+        EXPECT_EQ(transferred.getPtr(), moved);
+        EXPECT_EQ(mModel.getPtr(ownerId), original);
+    }
+
+    TEST_F(ReferenceOwnership, BadStatDoesNotSuppressNeighboursOrFutureUpdates)
+    {
+        struct Scripts : MWLua::LocalScripts
+        {
+            using LocalScripts::LocalScripts;
+            using LocalScripts::mData;
+        };
+        MWLua::LuaManager manager{ nullptr, {} };
+        LuaUtil::LuaState lua{ nullptr, nullptr };
+        const Ptr ptr = addStatic();
+        Scripts scripts(&lua, MWLua::LObject(ptr));
+        using Stat = MWLua::SelfObject::CachedStat;
+        const auto setter = [](const Stat::Index& i, std::string_view, const Ptr& target, const sol::object& value) {
+            if (std::get<int>(i) == 0)
+                throw std::runtime_error("invalid test stat");
+            target.getCellRef().setCharge(value.as<int>());
+        };
+        const Stat bad(setter, 0, "test");
+        const Stat good(setter, 1, "test");
+        scripts.mData.cacheStat(manager, bad, sol::make_object(lua.unsafeState(), 0));
+        scripts.mData.cacheStat(manager, good, sol::make_object(lua.unsafeState(), 7));
+        EXPECT_NO_THROW(scripts.applyStatsCache());
+        EXPECT_EQ(scripts.mData.getCachedStat(bad), nullptr);
+        EXPECT_EQ(scripts.mData.getCachedStat(good), nullptr);
+        EXPECT_EQ(ptr.getCellRef().getCharge(), 7);
+        scripts.mData.cacheStat(manager, good, sol::make_object(lua.unsafeState(), 11));
+        EXPECT_NO_THROW(scripts.applyStatsCache());
+        EXPECT_EQ(ptr.getCellRef().getCharge(), 11);
+    }
+
+    struct EquipmentActor final : Class
+    {
+        EquipmentActor() : Class(ESM::REC_NPC_) {}
+        std::string_view getName(const ConstPtr&) const override { return "equipment actor"; }
+        float getSkill(const Ptr&, ESM::RefId) const override { return 50.f; }
+        int getServices(const ConstPtr&) const override { return 0; }
+        InventoryStore& getInventoryStore(const Ptr&) const override { return mInventory; }
+
+        // Count real unstack attempts without requiring a window manager.
+        struct Inventory final : InventoryStore
+        {
+            int mRemovals = 0;
+            int remove(const Ptr& item, int count, bool, bool) override
+            {
+                ++mRemovals;
+                item.getCellRef().setCount(item.getCellRef().getCount() - count);
+                return count;
+            }
+        };
+        mutable Inventory mInventory;
+    };
+
+    TEST_F(ReferenceOwnership, AutoEquipUsesProposedWeaponAndShieldQueriesAreReadOnly)
+    {
+        MWClass::Armor::registerSelf();
+        MWClass::Weapon::registerSelf();
+        EquipmentActor actor;
+        auto owner = addStatic();
+        owner.getBase()->mClass = &actor;
+        const Ptr detached(owner.getBase());
+        mModel.registerPtr(detached);
+        auto& inventory = actor.mInventory;
+        inventory.setPtr(detached);
+
+        ESM::WeaponType type;
+        type.mId = ESM::RefId::stringRefId("test_two_handed");
+        type.mSkill = ESM::Skill::LongBlade;
+        type.mFlags = ESM::WeaponType::TwoHanded | ESM::WeaponType::HasHealth;
+        mStore.insertStatic(type);
+        ESM::Weapon blade;
+        blade.blank();
+        blade.mId = ESM::RefId::stringRefId("blade");
+        blade.mData.mType = type.mId;
+        blade.mData.mChop[1] = 15;
+        blade.mData.mHealth = 50;
+        mStore.insertStatic(blade);
+        ESM::Armor shield;
+        shield.blank();
+        shield.mId = ESM::RefId::stringRefId("shield");
+        shield.mData.mType = ESM::Armor::Shield;
+        shield.mData.mHealth = 100;
+        mStore.insertStatic(shield);
+        ESM::InventoryList items;
+        items.mList.push_back({ 3, shield.mId });
+        items.mList.push_back({ 1, blade.mId });
+        inventory.fill(items, {}, mWorld.getPrng());
+        ASSERT_NE(inventory.getPreferredShield(), inventory.end());
+        EXPECT_EQ(inventory.mRemovals, 0);
+        EXPECT_EQ(inventory.getPreferredShield()->getCellRef().getCount(), 3);
+        inventory.autoEquip();
+        EXPECT_NE(inventory.getSlot(InventoryStore::Slot_CarriedRight), inventory.end());
+        EXPECT_EQ(inventory.getSlot(InventoryStore::Slot_CarriedLeft), inventory.end());
+        EXPECT_EQ(inventory.getPreferredShield(), inventory.end());
+        EXPECT_EQ(inventory.mRemovals, 0);
+    }
+}

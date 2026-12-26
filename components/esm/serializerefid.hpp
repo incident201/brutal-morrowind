@@ -98,6 +98,9 @@ namespace ESM
     T deserializeHexIntegral(std::size_t shift, std::string_view value)
     {
         static_assert(!std::is_signed_v<T>);
+        if (shift >= value.size() || value.size() - shift < 3 || value[shift] != '0'
+            || (value[shift + 1] != 'x' && value[shift + 1] != 'X'))
+            throw std::runtime_error("Invalid hexadecimal RefId");
         T result{};
         const auto r = std::from_chars(value.data() + shift + 2, value.data() + value.size(), result, 16);
         if (r.ec != std::errc())

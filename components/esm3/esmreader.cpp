@@ -417,11 +417,11 @@ namespace ESM
         return std::string(getStringView(size));
     }
 
-    RefId ESMReader::getMaybeFixedRefIdSize(std::size_t size)
+    RefId ESMReader::getMaybeFixedRefIdSize(std::size_t size, std::size_t otherFieldsSize)
     {
         if (mHeader.mFormatVersion <= MaxStringRefIdFormatVersion)
             return RefId::stringRefId(getMaybeFixedStringSize(size));
-        return getRefIdImpl(mCtx.leftSub);
+        return getRefIdImpl(getSubSizeMinus(otherFieldsSize));
     }
 
     std::string_view ESMReader::getStringView(std::size_t size)
@@ -457,7 +457,13 @@ namespace ESM
     RefId ESMReader::getRefIdImpl(std::size_t size)
     {
         RefIdType refIdType = RefIdType::Empty;
+        if (size < sizeof(refIdType))
+            fail("Missing RefId type");
         getT(refIdType);
+        if ((refIdType == RefIdType::FormId || refIdType == RefIdType::Generated || refIdType == RefIdType::Index
+                || refIdType == RefIdType::ESM3ExteriorCell)
+            && size - sizeof(refIdType) < sizeof(std::uint64_t))
+            fail("Truncated fixed-size RefId");
 
         switch (refIdType)
         {
@@ -478,9 +484,6 @@ namespace ESM
                 return RefId::stringRefId(getStringView(storedSize));
             }
             case RefIdType::UnsizedString:
-                if (size < sizeof(refIdType))
-                    fail("Requested RefId record size is too small (" + std::to_string(size) + " < "
-                        + std::to_string(sizeof(refIdType)) + ")");
                 return RefId::stringRefId(getStringView(size - sizeof(refIdType)));
             case RefIdType::FormId:
             {

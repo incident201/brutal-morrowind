@@ -1,6 +1,7 @@
 #ifndef MWINPUT_MWBINDINGSMANAGER_H
 #define MWINPUT_MWBINDINGSMANAGER_H
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -74,6 +75,7 @@ namespace MWInput
         void controllerButtonPressed(int deviceID, const SDL_ControllerButtonEvent& arg);
         void controllerButtonReleased(int deviceID, const SDL_ControllerButtonEvent& arg);
         void controllerAxisMoved(int deviceID, const SDL_ControllerAxisEvent& arg);
+        void resetControllerAxis(Uint8 axis);
 
         SDL_Scancode getKeyBinding(int actionId);
 
@@ -91,6 +93,7 @@ namespace MWInput
 
         bool mDragDrop;
         bool mSwallowedRightMouse = false;
+        std::array<bool, SDL_CONTROLLER_AXIS_MAX> mActiveControllerAxes{};
         GamepadChordState mGamepadChordState;
     };
 }

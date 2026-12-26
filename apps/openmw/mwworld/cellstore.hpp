@@ -209,7 +209,7 @@ namespace MWWorld
         /// false will abort the iteration.
         /// \note Prefer using forEachConst when possible.
         /// \note Do not modify this cell (i.e. remove/add objects) during the forEach, doing this may result in
-        /// unintended behaviour. \attention This function also lists deleted (count 0) objects!
+        /// unintended behaviour. Set includeDeleted to visit inaccessible objects too.
         /// \return Iteration completed?
         template <class Visitor>
         bool forEach(Visitor&& visitor, bool includeDeleted = false)
@@ -218,7 +218,7 @@ namespace MWWorld
                 return false;
 
             if (mMergedRefsNeedsUpdate)
-                updateMergedRefs(includeDeleted);
+                updateMergedRefs();
             if (mMergedRefs.empty())
                 return true;
 
@@ -238,7 +238,7 @@ namespace MWWorld
         /// Call visitor (MWWorld::ConstPtr) for each reference. visitor must return a bool. Returning
         /// false will abort the iteration.
         /// \note Do not modify this cell (i.e. remove/add objects) during the forEach, doing this may result in
-        /// unintended behaviour. \attention This function also lists deleted (count 0) objects!
+        /// unintended behaviour. Set includeDeleted to visit inaccessible objects too.
         /// \return Iteration completed?
         template <class Visitor>
         bool forEachConst(Visitor&& visitor, bool includeDeleted = false) const
@@ -247,7 +247,7 @@ namespace MWWorld
                 return false;
 
             if (mMergedRefsNeedsUpdate)
-                updateMergedRefs(includeDeleted);
+                updateMergedRefs();
 
             for (const LiveCellRefBase* mergedRef : mMergedRefs)
             {
@@ -263,7 +263,7 @@ namespace MWWorld
         /// Call visitor (ref) for each reference of given type. visitor must return a bool. Returning
         /// false will abort the iteration.
         /// \note Do not modify this cell (i.e. remove/add objects) during the forEach, doing this may result in
-        /// unintended behaviour. \attention This function also lists deleted (count 0) objects!
+        /// unintended behaviour. Set includeDeleted to visit inaccessible objects too.
         /// \return Iteration completed?
         template <class T, class Visitor>
         bool forEachType(Visitor&& visitor, bool includeDeleted = false)
@@ -272,7 +272,7 @@ namespace MWWorld
                 return false;
 
             if (mMergedRefsNeedsUpdate)
-                updateMergedRefs(includeDeleted);
+                updateMergedRefs();
             if (mMergedRefs.empty())
                 return true;
 
@@ -291,9 +291,12 @@ namespace MWWorld
             for (MovedRefTracker::const_iterator it = mMovedHere.begin(); it != mMovedHere.end(); ++it)
             {
                 LiveCellRefBase* base = it->first;
-                if (dynamic_cast<LiveCellRef<T>*>(base))
-                    if (!visitor(MWWorld::Ptr(base, this)))
-                        return false;
+                if (!dynamic_cast<LiveCellRef<T>*>(base))
+                    continue;
+                if (!includeDeleted && !isAccessible(base->mData, base->mRef))
+                    continue;
+                if (!visitor(MWWorld::Ptr(base, this)))
+                    return false;
             }
             return true;
         }
@@ -406,7 +409,7 @@ namespace MWWorld
 
         /// Repopulate mMergedRefs.
         void requestMergedRefsUpdate();
-        void updateMergedRefs(bool includeDeleted = false) const;
+        void updateMergedRefs() const;
 
         // (item, max charge)
         typedef std::vector<std::pair<LiveCellRefBase*, float>> TRechargingItems;

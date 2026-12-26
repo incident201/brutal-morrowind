@@ -68,7 +68,7 @@ namespace MWWorld
         TSlots mSlots;
 
         void autoEquipWeapon(TSlots& slots);
-        void autoEquipArmor(TSlots& slots);
+        void autoEquipArmor(TSlots& slots, bool shieldOnly = false);
 
         void copySlots(const InventoryStore& store);
 
@@ -91,12 +91,7 @@ namespace MWWorld
         InventoryStore& operator=(const InventoryStore& store);
         InventoryStore& operator=(InventoryStore&& store);
 
-        std::unique_ptr<ContainerStore> clone() override
-        {
-            auto res = std::make_unique<InventoryStore>(*this);
-            res->updateRefNums();
-            return res;
-        }
+        std::unique_ptr<ContainerStore> clone() const override { return std::make_unique<InventoryStore>(*this); }
 
         ContainerStoreIterator add(
             const ConstPtr& itemPtr, int count, bool allowAutoEquip = true, bool resolve = true) override;

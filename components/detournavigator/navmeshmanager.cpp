@@ -98,6 +98,7 @@ namespace DetourNavigator
         if (worldspace != mWorldspace)
         {
             mRecastMeshManager.setWorldspace(worldspace, guard);
+            mAsyncNavMeshUpdater.resetWorldspace();
             for (auto& [agent, cache] : mCache)
                 cache = std::make_shared<GuardedNavMeshCacheItem>(++mGenerationCounter, mSettings);
             mWorldspace = worldspace;

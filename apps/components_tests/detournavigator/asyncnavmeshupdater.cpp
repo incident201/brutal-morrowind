@@ -5,6 +5,8 @@
 #include <components/detournavigator/dbrefgeometryobject.hpp>
 #include <components/detournavigator/makenavmesh.hpp>
 #include <components/detournavigator/navmeshdbutils.hpp>
+#include <components/detournavigator/navmeshmanager.hpp>
+#include <components/detournavigator/navmeshtileview.hpp>
 #include <components/detournavigator/serialization.hpp>
 #include <components/files/conversion.hpp>
 #include <components/loadinglistener/loadinglistener.hpp>
@@ -70,6 +72,51 @@ namespace
     {
         AsyncNavMeshUpdater updater{ mSettings, mRecastMeshManager, mOffMeshConnectionsManager, nullptr };
         updater.wait(WaitConditionType::allJobsDone, &mListener);
+    }
+
+    TEST_F(DetourNavigatorAsyncNavMeshUpdaterTest, new_worldspace_does_not_inherit_pending_tiles)
+    {
+        // Keep all three batches queued, including a return to the original world.
+        mSettings.mAsyncNavMeshUpdaterThreads = 0;
+        NavMeshManager manager(mSettings, nullptr);
+        manager.addAgent(mAgentBounds);
+        const auto post = [&](ESM::RefId worldspace) {
+            manager.updateBounds(worldspace, std::nullopt, {}, nullptr);
+            manager.addHeightfield({ 0, 0 }, 8192, HeightfieldPlane{ 0 }, nullptr);
+            manager.update({}, nullptr);
+            return manager.getStats().mUpdater.mPosted;
+        };
+        const auto first = post(mWorldspace);
+        ASSERT_GT(first, 0u);
+        EXPECT_EQ(post(ESM::RefId::stringRefId("interior")), 2 * first);
+        EXPECT_EQ(post(mWorldspace), 3 * first);
+        EXPECT_EQ(manager.getStats().mUpdater.mPushed, first);
+    }
+
+    TEST(DetourNavigatorNavMeshTileView, compares_all_coordinates_and_detail_triangle_flags)
+    {
+        dtMeshHeader header{};
+        header.vertCount = header.detailVertCount = header.detailTriCount = 1;
+        float vertices[3]{};
+        float detailVertices[3]{};
+        unsigned char triangle[4]{};
+        NavMeshTileConstView a{};
+        a.mHeader = &header;
+        a.mVerts = vertices;
+        a.mDetailVerts = detailVertices;
+        a.mDetailTris = triangle;
+        NavMeshTileConstView b = a;
+        float changed[3]{ 0, 0, 1 };
+        unsigned char changedTriangle[4]{ 0, 0, 0, 1 };
+        EXPECT_EQ(a, b);
+        b.mVerts = changed;
+        EXPECT_NE(a, b);
+        b = a;
+        b.mDetailVerts = changed;
+        EXPECT_NE(a, b);
+        b = a;
+        b.mDetailTris = changedTriangle;
+        EXPECT_NE(a, b);
     }
 
     TEST_F(DetourNavigatorAsyncNavMeshUpdaterTest, for_required_tiles_present_when_empty_wait_should_terminate)
@@ -298,6 +345,19 @@ namespace
         updater.post(mAgentBounds, navMeshCacheItem, playerTile, mWorldspace, changedTilesRemove);
         updater.wait(WaitConditionType::allJobsDone, &mListener);
         EXPECT_EQ(navMeshCacheItem->lockConst()->getImpl().getTileRefAt(0, 0, 0), 0u);
+
+        struct UnlockOnLoad : Loading::Listener
+        {
+            ScopedUpdateGuard mGuard;
+            void loadingOn() override { mGuard.reset(); }
+        } listener;
+        listener.mGuard = mRecastMeshManager.makeUpdateGuard();
+        updater.post(mAgentBounds, navMeshCacheItem, mPlayerTile, mWorldspace, changedTilesAdd);
+        updater.wait(WaitConditionType::requiredTilesPresent, &listener);
+        EXPECT_FALSE(listener.mGuard);
+        EXPECT_NE(navMeshCacheItem->lockConst()->getImpl().getTileRefAt(0, 0, 0), 0u);
+        listener.mGuard.reset();
+        updater.wait(WaitConditionType::allJobsDone, &mListener);
     }
 
     TEST_F(DetourNavigatorAsyncNavMeshUpdaterTest, should_stop_writing_to_db_when_size_limit_is_reached)

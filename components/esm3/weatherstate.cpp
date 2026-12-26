@@ -75,8 +75,9 @@ namespace ESM
                 {
                     esm.getSubHeader();
                     uint8_t chance;
+                    const auto idSize = esm.getSubSizeMinus(sizeof(chance));
                     esm.getT(chance);
-                    ESM::RefId id = esm.getRefId(esm.getSubSize() - sizeof(chance));
+                    ESM::RefId id = esm.getRefId(idSize);
                     region.mChances.emplace(id, chance);
                 }
             }

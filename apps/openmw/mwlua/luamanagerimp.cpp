@@ -1086,6 +1086,7 @@ namespace MWLua
     {
         clearPostLoadRecovery();
         mActionQueue.clear();
+        mQueuedCallbacks.clear();
         mTeleportPlayerAction.reset();
         LuaUi::clearGameInterface();
         for (const std::string& name : mUiResourceManager.gameCursorNames())

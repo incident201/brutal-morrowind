@@ -1,10 +1,7 @@
 #include "navigatorutils.hpp"
-#include "debug.hpp"
 #include "findrandompointaroundcircle.hpp"
 #include "navigator.hpp"
 #include "raycast.hpp"
-
-#include <components/debug/debuglog.hpp>
 
 namespace DetourNavigator
 {
@@ -50,17 +47,8 @@ namespace DetourNavigator
 
         const auto& settings = navigator.getSettings();
         const osg::Vec3f navMeshPosition = toNavMeshCoordinates(settings.mRecast, position);
-        const auto lockedNavMesh = navMesh->lockConst();
-
-        dtNavMeshQuery navMeshQuery;
-        if (const dtStatus status
-            = navMeshQuery.init(&lockedNavMesh->getImpl(), settings.mDetour.mMaxNavMeshQueryNodes);
-            dtStatusFailed(status))
-        {
-            Log(Debug::Error) << "Failed to init dtNavMeshQuery for findNearestNavMeshPosition: "
-                              << WriteDtStatus{ status };
-            return std::nullopt;
-        }
+        const auto lockedNavMesh = navMesh->lock();
+        const auto& navMeshQuery = lockedNavMesh->getQuery();
 
         dtQueryFilter queryFilter;
         queryFilter.setIncludeFlags(includeFlags);

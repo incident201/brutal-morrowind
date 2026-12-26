@@ -165,13 +165,10 @@ MWWorld::ContainerStore::ContainerStore()
 }
 
 MWWorld::ContainerStore::ContainerStore(const MWWorld::ContainerStore& store)
-    : mListener(store.mListener)
-    , mSelectedEnchantItem(end())
+    : mSelectedEnchantItem(end())
     , mLists(store.mLists)
     , mCachedWeight(store.mCachedWeight)
     , mSeed(store.mSeed)
-    , mPtr(store.mPtr)
-    , mResolutionListener(store.mResolutionListener)
     , mWeightUpToDate(store.mWeightUpToDate)
     , mModified(store.mModified)
     , mResolved(store.mResolved)
@@ -210,12 +207,10 @@ MWWorld::ContainerStore& MWWorld::ContainerStore::operator=(const ContainerStore
 {
     if (this == &store)
         return *this;
-    mListener = store.mListener;
+    // Listeners and owner belong to this instance.
     mLists = store.mLists;
     mCachedWeight = store.mCachedWeight;
     mSeed = store.mSeed;
-    mPtr = store.mPtr;
-    mResolutionListener = store.mResolutionListener;
     mWeightUpToDate = store.mWeightUpToDate;
     mModified = store.mModified;
     mResolved = store.mResolved;
@@ -291,16 +286,6 @@ int MWWorld::ContainerStore::count(const ESM::RefId& id) const
         if (iter.getCellRef().getRefId() == id)
             total += iter.getCellRef().getCount();
     return total;
-}
-
-void MWWorld::ContainerStore::updateRefNums()
-{
-    for (const auto& iter : *this)
-    {
-        iter.getCellRef().unsetRefNum();
-        iter.getRefData().setLuaScripts(nullptr);
-        MWBase::Environment::get().getWorldModel()->registerPtr(iter);
-    }
 }
 
 MWWorld::ContainerStoreListener* MWWorld::ContainerStore::getContListener() const

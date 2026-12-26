@@ -265,10 +265,6 @@ namespace MWWorld
     protected:
         ContainerStoreListener* mListener = nullptr;
 
-        // Used in clone() to unset refnums of copies.
-        // (RefNum should be unique, copy can not have the same RefNum).
-        void updateRefNums();
-
         // (item, max charge)
         typedef std::vector<std::pair<ContainerStoreIterator, float>> TRechargingItems;
         TRechargingItems mRechargingItems;
@@ -330,12 +326,8 @@ namespace MWWorld
 
         virtual ~ContainerStore() = default;
 
-        virtual std::unique_ptr<ContainerStore> clone()
-        {
-            auto res = std::make_unique<ContainerStore>(*this);
-            res->updateRefNums();
-            return res;
-        }
+        // Class registers the copied store once the owner's final identity is known.
+        virtual std::unique_ptr<ContainerStore> clone() const { return std::make_unique<ContainerStore>(*this); }
 
         // Container or actor that holds this store.
         const Ptr& getPtr() const { return mPtr.ptrOrEmpty(); }

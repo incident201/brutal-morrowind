@@ -120,8 +120,9 @@ namespace ESM
                 case fourCC("SCHD"):
                 {
                     esm.getSubHeader();
-                    mId = esm.getMaybeFixedRefIdSize(32);
-                    esm.getComposite(header.emplace());
+                    header.emplace();
+                    mId = esm.getMaybeFixedRefIdSize(32, getCompositeSize(*header));
+                    esm.getComposite(*header);
                     mNumShorts = header->mNumShorts;
                     mNumLongs = header->mNumLongs;
                     mNumFloats = header->mNumFloats;

@@ -1241,13 +1241,7 @@ namespace MWClass
     MWWorld::Ptr Npc::copyToCellImpl(const MWWorld::ConstPtr& ptr, MWWorld::CellStore& cell) const
     {
         const MWWorld::LiveCellRef<ESM::NPC>* ref = ptr.get<ESM::NPC>();
-        MWWorld::Ptr newPtr(cell.insert(ref), &cell);
-        if (newPtr.getRefData().getCustomData())
-        {
-            MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
-            newPtr.getClass().getContainerStore(newPtr).setPtr(newPtr);
-        }
-        return newPtr;
+        return MWWorld::Ptr(cell.insert(ref), &cell);
     }
 
     float Npc::getSkill(const MWWorld::Ptr& ptr, ESM::RefId id) const

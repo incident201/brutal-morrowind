@@ -1,5 +1,9 @@
 #include "localscripts.hpp"
 
+#include <utility>
+
+#include <components/debug/debuglog.hpp>
+
 #include "../mwbase/environment.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwmechanics/aicombat.hpp"
@@ -330,9 +334,19 @@ namespace MWLua
 
     void LocalScripts::applyStatsCache()
     {
+        // Detach the batch before resolving the object or invoking a setter. New writes schedule their own action.
+        auto stats = std::exchange(mData.mStatsCache, {});
         const auto& ptr = mData.ptr();
-        for (auto& [stat, value] : mData.mStatsCache)
-            stat(ptr, value);
-        mData.mStatsCache.clear();
+        for (const auto& [stat, value] : stats)
+        {
+            try
+            {
+                stat(ptr, value);
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Error) << "Failed to update actor stat: " << e.what();
+            }
+        }
     }
 }

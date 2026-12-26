@@ -2,12 +2,49 @@
 #include <gtest/gtest.h>
 
 #include <components/lua/luastate.hpp>
+#include <components/lua/utf8.hpp>
 #include <components/testing/expecterror.hpp>
 #include <components/testing/util.hpp>
 
 namespace
 {
     using namespace testing;
+
+    TEST(LuaUtf8Test, OffsetRejectsInvalidSequencesAndHonoursBytePositions)
+    {
+        sol::state lua;
+        lua.open_libraries(sol::lib::base, sol::lib::string);
+        lua["utf8"] = LuaUtf8::initUtf8Package(lua);
+        lua.safe_script(R"(
+            assert(utf8.offset("AЖZ", 0, 3) == 2)
+            assert(utf8.offset("AЖZ", -2) == 2)
+            assert(utf8.offset("AЖZ", 4) == 5)
+            assert(utf8.offset("AЖZ", -9999) == nil)
+            for _, bad in ipairs({ 128, 226, 255 }) do
+                local ok, err = pcall(utf8.offset, "A" .. string.char(bad), 2)
+                assert(not ok and string.find(err, "Invalid UTF%-8"))
+            end
+            assert(not pcall(utf8.offset, "abc", 0, 0))
+        )");
+    }
+
+    TEST(LuaUtf8Test, IteratorOwnsTemporaryStringAcrossGarbageCollection)
+    {
+        sol::state lua;
+        lua.open_libraries(sol::lib::base, sol::lib::string);
+        lua["utf8"] = LuaUtf8::initUtf8Package(lua);
+        lua.safe_script(R"(
+            local it = utf8.codes(string.rep("A", 4096))
+            collectgarbage("collect")
+            local other = {}
+            for i = 1, 64 do other[i] = string.rep(string.char(65 + i), 4096) end
+            for i = 1, 4096 do
+                local pos, char = it()
+                assert(pos == i and char == 65)
+            end
+            assert(it() == nil)
+        )");
+    }
 
     constexpr VFS::Path::NormalizedView counterPath("aaa/counter.lua");
 

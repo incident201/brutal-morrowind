@@ -59,16 +59,18 @@ bool MWMechanics::AiAvoidDoor::execute(
         actor.getClass().getMovementSettings(actor).mPosition[1] = 0;
     actor.getClass().getMovementSettings(actor).mPosition[0] = 0;
 
-    // Make all nearby actors also avoid the door
+    // Propagate to nearby actors that are free to yield.
     std::vector<MWWorld::Ptr> actors;
     MWBase::Environment::get().getMechanicsManager()->getActorsInRange(pos.asVec3(), 100, actors);
     for (auto& neighbor : actors)
     {
-        if (neighbor == getPlayer())
+        if (neighbor == actor || neighbor == getPlayer())
             continue;
 
-        MWMechanics::AiSequence& seq = neighbor.getClass().getCreatureStats(neighbor).getAiSequence();
-        if (seq.getTypeId() != MWMechanics::AiPackageTypeId::AvoidDoor)
+        auto& stats = neighbor.getClass().getCreatureStats(neighbor);
+        auto& seq = stats.getAiSequence();
+        if (!seq.isInCombat() && seq.getTypeId() != AiPackageTypeId::AvoidDoor && !stats.isDead()
+            && !stats.getKnockedDown() && !stats.isParalyzed())
             seq.stack(MWMechanics::AiAvoidDoor(mDoorPtr), neighbor);
     }
 

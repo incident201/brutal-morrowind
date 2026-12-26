@@ -116,8 +116,8 @@ namespace DetourNavigator
         using DetourNavigator::Span;
         const auto makeTuple = [](const DetourNavigator::NavMeshTileConstView& v) {
             return std::tuple(Ref(*v.mHeader), Span(v.mPolys, v.mHeader->polyCount),
-                Span(v.mVerts, v.mHeader->vertCount), Span(v.mDetailMeshes, v.mHeader->detailMeshCount),
-                Span(v.mDetailVerts, v.mHeader->detailVertCount), Span(v.mDetailTris, v.mHeader->detailTriCount),
+                Span(v.mVerts, 3 * v.mHeader->vertCount), Span(v.mDetailMeshes, v.mHeader->detailMeshCount),
+                Span(v.mDetailVerts, 3 * v.mHeader->detailVertCount), Span(v.mDetailTris, 4 * v.mHeader->detailTriCount),
                 Span(v.mBvTree, v.mHeader->bvNodeCount), Span(v.mOffMeshCons, v.mHeader->offMeshConCount));
         };
         return makeTuple(lhs) == makeTuple(rhs);

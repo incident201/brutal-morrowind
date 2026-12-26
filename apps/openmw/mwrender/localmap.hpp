@@ -130,17 +130,17 @@ namespace MWRender
             NeighbourCellBottomRight = 1 << 7,
         };
 
+        class FogOfWarTexture;
         struct MapSegment
         {
             void initFogOfWar();
             void loadFogOfWar(const ESM::FogTexture& fog);
-            void saveFogOfWar(ESM::FogTexture& fog) const;
-            void createFogOfWarTexture();
+            bool saveFogOfWar(ESM::FogTexture& fog) const;
 
             std::uint8_t mLastRenderNeighbourFlags = 0;
             bool mHasFogState = false;
             osg::ref_ptr<osg::Texture2D> mMapTexture;
-            osg::ref_ptr<osg::Texture2D> mFogOfWarTexture;
+            osg::ref_ptr<FogOfWarTexture> mFogOfWarTexture;
             osg::ref_ptr<osg::Image> mFogOfWarImage;
         };
 

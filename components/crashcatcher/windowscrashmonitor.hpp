@@ -4,6 +4,7 @@
 #include <components/misc/windows.hpp>
 
 #include <atomic>
+#include <memory>
 #include <unordered_map>
 
 namespace Crash
@@ -35,7 +36,7 @@ namespace Crash
         HANDLE mShmMutex = nullptr;
 
         DWORD mFreezeMessageBoxThreadId = 0;
-        std::atomic_bool mFreezeAbort;
+        std::shared_ptr<std::atomic_bool> mFreezeAbort = std::make_shared<std::atomic_bool>(false);
 
         static std::unordered_map<HWINEVENTHOOK, CrashMonitor*> smEventHookOwners;
 

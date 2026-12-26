@@ -105,7 +105,11 @@ namespace MWGui
             MyGUI::Gui::getInstance().destroyWidget(mScrollView->getChildAt(0));
 
         if (!mModel)
+        {
+            mItemCount = 0;
+            mControllerFocus = -1;
             return;
+        }
 
         mModel->update();
 

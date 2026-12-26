@@ -2982,9 +2982,13 @@ namespace MWMechanics
                 weapon.getCellRef().setCharge(weaphealth);
             }
 
-            // Weapon broken? unequip it
-            if (weaphealth == 0)
-                weapon = *attacker.getClass().getInventoryStore(attacker).unequipItem(weapon);
+            // A thrown weapon may have been unequipped before impact.
+            if (weaphealth == 0 && attacker.getClass().hasInventoryStore(attacker))
+            {
+                auto& inventory = attacker.getClass().getInventoryStore(attacker);
+                if (inventory.isEquipped(weapon))
+                    weapon = *inventory.unequipItem(weapon);
+            }
         }
     }
 

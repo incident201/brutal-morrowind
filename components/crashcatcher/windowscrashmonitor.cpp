@@ -172,7 +172,7 @@ namespace Crash
 
             bool running = true;
             bool frozen = false;
-            while (isAppAlive() && running && !mFreezeAbort)
+            while (isAppAlive() && running && !mFreezeAbort->load())
             {
                 if (isAppFrozen())
                 {
@@ -188,7 +188,7 @@ namespace Crash
                     frozen = false;
                 }
 
-                if (!mFreezeAbort && waitApp(frozen))
+                if (!mFreezeAbort->load() && waitApp(frozen))
                 {
                     shmLock();
 
@@ -214,7 +214,7 @@ namespace Crash
             if (frozen)
                 hideFreezeMessageBox();
 
-            if (mFreezeAbort)
+            if (mFreezeAbort->load())
             {
                 handleCrash(true);
                 TerminateProcess(mAppProcessHandle, 0xDEAD);
@@ -327,7 +327,7 @@ namespace Crash
 
     void CrashMonitor::showFreezeMessageBox()
     {
-        std::thread messageBoxThread([&]() {
+        std::thread messageBoxThread([freezeAbort = mFreezeAbort]() {
             SDL_MessageBoxButtonData button = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Abort" };
             SDL_MessageBoxData messageBoxData = { SDL_MESSAGEBOX_ERROR, nullptr, "OpenMW has frozen",
                 "OpenMW has frozen. This should never happen. Press Abort to terminate it and generate a crash dump to "
@@ -337,7 +337,7 @@ namespace Crash
 
             int buttonId;
             if (SDL_ShowMessageBox(&messageBoxData, &buttonId) == 0 && buttonId == 0)
-                mFreezeAbort = true;
+                freezeAbort->store(true);
         });
 
         mFreezeMessageBoxThreadId = GetThreadId(messageBoxThread.native_handle());

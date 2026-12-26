@@ -42,7 +42,8 @@ namespace Fx
             : mHandle(other.mHandle)
             , mFlags(other.mFlags)
             , mActive(other.mActive)
-            , mRootStateSet(other.mRootStateSet)
+            // Cull writes uniforms and draw binds textures on different frame canvases.
+            , mRootStateSet(new osg::StateSet(*other.mRootStateSet, copyOp.getCopyFlags() | osg::CopyOp::DEEP_COPY_UNIFORMS))
         {
             mPasses.reserve(other.mPasses.size());
 
@@ -50,9 +51,10 @@ namespace Fx
                 mPasses.emplace_back(subpass, copyOp);
         }
 
-        ~DispatchNode() = default;
+        DispatchNode(DispatchNode&&) noexcept = default;
+        DispatchNode& operator=(DispatchNode&&) noexcept = default;
 
-        DispatchNode& operator=(const DispatchNode&) = default;
+        DispatchNode& operator=(const DispatchNode& other) { return *this = DispatchNode(other); }
 
         struct SubPass
         {

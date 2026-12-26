@@ -20,7 +20,7 @@ namespace
             throw std::runtime_error(std::format("bad argument #{} to '{}' (number expected, got {})", n, name,
                 sol::type_name(arg.lua_state(), arg.get_type())));
 
-        if (std::modf(arg, &integer) != 0)
+        if (std::modf(arg, &integer) != 0 || integer < -0x1p63 || integer >= 0x1p63)
             throw std::runtime_error(
                 std::format("bad argument #{} to '{}' (number has no integer representation)", n, name));
 
@@ -65,9 +65,9 @@ namespace
     }
 
     // returns: first - character pos in bytes, second - character codepoint
-    std::pair<int64_t, int64_t> decodeNextUTF8Character(std::string_view s, std::vector<int64_t>& posByte)
+    std::pair<int64_t, int64_t> decodeNextUTF8Character(std::string_view s, int64_t& nextByte)
     {
-        const int64_t pos = posByte.back() - 1;
+        const int64_t pos = nextByte - 1;
         const unsigned char ch = static_cast<unsigned char>(s[pos]);
         int64_t codepoint = -1;
         size_t byteSize = 0;
@@ -104,11 +104,11 @@ namespace
             codepoint = (codepoint << 6) | (static_cast<unsigned char>(s[pos + i]) & 0b00111111);
         }
 
-        std::pair<size_t, int64_t> res = std::make_pair(posByte.back(), codepoint);
-
-        posByte.push_back(posByte.back() + byteSize); /* the next character (if exists) starts at this byte */
-
-        return res;
+        if (byteSize == 0 || (byteSize == 2 && codepoint < 0x80) || (byteSize == 3 && codepoint < 0x800)
+            || (byteSize == 4 && codepoint < 0x10000) || codepoint > MAXUNICODE)
+            return { 0, -1 };
+        nextByte += byteSize;
+        return { pos + 1, codepoint };
     }
 
 }
@@ -134,14 +134,14 @@ namespace LuaUtf8
             return result;
         };
 
-        utf8["codes"] = [](std::string_view s) {
+        utf8["codes"] = [](std::string s) {
             return sol::as_function(
-                [s, posByte = std::vector<int64_t>{ 1 }]() mutable -> sol::optional<std::pair<int64_t, int64_t>> {
-                    if (posByte.back() <= static_cast<int64_t>(s.size()))
+                [s = std::move(s), posByte = int64_t{ 1 }]() mutable -> sol::optional<std::pair<int64_t, int64_t>> {
+                    if (posByte <= static_cast<int64_t>(s.size()))
                     {
                         const auto pair = decodeNextUTF8Character(s, posByte);
                         if (pair.second == -1)
-                            throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", posByte.size()));
+                            throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", posByte));
 
                         return pair;
                     }
@@ -166,14 +166,16 @@ namespace LuaUtf8
             if (len == 0)
                 return len;
 
-            std::vector<int64_t> posByte = { iv };
+            int64_t posByte = iv;
+            size_t count = 0;
 
-            while (posByte.back() <= fv)
+            while (posByte <= fv)
             {
                 if (decodeNextUTF8Character(s, posByte).second == -1)
-                    return std::pair(sol::lua_nil, posByte.back());
+                    return std::pair(sol::lua_nil, posByte);
+                ++count;
             }
-            return posByte.size() - 1;
+            return count;
         };
 
         utf8["codepoint"]
@@ -193,14 +195,14 @@ namespace LuaUtf8
             if (iv > fv)
                 return sol::as_returns(std::vector<int64_t>{}); /* empty interval; return nothing */
 
-            std::vector<int64_t> posByte = { iv };
+            int64_t posByte = iv;
             std::vector<int64_t> codepoints;
 
-            while (posByte.back() <= fv)
+            while (posByte <= fv)
             {
                 codepoints.push_back(decodeNextUTF8Character(s, posByte).second);
                 if (codepoints.back() == -1)
-                    throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", posByte.size()));
+                    throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", posByte));
             }
 
             return sol::as_returns(std::move(codepoints));
@@ -221,36 +223,46 @@ namespace LuaUtf8
             else
                 iv = getInteger(args[0], 3, "offset");
 
-            std::vector<int64_t> posByte = { 1 };
-
             relativePosition(iv, len);
 
-            if (iv > static_cast<int64_t>(len) + 1)
+            if (iv < 1 || iv > static_cast<int64_t>(len) + 1)
                 throw std::runtime_error("bad argument #3 to 'offset' (position out of bounds)");
 
-            while (posByte.back() <= static_cast<int64_t>(len))
-                decodeNextUTF8Character(s, posByte);
-
-            for (auto it = posByte.begin(); it != posByte.end(); ++it)
+            int64_t pos = 1;
+            int64_t previous = 1;
+            while (pos < iv)
             {
-                if (*it == iv)
-                {
-                    if (n <= 0 && it + n >= posByte.begin())
-                        return *(it + n);
-                    if (n > 0 && it + n - 1 < posByte.end())
-                        return *(it + n - 1);
-                    break;
-                }
-                else if (*it > iv) /* a continuation byte */
-                {
-                    if (n == 0)
-                        return *(it - 1); /* special case */
-                    else
-                        throw std::runtime_error("initial position is a continuation byte");
-                }
+                previous = pos;
+                if (decodeNextUTF8Character(s, pos).second == -1)
+                    throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", pos));
             }
-
-            return sol::nullopt;
+            if (n == 0)
+                return pos == iv ? pos : previous;
+            if (pos != iv)
+                throw std::runtime_error("initial position is a continuation byte");
+            if (n < 0)
+            {
+                // The prefix has been validated. Walk its code point boundaries backwards.
+                for (int64_t remaining = n; remaining < 0; ++remaining)
+                {
+                    if (pos == 1)
+                        return sol::nullopt;
+                    do
+                        --pos;
+                    while ((static_cast<unsigned char>(s[pos - 1]) & 0xC0) == 0x80);
+                }
+                return pos;
+            }
+            for (int64_t remaining = n;; --remaining)
+            {
+                const int64_t start = pos;
+                if (start <= static_cast<int64_t>(len) && decodeNextUTF8Character(s, pos).second == -1)
+                    throw std::runtime_error(std::format("Invalid UTF-8 code at position {}", start));
+                if (remaining == 1)
+                    return start;
+                if (start > static_cast<int64_t>(len))
+                    return sol::nullopt;
+            }
         };
 
         return utf8;

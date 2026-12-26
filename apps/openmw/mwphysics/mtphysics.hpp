@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Core/UnorderedMap.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
@@ -460,7 +461,23 @@ namespace MWPhysics
         void sanitizeRagdollSpawn(
             const std::vector<JPH::Body*>& bodies, JPH::Vec3Arg safeAnchor);
         float mDefaultPhysicsDt;
-        std::vector<LOSRequest> mLOSCache;
+
+        using LOSPair = std::pair<const Actor*, const Actor*>;
+        struct LOSPairHash
+        {
+            JPH::uint64 operator()(const LOSPair& pair) const { return JPH::HashCombineArgs(pair.first, pair.second); }
+        };
+        struct LOSRequest
+        {
+            std::weak_ptr<Actor> mFirst;
+            std::weak_ptr<Actor> mSecond;
+            int mAge = 0;
+            bool mResult = false;
+
+            bool expired() const { return mFirst.expired() || mSecond.expired(); }
+        };
+        JPH::UnorderedMap<LOSPair, LOSRequest, LOSPairHash> mLOSCache;
+        std::vector<LOSRequest*> mLOSRefresh;
         int mLOSCacheExpiry;
         Misc::BudgetMeasurement mBudget;
         unsigned int mBudgetCursor = 0;

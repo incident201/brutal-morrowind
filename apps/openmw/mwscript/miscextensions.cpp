@@ -1057,7 +1057,7 @@ namespace MWScript
 
                 if (!ptr.isEmpty())
                 {
-                    ESM::RefId script = ESM::RefId::stringRefId(runtime.getStringLiteral(runtime[0].mInteger));
+                    const ESM::RefId script = ptr.getClass().getScript(ptr);
                     if (!script.empty())
                     {
                         const Compiler::Locals& locals

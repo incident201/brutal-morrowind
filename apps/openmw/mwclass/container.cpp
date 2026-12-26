@@ -297,13 +297,7 @@ namespace MWClass
     MWWorld::Ptr Container::copyToCellImpl(const MWWorld::ConstPtr& ptr, MWWorld::CellStore& cell) const
     {
         const MWWorld::LiveCellRef<ESM::Container>* ref = ptr.get<ESM::Container>();
-        MWWorld::Ptr newPtr(cell.insert(ref), &cell);
-        if (newPtr.getRefData().getCustomData())
-        {
-            MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
-            getContainerStore(newPtr).setPtr(newPtr);
-        }
-        return newPtr;
+        return MWWorld::Ptr(cell.insert(ref), &cell);
     }
 
     void Container::readAdditionalState(const MWWorld::Ptr& ptr, const ESM::ObjectState& state) const

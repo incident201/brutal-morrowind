@@ -2313,6 +2313,8 @@ namespace MWRender
 
     void RenderingManager::renderPlayer(const MWWorld::Ptr& player)
     {
+        if (mPlayerAnimation)
+            mPlayerAnimation->removeFromScene();
         mPlayerAnimation = new NpcAnimation(player, player.getRefData().getBaseNode(), mResourceSystem, 0,
             NpcAnimation::VM_Normal, mFirstPersonFieldOfView);
 
@@ -2425,22 +2427,17 @@ namespace MWRender
 
     void RenderingManager::updateTextureFiltering()
     {
-        mViewer->stopThreading();
-
         mResourceSystem->getSceneManager()->setFilterSettings(Settings::general().mTextureMagFilter,
             Settings::general().mTextureMinFilter, Settings::general().mTextureMipmap,
             static_cast<float>(Settings::general().mAnisotropy));
 
         mTerrain->updateTextureFiltering();
-        mWater->processChangedSettings({});
         if (mBrutalBlood)
         {
             mBrutalBlood->invalidateStateCaches();
             if (mObjects)
                 mObjects->refreshBloodDecals();
         }
-
-        mViewer->startThreading();
     }
 
     void RenderingManager::updateAmbient()
@@ -2617,8 +2614,9 @@ namespace MWRender
 
     void RenderingManager::processChangedSettings(const Settings::CategorySettingVector& changed)
     {
-        // Only perform a projection matrix update once if a relevant setting is changed.
         bool updateProjection = false;
+        bool updateFilters = false;
+        bool updateWater = false;
 
         for (Settings::CategorySettingVector::const_iterator it = changed.begin(); it != changed.end(); ++it)
         {
@@ -2638,11 +2636,11 @@ namespace MWRender
             else if (it->first == "General"
                 && (it->second == "texture filter" || it->second == "texture mipmap" || it->second == "anisotropy"))
             {
-                updateTextureFiltering();
+                updateFilters = true;
             }
             else if (it->first == "Water")
             {
-                mWater->processChangedSettings(changed);
+                updateWater = true;
             }
             else if (it->first == "Shaders" && it->second == "minimum interior brightness")
             {
@@ -2756,6 +2754,27 @@ namespace MWRender
                         hud->setVisible(false);
                 }
             }
+        }
+
+        if (updateFilters || updateWater)
+        {
+            // Both categories rebuild the same static water geometry. Wait for draw once.
+            struct ResumeDrawing
+            {
+                osgViewer::Viewer* mViewer;
+                ~ResumeDrawing()
+                {
+                    if (mViewer)
+                        mViewer->startThreading();
+                }
+            };
+            const bool running = mViewer->areThreadsRunning();
+            if (running)
+                mViewer->stopThreading();
+            const ResumeDrawing resume{ running ? mViewer.get() : nullptr };
+            if (updateFilters)
+                updateTextureFiltering();
+            mWater->processChangedSettings(changed);
         }
 
         if (updateProjection)

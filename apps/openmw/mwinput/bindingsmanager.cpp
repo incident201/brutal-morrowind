@@ -817,6 +817,8 @@ namespace MWInput
     void BindingsManager::controllerRemoved(const SDL_ControllerDeviceEvent& arg)
     {
         mGamepadChordState.reset();
+        for (Uint8 axis = 0; axis < mActiveControllerAxes.size(); ++axis)
+            resetControllerAxis(axis);
         mInputBinder->controllerRemoved(arg);
     }
 
@@ -832,7 +834,20 @@ namespace MWInput
 
     void BindingsManager::controllerAxisMoved(int deviceID, const SDL_ControllerAxisEvent& arg)
     {
+        if (arg.axis < mActiveControllerAxes.size() && !isDetectingBindingState())
+            mActiveControllerAxes[arg.axis] = arg.value != 0;
         mInputBinder->axisMoved(deviceID, arg);
+    }
+
+    void BindingsManager::resetControllerAxis(Uint8 axis)
+    {
+        // An inactive axis may share its action with a held mouse button or key.
+        if (axis >= mActiveControllerAxes.size() || !mActiveControllerAxes[axis])
+            return;
+        mActiveControllerAxes[axis] = false;
+        SDL_ControllerAxisEvent neutral{};
+        neutral.axis = axis;
+        mInputBinder->axisMoved(sFakeDeviceId, neutral);
     }
 
     SDL_Scancode BindingsManager::getKeyBinding(int actionId)

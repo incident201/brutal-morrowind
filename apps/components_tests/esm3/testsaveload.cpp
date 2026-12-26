@@ -1,10 +1,13 @@
 #include <components/esm/fourcc.hpp>
+#include <components/esm/luascripts.hpp>
 #include <components/esm3/aipackage.hpp>
 #include <components/esm3/aisequence.hpp>
 #include <components/esm3/effectlist.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
+#include <components/esm3/fogstate.hpp>
 #include <components/esm3/formatversion.hpp>
+#include <components/esm3/inventorystate.hpp>
 #include <components/esm3/saverecovery.hpp>
 #include <components/esm3/loadbook.hpp>
 #include <components/esm3/loadclas.hpp>
@@ -219,6 +222,120 @@ namespace ESM
             ASSERT_EQ(reader.getRecName().toInt(), fakeRecordId);
             reader.getRecHeader();
             load(reader, result);
+        }
+
+        void readTestRecord(ESMReader& reader, const auto& write, FormatVersion format = 42)
+        {
+            ESMWriter writer;
+            auto stream = std::make_unique<std::stringstream>();
+            writer.setFormatVersion(format);
+            writer.save(*stream);
+            writer.startRecord(fakeRecordId);
+            write(writer);
+            writer.writeHNT("NEXT", 42);
+            writer.endRecord(fakeRecordId);
+            // Bound even the negative test for an overflowed EQIP count.
+            stream->exceptions(std::ios::failbit | std::ios::badbit);
+            reader.open(std::move(stream), "stream");
+            ASSERT_EQ(reader.getRecName().toInt(), fakeRecordId);
+            reader.getRecHeader();
+        }
+
+        TEST(ESMReaderBounds, InventoryRejectsTruncatedAndMismatchedSlotLists)
+        {
+            for (const auto& [tag, data] : std::vector<std::pair<NAME, std::vector<uint32_t>>>{
+                     { "EQUI", { 1 } }, { "EQUI", { 1, 2, 3 } }, { "EQIP", {} }, { "EQIP", { 1, 3 } },
+                     { "EQIP", { 0, 3, 5 } }, { "EQIP", { 0x20000000u } } })
+            {
+                ESMReader reader;
+                readTestRecord(reader, [&](ESMWriter& writer) {
+                    writer.startSubRecord(tag);
+                    for (auto v : data)
+                        writer.writeT(v);
+                    writer.endRecord(tag);
+                });
+                InventoryState inventory;
+                EXPECT_THROW(inventory.load(reader), std::runtime_error) << tag.toStringView();
+                EXPECT_TRUE(inventory.mEquipmentSlots.empty());
+            }
+        }
+
+        TEST(ESMReaderBounds, LegacyEquipmentAndNewSlotListRoundTrip)
+        {
+            ESMReader reader;
+            readTestRecord(reader, [](ESMWriter& writer) {
+                writer.writeHNT("EQUI", std::array<int32_t, 2>{ 0, 3 });
+                writer.writeHNT("EQIP", std::array<int32_t, 3>{ 1, 1, 5 });
+                writer.writeHNT("SELE", 1u);
+            });
+            InventoryState inventory;
+            inventory.load(reader);
+            EXPECT_THAT(inventory.mEquipmentSlots, ElementsAre(Pair(0u, 3), Pair(1u, 5)));
+            EXPECT_EQ(inventory.mSelectedEnchantItem, 1u);
+            EXPECT_TRUE(reader.isNextSub("NEXT"));
+            InventoryState reloaded;
+            saveAndLoadRecord(inventory, CurrentSaveGameFormatVersion, reloaded);
+            EXPECT_EQ(reloaded.mEquipmentSlots, inventory.mEquipmentSlots);
+            EXPECT_EQ(reloaded.mSelectedEnchantItem, inventory.mSelectedEnchantItem);
+        }
+
+        TEST(ESMReaderBounds, RefIdCannotReadFromTheNextField)
+        {
+            for (auto type : { RefIdType::Empty, RefIdType::FormId, RefIdType::Generated, RefIdType::Index,
+                     RefIdType::ESM3ExteriorCell })
+            {
+                ESMReader reader;
+                readTestRecord(reader, [&](ESMWriter& writer) {
+                    writer.startSubRecord("NAME");
+                    if (type != RefIdType::Empty)
+                    {
+                        writer.writeT(type);
+                        writer.writeT(uint32_t{ 7 });
+                    }
+                    writer.endRecord("NAME");
+                });
+                const auto offset = reader.getFileOffset();
+                EXPECT_THROW(reader.getHNRefId("NAME"), std::runtime_error);
+                EXPECT_LE(reader.getFileOffset(), offset + 8 + reader.getSubSize());
+            }
+        }
+
+        TEST(ESMReaderBounds, TruncatedLuaPrefixFailsBeforeReadingNeighbour)
+        {
+            ESMReader reader;
+            readTestRecord(reader, [](ESMWriter& writer) {
+                writer.writeHNString("LUAS", "test.lua");
+                writer.writeHNT("LUAF", 0u);
+                writer.startSubRecord("LUAR");
+                writer.endRecord("LUAR");
+            }, CurrentContentFormatVersion);
+            LuaScriptsCfg scripts;
+            EXPECT_THROW(scripts.load(reader), std::runtime_error);
+            EXPECT_TRUE(reader.isNextSub("NEXT"));
+        }
+
+        TEST(ESMReaderBounds, BadFogEntryKeepsItsNeighbourAndRecoversOnce)
+        {
+            ESMReader reader;
+            readTestRecord(reader, [](ESMWriter& writer) {
+                writer.writeHNT("FTEX", 17);
+                writer.writeHNT("FTEX", std::array<int32_t, 3>{ 2, 3, 1234 });
+            });
+            SaveRecovery::Report report;
+            FogState fog{};
+            fog.load(reader);
+            EXPECT_TRUE(reader.isNextSub("NEXT"));
+            EXPECT_EQ(report.mDiscarded, 1u);
+            ASSERT_EQ(fog.mFogTextures.size(), 1u);
+            EXPECT_EQ(fog.mFogTextures.front().mX, 2);
+            EXPECT_EQ(fog.mFogTextures.front().mY, 3);
+            ESMReader second;
+            readTestRecord(second, [&](ESMWriter& writer) { fog.save(writer, true); }, CurrentSaveGameFormatVersion);
+            FogState loaded{};
+            loaded.load(second);
+            ASSERT_EQ(loaded.mFogTextures.size(), 1u);
+            EXPECT_EQ(loaded.mFogTextures.front().mImageData, fog.mFogTextures.front().mImageData);
+            EXPECT_EQ(report.mDiscarded, 1u);
         }
 
         struct Esm3SaveLoadRecordTest : public TestWithParam<FormatVersion>

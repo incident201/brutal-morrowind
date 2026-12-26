@@ -31,19 +31,15 @@ namespace MWGui
     void DragAndDrop::startDrag(int index, SortFilterItemModel* sortModel, ItemModel* sourceModel, ItemView* sourceView,
         std::size_t count, bool playSound)
     {
-        mItem = sourceModel->getItem(index);
-        mDraggedCount = count;
-        mSourceModel = sourceModel;
-        mSourceView = sourceView;
-        mSourceSortModel = sortModel;
+        ItemStack stack = sourceModel->getItem(index);
 
         // If picking up an item that isn't from the player's inventory, the item gets added to player inventory backend
         // immediately, even though it's still floating beneath the mouse cursor. A bit counterintuitive,
         // but this is how it works in vanilla, and not doing so would break quests (BM_beasts for instance).
         ItemModel* playerModel = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getModel();
-        if (mSourceModel != playerModel)
+        if (sourceModel != playerModel)
         {
-            MWWorld::Ptr item = mSourceModel->moveItem(mItem, mDraggedCount, playerModel);
+            const MWWorld::Ptr item = sourceModel->moveItem(stack, count, playerModel);
 
             playerModel->update();
 
@@ -56,13 +52,23 @@ namespace MWGui
                     break;
                 }
             }
-            mItem = playerModel->getItem(newIndex);
-            mSourceModel = playerModel;
+            if (newIndex == -1)
+            {
+                sourceView->update();
+                MWBase::Environment::get().getWindowManager()->getInventoryWindow()->updateItemView();
+                return;
+            }
 
-            SortFilterItemModel* playerFilterModel
-                = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getSortFilterModel();
-            mSourceSortModel = playerFilterModel;
+            stack = playerModel->getItem(newIndex);
+            sourceModel = playerModel;
+            sortModel = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getSortFilterModel();
         }
+
+        mItem = stack;
+        mDraggedCount = count;
+        mSourceModel = sourceModel;
+        mSourceView = sourceView;
+        mSourceSortModel = sortModel;
 
         if (playSound)
         {
@@ -121,14 +127,15 @@ namespace MWGui
 
         mSourceModel->update();
 
+        ItemView* sourceView = mSourceView;
         finish();
         if (targetView)
             targetView->update();
 
         MWBase::Environment::get().getWindowManager()->getInventoryWindow()->updateItemView();
 
-        // We need to update the view since an other item could be auto-equipped.
-        mSourceView->update();
+        // Another item could have been auto-equipped.
+        sourceView->update();
     }
 
     void DragAndDrop::update()
@@ -162,8 +169,11 @@ namespace MWGui
         }
 
         mDraggedWidget->setCount(static_cast<int>(mDraggedCount));
-        mSourceSortModel->clearDragItems();
-        mSourceSortModel->addDragItem(mItem.mBase, mDraggedCount);
+        if (mSourceSortModel)
+        {
+            mSourceSortModel->clearDragItems();
+            mSourceSortModel->addDragItem(mItem.mBase, mDraggedCount);
+        }
     }
 
     void DragAndDrop::onFrame()
@@ -172,12 +182,22 @@ namespace MWGui
             finish();
     }
 
-    void DragAndDrop::finish()
+    void DragAndDrop::finish(bool updateView)
     {
+        if (!mIsOnDragAndDrop)
+            return;
+
         mIsOnDragAndDrop = false;
-        mSourceSortModel->clearDragItems();
-        // since mSourceView doesn't get updated in drag()
-        MWBase::Environment::get().getWindowManager()->getInventoryWindow()->updateItemView();
+        if (mSourceSortModel)
+            mSourceSortModel->clearDragItems();
+        mSourceModel = nullptr;
+        mSourceSortModel = nullptr;
+        mSourceView = nullptr;
+        mItem = ItemStack{};
+        mDraggedCount = 0;
+
+        if (updateView)
+            MWBase::Environment::get().getWindowManager()->getInventoryWindow()->updateItemView();
 
         if (mDraggedWidget)
         {

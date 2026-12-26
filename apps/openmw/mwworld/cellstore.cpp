@@ -695,11 +695,12 @@ namespace MWWorld
         mLoadedRefIdsNeedsUpdate = true;
     }
 
-    void CellStore::updateMergedRefs(bool includeDeleted) const
+    void CellStore::updateMergedRefs() const
     {
         mMergedRefs.clear();
         MergeVisitor visitor(mMergedRefs, mMovedHere, mMovedToAnotherCell);
-        CellStoreImp::forEachInternal(visitor, const_cast<CellStore&>(*this), includeDeleted);
+        // Counts can change without rebuilding the cache. Filter accessibility at visit time.
+        CellStoreImp::forEachInternal(visitor, const_cast<CellStore&>(*this), true);
         visitor.merge();
         mMergedRefsNeedsUpdate = false;
         mLoadedRefIdsNeedsUpdate = true;
@@ -711,7 +712,7 @@ namespace MWWorld
             return false;
 
         if (mMergedRefsNeedsUpdate)
-            updateMergedRefs(false);
+            updateMergedRefs();
 
         if (mLoadedRefIdsNeedsUpdate)
         {

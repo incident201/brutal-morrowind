@@ -167,7 +167,8 @@ def main():
             damaged[damaged.index(b'BWB4')] ^= 1
         slots = run(name, name, damaged)
         assert (slots / 'prior.omwsave').read_bytes() == damaged
-        assert (slots / '.recovery/protected/prior.omwsave').is_file()
+        expected_protected = 'prior.omwsave' if name == 'optional' else 'updated.omwsave'
+        assert (slots / '.recovery/protected' / expected_protected).is_file()
         run('read-' + name, 'read-' + name, (slots / 'updated.omwsave').read_bytes())
     bad = bytearray(clean)
     bad[bad.index(b'abelmawiaCounter')] ^= 1

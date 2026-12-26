@@ -1,6 +1,8 @@
 #ifndef COMPONENTS_LUA_INPUTACTIONS
 #define COMPONENTS_LUA_INPUTACTIONS
 
+#include <deque>
+#include <list>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -87,8 +89,8 @@ namespace LuaUtil::InputAction
         std::vector<std::string> mKeys;
         std::unordered_map<std::string, Id, Misc::StringUtils::StringHash, std::equal_to<>> mIds;
         std::vector<Info> mInfo;
-        std::vector<std::vector<LuaUtil::Callback>> mHandlers;
-        std::vector<std::vector<Binding>> mBindings;
+        std::deque<std::list<LuaUtil::Callback>> mHandlers;
+        std::deque<std::list<Binding>> mBindings;
         std::vector<sol::object> mValues;
         MultiTree mBindingTree;
     };

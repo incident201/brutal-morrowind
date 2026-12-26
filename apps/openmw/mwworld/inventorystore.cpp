@@ -89,7 +89,6 @@ MWWorld::InventoryStore::InventoryStore()
 
 MWWorld::InventoryStore::InventoryStore(const MWWorld::InventoryStore& store)
     : ContainerStore(store)
-    , mInventoryListener(store.mInventoryListener)
     , mUpdatesEnabled(store.mUpdatesEnabled)
     , mFirstAutoEquip(store.mFirstAutoEquip)
 {
@@ -106,7 +105,6 @@ MWWorld::InventoryStore& MWWorld::InventoryStore::operator=(const InventoryStore
     if (this == &store)
         return *this;
     ContainerStore::operator=(store);
-    mInventoryListener = store.mInventoryListener;
     mUpdatesEnabled = store.mUpdatesEnabled;
     mFirstAutoEquip = store.mFirstAutoEquip;
     mSlots.clear();
@@ -387,8 +385,16 @@ void MWWorld::InventoryStore::autoEquipWeapon(TSlots& slots)
     }
 }
 
-void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots)
+void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots, bool shieldOnly)
 {
+    // During auto-equip the old weapon may still be in mSlots.
+    const auto& right = slots[Slot_CarriedRight];
+    const bool twoHanded = right != end() && right->getType() == ESM::REC_WEAP
+        && (MWMechanics::getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags
+            & ESM::WeaponType::TwoHanded);
+    if (shieldOnly && twoHanded)
+        return;
+
     const Ptr& actor = getPtr();
 
     // Creatures only want shields and don't benefit from armor rating or unarmored skill
@@ -399,7 +405,8 @@ void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots)
     float unarmoredRating = 0.f;
     if (actorIsNpc)
     {
-        equipmentTypes |= ContainerStore::Type_Clothing;
+        if (!shieldOnly)
+            equipmentTypes |= ContainerStore::Type_Clothing;
         const auto& store = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
         const float fUnarmoredBase1 = store.find("fUnarmoredBase1")->mValue.getFloat();
         const float fUnarmoredBase2 = store.find("fUnarmoredBase2")->mValue.getFloat();
@@ -417,14 +424,12 @@ void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots)
         // Discard armor that is worse than unarmored for NPCs and non-shields for creatures
         if (isArmor)
         {
+            const bool shield = test.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+            if ((shield && twoHanded) || (!shield && (shieldOnly || !actorIsNpc)))
+                continue;
             if (actorIsNpc)
             {
                 if (testCls.getSkillAdjustedArmorRating(test, actor) <= unarmoredRating)
-                    continue;
-            }
-            else
-            {
-                if (test.get<ESM::Armor>()->mBase->mData.mType != ESM::Armor::Shield)
                     continue;
             }
         }
@@ -491,7 +496,7 @@ void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots)
             }
 
             // unstack the item if required
-            if (!canStack && test.getCellRef().getCount() > 1)
+            if (!shieldOnly && !canStack && test.getCellRef().getCount() > 1)
             {
                 unstack(test);
             }
@@ -540,7 +545,8 @@ MWWorld::ContainerStoreIterator MWWorld::InventoryStore::getPreferredShield()
 {
     TSlots slots;
     initSlots(slots);
-    autoEquipArmor(slots);
+    slots[Slot_CarriedRight] = mSlots[Slot_CarriedRight];
+    autoEquipArmor(slots, true);
     return slots[Slot_CarriedLeft];
 }
 
