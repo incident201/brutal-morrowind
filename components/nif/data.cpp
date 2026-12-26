@@ -453,10 +453,18 @@ namespace Nif
             nif->read(mVertexSize);
             mVertexDesc.read(nif);
 
-            uint32_t numVertices = mDataSize / mVertexSize;
-            mVertexData.reserve(numVertices);
-            for (uint32_t i = 0; i < numVertices; ++i)
-                mVertexData.emplace_back().read(nif, mVertexDesc.mFlags);
+            if (mVertexSize == 0)
+            {
+                if (mDataSize != 0)
+                    throw Nif::Exception("Invalid zero vertex size in NiSkinPartition", nif->getFile().getFilename());
+            }
+            else
+            {
+                uint32_t numVertices = mDataSize / mVertexSize;
+                mVertexData.reserve(std::min<size_t>(numVertices, nif->getStreamSize() / mVertexSize));
+                for (uint32_t i = 0; i < numVertices; ++i)
+                    mVertexData.emplace_back().read(nif, mVertexDesc.mFlags);
+            }
         }
 
         nif->readVectorOfRecords(numPartitions, mPartitions);
@@ -510,13 +518,23 @@ namespace Nif
                 mTrueStrips = mStrips;
                 for (auto& strip : mTrueStrips)
                     for (auto& index : strip)
+                    {
+                        if (index >= mVertexMap.size())
+                            throw Nif::Exception(
+                                "Out-of-bounds vertex map index in NiSkinPartition", nif->getFile().getFilename());
                         index = mVertexMap[index];
+                    }
             }
             else if (!mTriangles.empty())
             {
                 mTrueTriangles = mTriangles;
                 for (unsigned short& index : mTrueTriangles)
+                {
+                    if (index >= mVertexMap.size())
+                        throw Nif::Exception(
+                            "Out-of-bounds vertex map index in NiSkinPartition", nif->getFile().getFilename());
                     index = mVertexMap[index];
+                }
             }
         }
     }

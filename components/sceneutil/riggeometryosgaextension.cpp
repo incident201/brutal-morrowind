@@ -340,9 +340,11 @@ namespace SceneUtil
     void RigGeometryHolder::updateBackToOriginTransform(OsgaRigGeometry* geometry)
     {
         osgAnimation::Skeleton* skeleton = geometry->getSkeleton();
-        if (skeleton)
+        if (skeleton && mBackToOrigin && mBackToOrigin->getNumParents() > 0)
         {
-            osg::MatrixList mtxList = mBackToOrigin->getParents()[0]->getWorldMatrices(skeleton);
+            osg::MatrixList mtxList = mBackToOrigin->getParent(0)->getWorldMatrices(skeleton);
+            if (mtxList.empty())
+                return;
             osg::Matrix skeletonMatrix = skeleton->getMatrix();
             osg::Matrixf matrixFromSkeletonToGeometry = mtxList[0] * osg::Matrix::inverse(skeletonMatrix);
             osg::Matrixf invMatrixFromSkeletonToGeometry = osg::Matrix::inverse(matrixFromSkeletonToGeometry);
@@ -385,10 +387,10 @@ namespace SceneUtil
                 {
                     if (mBackToOrigin)
                         updateBackToOriginTransform(&geom);
-                    else
+                    else if (getNumParents() > 0)
                     {
                         osg::MatrixTransform* matrixTransform
-                            = dynamic_cast<osg::MatrixTransform*>(this->getParents()[0]);
+                            = dynamic_cast<osg::MatrixTransform*>(getParent(0));
                         if (matrixTransform)
                         {
                             mBackToOrigin = matrixTransform;

@@ -2,6 +2,8 @@
 
 #include <components/nif/controller.hpp>
 #include <components/nif/data.hpp>
+#include <components/nif/exception.hpp>
+#include <components/nif/nifstream.hpp>
 #include <components/nif/node.hpp>
 #include <components/nif/particle.hpp>
 #include <components/nif/property.hpp>
@@ -423,6 +425,78 @@ osg::Group {
             EXPECT_FLOAT_EQ(old.getCurrentColor().r(), 0.4f);
             EXPECT_FLOAT_EQ(old.getCurrentAlpha(), 0.25f);
             EXPECT_FLOAT_EQ(old.getCurrentSize(), 4.f);
+        }
+    }
+
+    TEST(NifStreamSafetyTest, readVectorOfRecordsCapsReserveToStreamSize)
+    {
+        Nif::NIFFile file(testNif);
+        Nif::Reader reader(file, nullptr);
+        auto stream = std::make_unique<std::istringstream>(std::string(8, '\0'), std::ios::binary);
+        Nif::NIFStream nif(reader, std::move(stream), nullptr);
+        struct DummyRecord
+        {
+            uint32_t mVal = 0;
+            void read(Nif::NIFStream* s) { s->read(mVal); }
+        };
+        std::vector<DummyRecord> values;
+        // Must throw a stream read error instead of std::bad_alloc from reserving 0x7FFFFFFF elements.
+        EXPECT_THROW(nif.readVectorOfRecords(uint32_t{ 0x7FFFFFFFu }, values), std::runtime_error);
+        EXPECT_LE(values.capacity(), 16u);
+    }
+
+    TEST(NifStreamSafetyTest, skinPartitionRejectsZeroVertexSizeAndOobVertexMap)
+    {
+        auto appendU16 = [](std::string& s, uint16_t v) {
+            s.push_back(static_cast<char>(v & 0xFF));
+            s.push_back(static_cast<char>((v >> 8) & 0xFF));
+        };
+        auto appendU32 = [](std::string& s, uint32_t v) {
+            for (int i = 0; i < 4; ++i)
+                s.push_back(static_cast<char>((v >> (i * 8)) & 0xFF));
+        };
+
+        // Case 1: SSE NiSkinPartition with mDataSize > 0 and mVertexSize == 0 -> Nif::Exception (not SIGFPE).
+        {
+            Nif::NIFFile file(testNif);
+            file.mBethVersion = Nif::NIFFile::BethVersion::BETHVER_SSE;
+            Nif::Reader reader(file, nullptr);
+            std::string bytes;
+            appendU32(bytes, 0); // numPartitions
+            appendU32(bytes, 16); // mDataSize
+            appendU32(bytes, 0); // mVertexSize == 0!
+            bytes.append(8, '\0'); // mVertexDesc (uint64_t)
+            auto stream = std::make_unique<std::istringstream>(bytes, std::ios::binary);
+            Nif::NIFStream nif(reader, std::move(stream), nullptr);
+            Nif::NiSkinPartition skinPart;
+            EXPECT_THROW(skinPart.read(&nif), Nif::Exception);
+        }
+
+        // Case 2: Partition with mVertexMap size 2 and triangle referencing vertex index 5 -> Nif::Exception (not OOB).
+        {
+            Nif::NIFFile file(testNif);
+            file.mVersion = Nif::NIFStream::generateVersion(4, 0, 0, 2);
+            Nif::Reader reader(file, nullptr);
+            std::string bytes;
+            appendU16(bytes, 2); // numVertices
+            appendU16(bytes, 1); // numTriangles
+            appendU16(bytes, 0); // numBones
+            appendU16(bytes, 0); // numStrips
+            appendU16(bytes, 0); // bonesPerVertex
+            // mVertexMap (2 uint16)
+            appendU16(bytes, 0);
+            appendU16(bytes, 1);
+            // mWeights (0)
+            // stripLengths (0)
+            // mTriangles (3 uint16): index 5 is OOB for mVertexMap of size 2
+            appendU16(bytes, 0);
+            appendU16(bytes, 1);
+            appendU16(bytes, 5);
+            bytes.push_back(0); // hasBoneIndices = 0
+            auto stream = std::make_unique<std::istringstream>(bytes, std::ios::binary);
+            Nif::NIFStream nif(reader, std::move(stream), nullptr);
+            Nif::NiSkinPartition::Partition part;
+            EXPECT_THROW(part.read(&nif), Nif::Exception);
         }
     }
 }

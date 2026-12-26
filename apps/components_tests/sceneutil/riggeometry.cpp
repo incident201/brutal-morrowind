@@ -1,6 +1,11 @@
+#include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/riggeometryosgaextension.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <components/sceneutil/skinbatchdrawables.hpp>
+
+#include <osg/Light>
+#include <osgAnimation/Skeleton>
 
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -754,6 +759,60 @@ namespace
         EXPECT_TRUE(slot->materials.empty());
         EXPECT_TRUE(slot->baseUniforms.empty());
         EXPECT_EQ(slot->totalIndices, 0u);
+    }
+
+    TEST(PPLightBufferTest, applyUniformsSwitchesBuffersAcrossFrames)
+    {
+        SceneUtil::PPLightBuffer buffer;
+        osg::ref_ptr<osg::StateSet> ss = new osg::StateSet;
+        SceneUtil::Light light;
+        light.setPosition(osg::Vec4f(1.f, 2.f, 3.f, 1.f));
+        light.setDiffuse(osg::Vec4f(1.f, 0.5f, 0.25f, 1.f));
+
+        buffer.clear(0);
+        buffer.setLight(0, &light, 100.f);
+        buffer.updateCount(0);
+        buffer.applyUniforms(0, ss);
+        int count0 = -1;
+        ASSERT_NE(ss->getUniform("omw_PointLightsCount"), nullptr);
+        ASSERT_TRUE(ss->getUniform("omw_PointLightsCount")->get(count0));
+        EXPECT_EQ(count0, 1);
+
+        buffer.clear(1);
+        buffer.setLight(1, &light, 100.f);
+        buffer.setLight(1, &light, 200.f);
+        buffer.updateCount(1);
+        buffer.applyUniforms(1, ss);
+        int count1 = -1;
+        ASSERT_NE(ss->getUniform("omw_PointLightsCount"), nullptr);
+        ASSERT_TRUE(ss->getUniform("omw_PointLightsCount")->get(count1));
+        EXPECT_EQ(count1, 2);
+    }
+
+    TEST(OsgaRigGeometryHolderTest, handlesDetachedBodyPartWithoutCrashing)
+    {
+        osg::ref_ptr<osg::Geometry> srcGeom = new osg::Geometry;
+        osg::ref_ptr<SceneUtil::OsgaRigGeometry> osgaRig = new SceneUtil::OsgaRigGeometry;
+        osgaRig->setSourceGeometry(srcGeom);
+
+        // Case 1: body part holder with no parents at all.
+        osg::ref_ptr<SceneUtil::RigGeometryHolder> holder = new SceneUtil::RigGeometryHolder;
+        holder->setSourceRigGeometry(osgaRig);
+        holder->setBodyPart(true);
+
+        osg::ref_ptr<SkinVisitor> cull = new SkinVisitor;
+        cull->setTraversalNumber(1);
+        EXPECT_NO_THROW(holder->accept(*cull));
+
+        // Case 2: body part holder with a MatrixTransform parent that has no parents,
+        // and a skeleton attached to the per-frame rig geometry.
+        osg::ref_ptr<osg::MatrixTransform> parent = new osg::MatrixTransform;
+        parent->addChild(holder);
+        osg::ref_ptr<osgAnimation::Skeleton> skel = new osgAnimation::Skeleton;
+        holder->getGeometry(0)->setSkeleton(skel);
+        holder->getGeometry(1)->setSkeleton(skel);
+        cull->setTraversalNumber(2);
+        EXPECT_NO_THROW(holder->accept(*cull));
     }
 
     TEST_F(RigGeometryTest, DISABLED_DenseRestingMeshBenchmark)

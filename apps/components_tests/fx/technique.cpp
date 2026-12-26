@@ -55,6 +55,31 @@ namespace
     technique { passes = downsample2x, main; }
 )" };
 
+    constexpr VFS::Path::NormalizedView samplerSourceFormatPath("shaders/sampler_source_format.omwfx");
+    constexpr VFS::Path::NormalizedView testTexturePath("textures/test_sampler.tga");
+
+    // Minimal valid 1x1 32-bit uncompressed TGA image (18-byte header + 4-byte BGRA pixel)
+    const std::string minimalTgaBytes = [] {
+        std::string s(22, '\0');
+        s[2] = 2; // uncompressed true-color
+        s[12] = 1; // width = 1
+        s[14] = 1; // height = 1
+        s[16] = 32; // 32 bpp
+        return s;
+    }();
+    TestingOpenMW::VFSTestFile testTextureFile{ minimalTgaBytes };
+
+    TestingOpenMW::VFSTestFile samplerSourceFormat{ R"(
+    sampler_2d mysampler {
+        source = "textures/test_sampler.tga";
+        internal_format = r16f;
+        source_type = float;
+        source_format = red;
+    }
+    fragment main { }
+    technique { passes = main; }
+)" };
+
     constexpr VFS::Path::NormalizedView uniformPropertiesPath("shaders/uniform_properties.omwfx");
 
     TestingOpenMW::VFSTestFile uniformProperties{ R"(
@@ -153,6 +178,8 @@ namespace
             : mVFS(TestingOpenMW::createTestVFS({
                 { techniquePropertiesPath, &techniqueProperties },
                 { rendertargetPropertiesPath, &rendertargetProperties },
+                { samplerSourceFormatPath, &samplerSourceFormat },
+                { testTexturePath, &testTextureFile },
                 { uniformPropertiesPath, &uniformProperties },
                 { missingSamplerSourcePath, &missingSamplerSource },
                 { repeatedSharedBlockPath, &repeatedSharedBlock },
@@ -227,6 +254,16 @@ namespace
 
         EXPECT_EQ(mTechnique->getPasses().size(), 2);
         EXPECT_EQ(mTechnique->getPasses()[0]->getTarget(), "rendertarget");
+    }
+
+    TEST_F(TechniqueTest, sampler_uses_source_format_not_internal_format)
+    {
+        compile("sampler_source_format");
+        ASSERT_EQ(mTechnique->getTextures().size(), 1u);
+        const auto& texture = mTechnique->getTextures().front();
+        EXPECT_EQ(texture->getInternalFormat(), static_cast<GLint>(GL_R16F));
+        EXPECT_EQ(texture->getSourceType(), static_cast<GLenum>(GL_FLOAT));
+        EXPECT_EQ(texture->getSourceFormat(), static_cast<GLenum>(GL_RED));
     }
 
     TEST_F(TechniqueTest, uniform_properties)

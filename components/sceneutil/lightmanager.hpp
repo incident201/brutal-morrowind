@@ -73,9 +73,9 @@ namespace SceneUtil
         {
             size_t frameId = frame % 2;
 
-            if (!stateset->getUniform("omw_PointLights"))
+            if (stateset->getUniform("omw_PointLights") != mUniformBuffers[frameId])
                 stateset->addUniform(mUniformBuffers[frameId]);
-            if (!stateset->getUniform("omw_PointLightsCount"))
+            if (stateset->getUniform("omw_PointLightsCount") != mUniformCount[frameId])
                 stateset->addUniform(mUniformCount[frameId]);
 
             mUniformBuffers[frameId]->dirty();

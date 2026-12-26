@@ -98,6 +98,8 @@ namespace Nif
 
         const Reader& getFile() const { return mReader; }
 
+        std::size_t getStreamSize() const { return mStreamSize; }
+
         unsigned int getVersion() const;
         unsigned int getUserVersion() const;
         unsigned int getBethVersion() const;
@@ -175,7 +177,7 @@ namespace Nif
         void readVectorOfRecords(Count count, Read&& read, std::vector<T>& values)
         {
             values.clear();
-            values.reserve(count);
+            values.reserve(std::min<std::size_t>(count, mStreamSize));
             for (Count i = 0; i < count; ++i)
             {
                 T value;

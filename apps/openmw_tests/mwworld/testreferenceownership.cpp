@@ -12,13 +12,20 @@
 #include <apps/openmw/mwworld/cellstore.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/inventorystore.hpp>
+#include <apps/openmw/mwworld/projectilemanager.hpp>
 #include <apps/openmw/mwworld/worldimp.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
 
+#include <components/esm3/esmreader.hpp>
+#include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcont.hpp>
+#include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadskil.hpp>
+#include <components/esm3/loadspel.hpp>
 #include <components/esm3/loadstat.hpp>
+#include <components/esm3/projectilestate.hpp>
 #include <components/esm3/readerscache.hpp>
+#include <components/esm3/formatversion.hpp>
 
 namespace
 {
@@ -269,5 +276,52 @@ namespace
         EXPECT_EQ(inventory.getSlot(InventoryStore::Slot_CarriedLeft), inventory.end());
         EXPECT_EQ(inventory.getPreferredShield(), inventory.end());
         EXPECT_EQ(inventory.mRemovals, 0);
+    }
+
+    TEST_F(ReferenceOwnership, SavedMagicProjectileWithNoTargetEffectsIsSkippedCleanly)
+    {
+        mStore.insertStatic(mStatic);
+        ESM::MagicEffect effect;
+        effect.blank();
+        effect.mId = ESM::MagicEffect::FireDamage;
+        effect.mData.mSpeed = 1.f;
+        mStore.insertStatic(effect);
+
+        ESM::Spell touchOnly;
+        touchOnly.blank();
+        touchOnly.mId = ESM::RefId::stringRefId("touch_only_spell");
+        ESM::IndexedENAMstruct enam{};
+        enam.mData.mEffectID = effect.mId;
+        enam.mData.mRange = ESM::RT_Touch;
+        touchOnly.mEffects.mList.push_back(enam);
+        mStore.insertStatic(touchOnly);
+
+        ESM::MagicBoltState saved{};
+        saved.mId = mStatic.mId;
+        saved.mSpellId = touchOnly.mId;
+        saved.mSpeed = 100.f;
+        saved.mPosition = osg::Vec3f(0.f, 0.f, 0.f);
+        saved.mOrientation = osg::Quat(0.f, 0.f, 0.f, 1.f);
+
+        auto buffer = std::make_unique<std::stringstream>(std::ios::in | std::ios::out | std::ios::binary);
+        ESM::ESMWriter writer;
+        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+        writer.save(*buffer);
+        writer.startRecord(ESM::REC_MPRJ);
+        saved.save(writer);
+        writer.endRecord(ESM::REC_MPRJ);
+        writer.close();
+
+        ESM::ESMReader reader;
+        reader.open(std::move(buffer), "memory");
+        ASSERT_TRUE(reader.hasMoreRecs());
+        const ESM::NAME recName = reader.getRecName();
+        ASSERT_EQ(recName.toInt(), ESM::REC_MPRJ);
+        reader.getRecHeader();
+
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        ProjectileManager manager(root, nullptr, nullptr, nullptr);
+        EXPECT_TRUE(manager.readRecord(reader, ESM::REC_MPRJ));
+        EXPECT_EQ(manager.countSavedGameRecords(), 0u);
     }
 }

@@ -212,6 +212,9 @@ namespace
 
     osg::Vec4 getMagicBoltLightDiffuseColor(const ESM::EffectList& effects)
     {
+        if (effects.mList.empty())
+            return osg::Vec4();
+
         // Calculate combined light diffuse color from magical effects
         osg::Vec4 lightDiffuseColor;
         for (const ESM::IndexedENAMstruct& enam : effects.mList)
@@ -2118,7 +2121,6 @@ namespace MWWorld
                 return true;
 
             MagicBoltState state;
-            state.mIdMagic.push_back(esm.mId);
             state.mSpellId = esm.mSpellId;
             state.mCaster = esm.mCaster;
             state.mToDelete = false;
@@ -2136,6 +2138,9 @@ namespace MWWorld
                                     << state.mSpellId << " while reading projectile record: " << e.what();
                 return true;
             }
+
+            if (state.mEffects.mList.empty() || state.mIdMagic.empty())
+                return true;
 
             state.mSpeed = esm.mSpeed; // speed is derived from non-projectile effects as well as
                                        // projectile effects, so we can't calculate it from the save

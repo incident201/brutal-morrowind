@@ -259,22 +259,21 @@ namespace NifOsg
     {
         if (hasInput())
         {
-            if (mKeyFrames.size() <= 1)
+            const std::size_t targetCount = std::min(mKeyFrames.size(), node->getMorphTargetList().size());
+            if (targetCount <= 1)
                 return;
             float input = getInputValue(nv);
-            unsigned int i = 1;
-            for (std::vector<FloatInterpolator>::iterator it = mKeyFrames.begin() + 1; it != mKeyFrames.end();
-                 ++it, ++i)
+            for (std::size_t i = 1; i < targetCount; ++i)
             {
                 float val = 0;
-                if (!(*it).empty())
+                if (!mKeyFrames[i].empty())
                 {
-                    val = it->interpKey(input);
+                    val = mKeyFrames[i].interpKey(input);
                     if (i < mWeights.size())
                         val *= mWeights[i];
                 }
 
-                SceneUtil::MorphGeometry::MorphTarget& target = node->getMorphTarget(i);
+                SceneUtil::MorphGeometry::MorphTarget& target = node->getMorphTarget(static_cast<unsigned int>(i));
                 if (target.getWeight() != val)
                 {
                     target.setWeight(val);
@@ -363,7 +362,7 @@ namespace NifOsg
         if (!mInterpolator.empty())
             return mInterpolator.interpKey(time);
 
-        if (mData->empty())
+        if (!mData || mData->empty())
             return true;
 
         auto iter = std::upper_bound(mData->begin(), mData->end(), time,
