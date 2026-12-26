@@ -722,6 +722,10 @@ namespace MWInput
 
     void BindingsManager::enableDetectingBindingMode(int action, bool keyboard)
     {
+        for (Uint8 axis = 0; axis < mActiveControllerAxes.size(); ++axis)
+            resetControllerAxis(axis);
+        for (Uint8 button = 0; button < mActiveControllerButtons.size(); ++button)
+            resetControllerButton(button);
         mListener->setDetectingKeyboard(keyboard);
         ICS::Control* c = mInputBinder->getChannel(action)->getAttachedControls().front().control;
         mInputBinder->enableDetectingBindingState(c, ICS::Control::INCREASE);

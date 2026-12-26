@@ -38,6 +38,7 @@ namespace MWClass
 namespace MWWorld
 {
     class ContainerStore;
+    class WorldModel;
 
     template <class PtrType>
     class ContainerStoreIteratorBase;
@@ -423,6 +424,9 @@ namespace MWWorld
 
         /// Clear Lua scripts on every stored item (including zero-count tombstones), optionally unsetting RefNums.
         void clearAllItemLuaScripts(bool unsetRefNums = false);
+
+        /// Register stored items with WorldModel after copying or moving this container.
+        void registerAllItems(WorldModel& model, bool copy);
 
         float getWeight() const;
         ///< Return total weight of the items contained in *this.

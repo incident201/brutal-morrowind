@@ -257,15 +257,15 @@ namespace MWInput
 
     void ControllerManager::controllerRemoved(const SDL_ControllerDeviceEvent& arg)
     {
+        mLeftTriggerGuiPressed = false;
+        mRightTriggerGuiPressed = false;
+        mJoystickLastUsed = false;
+        mBindingsManager->controllerRemoved(arg);
         if (mGamepadMousePressed)
         {
             mGamepadMousePressed = false;
             mMouseManager->injectMouseButtonRelease(SDL_BUTTON_LEFT);
         }
-        mLeftTriggerGuiPressed = false;
-        mRightTriggerGuiPressed = false;
-        mJoystickLastUsed = false;
-        mBindingsManager->controllerRemoved(arg);
         enableGyroSensor();
     }
 

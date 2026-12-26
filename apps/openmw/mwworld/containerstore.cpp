@@ -903,6 +903,41 @@ void MWWorld::ContainerStore::clearAllItemLuaScripts(bool unsetRefNums)
     clearList(mLists.mWeapons);
 }
 
+void MWWorld::ContainerStore::registerAllItems(WorldModel& model, bool copy)
+{
+    auto registerList = [this, &model, copy](auto& refList) {
+        for (auto& entry : refList.mList)
+        {
+            if (copy)
+            {
+                entry.mData.setLuaScripts(nullptr);
+                entry.mRef.unsetRefNum();
+                if (entry.mRef.getCount() == 0)
+                    continue;
+            }
+            else if (entry.mRef.getCount() == 0 && !entry.mRef.getRefNum().isSet())
+                continue;
+
+            Ptr item(&entry, nullptr);
+            item.setContainerStore(this);
+            model.registerPtr(item);
+        }
+    };
+
+    registerList(mLists.mPotions);
+    registerList(mLists.mAppas);
+    registerList(mLists.mArmors);
+    registerList(mLists.mBooks);
+    registerList(mLists.mClothes);
+    registerList(mLists.mIngreds);
+    registerList(mLists.mLights);
+    registerList(mLists.mLockpicks);
+    registerList(mLists.mMiscItems);
+    registerList(mLists.mProbes);
+    registerList(mLists.mRepairs);
+    registerList(mLists.mWeapons);
+}
+
 void MWWorld::ContainerStore::resolveImpl(const LiveCellRefBase* preserve)
 {
     const Ptr& container = getPtr();

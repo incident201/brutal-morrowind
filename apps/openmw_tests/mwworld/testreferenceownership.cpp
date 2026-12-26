@@ -191,17 +191,33 @@ namespace
         cloned.fill(extra, {}, mWorld.getPrng());
         const Ptr zeroPtr = cloned.search(zeroItem.mId);
         ASSERT_FALSE(zeroPtr.isEmpty());
+        const auto zeroId = zeroPtr.getCellRef().getRefNum();
+        ASSERT_TRUE(zeroId.isSet());
         auto zeroScripts = std::make_shared<MWLua::LocalScripts>(&lua, MWLua::LObject(zeroPtr));
         zeroPtr.getRefData().setLuaScripts(std::shared_ptr<MWLua::LocalScripts>(zeroScripts));
         zeroPtr.getCellRef().setCount(0);
         EXPECT_EQ(zeroScripts.use_count(), 2);
 
+        // Copying a container with scripted live + zero-count tombstone items must clear both on the new copy.
+        const Ptr secondCopy = copy.getClass().copyToCell(copy, mFrom, 1);
+        auto& secondStore = secondCopy.getClass().getContainerStore(secondCopy);
+        ASSERT_NE(secondStore.begin(), secondStore.end());
+        EXPECT_EQ(secondStore.begin()->getRefData().getLuaScripts(), nullptr);
+        EXPECT_EQ(zeroScripts.use_count(), 2); // Copy did not retain zeroScripts.
+        EXPECT_EQ(mModel.getPtr(zeroId), zeroPtr); // Copy did not hijack zeroId.
+
+        // Moving the container transfers both WorldModel registration and LocalScripts for live + zero-count items.
         const Ptr moved = copy.getClass().moveToCell(copy, mFrom);
         auto& transferred = moved.getClass().getContainerStore(moved);
         ASSERT_NE(transferred.begin(), transferred.end());
         EXPECT_EQ(after.getRefData().getLuaScripts(), nullptr);
         EXPECT_EQ(zeroPtr.getRefData().getLuaScripts(), nullptr);
-        EXPECT_EQ(zeroScripts.use_count(), 2); // Only our local ref + moved container's tombstone, not old copy.
+        EXPECT_EQ(zeroScripts.use_count(), 2); // Only local ref + moved container's tombstone, not old copy.
+        const Ptr movedZero = mModel.getPtr(zeroId);
+        ASSERT_FALSE(movedZero.isEmpty());
+        EXPECT_NE(movedZero.getBase(), zeroPtr.getBase());
+        EXPECT_EQ(movedZero.getContainerStore(), &transferred);
+        EXPECT_EQ(movedZero.getRefData().getLuaScripts(), zeroScripts.get());
         EXPECT_NE(transferred.begin()->getRefData().getLuaScripts(), nullptr);
         transferred.clearAllItemLuaScripts(false);
         EXPECT_EQ(zeroScripts.use_count(), 1);

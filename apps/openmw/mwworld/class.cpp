@@ -407,10 +407,7 @@ namespace MWWorld
             // Both operations copy the storage. Only a new object needs new item IDs and scripts.
             auto& store = ptr.getClass().getContainerStore(ptr);
             store.setPtr(ptr);
-            if (copy)
-                store.clearAllItemLuaScripts(true);
-            for (const Ptr& item : store)
-                model.registerPtr(item);
+            store.registerAllItems(model, copy);
         }
     }
 
