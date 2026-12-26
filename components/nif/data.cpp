@@ -1,5 +1,7 @@
 #include "data.hpp"
 
+#include <algorithm>
+
 #include <components/debug/debuglog.hpp>
 
 #include "exception.hpp"
@@ -453,10 +455,19 @@ namespace Nif
             nif->read(mVertexSize);
             mVertexDesc.read(nif);
 
+            constexpr uint16_t readableVertexFlags = BSVertexDesc::VertexAttribute::Vertex
+                | BSVertexDesc::VertexAttribute::UVs | BSVertexDesc::VertexAttribute::Normals
+                | BSVertexDesc::VertexAttribute::Vertex_Colors | BSVertexDesc::VertexAttribute::Skinned
+                | BSVertexDesc::VertexAttribute::Eye_Data;
             if (mVertexSize == 0)
             {
                 if (mDataSize != 0)
                     throw Nif::Exception("Invalid zero vertex size in NiSkinPartition", nif->getFile().getFilename());
+            }
+            else if (mDataSize != 0 && (mVertexDesc.mFlags & readableVertexFlags) == 0)
+            {
+                throw Nif::Exception(
+                    "Invalid empty vertex description in NiSkinPartition", nif->getFile().getFilename());
             }
             else
             {

@@ -6,8 +6,12 @@
 #include <apps/openmw/mwclass/misc.hpp>
 #include <apps/openmw/mwclass/static.hpp>
 #include <apps/openmw/mwclass/weapon.hpp>
+#include <apps/openmw/mwlua/camerabindings.hpp>
+#include <apps/openmw/mwlua/context.hpp>
 #include <apps/openmw/mwlua/localscripts.hpp>
 #include <apps/openmw/mwlua/luamanagerimp.hpp>
+#include <apps/openmw/mwlua/nearbybindings.hpp>
+#include <apps/openmw/mwlua/objectlists.hpp>
 #include <apps/openmw/mwworld/cell.hpp>
 #include <apps/openmw/mwworld/cellstore.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
@@ -173,9 +177,16 @@ namespace
         EXPECT_EQ(store.getPtr(), original);
         EXPECT_EQ(after.getCellRef().getCount(), 3);
 
+        LuaUtil::LuaState lua{ nullptr, nullptr };
+        after.getRefData().setLuaScripts(std::make_shared<MWLua::LocalScripts>(&lua, MWLua::LObject(after)));
+        ASSERT_NE(after.getRefData().getLuaScripts(), nullptr);
+
         const Ptr moved = copy.getClass().moveToCell(copy, mFrom);
         auto& transferred = moved.getClass().getContainerStore(moved);
         ASSERT_NE(transferred.begin(), transferred.end());
+        EXPECT_EQ(after.getRefData().getLuaScripts(), nullptr);
+        EXPECT_NE(transferred.begin()->getRefData().getLuaScripts(), nullptr);
+        transferred.begin()->getRefData().setLuaScripts(nullptr);
         EXPECT_EQ(transferred.begin()->getCellRef().getRefNum(), after.getCellRef().getRefNum());
         EXPECT_EQ(mModel.getPtr(after.getCellRef().getRefNum()), *transferred.begin());
         EXPECT_EQ(transferred.getPtr(), moved);
@@ -273,9 +284,52 @@ namespace
         EXPECT_EQ(inventory.getPreferredShield()->getCellRef().getCount(), 3);
         inventory.autoEquip();
         EXPECT_NE(inventory.getSlot(InventoryStore::Slot_CarriedRight), inventory.end());
-        EXPECT_EQ(inventory.getSlot(InventoryStore::Slot_CarriedLeft), inventory.end());
-        EXPECT_EQ(inventory.getPreferredShield(), inventory.end());
-        EXPECT_EQ(inventory.mRemovals, 0);
+        EXPECT_NE(inventory.getSlot(InventoryStore::Slot_CarriedLeft), inventory.end());
+        EXPECT_EQ(inventory.mRemovals, 1);
+        EXPECT_NE(inventory.getPreferredShield(), inventory.end());
+        EXPECT_EQ(inventory.mRemovals, 1);
+    }
+
+    TEST_F(ReferenceOwnership, CameraFocusRayExposesRayCastingResultProperties)
+    {
+        LuaUtil::LuaState lua{ nullptr, nullptr };
+        MWLua::ObjectLists objectLists;
+        MWLua::Context context;
+        context.mType = MWLua::Context::Local;
+        context.mLua = &lua;
+        context.mObjectLists = &objectLists;
+
+        sol::state_view state = lua.unsafeState();
+        state["nearby"] = MWLua::initNearbyPackage(context);
+        state["camera"] = MWLua::initCameraPackage(state);
+        MWPhysics::RayCastingResult hitResult;
+        hitResult.mHit = true;
+        hitResult.mHitPos = osg::Vec3f(12.f, 34.f, 56.f);
+        hitResult.mHitNormal = osg::Vec3f(0.f, 0.f, 1.f);
+        hitResult.mHitObject = addStatic();
+        state["hitRay"] = MWLua::LuaRayResult(hitResult);
+        const sol::table result = state.script(R"(
+            local r = camera.getFocusRay()
+            return {
+                missHit = r.hit,
+                missHasPos = r.hitPos ~= nil,
+                missHasNormal = r.hitNormal ~= nil,
+                missHasObj = r.hitObject ~= nil,
+                hit = hitRay.hit,
+                hitPos = hitRay.hitPos,
+                hitNormal = hitRay.hitNormal,
+                hitHasObj = hitRay.hitObject ~= nil,
+            }
+        )");
+        EXPECT_EQ(result.get<sol::object>("missHit").get_type(), sol::type::boolean);
+        EXPECT_FALSE(result.get<bool>("missHit"));
+        EXPECT_FALSE(result.get<bool>("missHasPos"));
+        EXPECT_FALSE(result.get<bool>("missHasNormal"));
+        EXPECT_FALSE(result.get<bool>("missHasObj"));
+        EXPECT_TRUE(result.get<bool>("hit"));
+        EXPECT_EQ(result.get<osg::Vec3f>("hitPos"), hitResult.mHitPos);
+        EXPECT_EQ(result.get<osg::Vec3f>("hitNormal"), hitResult.mHitNormal);
+        EXPECT_TRUE(result.get<bool>("hitHasObj"));
     }
 
     TEST_F(ReferenceOwnership, SavedMagicProjectileWithNoTargetEffectsIsSkippedCleanly)

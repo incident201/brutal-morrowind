@@ -94,6 +94,7 @@ namespace MWInput
         bool mDragDrop;
         bool mSwallowedRightMouse = false;
         std::array<bool, SDL_CONTROLLER_AXIS_MAX> mActiveControllerAxes{};
+        std::array<bool, SDL_CONTROLLER_BUTTON_MAX> mActiveControllerButtons{};
         GamepadChordState mGamepadChordState;
     };
 }

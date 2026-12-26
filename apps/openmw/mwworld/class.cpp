@@ -436,6 +436,11 @@ namespace MWWorld
     {
         Ptr newPtr = copyToCellImpl(ptr, cell);
         ptr.getRefData().setLuaScripts(nullptr);
+        if (ptr.getRefData().getCustomData() && (ptr.getClass().isActor() || ptr.getType() == ESM::REC_CONT))
+        {
+            for (const Ptr& item : ptr.getClass().getContainerStore(ptr))
+                item.getRefData().setLuaScripts(nullptr);
+        }
         registerInsertedObject(newPtr, false);
         return newPtr;
     }

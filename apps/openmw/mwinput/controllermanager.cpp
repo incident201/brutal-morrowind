@@ -195,7 +195,10 @@ namespace MWInput
         }
 
         if (!Settings::input().mEnableController || MWBase::Environment::get().getInputManager()->controlsDisabled())
+        {
+            mBindingsManager->controllerButtonReleased(deviceID, arg);
             return;
+        }
 
         mJoystickLastUsed = true;
         if (!MWBase::Environment::get().getWindowManager()->isGuiMode())

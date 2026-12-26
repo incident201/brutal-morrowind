@@ -2631,7 +2631,7 @@ namespace MWWorld
 
     MWRender::Camera* World::getCamera()
     {
-        return mRendering->getCamera();
+        return mRendering ? mRendering->getCamera() : nullptr;
     }
 
     bool World::vanityRotateCamera(const float* rot)

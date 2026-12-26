@@ -387,14 +387,6 @@ void MWWorld::InventoryStore::autoEquipWeapon(TSlots& slots)
 
 void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots, bool shieldOnly)
 {
-    // During auto-equip the old weapon may still be in mSlots.
-    const auto& right = slots[Slot_CarriedRight];
-    const bool twoHanded = right != end() && right->getType() == ESM::REC_WEAP
-        && (MWMechanics::getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags
-            & ESM::WeaponType::TwoHanded);
-    if (shieldOnly && twoHanded)
-        return;
-
     const Ptr& actor = getPtr();
 
     // Creatures only want shields and don't benefit from armor rating or unarmored skill
@@ -425,7 +417,7 @@ void MWWorld::InventoryStore::autoEquipArmor(TSlots& slots, bool shieldOnly)
         if (isArmor)
         {
             const bool shield = test.get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
-            if ((shield && twoHanded) || (!shield && (shieldOnly || !actorIsNpc)))
+            if (!shield && (shieldOnly || !actorIsNpc))
                 continue;
             if (actorIsNpc)
             {
@@ -545,7 +537,6 @@ MWWorld::ContainerStoreIterator MWWorld::InventoryStore::getPreferredShield()
 {
     TSlots slots;
     initSlots(slots);
-    slots[Slot_CarriedRight] = mSlots[Slot_CarriedRight];
     autoEquipArmor(slots, true);
     return slots[Slot_CarriedLeft];
 }

@@ -819,16 +819,30 @@ namespace MWInput
         mGamepadChordState.reset();
         for (Uint8 axis = 0; axis < mActiveControllerAxes.size(); ++axis)
             resetControllerAxis(axis);
+        for (Uint8 button = 0; button < mActiveControllerButtons.size(); ++button)
+        {
+            if (!mActiveControllerButtons[button])
+                continue;
+            mActiveControllerButtons[button] = false;
+            SDL_ControllerButtonEvent release{};
+            release.button = button;
+            release.state = SDL_RELEASED;
+            mInputBinder->buttonReleased(sFakeDeviceId, release);
+        }
         mInputBinder->controllerRemoved(arg);
     }
 
     void BindingsManager::controllerButtonPressed(int deviceID, const SDL_ControllerButtonEvent& arg)
     {
+        if (arg.button < mActiveControllerButtons.size() && !isDetectingBindingState())
+            mActiveControllerButtons[arg.button] = true;
         mInputBinder->buttonPressed(deviceID, arg);
     }
 
     void BindingsManager::controllerButtonReleased(int deviceID, const SDL_ControllerButtonEvent& arg)
     {
+        if (arg.button < mActiveControllerButtons.size())
+            mActiveControllerButtons[arg.button] = false;
         mInputBinder->buttonReleased(deviceID, arg);
     }
 

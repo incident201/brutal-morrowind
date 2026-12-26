@@ -12,6 +12,7 @@ namespace ESM
     {
         esm.getSubHeader();
         ContItem ci;
+        (void)esm.getSubSizeMinus(sizeof(ci.mCount));
         esm.getT(ci.mCount);
         ci.mItem = esm.getMaybeFixedRefIdSize(32, sizeof(ci.mCount));
         mList.push_back(ci);

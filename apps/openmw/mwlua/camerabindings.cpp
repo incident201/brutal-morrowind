@@ -1,4 +1,5 @@
 #include "camerabindings.hpp"
+#include "nearbybindings.hpp"
 
 #include <components/lua/luastate.hpp>
 #include <components/lua/utilpackage.hpp>
@@ -133,7 +134,7 @@ namespace MWLua
             return vpCoords;
         };
 
-        api["getFocusRay"] = []() { return MWBase::Environment::get().getWorld()->getFocusRay(); };
+        api["getFocusRay"] = []() { return LuaRayResult(MWBase::Environment::get().getWorld()->getFocusRay()); };
 
         return LuaUtil::makeReadOnly(api);
     }

@@ -2757,8 +2757,9 @@ namespace MWMechanics
                         else if (aiInactive)
                         {
                             const auto requested = getDesiredAttackType();
-                            if (Settings::game().mDarkMessiahNpcCombat && actorControls->mBrutalExternalAiManaged
-                                && !actorControls->mBrutalExternalAiSuppress && mAnimation->hasNpcPairedFamily() && !mWeapon.isEmpty()
+                            if (Settings::game().mDarkMessiahNpcCombat && actorControls
+                                && actorControls->mBrutalExternalAiManaged && !actorControls->mBrutalExternalAiSuppress
+                                && mAnimation->hasNpcPairedFamily() && !mWeapon.isEmpty()
                                 && mWeapon.getType() == ESM::Weapon::sRecordId)
                                 setAIAttackType(NpcPairedCombat::chooseStroke(
                                     mPtr, *mWeapon.get<ESM::Weapon>()->mBase, stats.mBrutalAttackKind, requested));

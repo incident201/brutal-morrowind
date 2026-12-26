@@ -443,6 +443,13 @@ osg::Group {
         // Must throw a stream read error instead of std::bad_alloc from reserving 0x7FFFFFFF elements.
         EXPECT_THROW(nif.readVectorOfRecords(uint32_t{ 0x7FFFFFFFu }, values), std::runtime_error);
         EXPECT_LE(values.capacity(), 16u);
+
+        // Sibling getSizedStrings must also cap reserve to stream size.
+        auto strStream = std::make_unique<std::istringstream>(std::string(8, '\0'), std::ios::binary);
+        Nif::NIFStream strNif(reader, std::move(strStream), nullptr);
+        std::vector<std::string> strings;
+        EXPECT_THROW(strNif.getSizedStrings(strings, 0x7FFFFFFFu), std::runtime_error);
+        EXPECT_LE(strings.capacity(), 16u);
     }
 
     TEST(NifStreamSafetyTest, skinPartitionRejectsZeroVertexSizeAndOobVertexMap)
@@ -466,6 +473,22 @@ osg::Group {
             appendU32(bytes, 16); // mDataSize
             appendU32(bytes, 0); // mVertexSize == 0!
             bytes.append(8, '\0'); // mVertexDesc (uint64_t)
+            auto stream = std::make_unique<std::istringstream>(bytes, std::ios::binary);
+            Nif::NIFStream nif(reader, std::move(stream), nullptr);
+            Nif::NiSkinPartition skinPart;
+            EXPECT_THROW(skinPart.read(&nif), Nif::Exception);
+        }
+
+        // Case 1b: SSE NiSkinPartition with mDataSize > 0, mVertexSize > 0, and empty mVertexDesc.mFlags -> Nif::Exception.
+        {
+            Nif::NIFFile file(testNif);
+            file.mBethVersion = Nif::NIFFile::BethVersion::BETHVER_SSE;
+            Nif::Reader reader(file, nullptr);
+            std::string bytes;
+            appendU32(bytes, 0); // numPartitions
+            appendU32(bytes, 0x10000000u); // mDataSize
+            appendU32(bytes, 1); // mVertexSize
+            bytes.append(8, '\0'); // mVertexDesc (mFlags == 0)
             auto stream = std::make_unique<std::istringstream>(bytes, std::ios::binary);
             Nif::NIFStream nif(reader, std::move(stream), nullptr);
             Nif::NiSkinPartition skinPart;

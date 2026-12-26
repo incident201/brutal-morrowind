@@ -27,24 +27,6 @@
 
 namespace
 {
-    // A result can outlive the scene, even for a synchronous ray kept by a script.
-    struct LuaRayResult
-    {
-        bool mHit;
-        osg::Vec3f mHitPos;
-        osg::Vec3f mHitNormal;
-        std::optional<MWLua::ObjectId> mHitObject;
-
-        explicit LuaRayResult(const MWPhysics::RayCastingResult& result)
-            : mHit(result.mHit)
-            , mHitPos(result.mHitPos)
-            , mHitNormal(result.mHitNormal)
-        {
-            if (!result.mHitObject.isEmpty())
-                mHitObject = MWLua::getId(result.mHitObject);
-        }
-    };
-
     template <class T = MWWorld::Ptr>
     std::vector<T> parseIgnoreList(const sol::table& options)
     {
@@ -91,14 +73,6 @@ namespace
         return std::abs(bounds.center().x() - origin.x()) <= reach
             && std::abs(bounds.center().y() - origin.y()) <= reach;
     }
-}
-
-namespace sol
-{
-    template <>
-    struct is_automagical<LuaRayResult> : std::false_type
-    {
-    };
 }
 
 namespace MWLua

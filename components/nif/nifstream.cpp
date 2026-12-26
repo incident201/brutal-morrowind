@@ -1,5 +1,6 @@
 #include "nifstream.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <format>
 #include <span>
@@ -74,7 +75,7 @@ namespace Nif
     void NIFStream::getSizedStrings(std::vector<std::string>& vec, size_t size)
     {
         vec.clear();
-        vec.reserve(size);
+        vec.reserve(std::min<std::size_t>(size, mStreamSize));
         for (size_t i = 0; i < size; i++)
             vec.push_back(getSizedString());
     }

@@ -790,6 +790,7 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
 
 void MWState::StateManager::loadSlot(const Character* character, const std::filesystem::path& filepath, bool backup)
 {
+    mAskLoadRecent = false;
     bool cleared = false;
     auto window = MWBase::Environment::get().getWindowManager();
     const auto source = backup ? Recovery::backupPath(filepath) : filepath;
@@ -1147,13 +1148,16 @@ void MWState::StateManager::update(float duration)
     {
         int iButton = MWBase::Environment::get().getWindowManager()->readPressedButton();
         MWState::Character* curCharacter = getCurrentCharacter();
-        if (iButton == 0 && curCharacter)
+        if (iButton == 0)
         {
             mAskLoadRecent = false;
-            // Load last saved game for current character
-            // loadGame resets the game state along with mLastSavegame so we want to preserve it
-            const std::filesystem::path filePath = mLastSavegame;
-            loadGame(curCharacter, filePath);
+            if (curCharacter)
+            {
+                // Load last saved game for current character
+                // loadGame resets the game state along with mLastSavegame so we want to preserve it
+                const std::filesystem::path filePath = mLastSavegame;
+                loadGame(curCharacter, filePath);
+            }
         }
         else if (iButton == 1)
         {
