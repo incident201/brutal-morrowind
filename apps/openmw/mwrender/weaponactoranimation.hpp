@@ -254,8 +254,24 @@ namespace MWRender
         void clearNpcGuardPose();
         struct NpcTwoHandGuardPose;
         std::shared_ptr<NpcTwoHandGuardPose> mNpcTwoHandGuardPose;
-        bool mNpcGuardRigAuditRequested = false;
+        mutable std::mutex mNpcGuardRigAuditMutex;
+        std::atomic<bool> mNpcGuardRigAuditRequested{ false };
         std::optional<NpcGuardRigAudit> mNpcGuardRigAudit;
+        void clearNpcGuardRigAudit(bool clearRequest = true)
+        {
+            if (clearRequest)
+                mNpcGuardRigAuditRequested.store(false, std::memory_order_release);
+            std::lock_guard<std::mutex> lock(mNpcGuardRigAuditMutex);
+            mNpcGuardRigAudit.reset();
+        }
+        void storeNpcGuardRigAudit(NpcGuardRigAudit&& capture)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mNpcGuardRigAuditMutex);
+                mNpcGuardRigAudit = std::move(capture);
+            }
+            mNpcGuardRigAuditRequested.store(false, std::memory_order_release);
+        }
         bool usesNpcTwoHandGuard() const;
         void setNpcTwoHandGuardTarget(bool enabled, const osg::Vec3f& point, const osg::Vec3f& direction,
             const osg::Vec3f& stroke);

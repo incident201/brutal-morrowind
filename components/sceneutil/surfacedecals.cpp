@@ -85,9 +85,10 @@ namespace SceneUtil
             geometry->setColorArray(color, osg::Array::BIND_OVERALL);
             geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, vertices.size()));
         }
-        // Prepare both buffers before changing the visible patch collection.
+        // Prepare all buffers before changing the visible patch collection.
         if (mPatches.size() == mMaxPatches)
         {
+            retireState(std::move(mPatches.front().data.stateSet));
             mPatches.erase(mPatches.begin());
             ++mEvicted;
         }
@@ -95,22 +96,45 @@ namespace SceneUtil
         return mPatches.back().id;
     }
 
+    void SurfaceDecals::retireState(osg::ref_ptr<osg::StateSet> state)
+    {
+        if (state)
+            mRetiredStates.push_back({ std::move(state), mLastCullFrame });
+    }
+
+    void SurfaceDecals::pruneRetiredStates(unsigned int frameNumber)
+    {
+        if (mRetiredStates.empty())
+            return;
+        std::erase_if(mRetiredStates, [&](const RetiredState& entry) {
+            return frameNumber >= entry.retiredFrame + 4u;
+        });
+    }
+
     void SurfaceDecals::removePatch(PatchId id)
     {
         const auto patch = std::ranges::find(mPatches, id, &Patch::id);
         if (patch != mPatches.end())
+        {
+            retireState(std::move(patch->data.stateSet));
             mPatches.erase(patch);
+        }
     }
 
     void SurfaceDecals::setPatchState(PatchId id, osg::StateSet* state)
     {
         const auto patch = std::ranges::find(mPatches, id, &Patch::id);
-        if (patch != mPatches.end())
+        if (patch != mPatches.end() && patch->data.stateSet != state)
+        {
+            retireState(std::move(patch->data.stateSet));
             patch->data.stateSet = state;
+        }
     }
 
     void SurfaceDecals::clear()
     {
+        for (Patch& patch : mPatches)
+            retireState(std::move(patch.data.stateSet));
         mPatches.clear();
     }
 
@@ -179,9 +203,13 @@ namespace SceneUtil
 
     void SurfaceDecals::cull(const osg::Geometry& current, osgUtil::CullVisitor& visitor)
     {
+        const unsigned int frameNumber
+            = visitor.getFrameStamp() ? visitor.getFrameStamp()->getFrameNumber() : visitor.getTraversalNumber();
+        mLastCullFrame = frameNumber;
+        pruneRetiredStates(frameNumber);
         if (mPatches.empty())
             return;
-        const unsigned int bufferIndex = visitor.getTraversalNumber() % 3;
+        const unsigned int bufferIndex = frameNumber % 3;
         const auto* vertices = current.getVertexArray();
         const auto* normals = current.getNormalArray();
         const Source source{ vertices, normals, vertices ? vertices->getModifiedCount() : 0u,

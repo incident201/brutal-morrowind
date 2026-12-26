@@ -12,22 +12,36 @@ namespace MWLua::LimbContact
     inline bool finite(const osg::Vec3f& p)
     { return std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z()); }
 
+    inline bool isLeftLegPart(int part)
+    {
+        return part == ESM::PRT_LFoot || part == ESM::PRT_LAnkle || part == ESM::PRT_LKnee || part == ESM::PRT_LLeg;
+    }
+
+    inline bool isRightLegPart(int part)
+    {
+        return part == ESM::PRT_RFoot || part == ESM::PRT_RAnkle || part == ESM::PRT_RKnee || part == ESM::PRT_RLeg;
+    }
+
     struct Legs
     {
         osg::Vec3f pelvis, axis;
         float lower, upper;
-        bool contains(const osg::Vec3f& point, int part) const
+        bool contains(const osg::Vec3f& point, int part, unsigned legMask = 3u) const
         {
-            if (!finite(point) || part == ESM::PRT_Head || part == ESM::PRT_Hair || part == ESM::PRT_Neck
-                || part == ESM::PRT_RHand || part == ESM::PRT_LHand || part == ESM::PRT_RWrist
-                || part == ESM::PRT_LWrist || part == ESM::PRT_RForearm || part == ESM::PRT_LForearm
-                || part == ESM::PRT_RUpperarm || part == ESM::PRT_LUpperarm || part == ESM::PRT_RPauldron
-                || part == ESM::PRT_LPauldron || part == ESM::PRT_Shield || part == ESM::PRT_Weapon)
+            if ((legMask & 3u) == 0u || !finite(point) || part == ESM::PRT_Head || part == ESM::PRT_Hair
+                || part == ESM::PRT_Neck || part == ESM::PRT_RHand || part == ESM::PRT_LHand
+                || part == ESM::PRT_RWrist || part == ESM::PRT_LWrist || part == ESM::PRT_RForearm
+                || part == ESM::PRT_LForearm || part == ESM::PRT_RUpperarm || part == ESM::PRT_LUpperarm
+                || part == ESM::PRT_RPauldron || part == ESM::PRT_LPauldron || part == ESM::PRT_Shield
+                || part == ESM::PRT_Weapon)
                 return false;
             // A posed knee can fold across the pelvis-to-neck plane. An actual
-            // rendered leg surface remains a leg regardless of that projection.
-            if (part >= ESM::PRT_RFoot && part <= ESM::PRT_LLeg)
-                return true;
+            // rendered leg surface remains a leg regardless of that projection,
+            // but an already-severed leg part must never match the opposite intact leg.
+            if (isLeftLegPart(part))
+                return (legMask & 1u) != 0u;
+            if (isRightLegPart(part))
+                return (legMask & 2u) != 0u;
             const float height = (point - pelvis) * axis;
             // This is an accepted hit on this NPC already. The entire leg area
             // counts; mesh labels and a narrow distance to the knee do not veto it.

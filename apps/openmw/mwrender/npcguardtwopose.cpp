@@ -712,12 +712,13 @@ namespace MWRender
 
     void WeaponActorAnimation::requestNpcGuardRigAudit()
     {
-        mNpcGuardRigAudit.reset();
-        mNpcGuardRigAuditRequested = true;
+        clearNpcGuardRigAudit(false);
+        mNpcGuardRigAuditRequested.store(true, std::memory_order_release);
     }
 
     std::optional<WeaponActorAnimation::NpcGuardRigAudit> WeaponActorAnimation::getNpcGuardRigForAudit() const
     {
+        std::lock_guard<std::mutex> lock(mNpcGuardRigAuditMutex);
         return mNpcGuardRigAudit;
     }
 
@@ -752,7 +753,7 @@ namespace MWRender
                 pose.referenceReady = pose.cache = pose.refining = pose.refinementFinished = false;
                 pose.cachedExplicitPronation = false;
                 pose.weight = 0.f;
-                mNpcGuardRigAudit.reset();
+                clearNpcGuardRigAudit(false);
             }
             pose.releasing = false;
             pose.urgent = urgent;
@@ -794,8 +795,7 @@ namespace MWRender
         pose.pendingElapsed += std::max(duration, 0.f);
         if (pose.root.get() != mObjectRoot.get())
         {
-            mNpcGuardRigAudit.reset();
-            mNpcGuardRigAuditRequested = false;
+            clearNpcGuardRigAudit();
             restoreNpcTwoHandGuardPose();
             if (pose.root.valid())
                 pose.root->removeUpdateCallback(pose.callback);
@@ -825,8 +825,7 @@ namespace MWRender
     {
         if (!mNpcTwoHandGuardPose)
             return;
-        mNpcGuardRigAudit.reset();
-        mNpcGuardRigAuditRequested = false;
+        clearNpcGuardRigAudit();
         restoreNpcTwoHandGuardPose();
         if (mNpcTwoHandGuardPose->root.valid())
             mNpcTwoHandGuardPose->root->removeUpdateCallback(mNpcTwoHandGuardPose->callback);
@@ -937,8 +936,7 @@ namespace MWRender
             pose.enabled = pose.releasing = pose.published = false;
             pose.weight = 0.f;
             audit.enabled = false;
-            mNpcGuardRigAudit.reset();
-            mNpcGuardRigAuditRequested = false;
+            clearNpcGuardRigAudit();
             return;
         }
         osg::Node* item = getWeaponsShown() ? getWeaponNode() : nullptr;
@@ -958,8 +956,7 @@ namespace MWRender
         const osg::Matrixf actorInverse(actorInverseD);
         if (pose.item.get() != item)
         {
-            mNpcGuardRigAudit.reset();
-            mNpcGuardRigAuditRequested = false;
+            clearNpcGuardRigAudit();
             pose.item = item;
             pose.referenceReady = pose.published = pose.cache = pose.releasing = false;
             pose.refining = pose.refinementFinished = pose.cachedExplicitPronation = false;
@@ -1113,7 +1110,7 @@ namespace MWRender
                 * sourceItemActor;
         }
         audit.referenceReady = pose.referenceReady;
-        if (mNpcGuardRigAuditRequested)
+        if (mNpcGuardRigAuditRequested.load(std::memory_order_acquire))
         {
             NpcGuardRigAudit capture;
             capture.frame = audit.frame;
@@ -1214,8 +1211,7 @@ namespace MWRender
                 for (unsigned point = 0; point < rig.itemPoints.size(); ++point)
                     capture.vectors[prefix + "itemPoint" + std::to_string(point)] = rig.itemPoints[point];
             }
-            mNpcGuardRigAudit = std::move(capture);
-            mNpcGuardRigAuditRequested = false;
+            storeNpcGuardRigAudit(std::move(capture));
         }
         osg::Vec3f targetActor = pose.target * actorInverse;
         osg::Vec3f directionActor = osg::Matrixf::transform3x3(pose.incoming, actorInverse);

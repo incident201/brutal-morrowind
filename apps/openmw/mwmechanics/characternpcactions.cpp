@@ -2531,17 +2531,25 @@ namespace MWMechanics
 
     void CharacterController::updateBrutalNpcGuardTarget(bool enabled, bool shield, float duration)
     {
+        if (!enabled && !mBrutalGuardLatch.valid && !mBrutalGuardLatch.targetActive)
+            return;
         auto* npc = dynamic_cast<MWRender::WeaponActorAnimation*>(mAnimation);
         if (!npc)
             return;
         const auto disable = [&] {
             mBrutalGuardLatch.valid = false;
+            mBrutalGuardLatch.targetActive = false;
             mBrutalGuardLatch.opponent = {};
             npc->setNpcGuardTarget(false, shield, {}, {}, {}, false);
         };
+        if (!enabled)
+        {
+            disable();
+            return;
+        }
         MWWorld::Ptr opponent;
         mPtr.getClass().getCreatureStats(mPtr).getAiSequence().getCombatTarget(opponent);
-        if (!enabled || opponent.isEmpty() || !opponent.isInCell()
+        if (opponent.isEmpty() || !opponent.isInCell()
             || opponent.getClass().getCreatureStats(opponent).isDead())
         {
             disable();
@@ -2879,6 +2887,7 @@ namespace MWMechanics
             else
                 stroke = osg::Vec3f();
         }
+        mBrutalGuardLatch.targetActive = true;
         npc->setNpcGuardTarget(true, shield, point, incoming, stroke, urgent);
     }
 

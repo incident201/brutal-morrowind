@@ -1645,7 +1645,8 @@ namespace MWMechanics
         if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::SwordImpale || mAdrenalineFinisher.mImpaled)
             return;
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+            || !victim.getRefData().isEnabled())
             return;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
@@ -1847,7 +1848,8 @@ namespace MWMechanics
             playerNpc->clearBrutalThrownDagger();
 
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+            || !victim.getRefData().isEnabled())
             return;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
@@ -2083,10 +2085,16 @@ namespace MWMechanics
         const bool isImpale = mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::SwordImpale;
         const std::string& clip = isImpale ? CharacterBrutal::sImpaleSword : CharacterBrutal::sDaggerThrow;
 
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto playerValidForDaggerImpact = [&] {
+            return !playerStats.isDead() && !playerStats.getKnockedDown() && !playerStats.isParalyzed()
+                && mPtr.isInCell() && !playerStats.wasTeleported()
+                && !world->isSwimming(mPtr) && !world->isFlying(mPtr);
+        };
         if (!canPlayAdrenalineFinisher(true) || mAdrenalineFinisher.mWeapon.ptrOrEmpty() != mWeapon
             || !mAnimation->isPlaying(clip))
         {
-            if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit)
+            if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit && playerValidForDaggerImpact())
                 onAdrenalineDaggerThrowImpact();
             cancelAdrenalineFinisher();
             mBrutalComboRelease = true;
@@ -2098,14 +2106,13 @@ namespace MWMechanics
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (left == inventory.end() || mAdrenalineFinisher.mOffhandWeapon.ptrOrEmpty() != *left)
             {
-                if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit)
+                if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit && playerValidForDaggerImpact())
                     onAdrenalineDaggerThrowImpact();
                 cancelAdrenalineFinisher();
                 return false;
             }
         }
 
-        const auto world = MWBase::Environment::get().getWorld();
         const auto& position = mPtr.getRefData().getPosition();
         const float time = mAnimation->getCurrentTime(clip);
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();

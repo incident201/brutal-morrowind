@@ -105,12 +105,24 @@ namespace SceneUtil
             std::array<Buffer, 3> buffers;
         };
 
+        void retireState(osg::ref_ptr<osg::StateSet> state);
+        void pruneRetiredStates(unsigned int frameNumber);
+
         std::size_t mMaxPatches;
         std::size_t mMaxVerticesPerPatch;
         std::size_t mEvicted = 0;
         std::size_t mEvaluations = 0;
         PatchId mNextPatch = 1;
+        unsigned int mLastCullFrame = 0;
         std::vector<Patch> mPatches;
+        // Keep replaced/removed decal StateSets alive for >= 4 frames so DrawThreadPerContext
+        // can safely finish reading StateGraphs that hold raw const StateSet* pointers.
+        struct RetiredState
+        {
+            osg::ref_ptr<osg::StateSet> stateSet;
+            unsigned int retiredFrame = 0;
+        };
+        std::vector<RetiredState> mRetiredStates;
     };
 }
 

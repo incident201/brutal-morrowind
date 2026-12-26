@@ -239,9 +239,12 @@ namespace SceneUtil
         const auto snap = mSnapshot;
         if (!snap)
             return;
-        if (snap->vbo)
+        // Skip releasing BufferObjects shared with sibling live drawables (e.g.
+        // cloneWithExcludedOwners() sharing oldSnap->vbo); OSG's buffer GC will
+        // reclaim them once the final owning drawable releases them.
+        if (snap->vbo && snap->vbo->referenceCount() <= 1)
             snap->vbo->releaseGLObjects(state);
-        if (snap->ebo)
+        if (snap->ebo && snap->ebo->referenceCount() <= 1)
             snap->ebo->releaseGLObjects(state);
     }
 

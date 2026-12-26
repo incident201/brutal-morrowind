@@ -35,7 +35,13 @@ namespace SceneUtil
         BatchReadGuard poolGuard;
         const GLuint streamVbo = BatchStream::skin().ensureUploaded(fb.poolSlot, fb.poolTag, state, poolGuard);
         if (streamVbo == 0)
+        {
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+            vas->dirty();
+            state.dirtyAllVertexArrays();
             return;
+        }
 
         BatchDrawState drawState(state, *snap);
 
@@ -160,7 +166,16 @@ namespace SceneUtil
         const GLuint streamVbo
             = BatchStream::skin().ensureUploaded(slot.poolSlot, slot.poolTag, state, poolGuard, true);
         if (streamVbo == 0)
+        {
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+            {
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+            }
+            vas->dirty();
+            state.dirtyAllVertexArrays();
             return;
+        }
 
         BatchDrawState drawState(state, slot);
 

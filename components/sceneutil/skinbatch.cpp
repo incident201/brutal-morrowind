@@ -498,6 +498,7 @@ namespace SceneUtil
         bool updateFastPathBuilt = false;
         bool updateFastPathValid = false;
         unsigned int updateFastPathVersion = 0;
+        unsigned int updateFastPathReqCount = 0;
         std::vector<osg::observer_ptr<osg::Drawable>> updateCallbackDrawables;
         std::vector<osg::observer_ptr<osg::Node>> updateZeroMaskNodes;
     };
@@ -909,6 +910,7 @@ namespace SceneUtil
             return false;
 
         const unsigned int cullVer = skeleton.getCullCacheVersion();
+        const unsigned int reqCount = skeleton.getNumChildrenRequiringUpdateTraversal();
         bool updateZeroMaskChanged = false;
         if (batch->updateFastPathBuilt && batch->updateFastPathValid)
         {
@@ -922,10 +924,12 @@ namespace SceneUtil
                 }
             }
         }
-        if (!batch->updateFastPathBuilt || batch->updateFastPathVersion != cullVer || updateZeroMaskChanged)
+        if (!batch->updateFastPathBuilt || batch->updateFastPathVersion != cullVer
+            || batch->updateFastPathReqCount != reqCount || updateZeroMaskChanged)
         {
             batch->updateFastPathBuilt = true;
             batch->updateFastPathVersion = cullVer;
+            batch->updateFastPathReqCount = reqCount;
             batch->updateCallbackDrawables.clear();
             batch->updateZeroMaskNodes.clear();
 

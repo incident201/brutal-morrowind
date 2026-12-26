@@ -316,6 +316,8 @@ namespace SceneUtil
             && !buffers.indices.upload(*gl, GL_ELEMENT_ARRAY_BUFFER_ARB, tag, slot.indices.get(),
                 slot.usedIndices * sizeof(std::uint32_t), 128 * 1024))
         {
+            gl->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+            gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
             if (!mUploadFailed.exchange(true))
                 Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after index buffer allocation failure";
             return 0;

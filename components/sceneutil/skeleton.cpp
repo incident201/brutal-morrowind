@@ -15,7 +15,7 @@ namespace SceneUtil
     class InitBoneCacheVisitor : public osg::NodeVisitor
     {
     public:
-        typedef std::vector<osg::MatrixTransform*> TransformPath;
+        typedef std::vector<osg::observer_ptr<osg::MatrixTransform>> TransformPath;
         InitBoneCacheVisitor(std::unordered_map<std::string, TransformPath>& cache)
             : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
             , mCache(cache)
@@ -24,7 +24,7 @@ namespace SceneUtil
 
         void apply(osg::MatrixTransform& node) override
         {
-            mPath.push_back(&node);
+            mPath.emplace_back(&node);
             mCache.emplace(Misc::StringUtils::lowerCase(node.getName()), mPath);
             traverse(node);
             mPath.pop_back();
@@ -62,42 +62,67 @@ namespace SceneUtil
 
     Bone* Skeleton::getBone(const std::string& name)
     {
-        if (!mBoneCacheInit)
+        const std::string lowerName = Misc::StringUtils::lowerCase(name);
+        for (int attempt = 0; attempt < 2; ++attempt)
         {
-            InitBoneCacheVisitor visitor(mBoneCache);
-            accept(visitor);
-            mBoneCacheInit = true;
-        }
-
-        BoneCache::iterator found = mBoneCache.find(Misc::StringUtils::lowerCase(name));
-        if (found == mBoneCache.end())
-            return nullptr;
-
-        // find or insert in the bone hierarchy
-
-        if (!mRootBone.get())
-        {
-            mRootBone = std::make_unique<Bone>();
-        }
-
-        Bone* bone = mRootBone.get();
-        for (osg::MatrixTransform* matrixTransform : found->second)
-        {
-            const auto it = std::find_if(bone->mChildren.begin(), bone->mChildren.end(),
-                [&](const auto& v) { return v->mNode.get() == matrixTransform; });
-
-            if (it == bone->mChildren.end())
+            if (!mBoneCacheInit)
             {
-                bone = bone->mChildren.emplace_back(std::make_unique<Bone>()).get();
-                mNeedToUpdateBoneMatrices = true;
+                mBoneCache.clear();
+                InitBoneCacheVisitor visitor(mBoneCache);
+                accept(visitor);
+                mBoneCacheInit = true;
             }
-            else
-                bone = it->get();
 
-            bone->mNode = matrixTransform;
+            BoneCache::iterator found = mBoneCache.find(lowerName);
+            if (found == mBoneCache.end())
+                return nullptr;
+
+            bool expired = false;
+            for (const auto& obs : found->second)
+            {
+                osg::ref_ptr<osg::MatrixTransform> check;
+                if (!obs.lock(check))
+                {
+                    expired = true;
+                    break;
+                }
+            }
+            if (expired)
+            {
+                mBoneCacheInit = false;
+                continue;
+            }
+
+            // find or insert in the bone hierarchy
+
+            if (!mRootBone.get())
+            {
+                mRootBone = std::make_unique<Bone>();
+            }
+
+            Bone* bone = mRootBone.get();
+            for (const auto& obs : found->second)
+            {
+                osg::ref_ptr<osg::MatrixTransform> matrixTransform;
+                if (!obs.lock(matrixTransform))
+                    return nullptr;
+                const auto it = std::find_if(bone->mChildren.begin(), bone->mChildren.end(),
+                    [&](const auto& v) { return v->mNode.get() == matrixTransform.get(); });
+
+                if (it == bone->mChildren.end())
+                {
+                    bone = bone->mChildren.emplace_back(std::make_unique<Bone>()).get();
+                    mNeedToUpdateBoneMatrices = true;
+                }
+                else
+                    bone = it->get();
+
+                bone->mNode = matrixTransform.get();
+            }
+
+            return bone;
         }
-
-        return bone;
+        return nullptr;
     }
 
     void Skeleton::updateBoneMatrices(unsigned int traversalNumber)

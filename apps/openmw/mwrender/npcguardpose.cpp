@@ -463,8 +463,7 @@ namespace MWRender
             mNpcGuardPose->root->removeUpdateCallback(mNpcGuardPose->callback);
         mNpcGuardPose.reset();
         mNpcGuardGeometry = {};
-        mNpcGuardRigAudit.reset();
-        mNpcGuardRigAuditRequested = false;
+        clearNpcGuardRigAudit();
     }
 
     void WeaponActorAnimation::fitNpcGuardPose(osg::NodeVisitor& visitor)
@@ -506,8 +505,7 @@ namespace MWRender
             pose.weight = 0.f;
             pose.published = pose.cacheValid = false;
             pose.releasing = false;
-            mNpcGuardRigAudit.reset();
-            mNpcGuardRigAuditRequested = false;
+            clearNpcGuardRigAudit();
             audit.enabled = false;
             return;
         }
@@ -521,8 +519,7 @@ namespace MWRender
             pose.published = pose.cacheValid = false;
             pose.releasing = false;
             pose.prepared = false;
-            mNpcGuardRigAudit.reset();
-            mNpcGuardRigAuditRequested = false;
+            clearNpcGuardRigAudit();
             return;
         }
         if (pose.item.get() != item)
@@ -981,7 +978,7 @@ namespace MWRender
             }
         }
 
-        if (mNpcGuardRigAuditRequested)
+        if (mNpcGuardRigAuditRequested.load(std::memory_order_acquire))
         {
             // Opt-in, one-frame copy of the actual solver inputs. Ordinary
             // guards never allocate these maps; the same schema as the paired
@@ -1076,8 +1073,7 @@ namespace MWRender
             }
             for (unsigned point = 0; point < rig.itemPoints.size(); ++point)
                 capture.vectors[prefix + "itemPoint" + std::to_string(point)] = rig.itemPoints[point];
-            mNpcGuardRigAudit = std::move(capture);
-            mNpcGuardRigAuditRequested = false;
+            storeNpcGuardRigAudit(std::move(capture));
         }
 
         const auto visualCost = [&](const GuardJointPose& solution) {

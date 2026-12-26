@@ -200,6 +200,9 @@ namespace MWPhysics
         bool isRagdoll() const { return mRagdoll; }
         void setRagdoll(bool value);
 
+        bool isLeapGravityActive() const { return mLeapGravityActive; }
+        void setLeapGravityActive(bool value) { mLeapGravityActive = value; }
+
         void setActive(bool value)
         {
             mActive = value;
@@ -237,6 +240,7 @@ namespace MWPhysics
         bool mSlideCollisionLow = false;
         bool mWasSliding = false;
         bool mCanReceiveSlideKnockdown = false;
+        bool mLeapGravityActive = false;
         float mPeacefulPassRadius = 0.f;
         float mSlideActorContactTime = 0.f;
         osg::Vec3f mPositionOffset;

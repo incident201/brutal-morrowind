@@ -7,8 +7,8 @@
 namespace MWWorld
 {
     SafePtr::SafePtr(const Ptr& ptr)
-        : mId(ptr.getCellRef().getRefNum())
-        , mLastUpdate(MWBase::Environment::get().getWorldModel()->getPtrRegistryRevision())
+        : mId(ptr.isEmpty() ? Id{} : ptr.getCellRef().getRefNum())
+        , mLastUpdate(ptr.isEmpty() ? 0 : MWBase::Environment::get().getWorldModel()->getPtrRegistryRevision())
     {
         if (mId.isSet())
             mPtr = ptr;

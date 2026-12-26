@@ -1207,13 +1207,13 @@ namespace MWMechanics
                                                           : MWWorld::InventoryStore::Slot_CarriedRight);
             if (slot != inv.end() && slot->getType() == ESM::Weapon::sRecordId)
             {
-                stroke.mWeapon = *slot;
+                stroke.mWeapon = MWWorld::SafePtr(*slot);
                 stroke.mWeaponType = slot->get<ESM::Weapon>()->mBase->mData.mType;
             }
         }
         else
         {
-            stroke.mWeapon = mWeapon;
+            stroke.mWeapon = mWeapon.isEmpty() ? MWWorld::SafePtr() : MWWorld::SafePtr(mWeapon);
             if (!mWeapon.isEmpty() && mWeapon.getType() == ESM::Weapon::sRecordId)
                 stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
         }
@@ -1296,8 +1296,9 @@ namespace MWMechanics
                     0.55f, 0.f, true, mAnimation->getCurrentTime(mBrutalNpcActionGroup) + 0.04f));
             }
         };
-        if (!cancelled && mPtr == getPlayer() && stroke.mUseSweep && !stroke.mPrimaryHitDone
-            && !stroke.mFast && !stroke.mOffhand && mPtr.getRefData().getCustomData())
+        const MWWorld::Ptr strokeWeapon = stroke.mWeapon.ptrOrEmpty();
+        if (!cancelled && mPtr == getPlayer() && stroke.mUseSweep && !stroke.mFinalized && !stroke.mWallBlocked
+            && !stroke.mPrimaryHitDone && !stroke.mFast && !stroke.mOffhand && mPtr.getRefData().getCustomData())
         {
             auto& stats = mPtr.getClass().getCreatureStats(mPtr);
             auto& armed = stats.mPowerStrike;
@@ -1310,7 +1311,7 @@ namespace MWMechanics
                 stats.mLastConsumedPowerStrikeToken = token;
                 armed = {};
                 counter = {};
-                MWBase::Environment::get().getLuaManager()->meleeResolved(mPtr, target, stroke.mWeapon,
+                MWBase::Environment::get().getLuaManager()->meleeResolved(mPtr, target, strokeWeapon,
                     nextCombatAttackId(), token, true, false, true, 0.f, stroke.mStrength,
                     mPtr.getRefData().getPosition().asVec3());
                 return;
@@ -1334,21 +1335,22 @@ namespace MWMechanics
         {
             auto world = MWBase::Environment::get().getWorld();
             const auto [eye, aim] = getMeleeAim(mPtr);
-            const float baseReach = stroke.mWeapon.isEmpty()
+            const float baseReach = strokeWeapon.isEmpty()
                 ? (world->getStore().get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat()
                     * world->getStore().get<ESM::GameSetting>().find("fHandToHandReach")->mValue.getFloat())
-                : getMeleeWeaponReach(mPtr, stroke.mWeapon);
+                : getMeleeWeaponReach(mPtr, strokeWeapon);
             const float reach = baseReach + world->getHalfExtents(mPtr).y();
             const bool charged = isBrutalChargedAttack(mPtr, stroke.mStrength);
             const bool weak = isBrutalWeakMeleeStrike(mPtr);
             if (stroke.mHitRagdolls.empty() && Settings::game().mBrutalRagdoll)
             {
-                const bool hit = world->applyMeleeRagdollHit(mPtr, stroke.mWeapon, stroke.mAttackType, stroke.mStrength,
+                const bool hit = world->applyMeleeRagdollHit(mPtr, strokeWeapon, stroke.mAttackType, stroke.mStrength,
                     charged, weak, stroke.mSlashRight, eye, aim, reach);
                 if (!hit && stroke.mPendingRagdoll)
                 {
                     const auto& p = *stroke.mPendingRagdoll;
-                    if (!p.mTarget.isEmpty() && p.mTarget.isInCell() && p.mTarget.getRefData().isEnabled())
+                    const MWWorld::Ptr pTarget = p.mTarget.ptrOrEmpty();
+                    if (!pTarget.isEmpty() && pTarget.isInCell() && pTarget.getRefData().isEnabled())
                     {
                         MeleeSweepHitInfo ragSweep;
                         ragSweep.mFromWeaponSweep = true;
@@ -1357,18 +1359,18 @@ namespace MWMechanics
                         ragSweep.mSweepTo = p.mSweepTo;
                         ragSweep.mSweepDirection = p.mSweepDir;
                         ragSweep.mContactNormal = p.mNormal;
-                        world->applySingleMeleeRagdollHit(mPtr, stroke.mWeapon, p.mTarget, p.mPosition, p.mNormal, aim,
+                        world->applySingleMeleeRagdollHit(mPtr, strokeWeapon, pTarget, p.mPosition, p.mNormal, aim,
                             stroke.mAttackType, stroke.mStrength, charged, weak, stroke.mSlashRight, p.mHitPart,
                             &ragSweep);
                         if (Settings::game().mBrutalMeleeSweepDebug)
                             Log(Debug::Info) << "SWEEP_DEBUG: RAGDOLL_DEFERRED target="
-                                             << p.mTarget.getCellRef().getRefId() << " part=" << p.mHitPart
+                                             << pTarget.getCellRef().getRefId() << " part=" << p.mHitPart
                                              << " aimErr=" << p.mAimError;
                     }
                 }
             }
             if (stroke.mHitProps.empty() && Settings::game().mBrutalDynamicProps)
-                world->applyMeleePropHit(mPtr, stroke.mWeapon, stroke.mAttackType, stroke.mStrength, charged, weak,
+                world->applyMeleePropHit(mPtr, strokeWeapon, stroke.mAttackType, stroke.mStrength, charged, weak,
                     stroke.mSlashRight, eye, aim, reach);
         }
 
@@ -1417,6 +1419,12 @@ namespace MWMechanics
                                  << " ms=" << result.sweepMilliseconds;
         };
 
+        const auto containsSafeTarget = [](const std::vector<MWWorld::SafePtr>& list, const MWWorld::Ptr& target) {
+            return std::any_of(
+                list.begin(), list.end(), [&](const MWWorld::SafePtr& entry) { return entry.ptrOrEmpty() == target; });
+        };
+        const MWWorld::Ptr strokeWeapon = mActiveStroke.mWeapon.ptrOrEmpty();
+
         const bool hasWallBlock = wallBlocked || result.wallContact.has_value();
         if (hasWallBlock && result.actorContacts.empty())
         {
@@ -1425,18 +1433,19 @@ namespace MWMechanics
             {
                 auto world = MWBase::Environment::get().getWorld();
                 const auto [eye, aimDir] = getMeleeAim(mPtr);
-                const float baseReach = mActiveStroke.mWeapon.isEmpty()
+                const float baseReach = strokeWeapon.isEmpty()
                     ? (world->getStore().get<ESM::GameSetting>().find("fCombatDistance")->mValue.getFloat()
                         * world->getStore().get<ESM::GameSetting>().find("fHandToHandReach")->mValue.getFloat())
-                    : getMeleeWeaponReach(mPtr, mActiveStroke.mWeapon);
+                    : getMeleeWeaponReach(mPtr, strokeWeapon);
                 const float reach = baseReach + world->getHalfExtents(mPtr).y();
                 const bool charged = isBrutalChargedAttack(mPtr, mActiveStroke.mStrength);
                 const bool weak = isBrutalWeakMeleeStrike(mPtr);
                 const auto p = *mActiveStroke.mPendingRagdoll;
                 mActiveStroke.mPendingRagdoll.reset();
-                bool hit = world->applyMeleeRagdollHit(mPtr, mActiveStroke.mWeapon, mActiveStroke.mAttackType,
+                const MWWorld::Ptr pTarget = p.mTarget.ptrOrEmpty();
+                bool hit = world->applyMeleeRagdollHit(mPtr, strokeWeapon, mActiveStroke.mAttackType,
                     mActiveStroke.mStrength, charged, weak, mActiveStroke.mSlashRight, eye, aimDir, reach);
-                if (!hit && !p.mTarget.isEmpty() && p.mTarget.isInCell() && p.mTarget.getRefData().isEnabled())
+                if (!hit && !pTarget.isEmpty() && pTarget.isInCell() && pTarget.getRefData().isEnabled())
                 {
                     MeleeSweepHitInfo ragSweep;
                     ragSweep.mFromWeaponSweep = true;
@@ -1445,13 +1454,32 @@ namespace MWMechanics
                     ragSweep.mSweepTo = p.mSweepTo;
                     ragSweep.mSweepDirection = p.mSweepDir;
                     ragSweep.mContactNormal = p.mNormal;
-                    hit = world->applySingleMeleeRagdollHit(mPtr, mActiveStroke.mWeapon, p.mTarget, p.mPosition,
+                    hit = world->applySingleMeleeRagdollHit(mPtr, strokeWeapon, pTarget, p.mPosition,
                         p.mNormal, aimDir, mActiveStroke.mAttackType, mActiveStroke.mStrength, charged, weak,
                         mActiveStroke.mSlashRight, p.mHitPart, &ragSweep);
                 }
-                if (hit && !p.mTarget.isEmpty())
-                    mActiveStroke.mHitRagdolls.push_back(p.mTarget);
-                return;
+                if (hit)
+                {
+                    if (!pTarget.isEmpty())
+                        mActiveStroke.mHitRagdolls.emplace_back(pTarget);
+                    if (auto* npcAnim = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                    {
+                        std::string discardedKey;
+                        npcAnim->consumeSwordWallContact(swing, discardedKey);
+                    }
+                    if (!mActiveStroke.mHitTextKey.empty())
+                    {
+                        MWBase::Environment::get().getLuaManager()->animationTextKey(mPtr, mActiveStroke.mHitTextKey);
+                        mActiveStroke.mHitTextKey.clear();
+                    }
+                    ++mBrutalAcceptedStrikes;
+                    mActiveStroke.mPrimaryHitDone = true;
+                    mActiveStroke.mStopSweeping = true;
+                    mActiveStroke.mFinalized = true;
+                    if (mPtr.getClass().isActor())
+                        mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter = {};
+                    return;
+                }
             }
             handleWallBlocked();
             return;
@@ -1471,9 +1499,7 @@ namespace MWMechanics
                 float bestAimErr = std::numeric_limits<float>::infinity();
                 for (const auto& rc : result.ragdollContacts)
                 {
-                    if (rc.target.isEmpty()
-                        || std::find(mActiveStroke.mHitRagdolls.begin(), mActiveStroke.mHitRagdolls.end(), rc.target)
-                            != mActiveStroke.mHitRagdolls.end())
+                    if (rc.target.isEmpty() || containsSafeTarget(mActiveStroke.mHitRagdolls, rc.target))
                         continue;
                     const osg::Vec3f d = rc.position - eye;
                     const float along = std::max(0.f, d * aimDir);
@@ -1490,7 +1516,7 @@ namespace MWMechanics
                     if (bestAimErr <= kDirectRagdollAimRadius)
                     {
                         mActiveStroke.mPendingRagdoll.reset();
-                        mActiveStroke.mHitRagdolls.push_back(bestRc->target);
+                        mActiveStroke.mHitRagdolls.emplace_back(bestRc->target);
                         MeleeSweepHitInfo ragSweep;
                         ragSweep.mFromWeaponSweep = true;
                         ragSweep.mHasSweepSegment = true;
@@ -1498,7 +1524,7 @@ namespace MWMechanics
                         ragSweep.mSweepTo = bestRc->sweepTo;
                         ragSweep.mSweepDirection = bestRc->sweepDir;
                         ragSweep.mContactNormal = bestRc->normal;
-                        world->applySingleMeleeRagdollHit(mPtr, mActiveStroke.mWeapon, bestRc->target,
+                        world->applySingleMeleeRagdollHit(mPtr, strokeWeapon, bestRc->target,
                             bestRc->position, bestRc->normal, aimDir, mActiveStroke.mAttackType,
                             mActiveStroke.mStrength, charged, weak, mActiveStroke.mSlashRight, bestRc->hitPart,
                             &ragSweep);
@@ -1510,7 +1536,7 @@ namespace MWMechanics
                     else if (!mActiveStroke.mPendingRagdoll || bestAimErr < mActiveStroke.mPendingRagdoll->mAimError)
                     {
                         ActiveMeleeStroke::PendingRagdollContact pending;
-                        pending.mTarget = bestRc->target;
+                        pending.mTarget = MWWorld::SafePtr(bestRc->target);
                         pending.mPosition = bestRc->position;
                         pending.mNormal = bestRc->normal;
                         pending.mSweepFrom = bestRc->sweepFrom;
@@ -1526,12 +1552,10 @@ namespace MWMechanics
             {
                 for (const auto& pc : result.propContacts)
                 {
-                    if (pc.target.isEmpty()
-                        || std::find(mActiveStroke.mHitProps.begin(), mActiveStroke.mHitProps.end(), pc.target)
-                            != mActiveStroke.mHitProps.end())
+                    if (pc.target.isEmpty() || containsSafeTarget(mActiveStroke.mHitProps, pc.target))
                         continue;
-                    mActiveStroke.mHitProps.push_back(pc.target);
-                    world->applySingleMeleePropHit(mPtr, mActiveStroke.mWeapon, pc.target, pc.position, aimDir,
+                    mActiveStroke.mHitProps.emplace_back(pc.target);
+                    world->applySingleMeleePropHit(mPtr, strokeWeapon, pc.target, pc.position, aimDir,
                         mActiveStroke.mAttackType, mActiveStroke.mStrength, charged, weak, mActiveStroke.mSlashRight);
                     if (Settings::game().mBrutalMeleeSweepDebug)
                         Log(Debug::Info) << "SWEEP_DEBUG: PROP target=" << pc.target.getCellRef().getRefId()
@@ -1546,7 +1570,8 @@ namespace MWMechanics
         const MWWorld::Class& cls = mPtr.getClass();
         auto& stats = cls.getCreatureStats(mPtr);
         if (stats.isDead() || stats.getHitRecovery() || stats.isParalyzed() || stats.getKnockedDown()
-            || stats.mBrutalParried || stats.inPairedAnimation() || mBrutalStrokeInterrupted)
+            || stats.mBrutalParried || stats.inPairedAnimation() || mBrutalStrokeInterrupted
+            || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
             return;
 
         bool anyActorHit = false;
@@ -1557,8 +1582,7 @@ namespace MWMechanics
             if (contact.target.isEmpty() || !contact.target.getClass().isActor()
                 || contact.target.getClass().getCreatureStats(contact.target).isDead())
                 continue;
-            if (std::find(mActiveStroke.mHitActors.begin(), mActiveStroke.mHitActors.end(), contact.target)
-                != mActiveStroke.mHitActors.end())
+            if (containsSafeTarget(mActiveStroke.mHitActors, contact.target))
                 continue;
             if (mActiveStroke.mPrimaryHitDone && !mActiveStroke.mAllowFollowThrough)
                 break;
@@ -1566,15 +1590,26 @@ namespace MWMechanics
                 || stats.mBrutalParried || stats.inPairedAnimation() || mBrutalStrokeInterrupted
                 || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
                 break;
+            const MWWorld::Ptr activeWeapon = mActiveStroke.mWeapon.ptrOrEmpty();
             if (mActiveStroke.mOffhand)
             {
                 const auto& inv = cls.getInventoryStore(mPtr);
                 const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                if (slot == inv.end() || *slot != mActiveStroke.mWeapon)
+                if (slot == inv.end() || *slot != activeWeapon)
                     break;
             }
-            else if (!mActiveStroke.mWeapon.isEmpty() && mWeapon != mActiveStroke.mWeapon)
-                break;
+            else if (!activeWeapon.isEmpty())
+            {
+                if (mWeapon != activeWeapon)
+                    break;
+                if (cls.hasInventoryStore(mPtr))
+                {
+                    const auto& inv = cls.getInventoryStore(mPtr);
+                    const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                    if (slot == inv.end() || *slot != activeWeapon)
+                        break;
+                }
+            }
 
             // Validate the same reach envelope enforced by Actor::hit()/Creature::hit() BEFORE
             // consuming/finalizing mActiveStroke so boundary contacts past sweepReachCap never
@@ -1582,7 +1617,7 @@ namespace MWMechanics
             const bool isGuardContact = (contact.kind == MWRender::SweepContactKind::Guard);
             if (!isGuardContact)
             {
-                const float reach = getMeleeWeaponReach(mPtr, mActiveStroke.mWeapon);
+                const float reach = getMeleeWeaponReach(mPtr, activeWeapon);
                 const float sweepReachCap = reach * (mPtr == getPlayer() ? 1.15f : 1.05f);
                 if (!isInMeleeReach(mPtr, contact.target, sweepReachCap))
                     continue;
@@ -1590,13 +1625,13 @@ namespace MWMechanics
 
             anyActorHit = true;
             const bool isFollowThrough = mActiveStroke.mPrimaryHitDone;
-            const bool successful = rollSweepHitSuccess(mPtr, contact.target, mActiveStroke.mWeapon);
+            const bool successful = rollSweepHitSuccess(mPtr, contact.target, activeWeapon);
             const float effectiveStrength = (!successful && !(mPtr == getPlayer() && Settings::game().mBrutalEnabled
                                                 && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat))
                 ? 0.f
                 : mActiveStroke.mStrength;
 
-            mActiveStroke.mHitActors.push_back(contact.target);
+            mActiveStroke.mHitActors.emplace_back(contact.target);
 
             MeleeSweepHitInfo sweepInfo;
             sweepInfo.mFromWeaponSweep = true;
@@ -1614,7 +1649,7 @@ namespace MWMechanics
             const float comboPush = mActiveStroke.mComboPush;
             const bool falling = mActiveStroke.mFalling;
             const float npcExtraPush = mActiveStroke.mNpcExtraPush;
-            const MWWorld::Ptr followWeapon = mActiveStroke.mWeapon;
+            const MWWorld::Ptr followWeapon = activeWeapon;
             const auto& victimStatsPre = contact.target.getClass().getCreatureStats(contact.target);
             const bool protectedBefore = isPairedHitProtected(contact.target);
             const bool wasBlockImpact = victimStatsPre.mBrutalBlockImpact;
@@ -1794,6 +1829,7 @@ namespace MWMechanics
         if (mActiveStroke.mActive && mActiveStroke.mUseSweep)
         {
             bool weaponMismatch = false;
+            const MWWorld::Ptr activeWeapon = mActiveStroke.mWeapon.ptrOrEmpty();
             if (mActiveStroke.mOffhand)
             {
                 const auto& cls = mPtr.getClass();
@@ -1803,17 +1839,17 @@ namespace MWMechanics
                 {
                     const auto& inv = cls.getInventoryStore(mPtr);
                     const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                    weaponMismatch = (slot == inv.end() || *slot != mActiveStroke.mWeapon);
+                    weaponMismatch = (slot == inv.end() || *slot != activeWeapon);
                 }
             }
             else
             {
-                weaponMismatch = (mWeapon != mActiveStroke.mWeapon);
-                if (!weaponMismatch && !mActiveStroke.mWeapon.isEmpty() && mPtr.getClass().hasInventoryStore(mPtr))
+                weaponMismatch = (mWeapon != activeWeapon);
+                if (!weaponMismatch && !activeWeapon.isEmpty() && mPtr.getClass().hasInventoryStore(mPtr))
                 {
                     const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
                     const auto slot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-                    weaponMismatch = (slot == inv.end() || *slot != mActiveStroke.mWeapon);
+                    weaponMismatch = (slot == inv.end() || *slot != activeWeapon);
                 }
             }
             const bool interrupted = stats.isDead() || stats.getHitRecovery() || stats.isParalyzed()
@@ -1969,9 +2005,18 @@ namespace MWMechanics
         if (mActiveStroke.mActive)
         {
             req.weaponType = mActiveStroke.mWeaponType;
-            req.alreadyHitActors.assign(mActiveStroke.mHitActors.begin(), mActiveStroke.mHitActors.end());
-            req.alreadyHitProps.assign(mActiveStroke.mHitProps.begin(), mActiveStroke.mHitProps.end());
-            req.alreadyHitRagdolls.assign(mActiveStroke.mHitRagdolls.begin(), mActiveStroke.mHitRagdolls.end());
+            const auto copyLive = [](const std::vector<MWWorld::SafePtr>& src, std::vector<MWWorld::Ptr>& dst) {
+                dst.reserve(src.size());
+                for (const auto& entry : src)
+                {
+                    const MWWorld::Ptr p = entry.ptrOrEmpty();
+                    if (!p.isEmpty())
+                        dst.push_back(p);
+                }
+            };
+            copyLive(mActiveStroke.mHitActors, req.alreadyHitActors);
+            copyLive(mActiveStroke.mHitProps, req.alreadyHitProps);
+            copyLive(mActiveStroke.mHitRagdolls, req.alreadyHitRagdolls);
         }
         else if (!mWeapon.isEmpty() && mWeapon.getType() == ESM::Weapon::sRecordId)
             req.weaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;

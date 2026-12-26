@@ -650,21 +650,35 @@ namespace
                 // Consume once per actual physics tick, never once per render
                 // frame or substep. From here on normal gravity and collision
                 // response own the entire jump, even if the pose is interrupted.
-                if (mAdvanceSimulation && !frameData.mIsPlayer && !frameData.mInert)
+                if (mAdvanceSimulation && !frameData.mIsPlayer)
                 {
                     auto& stats = actor->getPtr().getClass().getCreatureStats(actor->getPtr());
-                    auto& launch = stats.mBrutalLeapLaunch;
-                    if (launch.z() > 0.f)
+                    if (!frameData.mInert)
                     {
-                        if (frameData.mIsOnGround && !frameData.mFlying && !isUnderWater(frameData))
+                        auto& launch = stats.mBrutalLeapLaunch;
+                        if (launch.z() > 0.f)
                         {
-                            frameData.mInertia = launch;
-                            frameData.mIsOnGround = false;
-                            frameData.mMovement = {};
+                            if (frameData.mIsOnGround && !frameData.mFlying && !isUnderWater(frameData))
+                            {
+                                frameData.mInertia = launch;
+                                frameData.mIsOnGround = false;
+                                frameData.mMovement = {};
+                                actor->setLeapGravityActive(true);
+                            }
+                            else
+                            {
+                                stats.mBrutalNpcLeapDrop.reset();
+                            }
+                            launch = {};
                         }
-                        launch = {};
                     }
-                    frameData.mGravityScale = stats.mBrutalNpcLeapDrop.has_value()
+                    if (actor->isLeapGravityActive()
+                        && (frameData.mIsOnGround || frameData.mFlying || isUnderWater(frameData)
+                            || actor->isRagdoll()))
+                    {
+                        actor->setLeapGravityActive(false);
+                    }
+                    frameData.mGravityScale = actor->isLeapGravityActive()
                         ? MWMechanics::NpcApproach::GravityMultiplier
                         : 1.f;
                 }

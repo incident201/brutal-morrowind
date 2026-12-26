@@ -710,10 +710,11 @@ namespace MWSound
         const auto normalized = VFS::Path::toNormalized(path);
         if (!mVFS->exists(normalized))
             return nullptr;
-        SoundBuffer* buffer = mSoundBuffers.load(normalized);
-        // load, not lookup: first use must load the range record too.
+        // Load range parameters first so an eviction pass inside load() cannot evict the
+        // freshly loaded replacement buffer before the caller plays and pins it.
         parameters = mSoundBuffers.load(replacement->mRangeFrom
             ? ESM::RefId::stringRefId(replacement->mRangeFrom) : soundId);
+        SoundBuffer* buffer = mSoundBuffers.load(normalized);
         if (!buffer || !parameters)
             return nullptr;
         volume *= replacementVolume;

@@ -68,6 +68,13 @@ return {
         entry.fromSave, entry.poseOnly, entry.cutState = true, false, data.cutState
         entry.decapitate, entry.bisect = data.head==true, data.waist==true
         entry.limbs = data.limbs~=0 and data.limbs or nil
+        if type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
+            and data.headCutPoseData:sub(1,4)=='HCP1' then
+            entry.headCutPoseData = data.headCutPoseData
+        end
+        if type(data.torsoPose)=='string' and #data.torsoPose>0 then entry.torsoPose = data.torsoPose end
+        if type(data.limbSavedPose)=='string' and #data.limbSavedPose>0 then entry.limbSavedPose = data.limbSavedPose end
+        if type(data.limbAssembly)=='string' and #data.limbAssembly>0 then entry.limbAssembly = data.limbAssembly end
         entry.age, entry.retry = 0, 0
         pending[actor.id] = entry
     end,
@@ -75,12 +82,26 @@ return {
         if not settings.get('dismemberment') then return end
         if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) then
-            local entry = pending[data.actor.id] or newEntry(data.actor,data)
+            local existing = pending[data.actor.id]
+            local isCorpseCut = data.corpseCut == true
+            local isFromSave = data.fromSave == true
+            local entry = (existing and not (isCorpseCut and not isFromSave and not existing.fromSave))
+                and existing or newEntry(data.actor, data)
+            if not isFromSave and existing and existing.fromSave then
+                -- Never demote a pending save-restore into a short-lived fresh entry.
+                entry.fromSave = true
+            else
+                entry.fromSave = isFromSave
+            end
+            if isCorpseCut then
+                entry.velocity = util.vector3(0,0,0)
+            elseif not isFromSave and data.velocity then
+                entry.velocity = data.velocity
+            end
             entry.decapitate = true
             entry.headCutPoseData = type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
                 and data.headCutPoseData:sub(1,4)=='HCP1' and data.headCutPoseData or nil
-            entry.corpseCut = data.corpseCut == true
-            entry.fromSave = data.fromSave == true
+            entry.corpseCut = isCorpseCut
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.decapDirection = data.cutDirection
@@ -91,10 +112,23 @@ return {
         if not settings.get('dismemberment') then return end
         if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) then
-            local entry = pending[data.actor.id] or newEntry(data.actor,data)
+            local existing = pending[data.actor.id]
+            local isCorpseCut = data.corpseCut == true
+            local isFromSave = data.fromSave == true
+            local entry = (existing and not (isCorpseCut and not isFromSave and not existing.fromSave))
+                and existing or newEntry(data.actor, data)
+            if not isFromSave and existing and existing.fromSave then
+                entry.fromSave = true
+            else
+                entry.fromSave = isFromSave
+            end
+            if isCorpseCut then
+                entry.velocity = util.vector3(0,0,0)
+            elseif not isFromSave and data.velocity then
+                entry.velocity = data.velocity
+            end
             entry.bisect = true
-            entry.corpseCut = data.corpseCut == true
-            entry.fromSave = data.fromSave == true
+            entry.corpseCut = isCorpseCut
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.torsoPose = data.savedPose
@@ -107,11 +141,24 @@ return {
         if data.actor and data.actor:isValid() and types.Actor.objectIsInstance(data.actor)
             and not types.Player.objectIsInstance(data.actor) and type(data.mask)=='number'
             and data.mask>=1 and data.mask<=15 and data.mask==math.floor(data.mask) then
-            local entry = pending[data.actor.id] or newEntry(data.actor,data)
+            local existing = pending[data.actor.id]
+            local isCorpseCut = data.corpseCut == true
+            local isFromSave = data.fromSave == true
+            local entry = (existing and not (isCorpseCut and not isFromSave and not existing.fromSave))
+                and existing or newEntry(data.actor, data)
+            if not isFromSave and existing and existing.fromSave then
+                entry.fromSave = true
+            else
+                entry.fromSave = isFromSave
+            end
+            if isCorpseCut then
+                entry.velocity = util.vector3(0,0,0)
+            elseif not isFromSave and data.velocity then
+                entry.velocity = data.velocity
+            end
             entry.limbs, entry.limbSavedPose = data.mask, data.savedPose
             entry.limbAssembly = data.assembly
-            entry.limbCorpseCut = data.corpseCut == true
-            entry.fromSave = data.fromSave == true
+            entry.limbCorpseCut = isCorpseCut
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.limbDirection = data.cutDirection
@@ -185,9 +232,12 @@ return {
                                 decapitate(actor,entry.velocity,entry.decapDirection,entry.corpseCut==true,
                                     entry.headCutPoseData,entry.fromSave)
                             end
-                            if entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData then
+                            if entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData
+                                and (entry.decapWaitTries or 0) < 3 then
                                 -- Old saves without a neck frame need the connected pose first.
-                                entry.retry = 0.025
+                                -- Bound retries so a blocked decapitation cannot starve waist/limb restore.
+                                entry.decapWaitTries = (entry.decapWaitTries or 0) + 1
+                                entry.retry = 0.05
                             else
                                 if waistPending then
                                     bisect(actor,entry.velocity,entry.torsoDirection,

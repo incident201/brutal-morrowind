@@ -553,6 +553,7 @@ namespace MWWorld
 
         std::optional<FinisherTarget> selected;
         if (actor == MWMechanics::getPlayer() && MWMechanics::physicalProjectiles() && speed > 0.f && !bow.isEmpty()
+            && bow.getType() == ESM::Weapon::sRecordId
             && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && MWMechanics::supportsRangedFinisher(bow.get<ESM::Weapon>()->mBase->mData.mType))
         {
@@ -1074,9 +1075,11 @@ namespace MWWorld
         // An enchanted missile spends its enchantment and itself on whatever it strikes.
         const bool enchanted = !projectile.getClass().getEnchantment(projectile).empty();
         // Thrown weapons (stars, darts, knives) do not snap.
-        const auto* type = MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType);
+        const auto* type = projectile.getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
         const bool lowEnergy = kineticEnergyScale < 0.10f;
-        const bool breakable = type->mWeaponClass == ESM::WeaponType::Ammo && !lowEnergy;
+        const bool breakable = type && type->mWeaponClass == ESM::WeaponType::Ammo && !lowEnergy;
         const auto brokeOnCrowdedSurface = [&](MWRender::ProjectileAttachment attachment,
                                                const osg::Vec3f& where, std::string_view material) {
             if (attachment != MWRender::ProjectileAttachment::Crowded || !breakable)
@@ -1764,6 +1767,18 @@ namespace MWWorld
             projectileState.mToDelete = true;
         }
 
+        struct PendingMagicBoltImpact
+        {
+            Ptr mCaster;
+            Ptr mTarget;
+            osg::Vec3f mHitPos;
+            osg::Vec3f mImpactDirection;
+            ESM::RefId mSpellId;
+            std::string mSourceName;
+            ESM::RefNum mItem;
+        };
+        std::vector<PendingMagicBoltImpact> pendingBrutalBolts;
+
         for (auto& magicBoltState : mMagicBolts)
         {
             if (magicBoltState.mToDelete)
@@ -1805,40 +1820,13 @@ namespace MWWorld
             if (projectile->getHitType() == MWPhysics::ProjectileHitType::Water)
                 mRendering->emitWaterRipple(hitPos);
 
+            magicBoltState.mToDelete = true;
+
             if (Settings::game().mBrutalEnabled)
             {
-                const auto& esmStore = *MWBase::Environment::get().getESMStore();
-                MWMechanics::CastSpell cast(caster, target);
-                cast.mHitPosition = hitPos;
-                cast.mImpactDirection = magicBoltState.mNode->getAttitude() * osg::Vec3f(0.f, 1.f, 0.f);
-                cast.mId = magicBoltState.mSpellId;
-                cast.mSourceName = magicBoltState.mSourceName;
-                cast.mItem = magicBoltState.mItem;
-                // Grab original effect list so the indices are correct
-                const ESM::EffectList* effects = nullptr;
-                if (const ESM::Spell* spell = esmStore.get<ESM::Spell>().search(magicBoltState.mSpellId))
-                    effects = &spell->mEffects;
-                else
-                {
-                    try
-                    {
-                        MWWorld::ManualRef ref(esmStore, magicBoltState.mSpellId);
-                        const MWWorld::Ptr& ptr = ref.getPtr();
-                        if (const ESM::Enchantment* ench
-                            = esmStore.get<ESM::Enchantment>().search(ptr.getClass().getEnchantment(ptr)))
-                            effects = &ench->mEffects;
-                    }
-                    catch (const std::exception& e)
-                    {
-                        Log(Debug::Warning) << "Failed to resolve magic bolt effects for '"
-                                            << magicBoltState.mSpellId << "': " << e.what();
-                    }
-                }
-                if (effects != nullptr)
-                    cast.inflict(target, *effects, ESM::RT_Target);
-                else
-                    Log(Debug::Warning) << "Missing magic bolt spell/enchantment record '"
-                                        << magicBoltState.mSpellId << "'";
+                pendingBrutalBolts.push_back({ caster, target, hitPos,
+                    magicBoltState.mNode->getAttitude() * osg::Vec3f(0.f, 1.f, 0.f), magicBoltState.mSpellId,
+                    magicBoltState.mSourceName, magicBoltState.mItem });
             }
             else
             {
@@ -1847,8 +1835,47 @@ namespace MWWorld
                 MWBase::Environment::get().getLuaManager()->magicProjectileHit(
                     magicBoltState.mSpellId, caster, magicBoltState.mItem, target, hitPos, hitNormal);
             }
+        }
 
-            magicBoltState.mToDelete = true;
+        // Resolve brutal magic bolt impacts AFTER iterating mMagicBolts so cast.inflict()
+        // side effects (spawning new bolts or clearing projectiles) cannot invalidate iterators.
+        if (!pendingBrutalBolts.empty())
+        {
+            const auto& esmStore = *MWBase::Environment::get().getESMStore();
+            for (const auto& impact : pendingBrutalBolts)
+            {
+                MWMechanics::CastSpell cast(impact.mCaster, impact.mTarget);
+                cast.mHitPosition = impact.mHitPos;
+                cast.mImpactDirection = impact.mImpactDirection;
+                cast.mId = impact.mSpellId;
+                cast.mSourceName = impact.mSourceName;
+                cast.mItem = impact.mItem;
+                // Grab original effect list so the indices are correct
+                const ESM::EffectList* effects = nullptr;
+                if (const ESM::Spell* spell = esmStore.get<ESM::Spell>().search(impact.mSpellId))
+                    effects = &spell->mEffects;
+                else
+                {
+                    try
+                    {
+                        MWWorld::ManualRef ref(esmStore, impact.mSpellId);
+                        const MWWorld::Ptr& ptr = ref.getPtr();
+                        if (const ESM::Enchantment* ench
+                            = esmStore.get<ESM::Enchantment>().search(ptr.getClass().getEnchantment(ptr)))
+                            effects = &ench->mEffects;
+                    }
+                    catch (const std::exception& e)
+                    {
+                        Log(Debug::Warning) << "Failed to resolve magic bolt effects for '"
+                                            << impact.mSpellId << "': " << e.what();
+                    }
+                }
+                if (effects != nullptr)
+                    cast.inflict(impact.mTarget, *effects, ESM::RT_Target);
+                else
+                    Log(Debug::Warning) << "Missing magic bolt spell/enchantment record '"
+                                        << impact.mSpellId << "'";
+            }
         }
 
         for (auto& projectileState : mProjectiles)

@@ -2487,7 +2487,10 @@ namespace MWRender
 
     std::optional<osg::Matrixf> Animation::tryGetBoneWorldMatrixReadOnly(std::string_view bone) const
     {
-        if (!mNodeMapCreated)
+        if (!mNodeMapCreated.load(std::memory_order_acquire))
+            return std::nullopt;
+        std::lock_guard<std::mutex> lock(mNodeMapMutex);
+        if (!mNodeMapCreated.load(std::memory_order_relaxed))
             return std::nullopt;
         const auto found = mNodeMap.find(std::string(bone));
         if (found == mNodeMap.end() || !found->second)
@@ -2720,7 +2723,8 @@ namespace MWRender
         {
             for (std::size_t i = 0; i < poses.size(); ++i)
             {
-                if (mRagdollBoneNodeCache[i].name != poses[i].first)
+                const auto& e = mRagdollBoneNodeCache[i];
+                if (e.name != poses[i].first || (e.hasNode && !e.node.valid()) || (e.hasParent && !e.parent.valid()))
                 {
                     cacheValid = false;
                     break;
@@ -2743,14 +2747,14 @@ namespace MWRender
                 {
                     for (std::size_t j = i; j-- > 0;)
                     {
-                        if (mRagdollBoneNodeCache[j].node == parent)
+                        if (mRagdollBoneNodeCache[j].node.get() == parent)
                         {
                             parentIdx = static_cast<int>(j);
                             break;
                         }
                     }
                 }
-                mRagdollBoneNodeCache.push_back({ bone, node, parent, parentIdx });
+                mRagdollBoneNodeCache.push_back({ bone, node, parent, node != nullptr, parent != nullptr, parentIdx });
             }
             mRagdollCacheStructureVersion = skelVer;
         }
@@ -2781,14 +2785,16 @@ namespace MWRender
         for (std::size_t idx = 0; idx < poses.size(); ++idx)
         {
             const auto& entry = mRagdollBoneNodeCache[idx];
-            osg::MatrixTransform* node = entry.node;
-            if (!node)
+            osg::ref_ptr<osg::MatrixTransform> nodeRef;
+            if (!entry.node.lock(nodeRef))
                 continue;
+            osg::MatrixTransform* node = nodeRef.get();
             const osg::Matrixf& world = poses[idx].second;
             if (!isFiniteMatrix(world))
                 continue;
             const osg::Matrixd worldD(world);
             osg::Matrixd parentWorld;
+            osg::ref_ptr<osg::Node> parentRef;
             if (entry.parentCacheIdx >= 0)
             {
                 const osg::Matrixf& parentPose = poses[static_cast<std::size_t>(entry.parentCacheIdx)].second;
@@ -2796,8 +2802,9 @@ namespace MWRender
                     continue;
                 parentWorld = osg::Matrixd(parentPose);
             }
-            else if (osg::Node* parent = entry.parent)
+            else if (entry.parent.lock(parentRef))
             {
+                osg::Node* parent = parentRef.get();
                 if (const osg::Matrixd* cached = findCached(parent))
                 {
                     parentWorld = *cached;
@@ -2978,6 +2985,7 @@ namespace MWRender
                 {
                     mRagdollEmbeddedControllers.emplace_back(node, callback);
                     node->removeUpdateCallback(callback);
+                    callback->setNestedCallback(nullptr);
                 }
                 callback = next;
             }
@@ -3035,20 +3043,24 @@ namespace MWRender
 
     const Animation::NodeMap& Animation::getNodeMap() const
     {
-        if (!mNodeMapCreated && mObjectRoot)
+        if (!mNodeMapCreated.load(std::memory_order_acquire) && mObjectRoot)
         {
-            // If the base of this animation is an osgAnimation, we should map the bones not matrix transforms
-            if (mRequiresBoneMap)
+            std::lock_guard<std::mutex> lock(mNodeMapMutex);
+            if (!mNodeMapCreated.load(std::memory_order_relaxed) && mObjectRoot)
             {
-                SceneUtil::NodeMapVisitorBoneOnly visitor(mNodeMap);
-                mObjectRoot->accept(visitor);
+                // If the base of this animation is an osgAnimation, we should map the bones not matrix transforms
+                if (mRequiresBoneMap)
+                {
+                    SceneUtil::NodeMapVisitorBoneOnly visitor(mNodeMap);
+                    mObjectRoot->accept(visitor);
+                }
+                else
+                {
+                    SceneUtil::NodeMapVisitor visitor(mNodeMap);
+                    mObjectRoot->accept(visitor);
+                }
+                mNodeMapCreated.store(true, std::memory_order_release);
             }
-            else
-            {
-                SceneUtil::NodeMapVisitor visitor(mNodeMap);
-                mObjectRoot->accept(visitor);
-            }
-            mNodeMapCreated = true;
         }
         return mNodeMap;
     }
@@ -3525,6 +3537,8 @@ namespace MWRender
                 node->addUpdateCallback(callback);
             }
         }
+        if (mSkeleton)
+            mSkeleton->bumpCullCacheVersion();
     }
 
     void Animation::adjustSpeedMult(const std::string& groupname, float speedmult)
@@ -4373,8 +4387,11 @@ namespace MWRender
         mObjectRoot = nullptr;
         mSkeleton = nullptr;
 
-        mNodeMap.clear();
-        mNodeMapCreated = false;
+        {
+            std::lock_guard<std::mutex> lock(mNodeMapMutex);
+            mNodeMap.clear();
+            mNodeMapCreated.store(false, std::memory_order_release);
+        }
         mRagdollBoneNodeCache.clear();
         mActiveControllers.clear();
         // These maps own node references. A family/equipment rebuild replaces
@@ -5076,8 +5093,11 @@ namespace MWRender
                 mInsert->removeChild(mObjectRoot);
                 mObjectRoot = std::move(snapshot);
                 mSkeleton = nullptr;
-                mNodeMap.clear();
-                mNodeMapCreated = false;
+                {
+                    std::lock_guard<std::mutex> lock(mNodeMapMutex);
+                    mNodeMap.clear();
+                    mNodeMapCreated.store(false, std::memory_order_release);
+                }
                 if (mLightListCallback)
                     mObjectRoot->addCullCallback(mLightListCallback);
                 mInsert->addChild(mObjectRoot);

@@ -926,8 +926,9 @@ return {
         triggerNpcMove = queueNpcMove,
         lastNpcMoveResult = function() return lastNpcMoveResult end,
         slideHit = function(target, direction, chargeStamina)
-            if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target or not target:isValid() or types.Actor.isDead(target)
-                or not types.Actor.objectIsInstance(target) or direction:length() < .01 then return false end
+            if not settings.get('slideEnabled') or types.NPC.isWerewolf(self) or not sliding() or not target
+                or not target:isValid() or not types.Actor.objectIsInstance(target) or types.Actor.isDead(target)
+                or direction:length() < .01 then return false end
             chargeStamina = chargeStamina ~= false
             if chargeStamina and isActionExhausted() then return false end
             return strikeActor(target, direction:normalize(), true, chargeStamina) ~= false

@@ -199,6 +199,12 @@ namespace MWPhysics
     void PhysicsSystem::clear()
     {
         mSceneryShapes.clear();
+        mSuperKickIds.clear();
+        mSuperKickIdOrder.clear();
+        mSuperKickSources.clear();
+        mSuperKickVictims.clear();
+        mPushRagdolls.clear();
+        mKickWatches.clear();
         if (mTaskScheduler)
             mTaskScheduler->clearContainerMassCache();
     }
@@ -1564,10 +1570,10 @@ namespace MWPhysics
         }
         mSuperKickSources.erase(ptr.mRef);
         mSuperKickVictims.erase(ptr.mRef);
+        mPushRagdolls.erase(ptr.mRef);
         const auto found = mRagdolls.find(ptr.mRef);
         if (found == mRagdolls.end())
             return;
-        mPushRagdolls.erase(ptr.mRef);
         mRagdolls.erase(found); // remove constraints before bodies, while scheduler is alive
         if (auto* actor = getActor(ptr))
         {
@@ -2659,7 +2665,7 @@ namespace MWPhysics
         {
             // Resolve the exact struck Jolt body directly from the winning sweep segment so
             // hitting a detached head/limb lying beside the body never steals the hit to the torso.
-            const std::vector<MWWorld::Ptr> onlyTarget{ target };
+            const std::array<MWWorld::Ptr, 1> onlyTarget{ target };
             const auto segHit = traceSurface(mTaskScheduler->world(), sweepInfo->mSweepFrom, sweepInfo->mSweepTo,
                 Layers::DYNAMIC_WORLD, Layers::ACTOR | Layers::DYNAMIC_WORLD,
                 RayFilter({}, onlyTarget, Layers::ACTOR | Layers::DYNAMIC_WORLD));

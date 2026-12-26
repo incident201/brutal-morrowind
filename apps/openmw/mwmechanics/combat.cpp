@@ -1385,6 +1385,7 @@ namespace MWMechanics
             }
         }
         bool carriesShield = false;
+        MWWorld::ConstPtr carriedShieldPtr;
         bool twoHandGuard = false;
         if (blocker.getClass().hasInventoryStore(blocker))
         {
@@ -1396,6 +1397,8 @@ namespace MWMechanics
                 && (getWeaponType(right->get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded);
             twoHandGuard = handsOccupied;
             carriesShield = left != inventory.end() && isShieldArmor(*left) && !handsOccupied;
+            if (carriesShield)
+                carriedShieldPtr = *left;
         }
         const bool blockAttackBrace = adaptiveNpc && blockerStats.mBrutalBlockAttackBracing && carriesShield;
         const bool npcGuard = adaptiveNpc
@@ -1501,8 +1504,17 @@ namespace MWMechanics
                     blockerStats.mBrutalGuardBreakRecoil = false;
                 }
                 if (Settings::game().mBrutalCombatSounds)
-                    MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
-                        ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                {
+                    if (carriesShield && !carriedShieldPtr.isEmpty() && !blockerStats.mBrutalParry)
+                    {
+                        const bool metal = isMetalShield(carriedShieldPtr);
+                        MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
+                            ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 1.f);
+                    }
+                    else
+                        MWBase::Environment::get().getSoundManager()->playSound3D(
+                            blocker, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                }
                 if (adrenalinePiercesWounded)
                     return false;
                 if (disarmed || adrenalineStopsOnGuard)
@@ -1566,8 +1578,17 @@ namespace MWMechanics
                     away.set(0.f, 1.f, 0.f);
                 applyAdrenalineShieldStopImpact(blocker, away, damage, true);
                 if (Settings::game().mBrutalCombatSounds)
-                    MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
-                        ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                {
+                    if (carriesShield && !carriedShieldPtr.isEmpty() && !blockerStats.mBrutalParry)
+                    {
+                        const bool metal = isMetalShield(carriedShieldPtr);
+                        MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
+                            ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 1.f);
+                    }
+                    else
+                        MWBase::Environment::get().getSoundManager()->playSound3D(
+                            blocker, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+                }
                 ++blockerStats.mBrutalLastBlockSerial;
                 return true;
             }

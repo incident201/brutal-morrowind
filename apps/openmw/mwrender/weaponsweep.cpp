@@ -2426,7 +2426,7 @@ namespace MWRender
                         && std::find(baseSegIgnore.begin(), baseSegIgnore.end(), c.target) == baseSegIgnore.end())
                         baseSegIgnore.push_back(c.target);
                 }
-                if (config.checkRagdolls)
+                if (config.checkRagdolls && (!config.isPlayer || denseRagdollPile))
                 {
                     for (const auto& c : result.ragdollContacts)
                     {
@@ -2495,8 +2495,20 @@ namespace MWRender
             const bool floorWall = result.wallContact->normal.z() > 0.65f;
             const bool hasRagdoll = !result.ragdollContacts.empty()
                 && (floorWall || hasRagdollBeforeOrAtWall(result));
-            if (hasRagdoll)
+            const auto clearFloorWallKeepPreWallActorsProps = [&]() {
+                const float wallCutoff = result.wallContact->when + 1e-4f;
+                result.actorContacts.erase(
+                    std::remove_if(result.actorContacts.begin(), result.actorContacts.end(),
+                        [&](const SweepContact& c) { return c.when > wallCutoff; }),
+                    result.actorContacts.end());
+                result.propContacts.erase(
+                    std::remove_if(result.propContacts.begin(), result.propContacts.end(),
+                        [&](const SweepContact& c) { return c.when > wallCutoff; }),
+                    result.propContacts.end());
                 result.wallContact.reset();
+            };
+            if (hasRagdoll)
+                clearFloorWallKeepPreWallActorsProps();
             else if (floorWall && hasNearbyDeadRagdoll && config.attacker.getClass().hasInventoryStore(config.attacker))
             {
                 auto& inventory = config.attacker.getClass().getInventoryStore(config.attacker);
@@ -2512,7 +2524,7 @@ namespace MWRender
                         ragIgnore, {}, MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD);
                     if (aimRag.mHit && !aimRag.mHitObject.isEmpty() && aimRag.mHitObject.getClass().isActor()
                         && aimRag.mHitObject.getClass().getCreatureStats(aimRag.mHitObject).isDead())
-                        result.wallContact.reset();
+                        clearFloorWallKeepPreWallActorsProps();
                 }
             }
         }

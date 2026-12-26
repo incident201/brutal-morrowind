@@ -76,7 +76,7 @@ namespace MWMechanics
             {
                 const float dz = start.z() - plan.landing.z();
                 const float fall = dz + plan.lift;
-                if (fall < 0.f || calculateRagdollFallDamage(actor, fall) > 0.f)
+                if (fall < 0.f || calculateRagdollFallDamage(actor, fall * NpcApproach::GravityMultiplier) > 0.f)
                     return false;
                 plan.flight = std::sqrt(2.f * plan.lift / gravity) + std::sqrt(2.f * fall / gravity);
                 auto travel = plan.landing - start;

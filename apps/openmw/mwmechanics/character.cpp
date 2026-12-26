@@ -2033,7 +2033,7 @@ namespace MWMechanics
                 stroke.mSlashRight = stats.mBrutalSlashRight;
                 stroke.mSlideAttack = stats.mBrutalSlideAttack;
                 stroke.mMount = 0u;
-                stroke.mWeapon = mWeapon;
+                stroke.mWeapon = mWeapon.isEmpty() ? MWWorld::SafePtr() : MWWorld::SafePtr(mWeapon);
                 if (!mWeapon.isEmpty() && mWeapon.getType() == ESM::Weapon::sRecordId)
                     stroke.mWeaponType = mWeapon.get<ESM::Weapon>()->mBase->mData.mType;
                 else
@@ -2213,7 +2213,7 @@ namespace MWMechanics
                 const MWWorld::Ptr leftWeapon
                     = (leftSlot != inv.end() && leftSlot->getType() == ESM::Weapon::sRecordId) ? *leftSlot
                                                                                                : MWWorld::Ptr();
-                if (leftWeapon != mActiveStroke.mWeapon)
+                if (leftWeapon != mActiveStroke.mWeapon.ptrOrEmpty())
                     finalizeMeleeStroke(true);
             }
 

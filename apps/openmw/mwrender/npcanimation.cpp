@@ -8055,34 +8055,38 @@ namespace MWRender
                 {
                     osg::MatrixTransform* node = found->second.get();
                     mFirstPersonNeckController = new RotateController(mObjectRoot.get());
-                    mFirstPersonNeckController->setOffsetProvider([this] {
-                        osg::Vec3f offset = liveBodyEyeOffset();
+                    osg::observer_ptr<NpcAnimation> selfObs(this);
+                    mFirstPersonNeckController->setOffsetProvider([selfObs] {
+                        osg::ref_ptr<NpcAnimation> anim;
+                        if (!selfObs.lock(anim))
+                            return osg::Vec3f();
+                        osg::Vec3f offset = anim->liveBodyEyeOffset();
                         // The high kick leans over the support leg. That sideways eye
                         // travel makes a low, straight shin appear to swing inward.
                         // Read the animated ancestor here so the arms and eye stay in sync.
-                        if (mKickPose.active
-                            && (mKickPose.group == "brutal_kick1h" || mKickPose.group == "brutal_kick"))
+                        if (anim->mKickPose.active
+                            && (anim->mKickPose.group == "brutal_kick1h" || anim->mKickPose.group == "brutal_kick"))
                         {
-                            if (!useStableCrossbowCamera())
+                            if (!anim->useStableCrossbowCamera())
                             {
                                 const auto* carrier = dynamic_cast<const osg::MatrixTransform*>(
-                                    getNode("Brutal Camera Carrier"));
+                                    anim->getNode("Brutal Camera Carrier"));
                                 if (carrier)
                                 {
                                     const osg::Vec3f travel = carrier->getMatrix().getTrans();
-                                    const float low = lowKickWeight(mKickPose.currentElevRad);
+                                    const float low = lowKickWeight(anim->mKickPose.currentElevRad);
                                     offset.x() -= travel.x() * low;
                                     // A deep backward lean hides a low kick behind the torso.
                                     offset.y() -= travel.y() * (0.8f * low);
                                 }
                             }
-                            if (!useFullBodyFirstPerson())
+                            if (!anim->useFullBodyFirstPerson())
                             {
-                                const auto* baseNode = mPtr.getRefData().getBaseNode();
+                                const auto* baseNode = anim->mPtr.getRefData().getBaseNode();
                                 const float heightScale
                                     = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
-                                offset += computeKickPelvisShift(
-                                    mKickPose.group, mKickPose.kickTime, mKickPose.currentElevRad, heightScale);
+                                offset += computeKickPelvisShift(anim->mKickPose.group, anim->mKickPose.kickTime,
+                                    anim->mKickPose.currentElevRad, heightScale);
                             }
                         }
                         return offset;
@@ -8104,9 +8108,11 @@ namespace MWRender
                                 osg::MatrixTransform* clavicle = it->second.get();
                                 auto* ctrl = new RotateController(mObjectRoot.get());
                                 ctrl->setTransientPose(true);
-                                ctrl->setPivotProvider([this] {
-                                    return mFirstPersonNeckController ? mFirstPersonNeckController->getLastPostPivot()
-                                                                      : osg::Vec3f();
+                                ctrl->setPivotProvider([selfObs] {
+                                    osg::ref_ptr<NpcAnimation> anim;
+                                    if (!selfObs.lock(anim) || !anim->mFirstPersonNeckController)
+                                        return osg::Vec3f();
+                                    return anim->mFirstPersonNeckController->getLastPostPivot();
                                 });
                                 ctrl->setEnabled(false);
                                 clavicle->addUpdateCallback(ctrl);

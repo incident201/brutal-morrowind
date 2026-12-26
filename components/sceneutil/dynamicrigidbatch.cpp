@@ -218,7 +218,16 @@ namespace SceneUtil
 
             BatchReadGuard poolGuard;
             if (!BatchStream::rigid().ensureUploaded(mb.poolSlot, mb.poolTag, state, poolGuard, true))
+            {
+                if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                {
+                    ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+                    ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+                }
+                vas->dirty();
+                state.dirtyAllVertexArrays();
                 return;
+            }
 
             if (mb.hasTangents || (mb.uvMask & 0xEu) != 0)
                 vas->assignTexCoordArrayDispatcher(8);

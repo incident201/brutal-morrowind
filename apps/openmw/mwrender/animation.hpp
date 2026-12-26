@@ -19,8 +19,9 @@
 
 #include <osg/MatrixTransform>
 #include <osg/observer_ptr>
-#include <optional>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -293,13 +294,16 @@ namespace MWRender
 
         std::shared_ptr<AnimationTime> mAnimationTimePtr[sNumBlendMasks];
 
+        mutable std::mutex mNodeMapMutex;
         mutable NodeMap mNodeMap;
-        mutable bool mNodeMapCreated;
+        mutable std::atomic<bool> mNodeMapCreated{ false };
         struct RagdollBoneCacheEntry
         {
             std::string name;
-            osg::MatrixTransform* node = nullptr;
-            osg::Node* parent = nullptr;
+            osg::observer_ptr<osg::MatrixTransform> node;
+            osg::observer_ptr<osg::Node> parent;
+            bool hasNode = false;
+            bool hasParent = false;
             int parentCacheIdx = -1;
         };
         mutable std::vector<RagdollBoneCacheEntry> mRagdollBoneNodeCache;

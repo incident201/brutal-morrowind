@@ -161,29 +161,55 @@ namespace MWLua
             const bool bisected = (effectiveMask & 32u) == 0u && caps.canBisect;
             // Coverage changes what may detach, not where the blow landed.
             // A slide into the hem must not turn into a waist finisher.
-            if (effectiveMask & 3u)
+            const unsigned legAvail = effectiveMask & 3u;
+            if (legAvail != 0u)
             {
+                const bool explicitAvailLeg = ((legAvail & 1u) && LimbContact::isLeftLegPart(contactPart))
+                    || ((legAvail & 2u) && LimbContact::isRightLegPart(contactPart));
+                const bool explicitSeveredLeg = (!(legAvail & 1u) && LimbContact::isLeftLegPart(contactPart))
+                    || (!(legAvail & 2u) && LimbContact::isRightLegPart(contactPart));
                 if (!bisected && pelvis && neck && leftFoot && rightFoot)
                 {
                     if (const auto region = LimbContact::legs(*pelvis, *neck, *leftFoot, *rightFoot))
-                        result.legHit = region->contains(hitPosition, contactPart);
+                    {
+                        bool hitLeg = region->contains(hitPosition, contactPart, legAvail);
+                        // When only one leg remains intact, ensure a height-band graze on the severed
+                        // leg's side does not steal a cut onto the opposite intact leg.
+                        if (hitLeg && !explicitAvailLeg && legAvail != 3u)
+                        {
+                            const auto lt = bone("Bip01 L Thigh"), lc = bone("Bip01 L Calf");
+                            const auto rt = bone("Bip01 R Thigh"), rc = bone("Bip01 R Calf");
+                            if (lt && lc && rt && rc)
+                            {
+                                const float lDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *lt, *lc),
+                                    LimbContact::segmentDistance2(hitPosition, *lc, *leftFoot));
+                                const float rDist2 = std::min(LimbContact::segmentDistance2(hitPosition, *rt, *rc),
+                                    LimbContact::segmentDistance2(hitPosition, *rc, *rightFoot));
+                                const float intact2 = (legAvail & 1u) ? lDist2 : rDist2;
+                                const float severed2 = (legAvail & 1u) ? rDist2 : lDist2;
+                                const float legRad = 18.f * caps.torsoScale;
+                                if (severed2 + 16.f < intact2 && intact2 > legRad * legRad)
+                                    hitLeg = false;
+                            }
+                        }
+                        result.legHit = hitLeg;
+                    }
                 }
-                else if (bisected && LimbContact::finite(hitPosition))
+                else if (bisected && !explicitSeveredLeg && LimbContact::finite(hitPosition))
                 {
                     // On a bisected lower half, Pelvis and Neck are on independent detached bodies;
                     // classify leg hits directly against the lower-half thigh/calf/foot segments.
                     const auto lt = bone("Bip01 L Thigh"), lc = bone("Bip01 L Calf");
                     const auto rt = bone("Bip01 R Thigh"), rc = bone("Bip01 R Calf");
                     float bestLeg2 = std::numeric_limits<float>::infinity();
-                    if ((effectiveMask & 1u) && lt && lc && leftFoot)
+                    if ((legAvail & 1u) && lt && lc && leftFoot)
                         bestLeg2 = std::min({ bestLeg2, LimbContact::segmentDistance2(hitPosition, *lt, *lc),
                             LimbContact::segmentDistance2(hitPosition, *lc, *leftFoot) });
-                    if ((effectiveMask & 2u) && rt && rc && rightFoot)
+                    if ((legAvail & 2u) && rt && rc && rightFoot)
                         bestLeg2 = std::min({ bestLeg2, LimbContact::segmentDistance2(hitPosition, *rt, *rc),
                             LimbContact::segmentDistance2(hitPosition, *rc, *rightFoot) });
                     const float legRad = 18.f * caps.torsoScale;
-                    result.legHit = (contactPart >= ESM::PRT_RFoot && contactPart <= ESM::PRT_LLeg)
-                        || bestLeg2 <= legRad * legRad;
+                    result.legHit = explicitAvailLeg || bestLeg2 <= legRad * legRad;
                 }
             }
             const unsigned armAvail = effectiveMask & 12u;

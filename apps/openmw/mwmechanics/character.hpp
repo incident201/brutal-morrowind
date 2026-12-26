@@ -227,6 +227,7 @@ namespace MWMechanics
             float strokeUp = 0.f;  // Stroke projection along `aimUp`
             bool hasStroke = false;
             bool valid = false;
+            bool targetActive = false;
         };
         NpcGuardThreatLatch mBrutalGuardLatch;
 
@@ -406,10 +407,10 @@ namespace MWMechanics
             float mPostHitAge = 0.f;
             std::string mGroup;
             std::string mHitTextKey;
-            MWWorld::Ptr mWeapon;
+            MWWorld::SafePtr mWeapon;
             struct PendingRagdollContact
             {
-                MWWorld::Ptr mTarget;
+                MWWorld::SafePtr mTarget;
                 osg::Vec3f mPosition;
                 osg::Vec3f mNormal;
                 osg::Vec3f mSweepFrom;
@@ -418,9 +419,9 @@ namespace MWMechanics
                 int mHitPart = -1;
                 float mAimError = std::numeric_limits<float>::infinity();
             };
-            std::vector<MWWorld::Ptr> mHitActors;
-            std::vector<MWWorld::Ptr> mHitProps;
-            std::vector<MWWorld::Ptr> mHitRagdolls;
+            std::vector<MWWorld::SafePtr> mHitActors;
+            std::vector<MWWorld::SafePtr> mHitProps;
+            std::vector<MWWorld::SafePtr> mHitRagdolls;
             std::optional<PendingRagdollContact> mPendingRagdoll;
         };
         ActiveMeleeStroke mActiveStroke;
