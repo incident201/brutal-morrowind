@@ -212,7 +212,7 @@ def body_footwork(body, weapon):
     stream.save(folder / 'brutal_spear_step.kf')
 
 
-def build(arms, body=None):
+def build(arms, body=None, manifest_out=None):
     folder = arms / 'Animations/brutal_fp_staff'
     source = folder / 'weapononehand.kf'
     target = folder.with_name('brutal_fp_spear')
@@ -1130,13 +1130,20 @@ def build(arms, body=None):
             shutil.copyfile(path.with_suffix('.yaml'), target / path.with_suffix('.yaml').name)
     if body is not None:
         body_footwork(body, target / source.name)
+    spear_outputs = {
+        path.relative_to(arms).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(target.iterdir())
+    }
+    spear_info = {'base': 'brutal_fp_staff', 'jab': 'sliding middle and one-handed high guards',
+                  'ready_before_hit': READY_BEFORE_HIT, 'quick_hit': hit, 'quick_stop': length,
+                  'middle': MIDDLE, 'high': HIGH, 'chambers': CHAMBERS, 'strikes': STRIKES}
+    if manifest_out is not None:
+        manifest_out.write_text(json.dumps({'spear': spear_info, 'outputs': spear_outputs}, indent=1) + '\n')
+        return
     manifest_path = arms / 'weapon-families-import.json'
     manifest = json.loads(manifest_path.read_text())
-    for path in sorted(target.iterdir()):
-        manifest['outputs'][path.relative_to(arms).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    manifest['spear'] = {'base': 'brutal_fp_staff', 'jab': 'sliding middle and one-handed high guards',
-                         'ready_before_hit': READY_BEFORE_HIT, 'quick_hit': hit, 'quick_stop': length,
-                         'middle': MIDDLE, 'high': HIGH, 'chambers': CHAMBERS, 'strikes': STRIKES}
+    manifest['outputs'].update(spear_outputs)
+    manifest['spear'] = spear_info
     manifest_path.write_text(json.dumps(manifest, indent=1) + '\n')
 
 
@@ -1144,5 +1151,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arms', type=Path, required=True)
     parser.add_argument('--body', type=Path)
+    parser.add_argument('--manifest-out', type=Path)
     args = parser.parse_args()
-    build(args.arms, args.body)
+    build(args.arms, args.body, args.manifest_out)

@@ -33,7 +33,7 @@ EFFECTS = ROOT / 'scripts/effects'
 CALIBRATION = HERE / 'calibration'
 RECIPE_VERSION = 78  # Misc::DarkMessiahData::sRecipe in the engine must match.
 # Conversion steps per import, for progress reporting.
-TOTAL_STEPS = 52
+TOTAL_STEPS = 51
 KEYFRAMES = ('.kf', '.yaml')
 # Steps run side by side, one core each; the matrices involved are 4x4.
 ENVIRONMENT = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
@@ -84,6 +84,7 @@ class Importer:
         self.timings = []
         self.batches = 0
         self.lock = threading.Lock()
+        self.slots = threading.Semaphore(max(4, os.cpu_count() or 4))
         self.started = time.monotonic()
         self.processes = set()
         self.cancelled = threading.Event()
@@ -113,28 +114,29 @@ class Importer:
 
     def run(self, label, script, *arguments):
         """Run one conversion script; its output goes to a log shown only on failure."""
-        with self.lock:
-            if self.cancelled.is_set():
-                raise Cancelled()
-            self.steps.append(label)
-            number = len(self.steps)
-            print(f'[{number:2d}] {label}', flush=True)
-        log = self.logs / f'{number:02d}-{Path(script).stem}.log'
-        command = [sys.executable, str(script), *map(str, arguments)]
-        began = time.monotonic()
-        with log.open('w') as stream:
+        with self.slots:
             with self.lock:
                 if self.cancelled.is_set():
                     raise Cancelled()
-                # Not the launcher's input pipe: on Windows, children inheriting it end the
-                # importer's own read of it, which looked like a cancel.
-                process = subprocess.Popen(command, cwd=ROOT, env=ENVIRONMENT, stdin=subprocess.DEVNULL,
-                                           stdout=stream, stderr=subprocess.STDOUT,
-                                           start_new_session=os.name == 'posix')
-                self.processes.add(process)
-            process.wait()
-            with self.lock:
-                self.processes.discard(process)
+                self.steps.append(label)
+                number = len(self.steps)
+                print(f'[{number:2d}] {label}', flush=True)
+            log = self.logs / f'{number:02d}-{Path(script).stem}.log'
+            command = [sys.executable, str(script), *map(str, arguments)]
+            began = time.monotonic()
+            with log.open('w') as stream:
+                with self.lock:
+                    if self.cancelled.is_set():
+                        raise Cancelled()
+                    # Not the launcher's input pipe: on Windows, children inheriting it end the
+                    # importer's own read of it, which looked like a cancel.
+                    process = subprocess.Popen(command, cwd=ROOT, env=ENVIRONMENT, stdin=subprocess.DEVNULL,
+                                               stdout=stream, stderr=subprocess.STDOUT,
+                                               start_new_session=os.name == 'posix')
+                    self.processes.add(process)
+                process.wait()
+                with self.lock:
+                    self.processes.discard(process)
         if self.cancelled.is_set():
             raise Cancelled()
         self.timings.append((began - self.started, time.monotonic() - self.started, label))
@@ -183,14 +185,16 @@ class Importer:
 
     def effects(self):
         out = self.stage('effects')
-        for label, script in (('Sounds and particle textures', 'import_dark_messiah_effects.py'),
-                              ('Blood decals', 'import_dark_messiah_decals.py'),
-                              ('Cut surfaces', 'import_dark_messiah_caps.py'),
-                              ('Footstep sounds', 'import_dark_messiah_footsteps.py')):
-            arguments = ['--vpk-root', self.vpks, '--output', out]
-            if script in ('import_dark_messiah_effects.py', 'import_dark_messiah_footsteps.py'):
-                arguments += ['--language', self.language]
-            self.run(label, EFFECTS / script, *arguments)
+        caps = self.pool.submit(self.run, 'Cut surfaces', EFFECTS / 'import_dark_messiah_caps.py',
+                                '--vpk-root', self.vpks, '--output', out)
+        self.chain('Sounds, blood decals and footsteps', [
+            (EFFECTS / 'import_dark_messiah_effects.py', '--vpk-root', self.vpks, '--output', out,
+             '--language', self.language),
+            (EFFECTS / 'import_dark_messiah_decals.py', '--vpk-root', self.vpks, '--output', out),
+            (EFFECTS / 'import_dark_messiah_footsteps.py', '--vpk-root', self.vpks, '--output', out,
+             '--language', self.language),
+        ])
+        caps.result()
 
     def body(self):
         self.run('Player body', ANIMATION / 'import_body_awareness.py',
@@ -199,15 +203,85 @@ class Importer:
         self.run('Beast player locomotion', ANIMATION / 'beast_body.py',
                  '--meshes', self.meshes, '--output', self.stage('body'))
 
-    def npc(self):
-        self.run('NPC combat', ANIMATION / 'import_npc.py',
-                 '--vpk-root', self.vpks, '--work-dir', self.cache,
-                 '--skeleton', self.meshes / 'xbase_anim.nif',
-                 '--grip-animation', self.meshes / 'xbase_anim.kf',
-                 '--native-guard-animation', self.meshes / 'xbase_anim.kf', '--output', self.stage('npc'))
+    def npc_base(self):
+        npc_dir = self.stage('npc')
+        parts = ('loco', 'reactions', 'melee', 'wounded_grab', 'ranged')
+        reports = {p: self.stage(f'npc-part-{p}.json') for p in parts}
+        shared = ('--vpk-root', self.vpks, '--work-dir', self.cache,
+                  '--skeleton', self.meshes / 'xbase_anim.nif',
+                  '--grip-animation', self.meshes / 'xbase_anim.kf',
+                  '--native-guard-animation', self.meshes / 'xbase_anim.kf', '--output', npc_dir)
+        tasks = [self.pool.submit(self.run, f'NPC combat: {p}', ANIMATION / 'import_npc.py',
+                                  *shared, '--part', p, '--report-out', reports[p])
+                 for p in parts]
+        for task in tasks:
+            task.result()
+        loaded = [json.loads(reports[p].read_text()) for p in parts]
+        clips, seen_clips = [], set()
+        groups, wounded_records, bow_records = {}, {}, {}
+        for rep in loaded:
+            for c in rep['clips']:
+                key = (c['model'], c['clip'])
+                if key not in seen_clips:
+                    seen_clips.add(key)
+                    clips.append(c)
+            groups.update(rep['groups'])
+            wounded_records.update(rep['wounded_groups'])
+            bow_records.update(rep['bow_groups'])
+        first = loaded[0]
+        out = npc_dir / 'Animations/brutal_npc'
+        wounded = npc_dir / 'Animations/brutal_npc_wounded'
+        inputs = (self.meshes / 'xbase_anim.nif', self.meshes / 'xbase_anim.kf', Path(first['attachment_model']),
+                  self.cache / 'npc_orc_animations_combat.mdl', self.cache / 'player_animations.mdl',
+                  self.cache / 'player_head_mvt.mdl', self.meshes / 'xbase_anim.kf')
+        (npc_dir / 'npc-import.json').write_text(json.dumps({
+            'converter': 'import_npc.py',
+            'clips': clips,
+            'source_sha256': sha256(self.cache / 'npc_guard_combat_animations.mdl'),
+            'outputs': {path.name: sha256(path) for path in sorted(out.iterdir()) if path.suffix in ('.kf', '.yaml')},
+            'inputs': {str(path): sha256(path) for path in inputs},
+            'coverage': {
+                'converted': ['idle', 'one-handed sword', 'shield block', 'hanging weapon guard',
+                              'small upper-body hit reactions', 'heavy full-body kick reaction',
+                              'walk/run in four directions',
+                              'wounded idle, hurt walk and one-handed attacks',
+                              'weapon pickup from the ground and from a table',
+                              'paired NPC grab and player lift with head motion', 'guard and orc archery',
+                              'procedural overarm throw',
+                              'crossbow guard, aim, reload, search, dodge and kick',
+                              'native paired close/wide weapon guards'],
+                'fallback': ['two-handed melee attacks and locomotion', 'hand-to-hand', 'spell casting',
+                             'sneak', 'jump', 'death/get-up']},
+            'groups': groups,
+            'wounded_groups': wounded_records,
+            'bow_groups': bow_records,
+            'bow_outputs': {str(path.relative_to(npc_dir)): sha256(path)
+                            for path in sorted(out.parent.glob('brutal_npc_bow*/*')) if path.is_file()},
+            'wounded_outputs': {path.name: sha256(path) for path in sorted(wounded.iterdir())
+                                if path.suffix in ('.kf', '.yaml')},
+            'arm_scales': first['arm_scales'],
+            'attachments': first['attachments'],
+            'hand_maps': first['hand_maps'],
+            'finger_calibration': first['finger_calibration'],
+            'notes': 'Actual guard clips and necroguard RightHand/LeftShield attachments; native hand-to-hilt and finger grip; source upper-body masks; native horizontal root travel. Attack swing/hit keys use source events2152/2102.'
+        }, indent=2) + '\n')
 
-        self.run('Two-handed NPC combat', ANIMATION / 'import_npc_paired.py',
-                 '--meshes', self.meshes, '--data', self.stage('npc'))
+    def npc_paired(self):
+        npc_dir = self.stage('npc')
+        self.run('Two-handed NPC base', ANIMATION / 'import_npc_paired.py',
+                 '--meshes', self.meshes, '--data', npc_dir, '--base-only')
+        families = ('claymore', 'axe', 'hammer', 'spear', 'staff')
+        reports = {f: self.stage(f'paired-npc-{f}.json') for f in families}
+        tasks = [self.pool.submit(self.run, f'Two-handed NPC: {f}', ANIMATION / 'import_npc_paired.py',
+                                  '--meshes', self.meshes, '--data', npc_dir,
+                                  '--family', f, '--family-only', '--report-out', reports[f])
+                 for f in families]
+        for task in tasks:
+            task.result()
+        results = {}
+        for f in families:
+            results[f] = json.loads(reports[f].read_text())['wrist_angles'][f]
+        (npc_dir / 'paired-npc-import.json').write_text(json.dumps({'wrist_angles': results}, indent=2) + '\n')
 
     def sword_arms(self):
         """Sword and shield sets in their base layout."""
@@ -475,10 +549,14 @@ class Importer:
         clinch.mkdir(parents=True)
         for path in sorted(npc.glob('brutal_clinch*')):
             shutil.move(path, clinch / path.name)
-        for label, name in (('Slide arm frames', 'slide'), ('Clinch arm frames', 'clinch')):
-            self.run(label, ANIMATION / 'calibrate_arm_frames.py', '--input', self.stage(name + '-base'),
-                     '--output', self.stage(name), '--calibration', CALIBRATION / 'arm-frame.json',
-                     '--skeleton', self.skeleton)
+        self.chain('Slide and clinch arm frames', [
+            (ANIMATION / 'calibrate_arm_frames.py', '--input', self.stage('slide-base'),
+             '--output', self.stage('slide'), '--calibration', CALIBRATION / 'arm-frame.json',
+             '--skeleton', self.skeleton),
+            (ANIMATION / 'calibrate_arm_frames.py', '--input', self.stage('clinch-base'),
+             '--output', self.stage('clinch'), '--calibration', CALIBRATION / 'arm-frame.json',
+             '--skeleton', self.skeleton),
+        ])
 
     def creatures(self):
         """Ragdoll rigs for every creature model, from Morrowind's own meshes and plugins."""
@@ -515,10 +593,11 @@ class Importer:
     def build(self):
         """Run the recipe; branches that do not read each other's files run side by side."""
         self.prepare()
-        with ThreadPoolExecutor(max_workers=max(4, os.cpu_count() or 4)) as pool:
+        with ThreadPoolExecutor(max_workers=32) as pool:
             try:
                 self.pool = pool
-                effects, body, npc = pool.submit(self.effects), pool.submit(self.body), pool.submit(self.npc)
+                effects, body = pool.submit(self.effects), pool.submit(self.body)
+                npc_base = pool.submit(self.npc_base)
                 creatures, kick = pool.submit(self.creatures), pool.submit(self.plain_kick)
                 # Arm steps need the body step's camera contract, which it writes first.
                 while not self.contract.is_file():
@@ -538,44 +617,82 @@ class Importer:
                 staff, sword = pool.submit(self.staff_branch, holds), pool.submit(self.sword_branch, holds)
                 dagger = self.dagger_branch(holds)
                 chain = pool.submit(self.staff_chain, dagger, staff)
-                frames = pool.submit(lambda: (npc.result(), slide.result(), self.slide_and_clinch_frames()))
+                # Once npc_base finishes (~12s), move clinch clips out before npc_paired & frames run in parallel.
+                frames = pool.submit(lambda: (npc_base.result(), slide.result(), self.slide_and_clinch_frames()))
+                npc_paired = pool.submit(lambda: (frames.result(), self.npc_paired(),
+                                                  self.run('Footstep keys', ANIMATION / 'add_footstep_keys.py',
+                                                           self.stage('npc'))))
                 arms = self.finish(dagger, staff, sword, chain)
-                frames.result(); effects.result(); creatures.result(); kick.result()
-                self.run('Ground finisher', ANIMATION / 'import_ground_finisher.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                self.run('Dual-dagger backstab', ANIMATION / 'import_backstab.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                self.run('Adrenaline finishers', ANIMATION / 'import_adrenaline_finishers.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                self.run('Object grab and throw', ANIMATION / 'import_object_grab.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                # The finished arm groups name their DM clips; the head camera follows them.
-                self.run('Camera motion', ANIMATION / 'import_camera_head.py', '--vpk-root', self.vpks,
-                         '--work-dir', self.cache, '--arms', arms, '--camera-contract', self.contract,
-                         '--output', self.stage('clinch'))
-                # The bow keeps its own Dark Messiah clips; no head camera motion of its own.
-                self.run('Bow', ANIMATION / 'import_bow.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                self.run('Thrown weapons', ANIMATION / 'import_thrown.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms)
-                self.run('Two-handed player viewmodels', ANIMATION / 'import_two_hand_viewmodel.py',
-                         '--arms', arms, '--clinch', self.stage('clinch'),
-                         '--native-skeleton', self.meshes / 'xbase_anim.1st.nif',
-                         '--native-animation', self.meshes / 'xbase_anim.1st.kf')
-                # The spear set is built from the staff's supported jab.
-                self.run('Staff thrust support', ANIMATION / 'staff_thrust_support.py', '--arms', arms,
-                         '--native-skeleton', self.meshes / 'xbase_anim.1st.nif',
-                         '--native-animation', self.meshes / 'xbase_anim.1st.kf')
-                self.run('Spear thrusts', ANIMATION / 'spear_dm.py', '--arms', arms,
-                         '--body', self.stage('body-jump'))
-                self.run('Sword cleaning', ANIMATION / 'import_sword_wipe.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION)
-                self.run('Shield strap seating', ANIMATION / 'seat_shield_straps.py', '--arms', arms)
-                self.run('Swimming arms', ANIMATION / 'import_swim.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms)
-                self.run('Unarmed hands and locomotion', ANIMATION / 'import_unarmed.py', *self.source,
-                         '--camera-contract', self.contract, '--arms', arms)
-                self.run('Footstep keys', ANIMATION / 'add_footstep_keys.py', self.stage('npc'))
+                frames.result()
+
+                # Independent heavy first-person branches run in parallel as soon as arms & clinch are ready.
+                twohand_reports = {f: self.stage(f'two-hand-{f}.json') for f in ('2c', '2b')}
+                twohand = [pool.submit(self.run, f'Two-handed player viewmodels ({f})',
+                                       ANIMATION / 'import_two_hand_viewmodel.py',
+                                       '--arms', arms, '--clinch', self.stage('clinch'),
+                                       '--native-skeleton', self.meshes / 'xbase_anim.1st.nif',
+                                       '--native-animation', self.meshes / 'xbase_anim.1st.kf',
+                                       '--family', f, '--report-out', twohand_reports[f])
+                           for f in ('2c', '2b')]
+                ranged_fp = pool.submit(self.chain, 'Bow and thrown weapons', [
+                    (ANIMATION / 'import_bow.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'import_thrown.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms),
+                ])
+                # Finishers & grab write camera-segments/* consumed by Camera motion, which also reads
+                # brutal_fp_staff/weapononehand.kf before Staff thrust support modifies it.
+                self.chain('Finishers, object grab and camera motion', [
+                    (ANIMATION / 'import_ground_finisher.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'import_backstab.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'import_adrenaline_finishers.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'import_object_grab.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'import_camera_head.py', '--vpk-root', self.vpks,
+                     '--work-dir', self.cache, '--arms', arms, '--camera-contract', self.contract,
+                     '--output', self.stage('clinch')),
+                ])
+                spear_manifest = self.stage('spear-manifest.json')
+                spear = pool.submit(self.chain, 'Staff thrust support and spear thrusts', [
+                    (ANIMATION / 'staff_thrust_support.py', '--arms', arms,
+                     '--native-skeleton', self.meshes / 'xbase_anim.1st.nif',
+                     '--native-animation', self.meshes / 'xbase_anim.1st.kf'),
+                    (ANIMATION / 'spear_dm.py', '--arms', arms,
+                     '--body', self.stage('body-jump'), '--manifest-out', spear_manifest),
+                ])
+                # Wait for two-handed viewmodels (reads brutal_fp) before sword wipe / swimming / unarmed touch brutal_fp,
+                # while Sword cleaning + Shield strap seating only write brutal_fp/brutal_sword_wipe* and brutal_fp_shield*.
+                self.chain('Sword cleaning and shield strap seating', [
+                    (ANIMATION / 'import_sword_wipe.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms, '--calibration', CALIBRATION),
+                    (ANIMATION / 'seat_shield_straps.py', '--arms', arms),
+                ])
+                spear.result()
+                # Merge spear's manifest entries in the exact sorted layout produced before swimming/unarmed.
+                manifest_path = arms / 'weapon-families-import.json'
+                manifest = json.loads(manifest_path.read_text())
+                spear_data = json.loads(spear_manifest.read_text())
+                manifest['outputs'].update(spear_data['outputs'])
+                manifest['spear'] = spear_data['spear']
+                manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+
+                for task in twohand:
+                    task.result()
+                th_2c = json.loads(twohand_reports['2c'].read_text())
+                th_2b = json.loads(twohand_reports['2b'].read_text())
+                th_2c['grips']['2b'] = th_2b['grips']['2b']
+                (arms / 'two-hand-viewmodel-import.json').write_text(json.dumps(th_2c, indent=2) + '\n')
+
+                self.chain('Swimming and unarmed hands', [
+                    (ANIMATION / 'import_swim.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms),
+                    (ANIMATION / 'import_unarmed.py', *self.source,
+                     '--camera-contract', self.contract, '--arms', arms),
+                ])
+                ranged_fp.result(); npc_paired.result(); effects.result(); creatures.result(); kick.result()
             except BaseException:
                 # One failed or cancelled step stops the others instead of waiting for them.
                 self.cancel()

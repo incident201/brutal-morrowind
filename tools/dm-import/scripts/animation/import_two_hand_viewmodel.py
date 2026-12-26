@@ -874,7 +874,7 @@ def convert(source, target, retarget):
         target.with_suffix('.yaml').write_text(yaml_text)
 
 
-def build(arms, clinch, native_skeleton, native_animation):
+def build(arms, clinch, native_skeleton, native_animation, family_filter=None, report_out=None):
     folder = arms / 'Animations/brutal_fp'
     rig = Rig(arms / 'meshes/brutal_fp/xbase_anim.1st.nif')
     idle = Pose(rig, tracks(folder / 'idle1h.kf'), 0.)
@@ -886,11 +886,12 @@ def build(arms, clinch, native_skeleton, native_animation):
     guards = ('brutal_block', 'brutal_blockhit1', 'brutal_blockhit2', 'brutal_blockhit3', 'brutal_parrybreak')
     contest = ('brutal_clinch', 'brutal_clinch_win', 'brutal_clinch_lose')
     kicks = ('brutal_kick1h', 'brutal_kick1h_low')
+    selected = {family_filter: groups[family_filter]} if family_filter else groups
     grips = {}
-    for family, weapon_group in groups.items():
+    for family, weapon_group in selected.items():
         blunt = family == '2b'
         output = folder.with_name('brutal_fp_paired_blunt' if blunt else 'brutal_fp_paired')
-        output.mkdir()
+        output.mkdir(exist_ok=True)
         retarget = Retarget(rig, idle, native, blunt, None if blunt else empty)
         convert(folder / 'weapononehand.kf', output / (weapon_group + '.kf'), retarget)
         for path in sources:
@@ -903,7 +904,7 @@ def build(arms, clinch, native_skeleton, native_animation):
             path = clinch / 'Animations/brutal_fp' / (group + '.kf')
             convert(path, output / path.name, retarget)
         grips[family] = [grasp.grip.tolist() for grasp in retarget.grasps]
-    (arms / 'two-hand-viewmodel-import.json').write_text(json.dumps(dict(
+    (report_out or (arms / 'two-hand-viewmodel-import.json')).write_text(json.dumps(dict(
         groups=groups, movement=[p.stem for p in sources], guard=guards, clinch=contest, grips=grips),
         indent=2) + '\n')
 
@@ -914,8 +915,10 @@ def main():
     parser.add_argument('--clinch', type=Path, required=True)
     parser.add_argument('--native-skeleton', type=Path, required=True)
     parser.add_argument('--native-animation', type=Path, required=True)
+    parser.add_argument('--family', choices=('2c', '2b'))
+    parser.add_argument('--report-out', type=Path)
     args = parser.parse_args()
-    build(args.arms, args.clinch, args.native_skeleton, args.native_animation)
+    build(args.arms, args.clinch, args.native_skeleton, args.native_animation, args.family, args.report_out)
 
 
 if __name__ == '__main__':

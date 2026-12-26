@@ -94,6 +94,7 @@ class GuardImporter(Importer):
         # shield's face normal is its item -Y and its top edge is item +Z.
         self.shield_map=frame(self.shield_idle[:3,:3]@[0,-1,0],self.shield_idle[:3,:3]@[0,0,1])@frame(np.array([0,0,1.]),np.array([0,1.,0])).T
         self.arm_scale={};self.dm_hinge={};self.hinge={};self.roll_state={};self.segment_records=[];self.group_records={}
+        self._source_world_cache={}
         idle=self.source_world(self.clip('guard','@combatidle'),0)
         for side,names in SIDES.items():
             _,shoulder,elbow,hand=names['dm'];_,upper,fore,target_hand=names['mw']
@@ -141,6 +142,10 @@ class GuardImporter(Importer):
         return to4(quat_matrix(track['rot'][0]),track['pos'][0])@np.linalg.inv(to4(quat_matrix(root.quat),root.position))
 
     def source_world(self,clip,t):
+        cache_key=(id(clip),t)
+        cached=self._source_world_cache.get(cache_key)
+        if cached is not None:
+            return cached
         bones,tracks,anim=clip;result={};at=min(max(0,t*anim.fps),anim.frame_count-1)
         weights=self.sequences.get(anim.name,(None,{}))[1]
         fallback=None
@@ -161,6 +166,9 @@ class GuardImporter(Importer):
                     mixed=sample_quaternion(np.array([matrix_quat(baseline[:3,:3]),matrix_quat(local[:3,:3])]),weight)
                     local=to4(quat_matrix(mixed[[1,2,3,0]]),baseline[:3,3]*(1-weight)+local[:3,3]*weight)
             result[b.name]=parent@local
+        if len(self._source_world_cache)>=8:
+            self._source_world_cache.clear()
+        self._source_world_cache[cache_key]=result
         return result
 
     def target_world(self,pose):
@@ -613,6 +621,9 @@ def main():
     ap.add_argument('--native-guard-animation',type=Path,
                     help='User-owned vanilla THIRD-PERSON xbase_anim.kf for named close/wide paired guards')
     ap.add_argument('--paired-guards-only',action='store_true',help='Emit only native named close/wide paired guards')
+    ap.add_argument('--part',choices=('loco','reactions','melee','wounded_grab','ranged'),
+                    help='Run only one independent shard and emit a partial report for merging')
+    ap.add_argument('--report-out',type=Path,help='Partial JSON report output path when using --part')
     a=ap.parse_args();a.work_dir.mkdir(parents=True,exist_ok=True)
     if a.paired_guards_only:
         if a.native_guard_animation is None:ap.error('--paired-guards-only requires --native-guard-animation')
@@ -635,163 +646,192 @@ def main():
             notes='Original guard ACT_VERSUS_RIGHT_IDLE/RIGHT_OUT_WIN/LEFT_OUT_LOOSE, natural durations; native collision owns horizontal displacement; sword finger grip retained.'
         ),indent=2)+'\n')
         return
-    i.loop_guard(out,'idle','@idle_0');i.loop_guard(out,'idle1h','@combatidle')
+    part=a.part
     directions = {'forward': (0,1,0), 'back': (0,-1,0), 'left': (-1,0,0), 'right': (1,0,0)}
-    for mode,src in [('walk','Walk'),('run','Run')]:
-        for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
-            for suffix in ('','1h'):
-                clip='a_'+('Combatwalk' if mode=='walk' and suffix else src)+compass
-                i.loop_guard(out,mode+direction+suffix,clip,directions[direction])
-    i.weapon_guard(out)
-    i.clinch(out)
-    t,p=i.segment(i.clip('guard','@Block'))
-    # @Block is the shield response: brace its early raised pose, not the
-    # middle of the later recoil. The normal stock block keys stay unchanged.
-    i.write(out,'shield',[(0,t,p)],[(0,'start'),(0,'block start'),
-            (float(t[-1])*.2,'brutal guard hold'),(float(t[-1]),'block stop'),(float(t[-1]),'stop')])
-    # Weapon-only defence uses the original guard's hanging sword parry.
-    # Keep the whole source clip and mark the authored braced pose explicitly,
-    # so the runtime does not guess a sample inside the shield animation.
-    t,p=i.segment(i.clip('guard','anm_parry_A'))
-    i.write(out,'brutal_weapon_guard',[(0,t,p)],[(0,'start'),
-            (float(t[-1])*.4,'brutal guard hold'),(float(t[-1]),'stop')])
-    for group,clip,duration in [('brutal_hit','@Hit_Front_medium',5/6),('hit1','anm_Hit_Body_Front_small',None),
-                                ('hit2','anm_Hit_Body_left_small',None),('hit3','anm_Hit_Body_right_small',None),
-                                ('hit4','anm_Hit_Body_back_small',None),('hit5','anm_Hit_head_Front_small',None)]:
-        t,p=i.segment(i.clip('guard',clip),duration=duration)
-        markers=[(0,'start'),(float(t[-1]),'stop')]
-        if group.startswith('hit'):markers.append((0,'brutal upper body'))
-        i.write(out,group,[(0,t,p)],markers)
-    # Dark Messiah's kick reactions (ACT_PUSH_*): the engine picks the side the kick came
-    # from, head or body, and strength. Native physics supplies the displacement.
-    for side in ('Front','Back','Left','Right'):
-        for part in ('Head','Body'):
-            group='brutal_push_'+part.lower()+'_'+side.lower()
-            # The source spells one of them '@Push_Body_back_small'.
-            name='@Push_'+part+'_'+(side.lower() if (part,side)==('Body','Back') else side)+'_small'
-            t,p=i.segment(i.clip('guard',name))
-            i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
-        for strength in ('medium','long'):
-            group='brutal_push_'+side.lower()+'_'+strength
-            t,p=i.segment(i.clip('guard','@Push_'+(side if side=='Front' else side.lower())+'_'+strength))
-            i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
-    # SCHED_MM_STAND_UP_FRONT/BACK after a living ragdoll fall: front lies face down, back
-    # face up; both start with the head behind the actor's final facing. ACT_MELEE_PARRY_BREAK
-    # (@Parry_Broken) is the attacker's recoil after a timed player parry. ACT_DIE_BACKSTABBED
-    # (@die_backstabbed) is the victim's synchronized dual-dagger stealth backstab reaction.
-    for group,clip in [('brutal_standup_front','@StandUp_front'),('brutal_standup_back','@StandUp_back'),
-                       ('brutal_parrybroken','@Parry_Broken'),('brutal_backstabbed','@die_backstabbed'),
-                       ('brutal_die_impaled','@Die_Impaled'),('brutal_die_daggers_front','@die_daggers_front'),
-                       ('brutal_npc_disarmed','@hit_disarmed')]:
-        t,p=i.segment(i.clip('guard',clip))
-        i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
-    name='@bow_kick'
-    t,p=i.segment(i.clip('guard',name));duration=float(t[-1])
-    impact=[float(e.cycle)*duration for e in i.sequences[name][0].events if e.event==2102]
-    if len(impact)!=1:raise ValueError('@bow_kick: expected one impact event')
-    i.write(out,'brutal_npc_bow_kick',[(0,t,p)],[(0,'start'),(impact[0],'hit'),(duration,'stop')])
-    # Dark Messiah Stage 1 melee moves: physical dodges (no i-frames), dodge-strikes,
-    # guard-breaking shield bash & melee kick, block counterattack, 4th swing direction
-    # (@attack_right), and 2-hit fast combo (@attack_fast).
     def event_times(clip_name, event_id, dur):
         return sorted(float(e.cycle)*dur for e in i.sequences[clip_name][0].events if e.event==event_id)
-    for group,clip in [('brutal_npc_dodge_left','@Dodge_left'),
-                       ('brutal_npc_dodge_right','@Dodge_right'),
-                       ('brutal_npc_dodge_back_small','@Dodge_Backward_Small'),
-                       ('brutal_npc_dodge_back_medium','@Dodge_Backward_Medium')]:
-        t,p=i.segment(i.clip('guard',clip))
-        i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')],blend_duration=0.12)
-    for group,clip in [('brutal_npc_dodgestrike_left','@Dodgestrike_Left'),
-                       ('brutal_npc_dodgestrike_right','@Dodgestrike_Right'),
-                       ('brutal_npc_attack_right','@attack_right')]:
-        t,p=i.segment(i.clip('guard',clip));d=float(t[-1])
-        swings=event_times(clip,2152,d);hits=event_times(clip,2102,d)
-        if len(swings)!=1 or len(hits)!=1:raise ValueError(f'{clip}: expected one swing(2152) and one hit(2102)')
-        i.write(out,group,[(0,t,p)],[(0,'start'),(swings[0],'swing'),(hits[0],'hit'),(d,'stop')],
-                blend_duration=0.14 if 'dodgestrike' in group else 0.18)
-    for group,clip in [('brutal_npc_bash','@attack_bash'),('brutal_npc_kick','@attack_kick')]:
-        t,p=i.segment(i.clip('guard',clip));d=float(t[-1])
-        hits=event_times(clip,2102,d)
-        if len(hits)!=1:raise ValueError(f'{clip}: expected one hit(2102)')
-        i.write(out,group,[(0,t,p)],[(0,'start'),(hits[0],'hit'),(d,'stop')],blend_duration=0.14)
-    # @Block_attack: braces behind the shield for the first 14 frames (0.583 s), then lunges into a counter-slash.
-    t,p=i.segment(i.clip('guard','@Block_attack'));d=float(t[-1])
-    swings=event_times('@Block_attack',2152,d);hits=event_times('@Block_attack',2102,d)
-    if len(swings)!=1 or len(hits)!=1:raise ValueError('@Block_attack: expected one swing(2152) and one hit(2102)')
-    guard_end=min(swings[0]-0.05, 14.0/24.0)
-    i.write(out,'brutal_npc_block_attack',[(0,t,p)],
-            [(0,'start'),(guard_end,'guard end'),(swings[0],'swing'),(hits[0],'hit'),(d,'stop')],blend_duration=0.15)
-    # @attack_fast: two-hit combo with swing1(2152), hit1(2102), swing2(2152), hit2(2139).
-    t,p=i.segment(i.clip('guard','@attack_fast'));d=float(t[-1])
-    swings=event_times('@attack_fast',2152,d);hit1=event_times('@attack_fast',2102,d);hit2=event_times('@attack_fast',2139,d)
-    if len(swings)!=2 or len(hit1)!=1 or len(hit2)!=1:
-        raise ValueError('@attack_fast: expected 2 swings(2152), hit1(2102), hit2(2139)')
-    i.write(out,'brutal_npc_attack_fast',[(0,t,p)],
-            [(0,'start'),(swings[0],'swing1'),(hit1[0],'hit1'),(swings[1],'swing2'),(hit2[0],'hit2'),(d,'stop')],
-            blend_duration=0.16)
-    for clip in ('@attack_jump', '@attack_forward', '@attack_long'):
-        source = i.clip('guard', clip)
-        t, poses = i.segment(source)
-        duration = float(t[-1])
-        swing = event_times(clip, 2152, duration)
-        hit = event_times(clip, 2102, duration)
-        if len(swing) != 1 or len(hit) != 1 or not 0 < swing[0] < hit[0] < duration:
-            raise ValueError(f'{clip}: expected swing before contact')
-        keys = [(0, 'start'), (swing[0], 'swing'), (hit[0], 'hit'), (duration, 'stop')]
-        if clip == '@attack_jump':
-            # Last planted toe and first planted heel. The controller supplies
-            # the ballistic arc. Keep the crouch, leg tuck and landing flexion.
-            takeoff, landing = 13 / 24, 20 / 24
-            if not takeoff < swing[0] < landing < hit[0]:
-                raise ValueError('unsupported guard jump timing')
-            keys += [(takeoff, 'takeoff'), (landing, 'land')]
-            keys.sort()
-            up = i.rest[i.parents['Bip01 Pelvis']].T @ np.array([0., 0., i.height_scale])
-            for sec, pose in zip(t, poses):
-                u = (sec - takeoff) / (landing - takeoff)
-                if 0 < u < 1:
-                    pose['_pelvis_translation'] -= up * (4 * u * (1 - u) * 14.5)
-        i.write(out, 'brutal_npc_' + clip[1:], [(0, t, poses)], keys, blend_duration=0.15)
-    # ACT_GRAB_WEAPON: a disarmed guard crouches and takes a weapon from the ground in its right
-    # hand. The clip's NPC_Grab_Weapon sound marks the hand's lowest point (0.60 of 1.50 s); the
-    # engine moves the world item into the hand at 'pickup contact'.
-    seq=i.sequences['@grab_weapon'][0];t,p=i.segment(i.clip('guard','@grab_weapon'));d=float(t[-1])
-    contact=[float(e.cycle)*d for e in seq.events if str(getattr(e,'options','') or '').strip()=='NPC_Grab_Weapon']
-    if len(contact)!=1:raise ValueError('@grab_weapon: expected one NPC_Grab_Weapon event')
-    i.write(out,'brutal_npc_pickup',[(0,t,p)],[(0,'start'),(contact[0],'pickup contact'),(d,'stop')],grip_at=contact[0])
-    # Dark Messiah has no table pickup. For a table, a crate or a shelf the same clip bends the body
-    # only 40% of the way down, and the right hand follows the source hand's timing to a handle point
-    # 62 units over the feet and 42 ahead (measured: the floor clip's handle lands 43 ahead, 8 up).
-    floor=i.clip('guard','@grab_weapon')
-    hand=[i.source_world(floor,k/floor[2].fps)['SK_R_Hand'][2,3] for k in range(floor[2].frame_count)]
-    top,low=hand[0],min(hand)
-    i.reach={'point':np.array([6.,42.,62.]),
-             'profile':lambda s:float(np.clip((top-np.interp(s*floor[2].fps,np.arange(len(hand)),hand))/(top-low),0,1))}
-    t,p=i.segment(i.blended(floor,i.clip('guard','@combatidle'),.4));i.reach=None
-    i.write(out,'brutal_npc_pickup_table',[(0,t,p)],[(0,'start'),(contact[0],'pickup contact'),(float(t[-1]),'stop')],grip_at=contact[0])
-    # Dark Messiah's wounded guard (life_tohurt): the same group names in their own folder. The
-    # engine prefers this folder's clips while an NPC is wounded. Hurtwalk is both the armed and
-    # the unarmed walk; its stride matches Combatwalk (41.1 against 41.8 units per loop).
-    wounded=a.output/'Animations/brutal_npc_wounded';wounded.mkdir(parents=True,exist_ok=True)
-    records,i.group_records=i.group_records,{}
-    i.loop_guard(wounded,'idle1h','@Wounded_idle')
-    for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
-        for suffix in ('','1h'):
-            i.loop_guard(wounded,'walk'+direction+suffix,'a_Hurtwalk'+compass,directions[direction])
-    i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
-    wounded_records,i.group_records=i.group_records,records
-    i.player_grab(out)
-    from import_npc_thrown import write_thrower
-    write_thrower(i, out)
-    from import_npc_crossbow import write_crossbow
-    write_crossbow(i, out, a.grip_animation, sample_quaternion)
-    from import_npc_bow import write_archer
-    records, i.group_records = i.group_records, {}
-    write_archer(i, out.parent / 'brutal_npc_bow', sample_quaternion)
-    bow_records, i.group_records = i.group_records, records
-    if a.native_guard_animation is not None:
-        paired=write_native_paired_guards(a.skeleton,a.native_guard_animation,a.output)
-        i.group_records.update(paired['groups'])
+    if part in (None,'loco'):
+        i.loop_guard(out,'idle','@idle_0');i.loop_guard(out,'idle1h','@combatidle')
+        for mode,src in [('walk','Walk'),('run','Run')]:
+            for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
+                for suffix in ('','1h'):
+                    clip='a_'+('Combatwalk' if mode=='walk' and suffix else src)+compass
+                    i.loop_guard(out,mode+direction+suffix,clip,directions[direction])
+        i.weapon_guard(out)
+        i.clinch(out)
+        t,p=i.segment(i.clip('guard','@Block'))
+        # @Block is the shield response: brace its early raised pose, not the
+        # middle of the later recoil. The normal stock block keys stay unchanged.
+        i.write(out,'shield',[(0,t,p)],[(0,'start'),(0,'block start'),
+                (float(t[-1])*.2,'brutal guard hold'),(float(t[-1]),'block stop'),(float(t[-1]),'stop')])
+        # Weapon-only defence uses the original guard's hanging sword parry.
+        # Keep the whole source clip and mark the authored braced pose explicitly,
+        # so the runtime does not guess a sample inside the shield animation.
+        t,p=i.segment(i.clip('guard','anm_parry_A'))
+        i.write(out,'brutal_weapon_guard',[(0,t,p)],[(0,'start'),
+                (float(t[-1])*.4,'brutal guard hold'),(float(t[-1]),'stop')])
+    if part in (None,'reactions'):
+        for group,clip,duration in [('brutal_hit','@Hit_Front_medium',5/6),('hit1','anm_Hit_Body_Front_small',None),
+                                    ('hit2','anm_Hit_Body_left_small',None),('hit3','anm_Hit_Body_right_small',None),
+                                    ('hit4','anm_Hit_Body_back_small',None),('hit5','anm_Hit_head_Front_small',None)]:
+            t,p=i.segment(i.clip('guard',clip),duration=duration)
+            markers=[(0,'start'),(float(t[-1]),'stop')]
+            if group.startswith('hit'):markers.append((0,'brutal upper body'))
+            i.write(out,group,[(0,t,p)],markers)
+        # Dark Messiah's kick reactions (ACT_PUSH_*): the engine picks the side the kick came
+        # from, head or body, and strength. Native physics supplies the displacement.
+        for side in ('Front','Back','Left','Right'):
+            for part_name in ('Head','Body'):
+                group='brutal_push_'+part_name.lower()+'_'+side.lower()
+                # The source spells one of them '@Push_Body_back_small'.
+                name='@Push_'+part_name+'_'+(side.lower() if (part_name,side)==('Body','Back') else side)+'_small'
+                t,p=i.segment(i.clip('guard',name))
+                i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
+            for strength in ('medium','long'):
+                group='brutal_push_'+side.lower()+'_'+strength
+                t,p=i.segment(i.clip('guard','@Push_'+(side if side=='Front' else side.lower())+'_'+strength))
+                i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
+        # SCHED_MM_STAND_UP_FRONT/BACK after a living ragdoll fall: front lies face down, back
+        # face up; both start with the head behind the actor's final facing. ACT_MELEE_PARRY_BREAK
+        # (@Parry_Broken) is the attacker's recoil after a timed player parry. ACT_DIE_BACKSTABBED
+        # (@die_backstabbed) is the victim's synchronized dual-dagger stealth backstab reaction.
+        for group,clip in [('brutal_standup_front','@StandUp_front'),('brutal_standup_back','@StandUp_back'),
+                           ('brutal_parrybroken','@Parry_Broken'),('brutal_backstabbed','@die_backstabbed'),
+                           ('brutal_die_impaled','@Die_Impaled'),('brutal_die_daggers_front','@die_daggers_front'),
+                           ('brutal_npc_disarmed','@hit_disarmed')]:
+            t,p=i.segment(i.clip('guard',clip))
+            i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')])
+        name='@bow_kick'
+        t,p=i.segment(i.clip('guard',name));duration=float(t[-1])
+        impact=[float(e.cycle)*duration for e in i.sequences[name][0].events if e.event==2102]
+        if len(impact)!=1:raise ValueError('@bow_kick: expected one impact event')
+        i.write(out,'brutal_npc_bow_kick',[(0,t,p)],[(0,'start'),(impact[0],'hit'),(duration,'stop')])
+    if part in (None,'melee'):
+        # Dark Messiah Stage 1 melee moves: physical dodges (no i-frames), dodge-strikes,
+        # guard-breaking shield bash & melee kick, block counterattack, 4th swing direction
+        # (@attack_right), and 2-hit fast combo (@attack_fast).
+        for group,clip in [('brutal_npc_dodge_left','@Dodge_left'),
+                           ('brutal_npc_dodge_right','@Dodge_right'),
+                           ('brutal_npc_dodge_back_small','@Dodge_Backward_Small'),
+                           ('brutal_npc_dodge_back_medium','@Dodge_Backward_Medium')]:
+            t,p=i.segment(i.clip('guard',clip))
+            i.write(out,group,[(0,t,p)],[(0,'start'),(float(t[-1]),'stop')],blend_duration=0.12)
+        for group,clip in [('brutal_npc_dodgestrike_left','@Dodgestrike_Left'),
+                           ('brutal_npc_dodgestrike_right','@Dodgestrike_Right'),
+                           ('brutal_npc_attack_right','@attack_right')]:
+            t,p=i.segment(i.clip('guard',clip));d=float(t[-1])
+            swings=event_times(clip,2152,d);hits=event_times(clip,2102,d)
+            if len(swings)!=1 or len(hits)!=1:raise ValueError(f'{clip}: expected one swing(2152) and one hit(2102)')
+            i.write(out,group,[(0,t,p)],[(0,'start'),(swings[0],'swing'),(hits[0],'hit'),(d,'stop')],
+                    blend_duration=0.14 if 'dodgestrike' in group else 0.18)
+        for group,clip in [('brutal_npc_bash','@attack_bash'),('brutal_npc_kick','@attack_kick')]:
+            t,p=i.segment(i.clip('guard',clip));d=float(t[-1])
+            hits=event_times(clip,2102,d)
+            if len(hits)!=1:raise ValueError(f'{clip}: expected one hit(2102)')
+            i.write(out,group,[(0,t,p)],[(0,'start'),(hits[0],'hit'),(d,'stop')],blend_duration=0.14)
+        # @Block_attack: braces behind the shield for the first 14 frames (0.583 s), then lunges into a counter-slash.
+        t,p=i.segment(i.clip('guard','@Block_attack'));d=float(t[-1])
+        swings=event_times('@Block_attack',2152,d);hits=event_times('@Block_attack',2102,d)
+        if len(swings)!=1 or len(hits)!=1:raise ValueError('@Block_attack: expected one swing(2152) and one hit(2102)')
+        guard_end=min(swings[0]-0.05, 14.0/24.0)
+        i.write(out,'brutal_npc_block_attack',[(0,t,p)],
+                [(0,'start'),(guard_end,'guard end'),(swings[0],'swing'),(hits[0],'hit'),(d,'stop')],blend_duration=0.15)
+        # @attack_fast: two-hit combo with swing1(2152), hit1(2102), swing2(2152), hit2(2139).
+        t,p=i.segment(i.clip('guard','@attack_fast'));d=float(t[-1])
+        swings=event_times('@attack_fast',2152,d);hit1=event_times('@attack_fast',2102,d);hit2=event_times('@attack_fast',2139,d)
+        if len(swings)!=2 or len(hit1)!=1 or len(hit2)!=1:
+            raise ValueError('@attack_fast: expected 2 swings(2152), hit1(2102), hit2(2139)')
+        i.write(out,'brutal_npc_attack_fast',[(0,t,p)],
+                [(0,'start'),(swings[0],'swing1'),(hit1[0],'hit1'),(swings[1],'swing2'),(hit2[0],'hit2'),(d,'stop')],
+                blend_duration=0.16)
+        for clip in ('@attack_jump', '@attack_forward', '@attack_long'):
+            source = i.clip('guard', clip)
+            t, poses = i.segment(source)
+            duration = float(t[-1])
+            swing = event_times(clip, 2152, duration)
+            hit = event_times(clip, 2102, duration)
+            if len(swing) != 1 or len(hit) != 1 or not 0 < swing[0] < hit[0] < duration:
+                raise ValueError(f'{clip}: expected swing before contact')
+            keys = [(0, 'start'), (swing[0], 'swing'), (hit[0], 'hit'), (duration, 'stop')]
+            if clip == '@attack_jump':
+                # Last planted toe and first planted heel. The controller supplies
+                # the ballistic arc. Keep the crouch, leg tuck and landing flexion.
+                takeoff, landing = 13 / 24, 20 / 24
+                if not takeoff < swing[0] < landing < hit[0]:
+                    raise ValueError('unsupported guard jump timing')
+                keys += [(takeoff, 'takeoff'), (landing, 'land')]
+                keys.sort()
+                up = i.rest[i.parents['Bip01 Pelvis']].T @ np.array([0., 0., i.height_scale])
+                for sec, pose in zip(t, poses):
+                    u = (sec - takeoff) / (landing - takeoff)
+                    if 0 < u < 1:
+                        pose['_pelvis_translation'] -= up * (4 * u * (1 - u) * 14.5)
+            i.write(out, 'brutal_npc_' + clip[1:], [(0, t, poses)], keys, blend_duration=0.15)
+        # ACT_GRAB_WEAPON: a disarmed guard crouches and takes a weapon from the ground in its right
+        # hand. The clip's NPC_Grab_Weapon sound marks the hand's lowest point (0.60 of 1.50 s); the
+        # engine moves the world item into the hand at 'pickup contact'.
+        seq=i.sequences['@grab_weapon'][0];t,p=i.segment(i.clip('guard','@grab_weapon'));d=float(t[-1])
+        contact=[float(e.cycle)*d for e in seq.events if str(getattr(e,'options','') or '').strip()=='NPC_Grab_Weapon']
+        if len(contact)!=1:raise ValueError('@grab_weapon: expected one NPC_Grab_Weapon event')
+        i.write(out,'brutal_npc_pickup',[(0,t,p)],[(0,'start'),(contact[0],'pickup contact'),(d,'stop')],grip_at=contact[0])
+        # Dark Messiah has no table pickup. For a table, a crate or a shelf the same clip bends the body
+        # only 40% of the way down, and the right hand follows the source hand's timing to a handle point
+        # 62 units over the feet and 42 ahead (measured: the floor clip's handle lands 43 ahead, 8 up).
+        floor=i.clip('guard','@grab_weapon')
+        hand=[i.source_world(floor,k/floor[2].fps)['SK_R_Hand'][2,3] for k in range(floor[2].frame_count)]
+        top,low=hand[0],min(hand)
+        i.reach={'point':np.array([6.,42.,62.]),
+                 'profile':lambda s:float(np.clip((top-np.interp(s*floor[2].fps,np.arange(len(hand)),hand))/(top-low),0,1))}
+        t,p=i.segment(i.blended(floor,i.clip('guard','@combatidle'),.4));i.reach=None
+        i.write(out,'brutal_npc_pickup_table',[(0,t,p)],[(0,'start'),(contact[0],'pickup contact'),(float(t[-1]),'stop')],grip_at=contact[0])
+    wounded_records={}
+    if part in (None,'wounded_grab'):
+        # Dark Messiah's wounded guard (life_tohurt): the same group names in their own folder. The
+        # engine prefers this folder's clips while an NPC is wounded. Hurtwalk is both the armed and
+        # the unarmed walk; its stride matches Combatwalk (41.1 against 41.8 units per loop).
+        wounded=a.output/'Animations/brutal_npc_wounded';wounded.mkdir(parents=True,exist_ok=True)
+        records,i.group_records=i.group_records,{}
+        i.loop_guard(wounded,'idle1h','@Wounded_idle')
+        for direction,compass in [('forward','N'),('back','S'),('left','W'),('right','E')]:
+            for suffix in ('','1h'):
+                i.loop_guard(wounded,'walk'+direction+suffix,'a_Hurtwalk'+compass,directions[direction])
+        i.weapon_guard(wounded,(('chop','@attack_wounded_1'),('slash','@attack_wounded_2'),('thrust','@attack_wounded_1')))
+        wounded_records,i.group_records=i.group_records,records
+        i.player_grab(out)
+    bow_records={}
+    if part in (None,'ranged'):
+        from import_npc_thrown import write_thrower
+        write_thrower(i, out)
+        from import_npc_crossbow import write_crossbow
+        write_crossbow(i, out, a.grip_animation, sample_quaternion)
+        from import_npc_bow import write_archer
+        if 'orc' not in i.models:
+            orc_model = i.resource('mm/models/npc/orc/npc_orc_animations_combat.mdl')
+            i.models['orc'] = load_mdl(orc_model, ROOT/'third_party/SourceIO')
+        records, i.group_records = i.group_records, {}
+        write_archer(i, out.parent / 'brutal_npc_bow', sample_quaternion)
+        bow_records, i.group_records = i.group_records, records
+        if a.native_guard_animation is not None:
+            paired=write_native_paired_guards(a.skeleton,a.native_guard_animation,a.output)
+            i.group_records.update(paired['groups'])
+    if part is not None:
+        if a.report_out is None:
+            ap.error('--part requires --report-out')
+        partial = {
+            'part': part,
+            'clips': i.provenance,
+            'groups': i.group_records,
+            'wounded_groups': wounded_records,
+            'bow_groups': bow_records,
+            'attachment_model': str(i.attachment_model),
+            'arm_scales': i.arm_scale,
+            'attachments': {name:{'parent':parent,'matrix':matrix.tolist()} for name,(parent,matrix) in i.attachments.items() if name in ('RightHand','LeftShield')},
+            'hand_maps': {side:m.tolist() for side,m in i.hand_map.items()},
+            'finger_calibration': {'right':'native idle1h: start','left':'native shield: block hit','channels':sorted(i.grip)},
+        }
+        a.report_out.write_text(json.dumps(partial, indent=2) + '\n')
+        return
+    wounded=a.output/'Animations/brutal_npc_wounded'
     native_guard_sources=[a.native_guard_animation] if a.native_guard_animation is not None else []
     (a.output/'npc-import.json').write_text(json.dumps({'converter':'import_npc.py','clips':i.provenance,
         'source_sha256':hashlib.sha256((a.work_dir/'npc_guard_combat_animations.mdl').read_bytes()).hexdigest(),

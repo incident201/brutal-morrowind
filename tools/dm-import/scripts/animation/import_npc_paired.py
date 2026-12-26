@@ -243,19 +243,27 @@ class Defence:
 class Baker:
     def __init__(self, meshes, data):
         self.rig = Skeleton(meshes/'xbase_anim.nif')
-        self.native = Clip(meshes/'xbase_anim.kf')
-        self.beast = Clip(meshes/'xbase_animkna.kf')
+        self._clips = {}
+        self.native = self.clip(meshes/'xbase_anim.kf')
+        self.beast = self.clip(meshes/'xbase_animkna.kf')
         self.beast_rig = Skeleton(meshes/'xbase_animkna.nif')
         self.source = data/'Animations/brutal_npc'
         self.hurt = data/'Animations/brutal_npc_wounded'
         self.out = data/'Animations/brutal_paired'
         self.guards = {wide: Defence(self.rig, self.source/f'brutal_weapon_guard_{suffix}.kf')
                        for wide, suffix in [(False, '2c'), (True, '2w')]}
-        self.idle = Clip(self.source/'idle1h.kf').read(self.rig.nodes, np.zeros(1))
-        self.wounded_idle = Clip(self.hurt/'idle1h.kf').read(self.rig.nodes, np.zeros(1))
+        self.idle = self.clip(self.source/'idle1h.kf').read(self.rig.nodes, np.zeros(1))
+        self.wounded_idle = self.clip(self.hurt/'idle1h.kf').read(self.rig.nodes, np.zeros(1))
         self.neutral = self.rig.world(self.idle)
         self.strides = {}
         self.results = {}
+
+    def clip(self, path):
+        cached = self._clips.get(path)
+        if cached is None:
+            cached = Clip(path)
+            self._clips[path] = cached
+        return cached
 
     def arms(self, source, t, clock, beats, free=None, loop=False, weight=.80, base_pose=None,
              lock_grip=None):
@@ -303,7 +311,7 @@ class Baker:
     def gait(self, folder, group, wound):
         self.group = group
         name = group[:-2]+'1h'
-        clip = Clip((self.hurt if wound else self.source)/(name+'.kf'))
+        clip = self.clip((self.hurt if wound else self.source)/(name+'.kf'))
         marks = clip.markers(name)
         end = marks['stop']
         t = times(end)
@@ -369,7 +377,7 @@ class Baker:
 
     def turn(self, folder, group, wounded):
         self.group = group
-        source = Clip((self.hurt if wounded else self.source)/'idle1h.kf')
+        source = self.clip((self.hurt if wounded else self.source)/'idle1h.kf')
         end = .80
         t = times(end)
         poses = self.arms(source, t, t, carry(self.family, group, end, wounded), loop=True, weight=.66)
@@ -398,7 +406,7 @@ class Baker:
 
     def weapon(self, folder, group, wounded):
         self.group = group
-        source = Clip((self.hurt if wounded else self.source)/'weapononehand.kf')
+        source = self.clip((self.hurt if wounded else self.source)/'weapononehand.kf')
         keys = source.markers('weapononehand')
         parts, events = [], [(0., 'start'), (0., 'brutal continuous release'), (0., 'brutal paired')]
         offset = 0.
@@ -452,7 +460,7 @@ class Baker:
         donor = {'weapon_check': 'bash', 'weapon_counter': 'block_attack',
                  'retreat_thrust': 'dodge_back_small', 'kick_swing': 'kick'}.get(move, move)
         name = 'brutal_npc_'+donor
-        source = Clip(self.source/(name+'.kf'))
+        source = self.clip(self.source/(name+'.kf'))
         original = source.markers(name)
         if move == 'weapon_check':
             marks = dict(start=0., hit=.39, stop=1.05)
@@ -483,7 +491,7 @@ class Baker:
             base = self.plant(t, beats, self.idle, kind, hit*.55, hit, end, reverse=reverse)
         if move == 'kick_swing':
             # Plant the kicking foot before transferring weight to the axe.
-            finish = Clip(self.source/'brutal_npc_attack_right.kf')
+            finish = self.clip(self.source/'brutal_npc_attack_right.kf')
             keys = finish.markers('brutal_npc_attack_right')
             clock = np.interp(t, [.71, marks['hit'], end], [0., keys['hit'], keys['stop']])
             follow = finish.read(self.rig.nodes, clock)
@@ -517,7 +525,7 @@ class Baker:
 
     def reaction(self, folder, group):
         self.group = group
-        source = Clip(self.source/(group+'.kf'))
+        source = self.clip(self.source/(group+'.kf'))
         marks = source.markers(group)
         end = marks['stop']
         t = times(end)
@@ -533,7 +541,7 @@ class Baker:
         raised, settle = brace_frame/FPS, loop_frame/FPS
         end = settle+2.
         t = times(end)
-        source = Clip(self.source/'idle1h.kf')
+        source = self.clip(self.source/'idle1h.kf')
         beats = guard(self.family, raised, settle, end)
         pose = self.arms(source, t, np.zeros_like(t), beats, lock_grip=brace_frame)
         # Spine carries the thighs on both Morrowind rigs. Leave it, the
@@ -584,7 +592,7 @@ class Baker:
         folder = self.source.parent/'brutal_npc_beast'
         for name in ('brutal_standup_front', 'brutal_standup_back', 'brutal_npc_disarmed',
                      'brutal_npc_pickup', 'brutal_npc_pickup_table', 'brutal_npc_grab'):
-            clip = Clip(self.source/(name+'.kf'))
+            clip = self.clip(self.source/(name+'.kf'))
             keys = clip.markers(name)
             t = times(keys['stop'])
             pose = beast_legs(clip.read(self.rig.nodes, t), self.rig, self.beast_rig,
@@ -621,12 +629,21 @@ def main():
     parser.add_argument('--meshes', type=Path, required=True)
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--family', choices=list(FAMILIES))
+    parser.add_argument('--base-only', action='store_true', help='Emit only shoves and beast recovery')
+    parser.add_argument('--family-only', action='store_true', help='Skip shoves/beast recovery (already emitted)')
+    parser.add_argument('--report-out', type=Path, help='Write wrist_angles JSON to this path')
     args = parser.parse_args()
     baker = Baker(args.meshes, args.data)
-    baker.shoves()
-    baker.beast_recovery()
+    if args.base_only:
+        baker.shoves()
+        baker.beast_recovery()
+        return
+    if not args.family_only:
+        baker.shoves()
+        baker.beast_recovery()
     results = {family: baker.bake(family) for family in ([args.family] if args.family else FAMILIES)}
-    (args.data/'paired-npc-import.json').write_text(json.dumps({'wrist_angles': results}, indent=2)+'\n')
+    report_path = args.report_out or (args.data/'paired-npc-import.json')
+    report_path.write_text(json.dumps({'wrist_angles': results}, indent=2)+'\n')
 
 
 if __name__ == '__main__':
