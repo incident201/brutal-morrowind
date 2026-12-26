@@ -620,7 +620,7 @@ namespace MWMechanics
             BrutalAdrenalineFinisherKind& outKind, osg::Vec3f& outGoal) const;
         bool startAdrenalineFinisher();
         bool updateAdrenalineFinisher(float duration);
-        void cancelAdrenalineFinisher();
+        void cancelAdrenalineFinisher(bool applyWear = true);
         void onAdrenalineImpaleHit();
         void onAdrenalineImpaleKickHit();
         void onAdrenalineDaggerThrowRelease();

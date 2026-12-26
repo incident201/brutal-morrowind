@@ -3410,7 +3410,7 @@ namespace MWPhysics
     }
 
     DismemberCapabilities classifyDismemberment(
-        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use)
+        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use, bool computeScale)
     {
         DismemberCapabilities caps;
         if (ptr.isEmpty() || !animation || ptr == MWMechanics::getPlayer())
@@ -3456,7 +3456,8 @@ namespace MWPhysics
             caps.canSeverArms = true;
             const auto* actor = dynamic_cast<const MWRender::ActorAnimation*>(animation);
             caps.canSeverLegs = use == CutUse::Rebuild || !actor || actor->canSeverLegs();
-            caps.torsoScale = computeTorsoScale();
+            if (computeScale)
+                caps.torsoScale = computeTorsoScale();
             return caps;
         }
 

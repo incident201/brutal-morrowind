@@ -171,6 +171,7 @@ namespace MWRender
         void clear();
         void unloadSplats();
         void invalidateStateCaches();
+        std::uint64_t stateCacheGeneration() const { return mStateCacheGeneration; }
 
         static constexpr std::size_t MaxSaveBytes = 2000000;
         std::string save() const;
@@ -275,6 +276,7 @@ namespace MWRender
         double mLastHour = -1, mElapsedHours = 0, mSlowestBuildMs = 0;
         std::uint64_t mThrown = 0, mLanded = 0, mBuiltCount = 0, mWeaponAdds = 0;
         std::uint64_t mSplatBatchBuilds = 0;
+        std::uint64_t mStateCacheGeneration = 1;
     };
 }
 

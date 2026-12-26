@@ -1302,17 +1302,17 @@ namespace MWMechanics
         // A later destructor must not dereference that actor's old Ptr again.
         if (!mAnimation)
             return;
-        // World cleanup can replace the player's RefData before mechanics
+        // World cleanup can replace an actor's RefData before mechanics
         // destroys this controller. Cancelling a clip would rebuild its layers
         // and lazily recreate those cleared actor data. Only detach in that case.
-        if (mPtr == getPlayer() && !mPtr.getRefData().getCustomData())
+        if (!mPtr.getRefData().getCustomData())
         {
             mAnimation->setTextKeyListener(nullptr);
             mAnimation = nullptr;
             return;
         }
         cancelBackstab(false);
-        cancelAdrenalineFinisher();
+        cancelAdrenalineFinisher(false);
         cancelGroundFinisher();
         cancelBrutalCombo();
         cancelBrutalNpcAction();
@@ -3299,7 +3299,8 @@ namespace MWMechanics
         if (cls.isActor())
         {
             auto& stats = cls.getCreatureStats(mPtr);
-            if (stats.isParalyzed() || stats.wasTeleported())
+            if (stats.isParalyzed() || stats.wasTeleported() || stats.getKnockedDown()
+                || (mPtr == getPlayer() && mAnimation->isRagdollPose()))
             {
                 if (mBackstab.mPhase != BrutalBackstabPhase::None)
                     cancelBackstab(false);

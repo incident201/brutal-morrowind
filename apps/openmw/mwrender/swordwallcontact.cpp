@@ -372,6 +372,22 @@ namespace MWRender
         return true;
     }
 
+    void NpcAnimation::cancelSwordWallContact(std::uint64_t swing)
+    {
+        auto& contact = mSwordWallContact;
+        if (contact.swing != swing)
+            return;
+        contact.pending = false;
+        mSwordWallStruck = false;
+        mSwordWallCorrectionValid = false;
+        mSwordWallTailAge = -1.f;
+        if (mWallStruckMount < mSweepWeapons.size())
+        {
+            mSweepWeapons[mWallStruckMount].recoilAge = -1.f;
+            mSweepWeapons[mWallStruckMount].recoilFoldValid = false;
+        }
+    }
+
     void NpcAnimation::updateWeaponPose(const osg::FrameStamp& frameStamp)
     {
         if (mSkeleton)
@@ -1545,10 +1561,12 @@ namespace MWRender
             contact.pending = true;
             contact.armed = false;
             mSwordWallStruck = true;
-            weapon.recoilAge = 0.f;
-            recoil(true);
             if (mTextKeyListener)
                 mTextKeyListener->onWeaponSweepSampled(mSweepRequest.swingId, sweep, true);
+            if (!mSwordWallStruck || !contact.pending)
+                return false;
+            weapon.recoilAge = 0.f;
+            recoil(true);
             return true;
         }
 

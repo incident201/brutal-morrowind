@@ -53,6 +53,7 @@
 
 #include "../mwphysics/raycasting.hpp"
 
+#include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/inventorystore.hpp"
 
@@ -1598,7 +1599,22 @@ namespace MWMechanics
         }
     }
 
-    void CharacterController::cancelAdrenalineFinisher()
+    namespace
+    {
+        bool sameFinisherSpace(const MWWorld::Ptr& a, const MWWorld::Ptr& b)
+        {
+            if (a.isEmpty() || b.isEmpty() || !a.isInCell() || !b.isInCell())
+                return false;
+            const auto* cellA = a.getCell();
+            const auto* cellB = b.getCell();
+            if (cellA == cellB)
+                return true;
+            return cellA && cellB && cellA->isExterior() && cellB->isExterior()
+                && cellA->getCell()->getWorldSpace() == cellB->getCell()->getWorldSpace();
+        }
+    }
+
+    void CharacterController::cancelAdrenalineFinisher(bool applyWear)
     {
         if (mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None)
             return;
@@ -1630,7 +1646,7 @@ namespace MWMechanics
             stats.mBrutalAdrenalineFinisherKind = 0;
             stats.mBrutalAdrenalineFinisherTarget = {};
             stats.mBrutalAdrenalineFinisherEyeLift = 0.f;
-            if (mAnimation && !weapon.isEmpty())
+            if (applyWear && mAnimation && !weapon.isEmpty())
             {
                 const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
                 const auto slot = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
@@ -1645,7 +1661,7 @@ namespace MWMechanics
         if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::SwordImpale || mAdrenalineFinisher.mImpaled)
             return;
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !sameFinisherSpace(mPtr, victim)
             || !victim.getRefData().isEnabled())
             return;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
@@ -1724,7 +1740,8 @@ namespace MWMechanics
         mAdrenalineFinisher.mReleased = true;
 
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !sameFinisherSpace(mPtr, victim)
+            || !victim.getRefData().isEnabled())
             return;
 
         const auto world = MWBase::Environment::get().getWorld();
@@ -1781,7 +1798,8 @@ namespace MWMechanics
             return;
 
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !sameFinisherSpace(mPtr, victim)
+            || !victim.getRefData().isEnabled())
             return;
 
         const auto world = MWBase::Environment::get().getWorld();
@@ -1841,16 +1859,22 @@ namespace MWMechanics
         if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::DaggerThrow || mAdrenalineFinisher.mDaggerHit)
             return;
         mAdrenalineFinisher.mDaggerFlying = false;
-        mAdrenalineFinisher.mDaggerHit = true;
-        mAdrenalineFinisher.mReleased = true;
 
         if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             playerNpc->clearBrutalThrownDagger();
 
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+        if (victim.isEmpty() || !victim.getClass().isNpc() || !sameFinisherSpace(mPtr, victim)
             || !victim.getRefData().isEnabled())
+        {
+            if (!victim.isEmpty() && mAdrenalineFinisher.mLethal && !mAdrenalineFinisher.mReleased)
+                releaseAdrenalineFinisherVictim(victim);
+            mAdrenalineFinisher.mDaggerHit = true;
+            mAdrenalineFinisher.mReleased = true;
             return;
+        }
+        mAdrenalineFinisher.mDaggerHit = true;
+        mAdrenalineFinisher.mReleased = true;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
             return;
@@ -1868,8 +1892,7 @@ namespace MWMechanics
             // Keep the release ray fixed so a sidestep really clears it.
             // Reuse projectile shield contact, impact and resisted damage.
             const auto weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
-            if (weapon.isEmpty() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
-                || !victim.getRefData().isEnabled())
+            if (weapon.isEmpty() || !sameFinisherSpace(mPtr, victim) || !victim.getRefData().isEnabled())
                 return;
             const auto target = mAdrenalineFinisher.mDaggerTarget;
             const auto path = std::pair{ mAdrenalineFinisher.mDaggerStart, target };
@@ -2192,7 +2215,7 @@ namespace MWMechanics
             const float aligned = backstabBlend(time / throwTime);
             if (!mAdrenalineFinisher.mDaggerHit)
             {
-                if (victim.isEmpty() || !victim.isInCell() || victim.getCell() != mPtr.getCell()
+                if (victim.isEmpty() || !sameFinisherSpace(mPtr, victim)
                     || !victim.getRefData().isEnabled() || victim.getClass().getCreatureStats(victim).isDead())
                 {
                     cancelAdrenalineFinisher();

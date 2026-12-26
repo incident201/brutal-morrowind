@@ -61,6 +61,7 @@ namespace MWRender
         void add(osg::Geometry& skin, const osg::Matrixd& toPose, std::span<const osg::Vec3f> contour,
             const osg::Vec3f& center, const osg::Vec3f& u, const osg::Vec3f& v, float radius, float phase);
         void attach(osg::Group& parent);
+        void refreshStateSet();
         void accept(osg::NodeVisitor& visitor) override;
         void accept(osg::PrimitiveFunctor&) const override {}
         void accept(osg::PrimitiveIndexFunctor&) const override {}

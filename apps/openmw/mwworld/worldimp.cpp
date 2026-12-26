@@ -3466,9 +3466,10 @@ namespace MWWorld
         const bool physical = MWMechanics::physicalProjectiles();
         const auto waterHeight = mPhysics->getWaterHeight();
         const bool startUnderwater = physical && waterHeight && worldPos.z() < *waterHeight;
-        const bool thrown = projectile.getType() == ESM::Weapon::sRecordId
-            && MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass
-                == ESM::WeaponType::Thrown;
+        const auto* projType = projectile.getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
+        const bool thrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
         const float airLaunchSpeed = speed;
         if (startUnderwater)
             speed *= MWPhysics::getProjectileWaterProfile(thrown).mLaunchSpeedScale;

@@ -1715,10 +1715,9 @@ namespace MWRender
             earliestWall = when;
             // When swinging down at a nearby lying ragdoll on a horizontal floor, do not abort
             // remaining sweep buckets via earliestStop; let Step 2b still find the corpse on this
-            // frame (bounded to its first hit bucket) and clear the floor bounce if it connects.
+            // frame (bounded by first hit bucket and dense-pile ray budget) and clear the floor bounce if it connects.
             const bool allowFloorRagdollContinue
-                = config.isPlayer && config.checkRagdolls && hasNearbyDeadRagdoll && !denseRagdollPile
-                && normal.z() > 0.65f;
+                = config.isPlayer && config.checkRagdolls && hasNearbyDeadRagdoll && normal.z() > 0.65f;
             if (config.checkWallBounce && !allowFloorRagdollContinue)
                 earliestStop = std::min(earliestStop, when);
             SweepContact wall;
@@ -1742,6 +1741,11 @@ namespace MWRender
         };
 
         // Hoist ignore vectors out of the per-segment hot loop (zero per-segment heap allocations!).
+        int denseRagdollRays = 0;
+        unsigned lastDenseRagdollBucket = ~0u;
+        int denseBucketRays = 0;
+        constexpr int kMaxDenseRagdollRays = 32;
+        constexpr int kMaxDenseBucketRays = 4;
         std::vector<MWWorld::ConstPtr> ragIgnore;
         if (config.checkRagdolls && hasNearbyDeadRagdoll)
         {
@@ -2042,16 +2046,16 @@ namespace MWRender
             }
 
             // 2b. Test nearby Jolt ragdolls. In dense piles (>4 corpses overlapping the sweep),
-            // bound to the first hit bucket so 50-100 corpse piles stay O(1) bucket instead of
-            // scanning all 24 buckets. For small counts (<=4 corpses), allow player sweeps to
-            // continue across buckets so grazing a foot/leg at the start of an arc cannot steal
-            // the hit from a head/limb directly under the crosshair.
+            // bound to the first hit bucket and cap per-bucket/per-sweep Jolt rays so 50-100 corpse
+            // piles stay strictly bounded on both hits and misses. For small counts (<=4 corpses),
+            // allow player sweeps to continue across buckets so grazing a foot/leg at the start of
+            // an arc cannot steal the hit from a head/limb directly under the crosshair.
             if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion
                 && ((!config.isPlayer || denseRagdollPile) ? (seg.t0 <= earliestRagdoll + 1e-3f) : true)
                 && segBox.intersects(ragdollsUnionBox))
             {
-                bool touchesRagBox = denseRagdollPile;
-                if (!touchesRagBox)
+                bool touchesRagBox = false;
+                if (nearbyRagdollBoxes.size() <= 16)
                 {
                     for (const auto& rBox : nearbyRagdollBoxes)
                     {
@@ -2060,6 +2064,25 @@ namespace MWRender
                             touchesRagBox = true;
                             break;
                         }
+                    }
+                }
+                else
+                {
+                    touchesRagBox = true;
+                }
+                if (touchesRagBox && denseRagdollPile)
+                {
+                    if (seg.bucket != lastDenseRagdollBucket)
+                    {
+                        lastDenseRagdollBucket = seg.bucket;
+                        denseBucketRays = 0;
+                    }
+                    if (denseRagdollRays >= kMaxDenseRagdollRays || denseBucketRays >= kMaxDenseBucketRays)
+                        touchesRagBox = false;
+                    else
+                    {
+                        ++denseRagdollRays;
+                        ++denseBucketRays;
                     }
                 }
                 if (touchesRagBox)
@@ -2461,13 +2484,35 @@ namespace MWRender
             testSegment(segment, osgCandidate, directHit);
         }
 
+        const auto clearWallKeepingPreWall = [&](bool keepPostWallRagdolls) {
+            if (!result.wallContact)
+                return;
+            const float wallCutoff = result.wallContact->when + 1e-4f;
+            result.actorContacts.erase(
+                std::remove_if(result.actorContacts.begin(), result.actorContacts.end(),
+                    [&](const SweepContact& c) { return c.when > wallCutoff; }),
+                result.actorContacts.end());
+            result.propContacts.erase(
+                std::remove_if(result.propContacts.begin(), result.propContacts.end(),
+                    [&](const SweepContact& c) { return c.when > wallCutoff; }),
+                result.propContacts.end());
+            if (!keepPostWallRagdolls)
+            {
+                result.ragdollContacts.erase(
+                    std::remove_if(result.ragdollContacts.begin(), result.ragdollContacts.end(),
+                        [&](const SweepContact& c) { return c.when > wallCutoff; }),
+                    result.ragdollContacts.end());
+            }
+            result.wallContact.reset();
+        };
+
         // Preserve loose dynamic prop override on shelves BEFORE pruning post-wall contacts:
         // if this frame struck a loose prop at or before the wall OR the crosshair points at a loose prop within reach,
         // let the prop impact land before wall bounce recoil.
         if (result.wallContact && config.isPlayer && Settings::game().mBrutalDynamicProps)
         {
             if (hasPropBeforeOrAtWall(result))
-                result.wallContact.reset();
+                clearWallKeepingPreWall(false);
             else if (config.attacker.getClass().hasInventoryStore(config.attacker))
             {
                 auto& inventory = config.attacker.getClass().getInventoryStore(config.attacker);
@@ -2482,7 +2527,7 @@ namespace MWRender
                     MWPhysics::RayCastingResult aim{};
                     if (world->castRenderingRay(aim, origin, origin + direction * reach, true, false)
                         && isDynamicProp(*world, aim.mHitObject))
-                        result.wallContact.reset();
+                        clearWallKeepingPreWall(false);
                 }
             }
         }
@@ -2495,20 +2540,8 @@ namespace MWRender
             const bool floorWall = result.wallContact->normal.z() > 0.65f;
             const bool hasRagdoll = !result.ragdollContacts.empty()
                 && (floorWall || hasRagdollBeforeOrAtWall(result));
-            const auto clearFloorWallKeepPreWallActorsProps = [&]() {
-                const float wallCutoff = result.wallContact->when + 1e-4f;
-                result.actorContacts.erase(
-                    std::remove_if(result.actorContacts.begin(), result.actorContacts.end(),
-                        [&](const SweepContact& c) { return c.when > wallCutoff; }),
-                    result.actorContacts.end());
-                result.propContacts.erase(
-                    std::remove_if(result.propContacts.begin(), result.propContacts.end(),
-                        [&](const SweepContact& c) { return c.when > wallCutoff; }),
-                    result.propContacts.end());
-                result.wallContact.reset();
-            };
             if (hasRagdoll)
-                clearFloorWallKeepPreWallActorsProps();
+                clearWallKeepingPreWall(floorWall);
             else if (floorWall && hasNearbyDeadRagdoll && config.attacker.getClass().hasInventoryStore(config.attacker))
             {
                 auto& inventory = config.attacker.getClass().getInventoryStore(config.attacker);
@@ -2524,7 +2557,7 @@ namespace MWRender
                         ragIgnore, {}, MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD);
                     if (aimRag.mHit && !aimRag.mHitObject.isEmpty() && aimRag.mHitObject.getClass().isActor()
                         && aimRag.mHitObject.getClass().getCreatureStats(aimRag.mHitObject).isDead())
-                        clearFloorWallKeepPreWallActorsProps();
+                        clearWallKeepingPreWall(true);
                 }
             }
         }

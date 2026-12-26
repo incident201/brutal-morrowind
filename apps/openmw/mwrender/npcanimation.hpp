@@ -694,6 +694,7 @@ namespace MWRender
                 mTextKeyListener->finishSwordWallSweep(blocked);
         }
         bool consumeSwordWallContact(std::uint64_t swing, std::string& key);
+        void cancelSwordWallContact(std::uint64_t swing);
         const SwordWallContact& getSwordWallContactForAudit() const { return mSwordWallContact; }
         void recordWeaponCycleForAudit(const WeaponCycleState& state) { mWeaponCycleState = state; }
         const WeaponCycleState& getWeaponCycleForAudit() const { return mWeaponCycleState; }

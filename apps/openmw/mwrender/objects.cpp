@@ -3,6 +3,7 @@
 #include <components/esm3/loadcont.hpp>
 
 #include <osg/Group>
+#include <osg/NodeVisitor>
 
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
@@ -17,6 +18,7 @@
 #include "animation.hpp"
 #include "corpsebatcher.hpp"
 #include "creatureanimation.hpp"
+#include "cutsurface.hpp"
 #include "dynamicrigidbatcher.hpp"
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
@@ -346,6 +348,33 @@ namespace MWRender
     {
         if (mDynamicRigidBatcher)
             mDynamicRigidBatcher->update(frameNumber);
+    }
+
+    void Objects::refreshBloodDecals()
+    {
+        for (auto& [ref, anim] : mObjects)
+        {
+            if (auto* actorAnim = dynamic_cast<ActorAnimation*>(anim.get()))
+                actorAnim->refreshBloodDecals();
+        }
+        if (mRootNode)
+        {
+            struct CutRimRefreshVisitor : osg::NodeVisitor
+            {
+                CutRimRefreshVisitor()
+                    : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN)
+                {
+                    setNodeMaskOverride(~0u);
+                }
+                void apply(osg::Geometry& geom) override
+                {
+                    if (auto* rim = dynamic_cast<CutRim*>(&geom))
+                        rim->refreshStateSet();
+                }
+            };
+            CutRimRefreshVisitor visitor;
+            mRootNode->accept(visitor);
+        }
     }
 
 }

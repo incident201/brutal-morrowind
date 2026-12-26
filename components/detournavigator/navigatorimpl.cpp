@@ -56,13 +56,21 @@ namespace DetourNavigator
         bool result = mNavMeshManager.addObject(id, collisionShape, transform, AreaType_ground, guard);
         if (const JPH::Shape* const avoidShape = shapes.mShapeInstance->mAvoidCollisionShape.GetPtr())
         {
-            const ObjectId avoidId(avoidShape);
+            const auto existing = mAvoidIds.find(id);
+            if (existing != mAvoidIds.end())
+            {
+                mNavMeshManager.removeObject(ObjectId(&existing->second), guard);
+                mAvoidIds.erase(existing);
+            }
+            // Key each object's avoid volume by the stable node address in mAvoidIds so
+            // instances sharing an immutable JPH::Shape never collide on ObjectId.
+            const auto [it, inserted] = mAvoidIds.emplace(id, 0);
+            const ObjectId avoidId(&it->second);
             const CollisionShape avoidCollisionShape(shapes.mShapeInstance, *avoidShape, shapes.mTransform);
             if (mNavMeshManager.addObject(avoidId, avoidCollisionShape, transform, AreaType_null, guard))
-            {
-                updateAvoidShapeId(id, avoidId, guard);
                 result = true;
-            }
+            else
+                mAvoidIds.erase(it);
         }
         return result;
     }
@@ -83,11 +91,24 @@ namespace DetourNavigator
         const ObjectId id, const ObjectShapes& shapes, const osg::Matrixd& transform, const UpdateGuard* guard)
     {
         mNavMeshManager.updateObject(id, transform, AreaType_ground, guard);
+        const auto existing = mAvoidIds.find(id);
         if (const JPH::Shape* const avoidShape = shapes.mShapeInstance->mAvoidCollisionShape.GetPtr())
         {
-            const ObjectId avoidId(avoidShape);
-            if (mNavMeshManager.updateObject(avoidId, transform, AreaType_null, guard))
-                updateAvoidShapeId(id, avoidId, guard);
+            if (existing != mAvoidIds.end())
+                mNavMeshManager.updateObject(ObjectId(&existing->second), transform, AreaType_null, guard);
+            else
+            {
+                const auto [it, inserted] = mAvoidIds.emplace(id, 0);
+                const ObjectId avoidId(&it->second);
+                const CollisionShape avoidCollisionShape(shapes.mShapeInstance, *avoidShape, shapes.mTransform);
+                if (!mNavMeshManager.addObject(avoidId, avoidCollisionShape, transform, AreaType_null, guard))
+                    mAvoidIds.erase(it);
+            }
+        }
+        else if (existing != mAvoidIds.end())
+        {
+            mNavMeshManager.removeObject(ObjectId(&existing->second), guard);
+            mAvoidIds.erase(existing);
         }
     }
 
@@ -102,10 +123,16 @@ namespace DetourNavigator
         mNavMeshManager.removeObject(id, guard);
         const auto avoid = mAvoidIds.find(id);
         if (avoid != mAvoidIds.end())
-            mNavMeshManager.removeObject(avoid->second, guard);
+        {
+            mNavMeshManager.removeObject(ObjectId(&avoid->second), guard);
+            mAvoidIds.erase(avoid);
+        }
         const auto water = mWaterIds.find(id);
         if (water != mWaterIds.end())
+        {
             mNavMeshManager.removeObject(water->second, guard);
+            mWaterIds.erase(water);
+        }
         mNavMeshManager.removeOffMeshConnections(id);
     }
 
@@ -181,22 +208,6 @@ namespace DetourNavigator
     RecastMeshTiles NavigatorImpl::getRecastMeshTiles() const
     {
         return mNavMeshManager.getRecastMeshTiles();
-    }
-
-    void NavigatorImpl::updateAvoidShapeId(const ObjectId id, const ObjectId avoidId, const UpdateGuard* guard)
-    {
-        updateId(id, avoidId, mWaterIds, guard);
-    }
-
-    void NavigatorImpl::updateId(const ObjectId id, const ObjectId updateId,
-        std::unordered_map<ObjectId, ObjectId>& ids, const UpdateGuard* guard)
-    {
-        auto inserted = ids.insert(std::make_pair(id, updateId));
-        if (!inserted.second)
-        {
-            mNavMeshManager.removeObject(inserted.first->second, guard);
-            inserted.first->second = updateId;
-        }
     }
 
     void NavigatorImpl::removeUnusedNavMeshes()

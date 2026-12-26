@@ -283,6 +283,15 @@ namespace MWRender
         parent.addChild(this);
     }
 
+    void CutRim::refreshStateSet()
+    {
+        auto* blood = BrutalBlood::get();
+        if (!blood || mPatches.empty())
+            return;
+        setStateSet(blood->cutRimState());
+        prepare();
+    }
+
     void CutRim::accept(osg::NodeVisitor& visitor)
     {
         if (!visitor.asCullVisitor())

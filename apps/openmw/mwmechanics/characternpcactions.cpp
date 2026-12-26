@@ -1399,6 +1399,8 @@ namespace MWMechanics
             || !startBrutalNpcAction(plan.action, target, BrutalNpcCombat::Intent::Ordinary, nullptr, forced))
             return false;
         mBrutalApproach = plan;
+        if (mBrutalApproach.jump() && mActiveStroke.mActive && mActiveStroke.mNpcAction)
+            mActiveStroke.mComboMultiplier = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
         return true;
     }
 
@@ -1833,6 +1835,9 @@ namespace MWMechanics
                         && mActiveStroke.mGroup == mBrutalNpcActionGroup && !mBrutalNpcActionHit1Done)
                     {
                         mActiveStroke.mWindowStart = mAnimation->getCurrentTime(mBrutalNpcActionGroup);
+                        if (mBrutalApproach.jump())
+                            mActiveStroke.mComboMultiplier
+                                = 1.25f + std::clamp(mBrutalApproach.drop * .0035f, 0.f, .35f);
                         return;
                     }
                     if (isHit2 && mActiveStroke.mActive)

@@ -1538,9 +1538,10 @@ namespace MWRender
         {
             // Sixteen deterministic masks per surface/style replace one texture
             // per stamp. Opacity and ageing are carried by the batched vertices.
-            auto& cached = mProceduralLooks[maskKey(splat)];
+            const auto key = maskKey(splat);
+            auto it = mProceduralLooks.find(key);
             const auto flags = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
-            if (!cached)
+            if (it == mProceduralLooks.end() || !it->second)
             {
                 Splat mask = splat;
                 mask.seed = maskSeed(splat.seed, splat.mark);
@@ -1548,11 +1549,16 @@ namespace MWRender
                 const auto image = makeMask(mask);
                 if (!mProceduralState)
                     mProceduralState = createState(image, 0.f, 0.f, DecalSurface::World);
-                cached = new osg::StateSet(*mProceduralState, osg::CopyOp::SHALLOW_COPY);
-                cached->setTextureAttributeAndModes(0, decalTexture(*mResourceSystem, image), flags);
-                cached->addUniform(new osg::Uniform("bloodVertexData", true), flags);
+                if (mProceduralState)
+                {
+                    osg::ref_ptr<osg::StateSet> created = new osg::StateSet(*mProceduralState, osg::CopyOp::SHALLOW_COPY);
+                    created->setTextureAttributeAndModes(0, decalTexture(*mResourceSystem, image), flags);
+                    created->addUniform(new osg::Uniform("bloodVertexData", true), flags);
+                    it = mProceduralLooks.insert_or_assign(key, std::move(created)).first;
+                }
             }
-            look = cached;
+            if (it != mProceduralLooks.end())
+                look = it->second;
             built.procedural = true;
             built.fade = fade;
             built.dry = dry;
@@ -1834,6 +1840,7 @@ namespace MWRender
         }
         for (auto& [key, blood] : mItems)
             blood.revision = nextRevision();
+        ++mStateCacheGeneration;
         mNextScan = 0.f;
     }
 

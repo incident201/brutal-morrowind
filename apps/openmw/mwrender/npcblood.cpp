@@ -955,6 +955,7 @@ namespace MWRender
     {
         std::vector<BloodDecalRecord> records;
         std::array<osg::ref_ptr<osg::StateSet>, 4> states;
+        std::uint64_t stateCacheGeneration = 0;
         std::uint64_t added = 0, rejected = 0, evicted = 0;
         double lastDistance = 0, lastMilliseconds = 0;
     };
@@ -963,6 +964,7 @@ namespace MWRender
     {
         std::vector<BloodDecalRecord> records;
         std::array<osg::ref_ptr<osg::StateSet>, 4> states;
+        std::uint64_t stateCacheGeneration = 0;
         std::uint64_t added = 0, rejected = 0, evicted = 0;
         double lastDistance = 0, lastMilliseconds = 0;
     };
@@ -980,12 +982,17 @@ namespace MWRender
     {
         if (!Settings::game().mNpcBloodDecals || !isRedBloodCreature(mPtr))
             return;
-        if (!mCreatureBloodDecals)
-            if (auto* store = BrutalBlood::get())
-            {
+        if (auto* store = BrutalBlood::get())
+        {
+            if (!mCreatureBloodDecals)
                 mCreatureBloodDecals = std::make_shared<CreatureBloodDecals>();
+            const std::uint64_t gen = store->stateCacheGeneration();
+            if (mCreatureBloodDecals->stateCacheGeneration != gen)
+            {
                 mCreatureBloodDecals->states = store->woundStates();
+                mCreatureBloodDecals->stateCacheGeneration = gen;
             }
+        }
     }
 
     namespace
@@ -1223,12 +1230,17 @@ namespace MWRender
         if (!Settings::game().mNpcBloodDecals || mPtr == MWMechanics::getPlayer() || mViewMode != VM_Normal
             || mBodyAwareness)
             return;
-        if (!mBloodDecals)
-            if (auto* store = BrutalBlood::get())
-            {
+        if (auto* store = BrutalBlood::get())
+        {
+            if (!mBloodDecals)
                 mBloodDecals = std::make_shared<BloodDecals>();
+            const std::uint64_t gen = store->stateCacheGeneration();
+            if (mBloodDecals->stateCacheGeneration != gen)
+            {
                 mBloodDecals->states = store->woundStates();
+                mBloodDecals->stateCacheGeneration = gen;
             }
+        }
     }
 
     void NpcAnimation::refreshBloodDecals()
@@ -1850,6 +1862,7 @@ namespace MWRender
         {
             ESM::RefNum key;
             unsigned revision = 0;
+            std::uint64_t stateCacheGeneration = 0;
             osg::observer_ptr<osg::Node> part;
             std::vector<Mark> marks;
             double appearanceTime = -1.;
@@ -1862,6 +1875,7 @@ namespace MWRender
                     mark.patch.remove();
                 marks.clear();
                 appearanceTime = -1.;
+                stateCacheGeneration = 0;
                 attached = 0;
             }
         };
@@ -1872,6 +1886,7 @@ namespace MWRender
             std::shared_ptr<const Anchors> anchors;
             BloodPatch patch;
             osg::StateSet* material = nullptr;
+            std::uint64_t stateCacheGeneration = 0;
             osg::observer_ptr<osg::Node> node;
             float age = 0.f;
         };
@@ -1903,9 +1918,11 @@ namespace MWRender
             }
 
             const bool sameWeapon = view.part.get() == part && view.key == key;
+            const std::uint64_t cacheGen = store.stateCacheGeneration();
+            const bool cacheStale = view.stateCacheGeneration != cacheGen;
             const bool changed = !sameWeapon || view.marks.empty() || view.revision != blood->revision;
             const double appearanceTime = store.now() + blood->wash;
-            if (!changed && view.appearanceTime == appearanceTime)
+            if (!changed && !cacheStale && view.appearanceTime == appearanceTime)
                 return;
             constexpr int weaponFadeLevels = 12, weaponDryLevels = 6;
             const auto appearanceLevels = [&](const BrutalBlood::WeaponMark& mark) -> std::pair<int, int> {
@@ -1916,7 +1933,7 @@ namespace MWRender
                     0, weaponDryLevels);
                 return { fade, dry };
             };
-            if (!changed && view.marks.size() == blood->marks.size())
+            if (!changed && !cacheStale && view.marks.size() == blood->marks.size())
             {
                 bool anyLevelChanged = false;
                 for (std::size_t i = 0; i < view.marks.size(); ++i)
@@ -1998,12 +2015,12 @@ namespace MWRender
                 if (!decals)
                     continue;
                 const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
-                if (fadeLevel != visual.fadeLevel || dryLevel != visual.dryLevel)
+                if (cacheStale || fadeLevel != visual.fadeLevel || dryLevel != visual.dryLevel)
                 {
                     auto* state = material(blood->marks[i]);
                     visual.fadeLevel = fadeLevel;
                     visual.dryLevel = dryLevel;
-                    if (state != visual.material)
+                    if (cacheStale || state != visual.material)
                     {
                         decals->setPatchState(visual.patch.id, state);
                         visual.material = state;
@@ -2012,6 +2029,7 @@ namespace MWRender
                 }
                 view.attached += visual.material != nullptr;
             }
+            view.stateCacheGeneration = cacheGen;
             view.appearanceTime = appearanceTime;
         }
     };
@@ -2535,6 +2553,7 @@ namespace MWRender
             stain.baseFade = initialFade;
             stain.anchors = anchors;
             stain.material = mat;
+            stain.stateCacheGeneration = store->stateCacheGeneration();
             stain.node = mObjectParts[selected->part] ? mObjectParts[selected->part]->getNode().get() : nullptr;
             stain.age = 0.f;
             if (stain.patch.attach(*selected, *anchors, mat))
@@ -2772,10 +2791,14 @@ namespace MWRender
                             * std::clamp((it->age - holdSeconds) / (lifetimeSeconds - holdSeconds), 0.f, 1.f);
                     if (auto* decals = it->patch.decals.get())
                     {
-                        if (auto* state = store->wipeSmearState(fade, dry); state && state != it->material)
+                        const std::uint64_t cacheGen = store->stateCacheGeneration();
+                        const bool cacheStale = it->stateCacheGeneration != cacheGen;
+                        if (auto* state = store->wipeSmearState(fade, dry);
+                            state && (cacheStale || state != it->material))
                         {
                             decals->setPatchState(it->patch.id, state);
                             it->material = state;
+                            it->stateCacheGeneration = cacheGen;
                             ++mWeaponBloodView->materialUpdates;
                         }
                     }

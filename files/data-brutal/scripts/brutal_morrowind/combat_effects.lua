@@ -602,8 +602,8 @@ return {
                 restoreLimbs, restoreDecapitation, restoreBisection = false, false, false
                 core.sendGlobalEvent('BrutalRestoreCuts', {actor=self, cutState=cutState, fromSave=true,
                     head=headDone, waist=torsoDone, limbs=confirmedLimbMask,
-                    headCutPoseData=headCutPoseData, torsoPose=torsoPose,
-                    limbSavedPose=limbSavedPose, limbAssembly=limbAssembly,
+                    headCutPoseData=headCutPoseData, torsoPose=torsoPoseData,
+                    limbSavedPose=limbPose, limbAssembly=limbAssembly,
                     velocity=util.vector3(0,0,0)})
             end
             if cutMask() ~= 0 then

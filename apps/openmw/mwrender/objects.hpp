@@ -88,6 +88,7 @@ namespace MWRender
         DynamicRigidBatcher* getDynamicRigidBatcher() const { return mDynamicRigidBatcher.get(); }
         void notifyPropDynamic(const MWWorld::Ptr& ptr);
         void updateDynamicRigidBatch(unsigned int frameNumber);
+        void refreshBloodDecals();
 
     private:
         void operator=(const Objects&);

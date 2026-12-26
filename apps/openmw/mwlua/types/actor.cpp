@@ -1874,7 +1874,7 @@ namespace MWLua
             if (ptr.isEmpty() || !ptr.getClass().isActor())
                 return 0;
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
-            return MWPhysics::classifyDismemberment(ptr, animation).mask();
+            return MWPhysics::classifyDismemberment(ptr, animation, MWPhysics::CutUse::New, false).mask();
         };
         actor["getBrutalCutMask"] = cutMask;
         actor["canBrutalDismember"] = [cutMask](const Object& object) { return cutMask(object) != 0; };

@@ -2434,7 +2434,11 @@ namespace MWRender
         mTerrain->updateTextureFiltering();
         mWater->processChangedSettings({});
         if (mBrutalBlood)
+        {
             mBrutalBlood->invalidateStateCaches();
+            if (mObjects)
+                mObjects->refreshBloodDecals();
+        }
 
         mViewer->startThreading();
     }
@@ -2657,7 +2661,11 @@ namespace MWRender
                 defines["clamp"] = Settings::shaders().mClampLighting ? "1" : "0";
                 mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
                 if (mBrutalBlood)
+                {
                     mBrutalBlood->invalidateStateCaches();
+                    if (mObjects)
+                mObjects->refreshBloodDecals();
+                }
 
                 if (MWMechanics::getPlayer().isInCell() && it->second == "classic falloff")
                     configureAmbient(*MWMechanics::getPlayer().getCell()->getCell());
@@ -2690,7 +2698,11 @@ namespace MWRender
                     defines["particlePointLighting"] = Settings::shaders().mParticlePointLighting ? "1" : "0";
                     mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
                     if (mBrutalBlood)
+                    {
                         mBrutalBlood->invalidateStateCaches();
+                        if (mObjects)
+                mObjects->refreshBloodDecals();
+                    }
 
                     mStateUpdater->reset();
 
@@ -2724,7 +2736,11 @@ namespace MWRender
                     mViewer->stopThreading();
                     mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
                     if (mBrutalBlood)
+                    {
                         mBrutalBlood->invalidateStateCaches();
+                        if (mObjects)
+                mObjects->refreshBloodDecals();
+                    }
                     mViewer->startThreading();
                     mAppliedShadowDefines = std::move(shadowDefines);
                 }

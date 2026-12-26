@@ -294,6 +294,8 @@ Launcher::DarkMessiahPage::~DarkMessiahPage()
     if (importRunning())
     {
         mCancelling = true;
+        mPlayAfter = false;
+        mProcess->disconnect(this);
         mProcess->closeWriteChannel();
         if (!mProcess->waitForFinished(10000))
             mProcess->kill();
@@ -595,6 +597,7 @@ void Launcher::DarkMessiahPage::cancelImport()
     if (!importRunning())
         return;
     mCancelling = true;
+    mPlayAfter = false;
     mCancelButton->setEnabled(false);
     mStepLabel->setText(tr("Cancelling..."));
     mLog->appendPlainText(tr("Cancel requested by the user."));
@@ -642,7 +645,8 @@ void Launcher::DarkMessiahPage::processFinished(int exitCode, QProcess::ExitStat
         handleOutputLine(tail);
     }
     setRunning(false);
-    const bool success = status == QProcess::NormalExit && exitCode == 0 && dataReady();
+    const bool cancelled = mCancelling || exitCode == sCancelledExitCode;
+    const bool success = !cancelled && status == QProcess::NormalExit && exitCode == 0 && dataReady();
     mProgress->setRange(0, 1);
     mProgress->setValue(success ? 1 : 0);
     if (success)
@@ -650,7 +654,7 @@ void Launcher::DarkMessiahPage::processFinished(int exitCode, QProcess::ExitStat
         mStepLabel->setText(tr("Import finished."));
         removeOlderData();
     }
-    else if (mCancelling || exitCode == sCancelledExitCode)
+    else if (cancelled)
         mStepLabel->setText(tr("Import cancelled."));
     else
     {
@@ -659,8 +663,9 @@ void Launcher::DarkMessiahPage::processFinished(int exitCode, QProcess::ExitStat
             tr("The Dark Messiah import failed. The log on the Dark Messiah page shows the reason."));
     }
     updateStatus();
-    emit importFinished(success, mPlayAfter && success);
+    const bool playAfter = mPlayAfter;
     mPlayAfter = false;
+    emit importFinished(success, !cancelled && playAfter && success);
 }
 
 void Launcher::DarkMessiahPage::processError(QProcess::ProcessError error)

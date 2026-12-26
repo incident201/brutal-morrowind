@@ -537,7 +537,7 @@ namespace MWWorld
     {
         ProjectileState state;
         state.mCaster = actor.getCellRef().getRefNum();
-        state.mBowId = bow.getCellRef().getRefId();
+        state.mBowId = !bow.isEmpty() ? bow.getCellRef().getRefId() : ESM::RefId();
         state.mVelocity = orient * osg::Vec3f(0, 1, 0) * speed;
         state.mLastPosition = pos;
         state.mIdArrow = projectile.getCellRef().getRefId();
@@ -545,9 +545,10 @@ namespace MWWorld
         state.mAttackStrength = attackStrength;
         state.mAttackWindUp = attackWindUp;
         state.mAirLaunchSpeed = airLaunchSpeed > 0.f ? airLaunchSpeed : speed;
-        state.mThrown = projectile.getType() == ESM::Weapon::sRecordId
-            && MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass
-                == ESM::WeaponType::Thrown;
+        const auto* projType = projectile.getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
+        state.mThrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
         const auto waterHeight = mPhysics->getWaterHeight();
         state.mTouchedWater = touchedWater || (waterHeight && pos.z() < *waterHeight);
 
@@ -1769,8 +1770,9 @@ namespace MWWorld
 
         struct PendingMagicBoltImpact
         {
-            Ptr mCaster;
-            Ptr mTarget;
+            SafePtr mCaster;
+            SafePtr mTarget;
+            bool mHadTarget = false;
             osg::Vec3f mHitPos;
             osg::Vec3f mImpactDirection;
             ESM::RefId mSpellId;
@@ -1824,7 +1826,7 @@ namespace MWWorld
 
             if (Settings::game().mBrutalEnabled)
             {
-                pendingBrutalBolts.push_back({ caster, target, hitPos,
+                pendingBrutalBolts.push_back({ SafePtr(caster), SafePtr(target), !target.isEmpty(), hitPos,
                     magicBoltState.mNode->getAttitude() * osg::Vec3f(0.f, 1.f, 0.f), magicBoltState.mSpellId,
                     magicBoltState.mSourceName, magicBoltState.mItem });
             }
@@ -1844,7 +1846,13 @@ namespace MWWorld
             const auto& esmStore = *MWBase::Environment::get().getESMStore();
             for (const auto& impact : pendingBrutalBolts)
             {
-                MWMechanics::CastSpell cast(impact.mCaster, impact.mTarget);
+                const Ptr resolvedCaster = impact.mCaster.ptrOrEmpty();
+                Ptr resolvedTarget = impact.mTarget.ptrOrEmpty();
+                if (impact.mHadTarget
+                    && (resolvedTarget.isEmpty() || !resolvedTarget.isInCell() || resolvedTarget.mRef->isDeleted()
+                        || !resolvedTarget.getRefData().isEnabled()))
+                    resolvedTarget = Ptr();
+                MWMechanics::CastSpell cast(resolvedCaster, resolvedTarget);
                 cast.mHitPosition = impact.mHitPos;
                 cast.mImpactDirection = impact.mImpactDirection;
                 cast.mId = impact.mSpellId;
@@ -1871,7 +1879,7 @@ namespace MWWorld
                     }
                 }
                 if (effects != nullptr)
-                    cast.inflict(impact.mTarget, *effects, ESM::RT_Target);
+                    cast.inflict(resolvedTarget, *effects, ESM::RT_Target);
                 else
                     Log(Debug::Warning) << "Missing magic bolt spell/enchantment record '"
                                         << impact.mSpellId << "'";
@@ -1909,10 +1917,10 @@ namespace MWWorld
         mParent->removeChild(state.mNode);
         mPhysics->removeProjectile(state.mProjectileId);
         state.mToDelete = true;
-        for (size_t soundIter = 0; soundIter != state.mSounds.size(); soundIter++)
-        {
-            MWBase::Environment::get().getSoundManager()->stopSound(state.mSounds.at(soundIter));
-        }
+        auto sounds = std::move(state.mSounds);
+        state.mSounds.clear();
+        for (MWBase::Sound* sound : sounds)
+            MWBase::Environment::get().getSoundManager()->stopSound(sound);
     }
 
     void ProjectileManager::clear()
@@ -2066,9 +2074,10 @@ namespace MWWorld
             {
                 MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), esm.mId);
                 MWWorld::Ptr ptr = ref.getPtr();
-                state.mThrown = ptr.getType() == ESM::Weapon::sRecordId
-                    && MWMechanics::getWeaponType(ptr.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass
-                        == ESM::WeaponType::Thrown;
+                const auto* projType = ptr.getType() == ESM::Weapon::sRecordId
+                    ? MWMechanics::getWeaponType(ptr.get<ESM::Weapon>()->mBase->mData.mType)
+                    : nullptr;
+                state.mThrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
                 model = ptr.getClass().getCorrectedModel(ptr);
                 state.mModelFacesBackward = MWRender::projectileModelFacesBackward(model);
 

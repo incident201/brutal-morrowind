@@ -435,6 +435,47 @@ namespace
             << mPath;
     }
 
+    TEST_F(DetourNavigatorNavigatorTest, shared_avoid_shape_instances_and_update_preserve_avoid_area)
+    {
+        std::shared_ptr<Resource::PhysicsShape> physicsShape(new Resource::PhysicsShape);
+        physicsShape->mCollisionShape = makeSquareHeightfieldTerrainShape(defaultHeightfieldData);
+
+        std::array<float, 5 * 5> heightfieldDataAvoid{ {
+            -25, -25, -25, -25, -25,
+            -25, -25, -25, -25, -25,
+            -25, -25, -25, -25, -25,
+            -25, -25, -25, -25, -25,
+            -25, -25, -25, -25, -25,
+        } };
+        physicsShape->mAvoidCollisionShape = makeSquareHeightfieldTerrainShape(heightfieldDataAvoid);
+
+        auto instance1 = std::make_shared<const Resource::PhysicsShapeInstance>(physicsShape);
+        auto instance2 = std::make_shared<const Resource::PhysicsShapeInstance>(physicsShape);
+        ASSERT_EQ(instance1->mAvoidCollisionShape.GetPtr(), instance2->mAvoidCollisionShape.GetPtr());
+
+        ASSERT_TRUE(mNavigator->addAgent(mAgentBounds));
+        const osg::Matrixd shiftedTransform = osg::Matrixd::translate(10000.0, 0.0, 0.0);
+        // Instance 1 holds the shared avoid shape far away; instance 2 places it on the walkable patch.
+        mNavigator->addObject(ObjectId(instance1.get()), ObjectShapes(instance1, mObjectTransform), shiftedTransform, nullptr);
+        mNavigator->addObject(ObjectId(instance2.get()), ObjectShapes(instance2, mObjectTransform), mTransform, nullptr);
+        // Updating instance 2 must keep its avoid volume instead of deleting it, and removing
+        // instance 1 must not remove instance 2's avoid volume.
+        mNavigator->updateObject(ObjectId(instance2.get()), ObjectShapes(instance2, mObjectTransform), mTransform, nullptr);
+        mNavigator->removeObject(ObjectId(instance1.get()), nullptr);
+        mNavigator->update(mPlayerPosition, nullptr);
+        mNavigator->wait(WaitConditionType::allJobsDone, &mListener);
+
+        EXPECT_EQ(findPath(*mNavigator, mAgentBounds, mStart, mEnd, Flag_walk, mAreaCosts, mEndTolerance, {}, mOut),
+            Status::Success);
+        EXPECT_THAT(mPath,
+            ElementsAre( //
+                Vec3fEq(56.66664886474609375, 460, 1.99999392032623291015625),
+                Vec3fEq(158.6666412353515625, 192.666656494140625, -20.6666717529296875),
+                Vec3fEq(192.666656494140625, 158.6666412353515625, -20.6666717529296875),
+                Vec3fEq(460, 56.66664886474609375, 1.99999392032623291015625)))
+            << mPath;
+    }
+
     TEST_F(DetourNavigatorNavigatorTest, path_should_be_over_water_ground_lower_than_water_with_only_swim_flag)
     {
         std::array<float, 5 * 5> heightfieldData{ {

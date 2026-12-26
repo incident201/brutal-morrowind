@@ -223,8 +223,8 @@ namespace MWPhysics
     // Unified native predicate for who can be dismembered (NPCs, humanoids and animals),
     // which cuts are allowed, and the skeleton's torso scale relative to a human (~45 units).
     enum class CutUse { New, Rebuild };
-    DismemberCapabilities classifyDismemberment(
-        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use = CutUse::New);
+    DismemberCapabilities classifyDismemberment(const MWWorld::Ptr& ptr, const MWRender::Animation* animation,
+        CutUse use = CutUse::New, bool computeScale = true);
 
     // Build (and cache per model path) the geometry-driven creature ragdoll blueprint directly from
     // the creature's loaded OSG template (works for vanilla, expansions, Tamriel Rebuilt, and mods).

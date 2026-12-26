@@ -68,6 +68,9 @@ return {
         entry.fromSave, entry.poseOnly, entry.cutState = true, false, data.cutState
         entry.decapitate, entry.bisect = data.head==true, data.waist==true
         entry.limbs = data.limbs~=0 and data.limbs or nil
+        if entry.decapitate then entry.decapFromSave = true end
+        if entry.bisect then entry.bisectFromSave = true end
+        if entry.limbs then entry.limbsFromSave = true end
         if type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
             and data.headCutPoseData:sub(1,4)=='HCP1' then
             entry.headCutPoseData = data.headCutPoseData
@@ -88,10 +91,19 @@ return {
             local entry = (existing and not (isCorpseCut and not isFromSave and not existing.fromSave))
                 and existing or newEntry(data.actor, data)
             if not isFromSave and existing and existing.fromSave then
-                -- Never demote a pending save-restore into a short-lived fresh entry.
+                -- Never demote a pending save-restore into a short-lived fresh entry,
+                -- but keep per-cut restore provenance so a new live corpse cut is not
+                -- muted or stripped of saved pose data on already-pending save cuts.
                 entry.fromSave = true
             else
                 entry.fromSave = isFromSave
+            end
+            if not (entry.decapitate and entry.decapFromSave and not isFromSave) then
+                entry.decapFromSave = isFromSave
+                entry.headCutPoseData = type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
+                    and data.headCutPoseData:sub(1,4)=='HCP1' and data.headCutPoseData or nil
+                entry.corpseCut = isCorpseCut
+                entry.decapDirection = data.cutDirection
             end
             if isCorpseCut then
                 entry.velocity = util.vector3(0,0,0)
@@ -99,12 +111,8 @@ return {
                 entry.velocity = data.velocity
             end
             entry.decapitate = true
-            entry.headCutPoseData = type(data.headCutPoseData)=='string' and #data.headCutPoseData==68
-                and data.headCutPoseData:sub(1,4)=='HCP1' and data.headCutPoseData or nil
-            entry.corpseCut = isCorpseCut
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
-            entry.decapDirection = data.cutDirection
             pending[data.actor.id] = entry
         end
     end,
@@ -122,17 +130,20 @@ return {
             else
                 entry.fromSave = isFromSave
             end
+            if not (entry.bisect and entry.bisectFromSave and not isFromSave) then
+                entry.bisectFromSave = isFromSave
+                entry.torsoPose = data.savedPose
+                entry.bisectCorpseCut = isCorpseCut
+                entry.torsoDirection = data.cutDirection
+            end
             if isCorpseCut then
                 entry.velocity = util.vector3(0,0,0)
             elseif not isFromSave and data.velocity then
                 entry.velocity = data.velocity
             end
             entry.bisect = true
-            entry.corpseCut = isCorpseCut
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
-            entry.torsoPose = data.savedPose
-            entry.torsoDirection = data.cutDirection
             pending[data.actor.id] = entry
         end
     end,
@@ -156,9 +167,18 @@ return {
             elseif not isFromSave and data.velocity then
                 entry.velocity = data.velocity
             end
-            entry.limbs, entry.limbSavedPose = data.mask, data.savedPose
-            entry.limbAssembly = data.assembly
-            entry.limbCorpseCut = isCorpseCut
+            if isFromSave or not (entry.limbs and entry.limbsFromSave) then
+                entry.limbsFromSave = isFromSave
+                entry.limbSavedPose = data.savedPose
+                entry.limbAssembly = data.assembly
+                entry.limbCorpseCut = isCorpseCut
+            else
+                -- Preserve saved pose/assembly for already-queued saved limbs; merge mask bits cleanly.
+                entry.limbCorpseCut = isCorpseCut
+                if type(data.savedPose)=='string' and #data.savedPose>0 then entry.limbSavedPose = data.savedPose end
+                if type(data.assembly)=='string' and #data.assembly>0 then entry.limbAssembly = data.assembly end
+            end
+            entry.limbs = data.mask
             entry.age, entry.retry = 0, 0
             entry.equipment = equipmentKey(data.actor)
             entry.limbDirection = data.cutDirection
@@ -228,11 +248,17 @@ return {
                         else
                             -- The limb snapshot covers the whole ragdoll. Queue it last, after
                             -- removing the neck and spine joints, so it never pulls them apart.
+                            local decapFromSave = entry.fromSave
+                            if entry.decapFromSave ~= nil then decapFromSave = entry.decapFromSave end
+                            local bisectFromSave = entry.fromSave
+                            if entry.bisectFromSave ~= nil then bisectFromSave = entry.bisectFromSave end
+                            local limbsFromSave = entry.fromSave
+                            if entry.limbsFromSave ~= nil then limbsFromSave = entry.limbsFromSave end
                             if decapPending then
                                 decapitate(actor,entry.velocity,entry.decapDirection,entry.corpseCut==true,
-                                    entry.headCutPoseData,entry.fromSave)
+                                    entry.headCutPoseData,decapFromSave)
                             end
-                            if entry.fromSave and decapPending and limbsPending and not entry.headCutPoseData
+                            if decapFromSave and decapPending and limbsPending and not entry.headCutPoseData
                                 and (entry.decapWaitTries or 0) < 3 then
                                 -- Old saves without a neck frame need the connected pose first.
                                 -- Bound retries so a blocked decapitation cannot starve waist/limb restore.
@@ -241,12 +267,13 @@ return {
                             else
                                 if waistPending then
                                     bisect(actor,entry.velocity,entry.torsoDirection,
-                                        not limbPose and entry.torsoPose or nil,entry.corpseCut==true,entry.fromSave)
+                                        not limbPose and entry.torsoPose or nil,
+                                        (entry.bisectCorpseCut or entry.corpseCut)==true,bisectFromSave)
                                 end
                                 if limbsPending then
                                     severLimbs(actor,entry.limbs,entry.velocity,entry.limbDirection,
                                         entry.limbSavedPose,entry.limbCorpseCut==true,
-                                        (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil,entry.fromSave)
+                                        (limbPose=='LSP1' or limbPose=='LSP2') and entry.ragdollPose or nil,limbsFromSave)
                                 end
                             end
                             if fresh then
