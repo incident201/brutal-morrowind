@@ -68,6 +68,17 @@ namespace
         EXPECT_FALSE(away.mHit);
     }
 
+    TEST(PeacefulPassTest, CoincidentActorsCanSeparateAfterTeleport)
+    {
+        const osg::Vec3f origin(20377.f, -102406.f, 140.f);
+        for (const auto& step : { osg::Vec3f(0.f, 3.f, 0.f), osg::Vec3f(-2.f, -2.f, 0.f) })
+        {
+            EXPECT_FALSE(sweepPeacefulCylinders(origin, 19.f, 66.f, origin, 20.f, 66.f, step).mHit);
+            EXPECT_FALSE(sweepPeacefulCylinders(origin + step, 19.f, 66.f, origin, 20.f, 66.f, step).mHit);
+            EXPECT_TRUE(sweepPeacefulCylinders(origin + step, 19.f, 66.f, origin, 20.f, 66.f, -step).mHit);
+        }
+    }
+
     TEST(PeacefulPassTest, VerticalSeparationAndCapLandingHandledAccurately)
     {
         // Actor A falling straight onto B's head from above

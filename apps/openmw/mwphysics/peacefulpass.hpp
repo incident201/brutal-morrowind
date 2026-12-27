@@ -102,35 +102,19 @@ namespace MWPhysics
         // Already overlapping (or flush) horizontally at t = 0 while vertically overlapping.
         if (dist2 <= r2 && std::abs(dz0) < combinedZ)
         {
-            if (dist2 > 1e-4f)
-            {
-                osg::Vec2f normalXY = d0;
-                normalXY.normalize();
-                if (normalXY * v < 0.f)
-                {
-                    result.mHit = true;
-                    result.mForceEarlyOut = true;
-                    result.mFraction = 0.f;
-                    result.mNormal = osg::Vec3f(normalXY.x(), normalXY.y(), 0.f);
-                    result.mHitPoint = osg::Vec3f(
-                        posB.x() + normalXY.x() * radiusB,
-                        posB.y() + normalXY.y() * radiusB,
-                        posA.z());
-                }
+            // At coincident centres every horizontal step separates the pair.
+            // A normal opposite to motion would pin both actors after a teleport.
+            if (dist2 <= 1e-4f || d0 * v >= 0.f)
                 return result;
-            }
 
-            // Coincident XY centers: resist inward horizontal movement to prevent oscillation.
-            if (v.length2() > 1e-6f)
-            {
-                osg::Vec2f normalXY = -v;
-                normalXY.normalize();
-                result.mHit = true;
-                result.mForceEarlyOut = true;
-                result.mFraction = 0.f;
-                result.mNormal = osg::Vec3f(normalXY.x(), normalXY.y(), 0.f);
-                result.mHitPoint = posB;
-            }
+            osg::Vec2f normalXY = d0;
+            normalXY.normalize();
+            result.mHit = true;
+            result.mForceEarlyOut = true;
+            result.mFraction = 0.f;
+            result.mNormal = osg::Vec3f(normalXY.x(), normalXY.y(), 0.f);
+            result.mHitPoint = osg::Vec3f(
+                posB.x() + normalXY.x() * radiusB, posB.y() + normalXY.y() * radiusB, posA.z());
             return result;
         }
 

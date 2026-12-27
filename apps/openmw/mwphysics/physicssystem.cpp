@@ -96,6 +96,7 @@
 #include "mtphysics.hpp"
 #include "object.hpp"
 #include "projectile.hpp"
+#include "trace.h"
 
 namespace
 {
@@ -488,6 +489,51 @@ namespace MWPhysics
         mTaskScheduler->world().GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, {},
             MaskedObjectLayerFilter(mask, 0xff), JPH::IgnoreSingleBodyFilter(body->GetID()));
         return !collector.HadHit();
+    }
+
+    std::optional<osg::Vec3f> PhysicsSystem::findActorLanding(const MWWorld::Ptr& ptr,
+        const osg::Vec3f& origin, const osg::Vec3f& candidate) const
+    {
+        const auto* actor = getActor(ptr);
+        if (!actor || actor->isRagdoll())
+            return std::nullopt;
+
+        // A hull alone could catch the edge of a dock with its centre over water.
+        const auto step = osg::Z_AXIS * Constants::sStepSizeUp;
+        const auto floor = castRay(candidate + step, candidate - step, {}, {},
+            Layers::WORLD | Layers::HEIGHTMAP, Layers::ACTOR);
+        if (!floor.mHit || !isWalkableSlope(floor.mHitNormal))
+            return std::nullopt;
+
+        const auto& world = mTaskScheduler->world();
+        const auto offset = actor->getCollisionObjectPosition() - osg::Vec3f(actor->getPosition());
+        ActorTracer ground;
+        ground.findGround(actor, candidate + step + offset, candidate - step + offset, &world);
+        if (ground.mFraction <= 0.f || ground.mFraction >= 1.f || !isWalkableSlope(ground.mPlaneNormal))
+            return std::nullopt;
+
+        // The group starts at the same marker. Sweep through scenery only,
+        // then test the final volume against the other actors as well.
+        const auto feet = ground.mEndPos - offset + osg::Z_AXIS * sGroundOffset;
+        const float above = std::max(origin.z(), feet.z()) + sGroundOffset;
+        ActorTracer path;
+        path.doTrace(actor->getPhysicsBody(), osg::Vec3f(origin.x(), origin.y(), above) + offset,
+            osg::Vec3f(feet.x(), feet.y(), above) + offset, &world, Layers::SCENERY);
+        if (path.mFraction < 1.f)
+            return std::nullopt;
+
+        const auto* body = actor->getCollisionObject();
+        const auto center = Misc::Convert::toJolt<JPH::RVec3>(feet + offset);
+        JPH::CollideShapeSettings settings;
+        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        world.GetNarrowPhaseQuery().CollideShape(body->GetShape(), JPH::Vec3::sReplicate(1),
+            JPH::RMat44::sRotationTranslation(body->GetRotation(), center), settings, center, hits, {},
+            MaskedObjectLayerFilter(Layers::SCENERY | Layers::ACTOR, Layers::ACTOR),
+            JPH::IgnoreSingleBodyFilter(body->GetID()));
+        if (hits.HadHit())
+            return std::nullopt;
+        return feet;
     }
 
     RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,

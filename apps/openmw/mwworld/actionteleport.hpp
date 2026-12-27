@@ -20,8 +20,8 @@ namespace MWWorld
         /// Teleports this actor and also teleports anyone following that actor.
         void executeImp(const Ptr& actor) override;
 
-        /// Teleports only the given actor (internal use).
-        void teleport(const Ptr& actor);
+        /// Return the actor in its destination cell, or an empty Ptr if it stayed behind.
+        Ptr teleport(const Ptr& actor);
 
     public:
         /// If cellName is empty, an exterior cell is assumed.

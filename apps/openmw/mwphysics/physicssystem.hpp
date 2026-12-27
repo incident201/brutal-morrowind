@@ -557,6 +557,9 @@ namespace MWPhysics
         bool isActorPathClear(const MWWorld::Ptr& actor, const osg::Vec3f& from,
             const osg::Vec3f& to) const override;
 
+        std::optional<osg::Vec3f> findActorLanding(const MWWorld::Ptr& actor,
+            const osg::Vec3f& origin, const osg::Vec3f& candidate) const override;
+
         /// Return true if actor1 can see actor2.
         bool getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const override;
 

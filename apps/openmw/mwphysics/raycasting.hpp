@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWPHYSICS_RAYCASTING_H
 #define OPENMW_MWPHYSICS_RAYCASTING_H
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -45,6 +46,10 @@ namespace MWPhysics
         /// Sweep the actual movement hull between two foot positions.
         virtual bool isActorPathClear(const MWWorld::Ptr& actor, const osg::Vec3f& from,
             const osg::Vec3f& to) const = 0;
+
+        /// Find a supported, unoccupied landing near the arrival point, before the first actor update.
+        virtual std::optional<osg::Vec3f> findActorLanding(const MWWorld::Ptr& actor,
+            const osg::Vec3f& origin, const osg::Vec3f& candidate) const = 0;
 
         /// Return true if actor1 can see actor2.
         virtual bool getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const = 0;
