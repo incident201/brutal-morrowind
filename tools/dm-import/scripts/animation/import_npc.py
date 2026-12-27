@@ -624,6 +624,7 @@ def main():
     ap.add_argument('--part',choices=('loco','reactions','melee','wounded_grab','ranged'),
                     help='Run only one independent shard and emit a partial report for merging')
     ap.add_argument('--report-out',type=Path,help='Partial JSON report output path when using --part')
+    ap.add_argument('--prepare-only',action='store_true',help='Extract shared NPC source models into work-dir and exit')
     a=ap.parse_args();a.work_dir.mkdir(parents=True,exist_ok=True)
     if a.paired_guards_only:
         if a.native_guard_animation is None:ap.error('--paired-guards-only requires --native-guard-animation')
@@ -635,6 +636,9 @@ def main():
         raise ValueError('Player-derived NPC clips remain: '+', '.join(sorted(obsolete))
                          +'. Generate into a clean data directory and replace the previous NPC directory with it.')
     i=GuardImporter(a.work_dir,a.vpk_root,a.skeleton,a.grip_animation)
+    if a.prepare_only:
+        i.resource('mm/models/npc/orc/npc_orc_animations_combat.mdl')
+        return
     if a.clinch_only:
         i.clinch(out)
         sources=[a.skeleton,a.grip_animation,i.attachment_model,a.work_dir/'npc_guard_combat_animations.mdl']

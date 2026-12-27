@@ -43,12 +43,16 @@ def store(path,data):
     file, and a step opening it at that moment gets "access denied". The first
     copy wins; later identical copies are dropped.
     """
+    if path.exists():
+        return
     stream = tempfile.NamedTemporaryFile(dir=path.parent, suffix='.part', delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
             stream.write(data)
         for attempt in range(100):
+            if path.exists():
+                return
             try:
                 if os.name == 'nt':
                     os.rename(temporary, path)
@@ -58,6 +62,8 @@ def store(path,data):
             except FileExistsError:
                 return
             except PermissionError:
+                if path.exists():
+                    return
                 if attempt == 99:
                     raise
                 time.sleep(.1)

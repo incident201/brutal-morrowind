@@ -211,6 +211,9 @@ class Importer:
                   '--skeleton', self.meshes / 'xbase_anim.nif',
                   '--grip-animation', self.meshes / 'xbase_anim.kf',
                   '--native-guard-animation', self.meshes / 'xbase_anim.kf', '--output', npc_dir)
+        # Pre-extract shared source models before fanning out on Windows, where
+        # concurrent cache creation/scanning can briefly deny reads.
+        self.run('NPC combat: cache', ANIMATION / 'import_npc.py', *shared, '--prepare-only')
         tasks = [self.pool.submit(self.run, f'NPC combat: {p}', ANIMATION / 'import_npc.py',
                                   *shared, '--part', p, '--report-out', reports[p])
                  for p in parts]

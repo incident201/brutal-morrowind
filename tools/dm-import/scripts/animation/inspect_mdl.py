@@ -9,6 +9,17 @@ import json
 from pathlib import Path
 import struct
 import sys
+import time
+
+
+def _read_bytes_with_retry(path, attempts=50, delay=0.05):
+    for attempt in range(attempts):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(delay)
 
 
 def load_mdl(path, sourceio):
@@ -17,7 +28,7 @@ def load_mdl(path, sourceio):
     from SourceIO.library.models.mdl.structs.bone import Bone
     from SourceIO.library.models.mdl.structs.local_animation import StudioAnimDesc
     from SourceIO.library.utils import MemoryBuffer
-    raw = path.read_bytes()
+    raw = _read_bytes_with_retry(path)
     magic, version = struct.unpack_from('<4sI', raw)
     if magic != b'IDST' or version not in range(44, 50):
         raise ValueError(f'Unsupported header {magic!r}, version {version}')
