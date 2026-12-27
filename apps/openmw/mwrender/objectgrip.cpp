@@ -1032,7 +1032,12 @@ namespace MWRender
                 // Lifting the wrists into the shoulders flips the forearms
                 // and makes the item pivot sharply about the near hand.
                 if (!bottom && (!sides || seat))
-                    step -= up * (amount * 19.f * holdWeight);
+                {
+                    // A seat held at both ends needs to clear the elbows
+                    // before the hands can tuck all the way to the chest.
+                    const float drop = seat && !nearFloor ? 25.f : 19.f;
+                    step -= up * (amount * drop * holdWeight);
+                }
             }
             return step;
         };
@@ -1449,7 +1454,9 @@ namespace MWRender
             {
                 // When a large box is near the floor, lowering it increases
                 // penetration. Try lifting it and keeping the rim in reach.
-                if (broad)
+                // Against a wall, raising a tucked seat past the shoulders
+                // would reverse the retraction for just one frame.
+                if (broad && (!seat || nearFloor))
                 {
                     for (float height : { 4.f, 8.f, 14.f, 22.f, 32.f, 42.f })
                     {
@@ -1547,8 +1554,13 @@ namespace MWRender
                 }
                 return fitGoals(separation);
             };
-            const float maxSpeed = (raiseWeight > 0.f || stowing) ? 320.f : 90.f;
-            const float weight = std::min(float(1. - std::exp(-16. * elapsed)),
+            // Tuck down as the seat is pushed back. If the hands lag
+            // behind the advancing wall, the last bit of elbow clearance
+            // can otherwise require the entire downward motion at once.
+            const bool tucking = seat && !nearFloor
+                && -fittedRetreat * ahead > std::max(2.f, 1.f - mHeldGripPose.retreat.y());
+            const float maxSpeed = tucking ? 350.f : (raiseWeight > 0.f || stowing) ? 320.f : 90.f;
+            const float weight = std::min(float(1. - std::exp((tucking ? -50. : -16.) * elapsed)),
                 float(maxSpeed * elapsed) / std::max(distance, .001f));
             const auto followContact = [&] {
                 osg::Vec3f separation;
