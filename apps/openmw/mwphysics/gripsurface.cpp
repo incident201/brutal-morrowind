@@ -437,18 +437,21 @@ namespace MWPhysics
         const bool wideSides = furnishing == Furnishing::Crate || furnishing == Furnishing::Barrel
             || furnishing == Furnishing::Basket || furnishing == Furnishing::Chest
             || furnishing == Furnishing::OpenCrate;
+        const bool stool = furnishing == Furnishing::Stool;
         const bool cradle = furnishing == Furnishing::Chest && grip.half.z() <= 10.f;
         // A shallow dish with a flared lip rests in the palms. Trying
         // to pinch its thin upper edge leaves the palms clear of the bowl.
         const bool dish = furnishing == Furnishing::Fixed && grip.half.z() < 8.f
             && std::min(grip.half.x(), grip.half.y()) > 1.8f * grip.half.z();
-        if (!cradle && !dish && grip.half.x() <= (wideSides ? 36.f : 23.f) && grip.half.z() >= 3.f)
+        // Splayed legs can be wider than the seat. Check reach against
+        // the two actual edges before falling back to the front rim.
+        if (!cradle && !dish && (stool || grip.half.x() <= (wideSides ? 36.f : 23.f)) && grip.half.z() >= 3.f)
         {
             float best = std::numeric_limits<float>::max();
             const bool large = grip.half.x() > 23.f;
-            const auto prefer = furnishing == Furnishing::Stool ? 2.1f
-                : furnishing == Furnishing::Fixed               ? std::clamp(grip.half.z() + 1.f, 7.7f, 17.f)
-                                                                : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
+            const auto prefer = stool ? 2.38f
+                : furnishing == Furnishing::Fixed ? std::clamp(grip.half.z() + 1.f, 7.7f, 17.f)
+                                                  : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
             // The outermost point can be a handle, knot or protruding hoop.
             // Test a palm-sized patch as well as the central cross section.
             const auto patchPenalty = [&](const GripSurface::Contact& pad) {
@@ -478,6 +481,10 @@ namespace MWPhysics
             };
             for (float drop : { prefer, 4.f, 6.f, 10.f, 13.f, 16.f, 19.f, 22.f, grip.half.z() })
             {
+                // On wide stools only the seat is a valid pair of side
+                // contacts. A lower cross section can pick up two legs.
+                if (stool && large && drop > prefer)
+                    continue;
                 // Brace a tall jug below its handles and flared mouth.
                 if (drop >= 2.f * grip.half.z() - 1.f || (drink && drop < .85f * grip.half.z()))
                     continue;
@@ -498,7 +505,8 @@ namespace MWPhysics
                     });
                     auto& [a, b] = pads;
                     const float width = (a.point.x() - b.point.x()) * .5f;
-                    if (std::min(-a.inward.x(), b.inward.x()) < .58f || width < 4.f || width > 34.5f)
+                    if (std::min(-a.inward.x(), b.inward.x()) < .58f || width < 4.f
+                        || width > (stool ? 27.f : 34.5f))
                         continue;
                     float fit = (grip.half.z() > 21.f ? .7f : 1.1f) * (grip.half.x() - width) + .30f * offset
                         + (grip.half.z() > 21.f ? .95f : .65f) * std::abs(drop - prefer)
@@ -527,7 +535,7 @@ namespace MWPhysics
                     if (score < best)
                     {
                         best = score;
-                        setPads(Support::Sides, a, b);
+                        setPads(stool && drop == prefer ? Support::Seat : Support::Sides, a, b);
                     }
                 }
             }

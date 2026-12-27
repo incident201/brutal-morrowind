@@ -109,12 +109,16 @@ namespace MWRender
                 std::array<osg::Vec3f, 3> best{};
                 float cost = std::numeric_limits<float>::max();
                 const bool wrap = thumb == Thumb::Wrap;
+                // Place a bracing thumb on top of the seat. Proximity to
+                // the vertical side alone also admits a dangling thumb.
+                const bool seat = surface->support == MWPhysics::GripSurface::Support::Seat;
+                const auto tip = seat ? inverse * (*thumbTarget - origin) : osg::Vec3f();
                 const float curl = std::clamp(lengths[1] / (radius + .5f), .22f, .62f);
                 for (float pitch : { 0.f, .33f, -.29f })
                     for (float yaw : { 0.f, -.21f, .22f, -.44f, .45f, -.68f, .67f, -.93f, -1.17f })
                     {
-                        const float rise = pitch + (wrap ? -.19f : .47f);
-                        const float angle = yaw + .28f;
+                        const float rise = pitch + (wrap ? -.19f : seat ? .13f : .47f);
+                        const float angle = yaw + (seat ? .92f : .28f);
                         const auto flat = across * std::cos(angle) + bend * std::sin(angle);
                         const auto aim = flat * std::cos(rise) + above * std::sin(rise);
                         float score = .4f * std::abs(yaw) + .75f * std::abs(pitch);
@@ -139,6 +143,8 @@ namespace MWRender
                             const float gap = std::min(middle, surface->clearance(p));
                             score += 12.f * std::max(.88f - gap, 0.f) + .32f * std::max(gap - 1.05f, 0.f);
                         }
+                        if (seat)
+                            score += 2.f * (p - tip).length();
                         if (score < cost)
                         {
                             cost = score;
@@ -652,7 +658,8 @@ namespace MWRender
         const float overheadWeight = throwing ? 1.f : raiseWeight;
         using Support = MWPhysics::GripSurface::Support;
         const bool broad = grip.surface && grip.surface->broad();
-        const bool sides = broad && grip.surface->support == Support::Sides;
+        const bool seat = broad && grip.surface->support == Support::Seat;
+        const bool sides = seat || (broad && grip.surface->support == Support::Sides);
         const bool cradle = broad && grip.surface->support == Support::Cradle;
         const bool bottom = cradle || (broad && grip.surface->support == Support::Base);
         const bool wide = sides && grip.span > 22.f;
@@ -1024,7 +1031,7 @@ namespace MWRender
                 // Keep the elbows bent as a rim comes close to the chest.
                 // Lifting the wrists into the shoulders flips the forearms
                 // and makes the item pivot sharply about the near hand.
-                if (!bottom && !sides)
+                if (!bottom && (!sides || seat))
                     step -= up * (amount * 19.f * holdWeight);
             }
             return step;
@@ -1121,7 +1128,7 @@ namespace MWRender
                 }
                 if (pass == 1)
                 {
-                    if (broad && grip.dual && !sides && !bottom && !picking && !stowing && !throwing)
+                    if (broad && grip.dual && (!sides || seat) && !bottom && !picking && !stowing && !throwing)
                     {
                         // When one elbow reaches its limit, move the other
                         // palm with it instead of twisting the entire rim.
@@ -1348,7 +1355,7 @@ namespace MWRender
                                 const float reach = dualSpan + (width - dualSpan) * holdWeight;
                                 pad = grip.surface->at(pivot.x() + (i == 0 ? reach : -reach));
                             }
-                            const auto forward = rotation * osg::Vec3f(0, 1, 0);
+                            const auto forward = rotation * osg::Vec3f(0, 1, seat ? -.25f : 0.f);
                             support = sides ? -out : rotation * osg::Vec3f(0, 0, bottom ? 1.f : -1.f);
                             if (sides)
                             {
@@ -1649,6 +1656,7 @@ namespace MWRender
                 const float relativeThickness = grip.thickness / palms[i].width;
                 const float curl = fists ? 1.f
                     : grip.shield        ? .24f
+                    : seat               ? .52f
                     : broad              ? (sides ? .14f : .45f)
                     : grip.dual          ? .05f
                     : wrapsShaft         ? std::clamp(1.37f - relativeThickness * .65f, .60f, 1.f)
@@ -1721,10 +1729,17 @@ namespace MWRender
                     if (sides || (bottom && !grip.scenery))
                         clearance.thumb = GripClearance::Thumb::Brace;
                     clearance.corner = corner;
-                    const auto near = pad.point
-                        + (cradle ? osg::Vec3f(i == 0 ? 2.15f : -2.15f, 2.8f, 4.65f)
-                                  : osg::Vec3f(i == 0 ? -3.f : 3.f, bottom ? -3.f : -1.4f, bottom ? .3f : -2.f));
-                    clearance.thumbTarget = position + rotation * near;
+                    osg::Vec3f target;
+                    if (seat)
+                    {
+                        target = pad.point + pad.inward * 2.5f;
+                        target.y() += .9f;
+                        target.z() = grip.center.z() + grip.half.z() + .86f;
+                    }
+                    else
+                        target = pad.point + (cradle ? osg::Vec3f(i == 0 ? 2.15f : -2.15f, 2.8f, 4.65f)
+                            : osg::Vec3f(i == 0 ? -3.f : 3.f, bottom ? -3.f : -1.4f, bottom ? .3f : -2.f));
+                    clearance.thumbTarget = position + rotation * target;
                 }
                 if (grip.narrowEnd)
                 {

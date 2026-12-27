@@ -45,6 +45,7 @@ namespace MWPhysics
         {
             Free,
             Sides,
+            Seat,
             Rim,
             Base,
             Cradle
