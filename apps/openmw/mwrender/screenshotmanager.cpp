@@ -9,6 +9,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 
+#include "npcanimation.hpp"
 #include "postprocessor.hpp"
 
 namespace MWRender
@@ -99,7 +100,8 @@ namespace MWRender
 
     void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
     {
-        osg::Camera* camera = MWBase::Environment::get().getWorld()->getPostProcessor()->getHUDCamera();
+        auto world = MWBase::Environment::get().getWorld();
+        osg::Camera* camera = world->getPostProcessor()->getHUDCamera();
         osg::ref_ptr<osg::Drawable> tempDrw = new osg::Drawable;
         tempDrw->setDrawCallback(new ReadImageFromFramebufferCallback(image, w, h));
         tempDrw->setCullingActive(false);
@@ -112,6 +114,11 @@ namespace MWRender
         mViewer->getCamera()->setFinalDrawCallback(mDrawCompleteCallback);
         mViewer->eventTraversal();
         mViewer->updateTraversal();
+        // This extra traversal resets procedural hand poses. Reuse the last
+        // displayed grip without stepping the pickup or releasing a throw.
+        if (!world->getHeldObject().isEmpty())
+            if (auto* animation = dynamic_cast<NpcAnimation*>(world->getAnimation(world->getPlayerPtr())))
+                animation->reapplyHeldGripPose(*mViewer->getFrameStamp());
         mViewer->renderingTraversals();
         mDrawCompleteCallback->waitTillDone();
 

@@ -65,16 +65,18 @@ end
 
 -- Only the reference physically held at save time may resume without
 -- another pickup. A normal grab always uses the usual ownership checks.
-local savedGrip
+local savedGrip, savedFragment, requestedFragment
 return {
     engineHandlers = {
         onPlayerAdded = sendPhysicsAvailability,
         onSave = function()
             local item = world.getHeldObject()
-            if item then return { held = item } end
+            if item then return { held = item, fragment = requestedFragment } end
         end,
         onLoad = function(data)
             savedGrip = type(data) == 'table' and data.held or nil
+            savedFragment = savedGrip and data.fragment or nil
+            requestedFragment = nil
         end,
     },
     eventHandlers = {BrutalPhysicsQuery = function(data)
@@ -142,15 +144,18 @@ return {
         local item, player = data.object, data.player
         if not item or not item:isValid() or not player or not player:isValid()
             or not item.cell or types.Actor.isDead(player) then return end
-        -- The engine verifies the exact fragment and the crosshair ray in
-        -- the loaded cell. The shared inventory stays on its original actor.
+        -- A detached part can be in a different cell from its owner.
+        -- The engine checks the pickup ray or the saved part's reach.
         if not data.fragment and not item.cell:isInSameSpace(player) then return end
         local resume = data.resume == true
-        if resume and (item ~= savedGrip or data.fragment or data.pocketTake) then
+        if resume and (item ~= savedGrip or data.fragment ~= savedFragment or data.pocketTake) then
             player:sendEvent('BrutalObjectHoldFailed', { object = item })
             return
         end
-        savedGrip = nil
+        savedGrip, savedFragment = nil, nil
+        -- A detached part shares the corpse reference. Keep the requested
+        -- part alongside the physical owner for the next save.
+        requestedFragment = data.fragment
         world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true, resume)
     end, BrutalBookOpen = function(data)
         local item, player = data and data.object, data and data.player

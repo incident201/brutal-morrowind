@@ -682,6 +682,7 @@ namespace MWRender
         {
             return mHeldGripVisibility * mHeldGripVisibility * (3.f - 2.f * mHeldGripVisibility);
         }
+        bool reapplyHeldGripPose(const osg::FrameStamp& frameStamp);
         const HeldGripPose& getHeldGripPoseForAudit() const { return mHeldGripPose; }
         HeldGripResult fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
             const osg::Vec3f& eye, const osg::Quat& view,

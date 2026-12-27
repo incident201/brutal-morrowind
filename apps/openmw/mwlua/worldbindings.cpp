@@ -1145,7 +1145,7 @@ namespace MWLua
                 aim = MWBase::World::GrabRay{ *from, *to };
             using Purpose = MWBase::World::HoldPurpose;
             const Purpose purpose = pocketTake.value_or(false) ? Purpose::Pocket
-                : resume.value_or(false) && !part.value_or(0) ? Purpose::Resume : Purpose::Carry;
+                : resume.value_or(false) ? Purpose::Resume : Purpose::Carry;
             context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager, object, holder,
                                                fragment = part.value_or(0), aim, purpose] {
                 const auto itemPtr = object.ptrOrEmpty();

@@ -316,7 +316,18 @@ namespace MWWorld
                 return false;
             const auto forward = osg::Matrixf::transform3x3(camera->getViewMatrix(), osg::Vec3f(0, 0, -1));
             const auto target = std::make_pair(ptr, fragment);
-            if (mPhysics->findDetachedGrabFragment(holder, eye, eye + forward * sGrabReach) != target)
+            if (purpose == HoldPurpose::Resume)
+            {
+                // A carried part sits below the crosshair, sometimes in a different
+                // cell from the torso. Check the restored part itself for reach.
+                const auto distances = mPhysics->getDetachedFragmentDistances(ptr, eye);
+                if (!mPhysics->hasResidentFragment(ptr, fragment)
+                    || std::none_of(distances.begin(), distances.end(), [&](const auto& entry) {
+                        return entry.fragment == fragment && entry.value <= sGrabReach;
+                    }))
+                    return false;
+            }
+            else if (mPhysics->findDetachedGrabFragment(holder, eye, eye + forward * sGrabReach) != target)
             {
                 // A local input event reaches this queued action a frame later.
                 // A small camera sway can now point at the other severed arm.

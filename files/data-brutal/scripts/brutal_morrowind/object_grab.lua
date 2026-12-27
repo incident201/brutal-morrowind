@@ -23,6 +23,7 @@ local state = 'idle'
 local heldItem, requestedItem = nil, nil
 local heldFragment = nil
 local pendingWakeItem = nil
+local resumeRequested = false
 local activeAnimGroup, activeAnimBaseSpeed, activeAnimSpeed = nil, 1, nil
 local dualGrip = false
 local meleeWeapon = false
@@ -449,26 +450,41 @@ local function savedObject(value)
 end
 
 local function abandonResume()
-    pendingWakeItem = requestedItem
+    if not heldFragment then pendingWakeItem = requestedItem end
     restoreStance()
 end
 
 local function onUpdate(dt)
-    -- Only a normal carry can be resumed. Reacquire the saved reference
+    -- Reacquire the saved object or the specific detached part
     -- once the scene is active, without replaying pickup or a queued throw.
     if state == 'resuming' then
         if dt <= 0 or I.UI.getMode() then return end
-        if stateTime == 0 then
-            if not canAct() or not canGrab(requestedItem) then
-                abandonResume()
-                return
-            end
-            core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = requestedItem, resume = true })
-        elseif stateTime > .6 then
+        stateTime = stateTime + dt
+        if stateTime > .6 then
             abandonResume()
             return
         end
-        stateTime = stateTime + dt
+        if resumeRequested then return end
+        if heldFragment then
+            -- A local corpse restores its cuts asynchronously. A remote
+            -- owner can already have a resident part in the player's cell.
+            if not requestedItem:isValid() or not types.Actor.objectIsInstance(requestedItem) then return end
+            if heldFragment == 16 then
+                if not types.Actor.isHeadSevered(requestedItem) then return end
+            elseif math.floor(types.Actor.getSeveredLimbsMask(requestedItem) / heldFragment) % 2 == 0 then
+                return
+            end
+        elseif not canGrab(requestedItem) then
+            abandonResume()
+            return
+        end
+        if not canAct() then
+            abandonResume()
+            return
+        end
+        resumeRequested = true
+        core.sendGlobalEvent('BrutalGrabRequest',
+            { player = self, object = requestedItem, fragment = heldFragment, resume = true })
         return
     end
     if pendingWakeItem and not I.UI.getMode() and dt > 0 then
@@ -782,13 +798,14 @@ return {
         onUpdate = onUpdate,
         onSave = function()
             local item = state == 'resuming' and requestedItem or heldItem
-            if heldFragment or bookRead or not item or not item:isValid() then item = nil end
+            if bookRead or not item or not item:isValid() then item = nil end
             local carry = state == 'holding' or state == 'raising' or state == 'resuming'
             return {
                 stance = savedStance,
                 throwSerial = throwSerial,
                 carriedItem = carry and item or nil,
-                droppedItem = not carry and item or nil,
+                carriedFragment = carry and item and heldFragment or nil,
+                droppedItem = not carry and not heldFragment and item or nil,
             }
         end,
         onLoad = function(data)
@@ -799,6 +816,7 @@ return {
             end
             heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, pocketTake, savedStance = nil, nil, nil, false, false, false, nil
             bookRead, bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, false, 0
+            resumeRequested = false
             pendingWakeItem = savedObject(data.droppedItem)
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false
@@ -809,7 +827,9 @@ return {
             throwSerial, throwId, throwRequested = savedThrowSerial, nil, false
             cancelAnims()
             local carried = savedObject(data.carriedItem)
-            if carried then
+            local part = data.carriedFragment
+            if carried and (part == nil or part == 1 or part == 2 or part == 4 or part == 8 or part == 16) then
+                heldFragment = part
                 state, requestedItem, savedStance = 'resuming', carried, previousStance
                 pendingWakeItem = nil
             end

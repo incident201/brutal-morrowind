@@ -16,6 +16,7 @@ inventory to a display-only fragment.
 | Local pose, cuts or pin | Preserve the actor and valid cut flags. Retry from ordinary dead-actor state. A rejected snapshot must give way to a fresh capture. |
 | Dropped equipment | Preserve the actual item. Revert to the ordinary model when a saved mesh cannot be used. Reset bad motion to rest. A newly staged equipment transfer still uses its existing rollback path. |
 | Carried object | The cell owns the item and its transform. The player script saves the grip and previous stance. The global script confirms which reference was physically held. Resume once when both agree and the item is reachable. If either handle is unusable, keep the original item and restore the stance without repeating a pickup, crime or throw. Legacy dropped items stay dropped. |
+| Carried head or limb | Both scripts must identify the same dead actor and detached part. Allow up to 0.6 seconds of simulation for cuts to return. Check reach against the loaded part even if the body stayed in another cell. If restoration fails, leave the part loose and restore the player's stance. |
 | Projectiles, wound and restore timers | Skip one bounded entry. Never skip the shield, player, neighbouring timer or cell containing it. |
 | Blood | Keep independent world marks, soles, pool sources, weapon marks and actor decals. Apply the same geometry and size limits on recovery. |
 | Lua callback error while writing | Log the failure, warn the player and publish the remaining progress to a separate protected slot. Keep the previous slot intact. |

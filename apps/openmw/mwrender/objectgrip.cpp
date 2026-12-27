@@ -531,6 +531,20 @@ namespace MWRender
         }
     }
 
+    bool NpcAnimation::reapplyHeldGripPose(const osg::FrameStamp& frameStamp)
+    {
+        if (mHeldGripDisplayPose.empty() || !std::all_of(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
+                [](const auto& entry) { return entry.first.valid(); }))
+            return false;
+        for (const auto& [bone, pose] : mHeldGripDisplayPose)
+        {
+            mHeldGripSourcePose.emplace_back(bone, bone->getMatrix());
+            bone->setMatrix(pose);
+        }
+        updateWeaponPose(frameStamp);
+        return true;
+    }
+
     NpcAnimation::HeldGripResult NpcAnimation::fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip,
         const osg::Matrixf& pickupTransform,
         const osg::Vec3f& eye, const osg::Quat& view,
@@ -1394,18 +1408,10 @@ namespace MWRender
             // Fade the last fitted grip as a whole. Restoring the authored hold
             // here would visibly snap the wrists away from the prop before the
             // opacity reaches zero. Keep the hidden item following the view too.
-            if (pickupTransform == mHeldGripPickupTransform && !mHeldGripDisplayPose.empty()
-                && std::all_of(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
-                    [](const auto& entry) { return entry.first.valid(); }))
+            if (pickupTransform == mHeldGripPickupTransform && reapplyHeldGripPose(frameStamp))
             {
-                for (const auto& [bone, pose] : mHeldGripDisplayPose)
-                {
-                    mHeldGripSourcePose.emplace_back(bone, bone->getMatrix());
-                    bone->setMatrix(pose);
-                }
                 position = eye + view * mHeldGripPose.item;
                 rotation = view * mHeldGripViewRotation;
-                updateBounds();
             }
             else
             {
