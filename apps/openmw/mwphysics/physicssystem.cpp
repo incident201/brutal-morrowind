@@ -5290,13 +5290,13 @@ namespace MWPhysics
     }
 
     bool PhysicsSystem::heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation,
-        const osg::Vec3f& eye) const
+        const osg::Vec3f& eye, osg::Vec3f* separation) const
     {
         osg::Vec3f offset;
         if (!mHeldFragment)
             if (const auto* object = getObject(mHeldObject))
                 offset = Misc::Convert::toOsg(object->getDynamicCenterWorldOffset(rotation));
-        return mTaskScheduler->heldPoseClear(origin + offset, rotation, eye);
+        return mTaskScheduler->heldPoseClear(origin + offset, rotation, eye, separation);
     }
 
     bool PhysicsSystem::releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos,

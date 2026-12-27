@@ -583,7 +583,7 @@ namespace MWRender
         const osg::Matrixf& pickupTransform,
         const osg::Vec3f& eye, const osg::Quat& view,
         const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& sweep,
-        const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
+        const std::function<bool(const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& clear,
         const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
         float realDuration)
     {
@@ -1024,7 +1024,7 @@ namespace MWRender
                 // Keep the elbows bent as a rim comes close to the chest.
                 // Lifting the wrists into the shoulders flips the forearms
                 // and makes the item pivot sharply about the near hand.
-                if (!bottom && !sides && !nearFloor)
+                if (!bottom && !sides)
                     step -= up * (amount * 19.f * holdWeight);
             }
             return step;
@@ -1050,15 +1050,22 @@ namespace MWRender
         const auto desiredCenter = center;
         const auto desiredDepth = depth;
         const auto desiredGoals = goals;
-        const auto cameraClear = [&] {
+        const auto cameraClear = [&](osg::Vec3f* separation) {
             // Keep the eye outside the prop's oriented render envelope. A
             // world-axis AABB grows as the player turns and can falsely reject
             // an unchanged grip, forcing a sudden switch to another pose.
             const auto delta = rotation.inverse() * -position - grip.center;
             osg::Vec3f outside;
             for (unsigned axis = 0; axis < 3; ++axis)
-                outside[axis] = std::max(0.f, std::abs(delta[axis]) - grip.half[axis]);
-            return outside.length2() >= 36.f;
+                outside[axis] = delta[axis] - std::clamp(delta[axis], -grip.half[axis], grip.half[axis]);
+            if (outside.length2() >= 36.f)
+                return true;
+            if (separation)
+            {
+                const float distance = outside.normalize();
+                *separation = rotation * outside * (distance - 6.f);
+            }
+            return false;
         };
         const double elapsed = realDuration >= 0.f ? realDuration
                                                    : (frameStamp.getSimulationTime() - mHeldGripSimulationTime);
@@ -1066,7 +1073,7 @@ namespace MWRender
             && !mHeldGripDisplayPose.empty() && pickupTransform == mHeldGripPickupTransform;
         osg::Vec3f fittedRetreat;
         bool solvable = true;
-        const auto fitGoals = [&] {
+        const auto fitGoals = [&](osg::Vec3f* separation = nullptr) {
             std::array<osg::Matrixf, 2> corrections;
             hands = goals;
             GripArmLimits limits;
@@ -1114,6 +1121,19 @@ namespace MWRender
                 }
                 if (pass == 1)
                 {
+                    if (broad && grip.dual && !sides && !bottom && !picking && !stowing && !throwing)
+                    {
+                        // When one elbow reaches its limit, move the other
+                        // palm with it instead of twisting the entire rim.
+                        const auto right = palms[0].center * hands[0] - contact[0];
+                        const auto left = palms[1].center * hands[1] - contact[1];
+                        if ((right - left).length2() < 1.f)
+                            break;
+                        const auto shift = right.length2() > left.length2() ? right : left;
+                        for (auto& target : contact)
+                            target += shift;
+                        continue;
+                    }
                     if (!sides || corner || picking || stowing || throwing)
                         break;
                     // A long reach can narrow the solved span by more than
@@ -1263,7 +1283,7 @@ namespace MWRender
                 if ((near * ahead < 12.f && near * up > -12.f) || (!bottom && near * up > -2.f && grip.half.z() > 13.f))
                     return false;
             }
-            return picking || stowing || (cameraClear() && clear(position + eye, rotation));
+            return picking || stowing || (cameraClear(separation) && clear(position + eye, rotation, separation));
         };
         // Evaluate candidates without changing the displayed skeleton. The
         // collision predicate applies to the final, joint-limited hand pose.
@@ -1507,7 +1527,7 @@ namespace MWRender
                 distance = std::max(distance,
                     (osg::Vec3f(target[i].getTrans()) - osg::Vec3f(previousHands[i].getTrans())).length());
             }
-            const auto blend = [&](float weight) {
+            const auto blend = [&](float weight, const osg::Vec3f& offset = {}, osg::Vec3f* separation = nullptr) {
                 rotation = targetRotation;
                 depth = targetDepth;
                 for (unsigned i = 0; i < count; ++i)
@@ -1515,14 +1535,39 @@ namespace MWRender
                     osg::Quat orientation;
                     orientation.slerp(weight, previousHands[i].getRotate(), target[i].getRotate());
                     goals[i] = osg::Matrixf::rotate(orientation);
-                    goals[i].setTrans(previousHands[i].getTrans() * (1.f - weight) + target[i].getTrans() * weight);
+                    goals[i].setTrans(previousHands[i].getTrans() * (1.f - weight)
+                        + target[i].getTrans() * weight + offset);
                 }
-                return fitGoals();
+                return fitGoals(separation);
             };
             const float maxSpeed = (raiseWeight > 0.f || stowing) ? 320.f : 90.f;
             const float weight = std::min(float(1. - std::exp(-16. * elapsed)),
                 float(maxSpeed * elapsed) / std::max(distance, .001f));
-            if (!blend(weight))
+            const auto followContact = [&] {
+                osg::Vec3f separation;
+                if (blend(weight, {}, broad ? &separation : nullptr))
+                    return true;
+
+                // A post can separate two valid poses. Sliding both hands
+                // along its face keeps us on the current side. Searching
+                // only the segment to the target can jump across the post.
+                // Bound the correction so a deep overlap still follows
+                // the validated retraction below.
+                constexpr float maxSlide = 8.f;
+                osg::Vec3f offset;
+                for (unsigned attempt = 0; attempt < 5 && separation.length2() > 0.f; ++attempt)
+                {
+                    const float length = separation.normalize();
+                    offset += separation * (length + .5f);
+                    if (offset.length2() > maxSlide * maxSlide)
+                        break;
+                    separation = {};
+                    if (blend(weight, offset, &separation))
+                        return true;
+                }
+                return false;
+            };
+            if (!followContact())
             {
                 // Walking into an obstacle can require faster correction.
                 // Keep the nearest tested safe blend instead of easing through

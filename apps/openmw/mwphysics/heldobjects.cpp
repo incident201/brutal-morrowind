@@ -262,7 +262,7 @@ namespace MWPhysics
     }
 
     bool PhysicsTaskScheduler::heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
-        const osg::Vec3f& eye) const
+        const osg::Vec3f& eye, osg::Vec3f* separation) const
     {
         if (!mHeldState.body)
             return false;
@@ -280,7 +280,14 @@ namespace MWPhysics
             mWorld.GetNarrowPhaseQuery().CollideShape(body->GetShape(), scale, transform, settings,
                 pose.GetTranslation(), hits, bpObstacles, GripObstacles{});
             camera.CollideShape(body->GetShape(), scale, transform, settings, pose.GetTranslation(), hits);
-            return !hits.HadHit() || hits.mHit.mPenetrationDepth <= .1f;
+            if (!hits.HadHit() || hits.mHit.mPenetrationDepth <= .1f)
+                return true;
+            if (separation)
+            {
+                const auto away = -hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+                *separation = Misc::Convert::toOsg(away * hits.mHit.mPenetrationDepth);
+            }
+            return false;
         };
         if (mHeldState.fragment.empty())
             return clear(mHeldState.body, pose);

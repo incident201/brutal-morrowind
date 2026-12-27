@@ -384,7 +384,8 @@ namespace MWPhysics
         void placeHeldObject(const osg::Vec3f& origin, const osg::Quat& rotation, float duration);
         float sweepHeldObject(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& rotation,
             osg::Vec3f* outNormal = nullptr) const;
-        bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation, const osg::Vec3f& eye) const;
+        bool heldObjectPoseClear(const osg::Vec3f& origin, const osg::Quat& rotation,
+            const osg::Vec3f& eye, osg::Vec3f* separation) const;
         bool releaseHeldObject(const MWWorld::Ptr& holder, const osg::Vec3f& eyePos, const osg::Vec3f& throwDir,
             float throwSpeed, bool adrenaline, bool leaveInPlace = false);
         bool stickDynamicObject(const MWWorld::Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation);

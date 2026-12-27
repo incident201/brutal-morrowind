@@ -1168,8 +1168,8 @@ namespace MWWorld
                                    osg::Vec3f* normal) {
                 return mPhysics->sweepHeldObject(from, to, orientation, normal);
             };
-            const auto clear = [&](const osg::Vec3f& origin, const osg::Quat& orientation) {
-                return mPhysics->heldObjectPoseClear(origin, orientation, eye);
+            const auto clear = [&](const osg::Vec3f& origin, const osg::Quat& orientation, osg::Vec3f* separation) {
+                return mPhysics->heldObjectPoseClear(origin, orientation, eye, separation);
             };
             const auto result = animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
                 eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted, realDuration);

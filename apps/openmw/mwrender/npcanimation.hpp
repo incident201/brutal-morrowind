@@ -694,7 +694,7 @@ namespace MWRender
         HeldGripResult fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
             const osg::Vec3f& eye, const osg::Quat& view,
             const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& sweep,
-            const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
+            const std::function<bool(const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& clear,
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
             float realDuration = -1.f);
         struct HeldObjectCullCallbacks

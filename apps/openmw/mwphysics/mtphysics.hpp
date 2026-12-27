@@ -227,7 +227,8 @@ namespace MWPhysics
         void setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object);
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
             const osg::Quat& rotation, osg::Vec3f* outNormal = nullptr) const;
-        bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation, const osg::Vec3f& eye) const;
+        bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
+            const osg::Vec3f& eye, osg::Vec3f* separation) const;
         struct SpearFlightParams
         {
             bool spearWeapon = false;
