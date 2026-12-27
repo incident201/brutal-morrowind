@@ -139,6 +139,7 @@ namespace MWMechanics
 
         void forceStateUpdate(const MWWorld::Ptr& ptr) override;
         bool requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent) override;
+        bool isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const override;
         void swordClinchInput(bool pressed) override;
         void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason) override;
         bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) override;

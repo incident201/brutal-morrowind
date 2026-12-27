@@ -112,6 +112,12 @@ namespace MWMechanics
         }
     }
 
+    bool Actors::isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const
+    {
+        const auto it = mIndex.find(actor.mRef);
+        return it != mIndex.end() && it->second->getCharacterController().isBrutalChargedStrokeActive();
+    }
+
     bool Actors::requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent)
     {
         if (player != getPlayer() || opponent == player || opponent.isEmpty() || mSwordClinch || mPlayerGrab)

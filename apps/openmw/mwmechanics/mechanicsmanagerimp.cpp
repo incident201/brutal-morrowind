@@ -750,6 +750,11 @@ namespace MWMechanics
         return mActors.requestSwordClinch(player, opponent);
     }
 
+    bool MechanicsManager::isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const
+    {
+        return mActors.isBrutalChargedStrokeActive(actor);
+    }
+
     void MechanicsManager::swordClinchInput(bool pressed)
     {
         mActors.swordClinchInput(pressed);

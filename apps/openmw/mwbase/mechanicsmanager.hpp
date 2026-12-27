@@ -174,6 +174,7 @@ namespace MWBase
 
         virtual void forceStateUpdate(const MWWorld::Ptr& ptr) = 0;
         virtual bool requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent) = 0;
+        virtual bool isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const = 0;
         virtual void swordClinchInput(bool pressed) = 0;
         virtual void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason) = 0;
         virtual bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) = 0;

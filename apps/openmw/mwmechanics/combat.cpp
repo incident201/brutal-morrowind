@@ -1356,10 +1356,55 @@ namespace MWMechanics
         return brutalGuardBreakingAttack(attacker, strength);
     }
 
+    namespace
+    {
+        // Two charged swings meeting head-on start the existing sword clinch.
+        bool tryChargedClash(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float strength,
+            const osg::Vec3f& hitPosition, WeaponGuardContact& guard)
+        {
+            const MWWorld::Ptr player = getPlayer();
+            if (attacker != player && victim != player)
+                return false;
+            // Same threshold for both sides. NPCs do not rely on the guard-break flag here.
+            if (strength < .8f || isBrutalWeakMeleeStrike(attacker))
+                return false;
+            // The victim's swing has not landed: its exhaustion snapshot still describes the
+            // previous strike, and a ready adrenaline charge is only consumed on contact.
+            if ((brutalCombatStaminaEnabled() && isBrutalMeleeExhausted(victim))
+                || !victim.getClass().getCreatureStats(victim).mPowerStrike.token.empty())
+                return false;
+            if (attacker == player && attacker.getClass().getCreatureStats(attacker).mBrutalFastStrike)
+                return false;
+            if (!isInFrontalGuard(attacker, victim) || !isInFrontalGuard(victim, attacker))
+                return false;
+            const auto mechanics = MWBase::Environment::get().getMechanicsManager();
+            if (!mechanics->isBrutalChargedStrokeActive(victim))
+                return false;
+            // requestSwordClinch checks weapons, distance, stamina and cooldown.
+            if (!mechanics->requestSwordClinch(player, attacker == player ? victim : attacker))
+                return false;
+            Log(Debug::Info) << "BRUTAL_CHARGED_CLINCH started by charged clash: attacker="
+                             << attacker.getCellRef().getRefId() << " victim=" << victim.getCellRef().getRefId()
+                             << " attackerStrength=" << strength;
+            // Report the victim's blade as the contact, like a weapon parry: the impact effects
+            // then show blade sparks instead of looking for a shield.
+            const auto& inventory = victim.getClass().getInventoryStore(victim);
+            const auto blade = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+            if (blade != inventory.end() && blade->getType() == ESM::Weapon::sRecordId)
+                guard = { blade->getCellRef().getRefId(), hitPosition, {} };
+            MWBase::Environment::get().getSoundManager()->playSound3D(
+                victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+            return true;
+        }
+    }
+
     bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered, const MeleeSweepHitInfo* sweepInfo)
     {
+        if (!brutalPowered && tryChargedClash(attacker, blocker, attackStrength, hitPosition, guard))
+            return true;
+
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
         const bool specialGuard = blockerAnim && blockerAnim->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
