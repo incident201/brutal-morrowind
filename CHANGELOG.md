@@ -1,8 +1,8 @@
-Brutal Morrowind nextgen (unreleased)
--------------------------------------
+Brutal Morrowind 0.6.0-preview.1
+---------------------------------
 
     Updated the engine to the OpenMW 0.52.0 release. This includes the fix for incorrect material and sunlight values on Intel Gen8 graphics under Windows.
-    When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 76.
+    When upgrading from 0.5.2 or another build with an older import, select Import and play once to generate Dark Messiah assets with recipe 79.
     Release a charged attack while sprinting in first person to sweep a claymore up from the left, cut diagonally down with a battle axe or drive a warhammer down from overhead. Each delivers one heavy blow and recoils if it meets a wall.
     In first person both hands now hold the spear low with the thumbs across the shaft. Jabs vary their aim, wrist roll and recoil. They extend farther, especially on a full charge. The left hand guides the first two jabs and lets go before the spear rises. The right hand briefly releases the shaft and catches it from above, thumb toward the butt, for one-handed high and charged thrusts.
     NPCs and compatible humanoid creatures can push with both hands or drive a shoulder into a nearby opponent. Their equipment, stance and Strength determine which move they can use.
@@ -24,7 +24,7 @@ Brutal Morrowind nextgen (unreleased)
     If the same slash can also split the torso, aiming closer to the waist selects the torso. Aiming closer to a wrist or the grip cuts the wrists crossed by the blade.
     An adrenaline hit against a weapon guard disarms above 30% health and can sever wrists at 30% or below. Shield blocks are excluded.
     The injured NPC drops any drawn weapon and retreats at 1 HP for 6–10 seconds or until taking more damage. A spellcaster keeps any sheathed weapon. Saving and loading preserves which hands were cut and the remaining time.
-    Because nextgen introduces major changes and new defaults, upgrading from an earlier version resets the Brutal Morrowind script settings once to the new defaults; subsequent user changes are preserved.
+    Because 0.6.0-preview.1 introduces major changes and new defaults, upgrading from an earlier version resets the Brutal Morrowind script settings once to the new defaults; subsequent user changes are preserved.
     Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
     Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
     After a knockdown or throw, the player now gets up from the back or stomach. The first-person view follows the rise and the hands return to guard together.

@@ -4,9 +4,9 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The nextgen engine and launcher expect **Dark Messiah recipe 76**. For
-older imports, select **Import and play** once to generate the new first-person
-spear animations. Check the installed package with
+The 0.6.0-preview.1 engine and launcher expect **Dark Messiah recipe 79**. For
+older imports, select **Import and play** once to generate the new animations.
+Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)
 and [engine](../components/misc/darkmessiahdata.hpp) must agree.
 
@@ -1014,7 +1014,7 @@ a raised claymore or axe adds a short transfer from overhead to the loaded
 side. Each rush has one forward impulse and one full-strength impact. The
 hammer uses chop damage and the blades use slash damage. A wall contact
 during the swing interrupts it and brings both hands back on the incoming
-side. These clips ship with the game and use the existing recipe 76 import.
+side. These clips ship with the game and use the existing recipe 79 import.
 
 A fresh attack pressed in the air shows the falling preparation immediately,
 instead of first showing a directional ground windup. This preparation alone
