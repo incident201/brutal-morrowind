@@ -716,6 +716,20 @@ namespace
         EXPECT_FALSE(torso->IsActive());
     }
 
+    TEST(DynamicTransform, ContinuousWhenSlowMotionSwitchesToHalfSteps)
+    {
+        constexpr float tick = 1.f / 120.f;
+        // Full tick pair [0, 2], then half tick pair [2, 3]. Five frames
+        // per half tick should move the rendered point from 1 to 3 uniformly.
+        for (int i = 0; i <= 5; ++i)
+        {
+            const float t = i / 5.f;
+            EXPECT_NEAR(2 * dynamicsInterpolation(t * tick, 2 * tick, tick), 1.f + t, 1e-6f);
+            EXPECT_NEAR(2 + dynamicsInterpolation(t * tick, tick, tick), 2.f + t, 1e-6f);
+            EXPECT_NEAR(dynamicsInterpolation(t * tick, tick, tick * 2), t, 1e-6f);
+        }
+    }
+
     TEST_F(JoltWorld, LooseMeshInterpolatesAroundItsCenterBetweenDynamicsSteps)
     {
         struct NoStats : Misc::FrameStats

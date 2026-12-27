@@ -9,6 +9,16 @@
 
 namespace MWPhysics
 {
+    // Sample one target tick behind the simulation clock. A full actor
+    // step can be followed by a half step (e.g. entering slow motion).
+    // Waiting a full step to show it would skip half its motion when the
+    // next pair of samples arrives.
+    inline float dynamicsInterpolation(float remainder, float lastStep, float targetStep)
+    {
+        const float delay = std::min(targetStep, lastStep);
+        return std::clamp(1.f - (delay - remainder) / std::max(lastStep, 1e-4f), 0.f, 1.f);
+    }
+
     // Render-only history of completed outer physics steps. Reading it never
     // changes the authoritative body, velocities, collision shape or save pose.
     class DynamicTransformHistory

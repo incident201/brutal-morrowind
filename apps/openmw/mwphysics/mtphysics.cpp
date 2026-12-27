@@ -1463,8 +1463,7 @@ namespace MWPhysics
             mDynamicsTimeAccum = timeAccum;
             mLastDynamicsStepDt = dt;
         }
-        mRagdollInterpolation
-            = std::clamp(mDynamicsTimeAccum / std::max(mLastDynamicsStepDt, 1e-4f), 0.f, 1.f);
+        mRagdollInterpolation = dynamicsInterpolation(mDynamicsTimeAccum, mLastDynamicsStepDt, dynamicsTargetDt);
         for (auto& sim : simulations)
             std::visit(Visitors::Sync{ numSteps != 0, timeAccum, dt, this }, sim);
         simulations.clear();
