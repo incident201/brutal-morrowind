@@ -716,6 +716,47 @@ namespace
         EXPECT_FALSE(torso->IsActive());
     }
 
+    TEST_F(JoltWorld, LooseMeshInterpolatesAroundItsCenterBetweenDynamicsSteps)
+    {
+        struct NoStats : Misc::FrameStats
+        {
+            bool collectStats(const std::string&) const override { return false; }
+            void setAttribute(unsigned int, const std::string&, double) override {}
+        } stats;
+        std::vector<Simulation> simulations;
+        float accumulated = 0.f;
+        const auto frame = [&](float dt) {
+            accumulated += dt;
+            mScheduler.applyQueuedMovements(dt, accumulated, simulations, Misc::FrameClock::now(), 1, stats);
+        };
+        const Vec3 offset(3, -2, 1);
+        auto* hand = add(new JPH::RotatedTranslatedShape(offset, Quat::sIdentity(), new JPH::BoxShape(Vec3(3, 2, 1))),
+            RVec3(10, 20, 50), ObjectLayers::LOOSE_MESH);
+        const auto start = hand->GetCenterOfMassTransform();
+        mScheduler.bodies().SetLinearAndAngularVelocity(hand->GetID(), Vec3(56, 44, 52), Vec3(5, 8, 2));
+        constexpr float stepDt = 1.f / 120.f;
+        frame(stepDt);
+        const auto end = hand->GetCenterOfMassTransform();
+        ASSERT_GT((end.GetTranslation() - start.GetTranslation()).Length(), .5f);
+        for (int i = 0; i < 5; ++i)
+        {
+            if (i > 0)
+                frame(stepDt / 5);
+            const float alpha = i / 5.f;
+            const auto pose = mScheduler.renderedLooseMeshTransform(*hand);
+            const auto center = start.GetTranslation() + (end.GetTranslation() - start.GetTranslation()) * alpha;
+            const auto rotation = start.GetQuaternion().SLERP(end.GetQuaternion(), alpha);
+            EXPECT_LT((pose * offset - center).Length(), .0001f);
+            EXPECT_LT((pose.GetAxisX() - rotation * Vec3::sAxisX()).Length(), .0001f);
+            EXPECT_EQ(hand->GetCenterOfMassTransform(), end);
+        }
+        mScheduler.bodies().DeactivateBody(hand->GetID());
+        EXPECT_EQ(mScheduler.renderedLooseMeshTransform(*hand), hand->GetWorldTransform());
+        mScheduler.destroyCollisionObject(hand);
+        mBodies.pop_back();
+        EXPECT_FALSE(mScheduler.hasTrackedDynamics());
+    }
+
     TEST_F(JoltWorld, PublishSleepingPropOnceAndRefreshItOnWakeOrExternalMove)
     {
         MWClass::Miscellaneous::registerSelf();

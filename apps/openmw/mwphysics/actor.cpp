@@ -179,7 +179,8 @@ namespace MWPhysics
             return;
         }
         const unsigned mask = wound.resolvedMask();
-        auto* animation = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
+        auto* animation
+            = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
         if (!animation)
         {
             for (auto& body : mHands)
@@ -203,15 +204,15 @@ namespace MWPhysics
                     mTaskScheduler->destroyCollisionObject(std::exchange(mHands[side], nullptr));
                 continue;
             }
-            const char* name = side ? "Bip01 R Hand" : "Bip01 L Hand";
-            const auto pose = animation->getBoneWorldMatrix(name);
-            if (!pose)
-                continue;
-            const auto scale = osg::Matrixf::scale(pose->getScale());
             auto& body = mHands[side];
-            float* saved = wound.mHands.data() + side * 7;
             if (!body)
             {
+                const char* name = side ? "Bip01 R Hand" : "Bip01 L Hand";
+                const auto pose = animation->getBoneWorldMatrix(name);
+                if (!pose)
+                    continue;
+                const auto scale = osg::Matrixf::scale(pose->getScale());
+                const float* saved = wound.mHands.data() + side * 7;
                 osg::Vec3f position(saved[0], saved[1], saved[2]);
                 osg::Quat rotation(saved[3], saved[4], saved[5], saved[6]);
                 const bool resume = std::abs(rotation.length2() - 1.) < .001
@@ -257,6 +258,23 @@ namespace MWPhysics
                     continue;
                 mTaskScheduler->addCollisionObject(body, true);
             }
+        }
+    }
+
+    void Actor::syncSeveredHands()
+    {
+        auto* animation
+            = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
+        if (!animation)
+            return;
+        auto& wound = mPtr.getClass().getCreatureStats(mPtr).mWristWound;
+        for (unsigned side = 0; side < mHands.size(); ++side)
+        {
+            const auto* body = mHands[side];
+            if (!body)
+                continue;
+            // Save the completed physics step, independent of the render clock.
+            float* saved = wound.mHands.data() + side * 7;
             JPH::RVec3 pos;
             JPH::Quat rot;
             mTaskScheduler->bodies().GetPositionAndRotation(body->GetID(), pos, rot);
@@ -264,8 +282,13 @@ namespace MWPhysics
                 saved[i] = pos[i];
             for (int i = 0; i < 4; ++i)
                 saved[i + 3] = rot.GetXYZW()[i];
-            auto transform = scale * osg::Matrixf::rotate(Misc::Convert::toOsg(rot));
-            transform.setTrans(Misc::Convert::toOsg(pos));
+            const auto pose = animation->getBoneWorldMatrix(side ? "Bip01 R Hand" : "Bip01 L Hand");
+            if (!pose)
+                continue;
+            const auto rendered = mTaskScheduler->renderedLooseMeshTransform(*body);
+            auto transform = osg::Matrixf::scale(pose->getScale())
+                * osg::Matrixf::rotate(Misc::Convert::toOsg(rendered.GetQuaternion()));
+            transform.setTrans(Misc::Convert::toOsg(rendered.GetTranslation()));
             animation->setSeveredHandPose(side, transform);
         }
     }

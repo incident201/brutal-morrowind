@@ -87,7 +87,7 @@ namespace MWPhysics
         bool hasRagdollInBox(const JPH::AABox& box) const;
         bool hasTrackedDynamics() const
         {
-            return !mRagdollTransforms.empty() || !mDynamicTransforms.empty() || mTrackedLooseBodies > 0;
+            return !mRagdollTransforms.empty() || !mDynamicTransforms.empty() || !mLooseTransforms.empty();
         }
         bool applyRagdollCorpseImpulse(RagdollStepAction* action, std::size_t part, const JPH::Vec3& point,
             const JPH::Vec3& localDeltaV, const JPH::Vec3& carryDeltaV, bool isMelee);
@@ -188,6 +188,7 @@ namespace MWPhysics
         void restoreRagdollPart(JPH::Body& body, const JPH::RMat44& transform,
             const JPH::Vec3& linear, const JPH::Vec3& angular);
         JPH::RMat44 renderedRagdollTransform(const JPH::Body& body, std::optional<float> interpolation) const;
+        JPH::RMat44 renderedLooseMeshTransform(const JPH::Body& body) const;
         void readRigidBodyTransformsInto(const std::vector<JPH::Body*>& bodies,
             std::vector<JPH::RMat44>& transforms, std::vector<JPH::Vec3>* linear = nullptr,
             std::vector<JPH::Vec3>* angular = nullptr, std::vector<JPH::RMat44>* rendered = nullptr,
@@ -376,7 +377,8 @@ namespace MWPhysics
             unsigned pushes = 0;
         };
         std::unordered_map<const JPH::Body*, RagdollBodyState> mRagdollTransforms;
-        std::size_t mTrackedLooseBodies = 0;
+        // Standalone fragments have no Object and must not count towards ragdoll crowd thresholds.
+        std::unordered_map<const JPH::Body*, DynamicTransformHistory> mLooseTransforms;
         std::vector<RagdollStepAction*> mRagdollActions;
         struct SuperKickProjectile
         {

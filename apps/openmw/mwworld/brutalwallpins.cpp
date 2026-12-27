@@ -872,15 +872,15 @@ namespace MWWorld
             return (localFrameT * worldFrame).getRotate();
         }
 
-        osg::Vec3f computeCarryWeaponOrigin(const osg::Vec3f& partCenter, const osg::Vec3f& pinDir,
-            float partClearance, float weaponTipY, float weaponBladeLength)
+        osg::Vec3f carryWeaponOffset(
+            const osg::Vec3f& pinDir, float partClearance, float weaponTipY, float weaponBladeLength)
         {
             // Keep the blade driven deeply through the impaled body during flight so the tip
             // clearly protrudes out the back while the hilt sits close to the front surface.
             const float partRadius = std::max(4.f, partClearance - 1.5f);
             const float excess = std::max(8.f, weaponBladeLength - partRadius * 2.f);
             const float tipAhead = partRadius + std::clamp(excess * 0.65f, 6.f, 26.f);
-            return partCenter + pinDir * (tipAhead - weaponTipY);
+            return pinDir * (tipAhead - weaponTipY);
         }
     }
 
@@ -978,10 +978,11 @@ namespace MWWorld
             return false;
 
         mPhysics->setDynamicObjectKinematicForPin(item);
-        const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, part);
-        const osg::Vec3f carryOrigin = computeCarryWeaponOrigin(
-            partCenter, probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength);
-        syncDynamicObject(item, carryOrigin, weaponRot, carryOrigin, weaponRot, true);
+        osg::Vec3f renderedCenter;
+        const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, part, &renderedCenter);
+        const auto offset = carryWeaponOffset(probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength);
+        const osg::Vec3f carryOrigin = partCenter + offset;
+        syncDynamicObject(item, carryOrigin, weaponRot, renderedCenter + offset, weaponRot, true);
         const Ptr movedWeapon = safeItem.ptrOrEmpty();
         victim = safeVictim.ptrOrEmpty();
         if (movedWeapon.isEmpty() || !movedWeapon.isInCell() || movedWeapon.mRef->isDeleted()
@@ -1088,11 +1089,15 @@ namespace MWWorld
 
                 if (status == MWPhysics::WallPinCarryStatus::Carrying)
                 {
-                    const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, rec.part);
-                    const osg::Vec3f carryOrigin = computeCarryWeaponOrigin(
-                        partCenter, rec.pinDir, rec.partClearance, rec.weaponTipY, rec.weaponBladeLength);
+                    osg::Vec3f renderedCenter;
+                    const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, rec.part, &renderedCenter);
+                    const auto offset = carryWeaponOffset(
+                        rec.pinDir, rec.partClearance, rec.weaponTipY, rec.weaponBladeLength);
+                    const osg::Vec3f carryOrigin = partCenter + offset;
                     rec.weaponOrigin = carryOrigin;
-                    syncDynamicObject(weapon, carryOrigin, rec.weaponRot, carryOrigin, rec.weaponRot, true);
+                    // This weapon is kinematic during carry. Follow the visible link
+                    // between ticks while keeping the pin and collider on the real body.
+                    syncDynamicObject(weapon, carryOrigin, rec.weaponRot, renderedCenter + offset, rec.weaponRot, true);
                     weapon = rec.weapon.ptrOrEmpty();
                     if (!weapon.isEmpty())
                         mPhysics->setPinnedWeaponPose(weapon, carryOrigin, rec.weaponRot);

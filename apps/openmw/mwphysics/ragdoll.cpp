@@ -4820,10 +4820,16 @@ namespace MWPhysics
         return bestPart;
     }
 
-    osg::Vec3f Ragdoll::getPartCenter(std::size_t part) const
+    osg::Vec3f Ragdoll::getPartCenter(std::size_t part, osg::Vec3f* rendered) const
     {
         if (part < mParts.size() && mParts[part]->mBody)
-            return Misc::Convert::toOsg(mParts[part]->mBody->GetCenterOfMassPosition());
+        {
+            const auto& body = *mParts[part]->mBody;
+            if (rendered)
+                *rendered = Misc::Convert::toOsg(
+                    mTaskScheduler->renderedRagdollTransform(body, std::nullopt).GetTranslation());
+            return Misc::Convert::toOsg(body.GetCenterOfMassPosition());
+        }
         return {};
     }
 

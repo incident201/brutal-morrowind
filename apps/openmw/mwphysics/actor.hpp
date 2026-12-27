@@ -38,6 +38,7 @@ namespace MWPhysics
             bool canWaterWalk, DetourNavigator::CollisionShapeType collisionShapeType);
         ~Actor() override;
         void updateSeveredHands();
+        void syncSeveredHands();
         bool hasDetachedHands() const { return mHands[0] || mHands[1]; }
 
         Actor(const Actor&) = delete;

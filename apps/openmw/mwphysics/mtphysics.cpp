@@ -1102,9 +1102,17 @@ namespace MWPhysics
 
     void PhysicsTaskScheduler::addCollisionObject(JPH::Body* body, bool activate)
     {
-        if (body && body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic())
-            ++mTrackedLooseBodies;
+        if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic())
+            mLooseTransforms.try_emplace(body, body->GetCenterOfMassTransform());
         bodies().AddBody(body->GetID(), activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+    }
+
+    JPH::RMat44 PhysicsTaskScheduler::renderedLooseMeshTransform(const JPH::Body& body) const
+    {
+        if (!body.IsActive())
+            return body.GetWorldTransform();
+        const auto center = mLooseTransforms.at(&body).rendered(mRagdollInterpolation);
+        return dynamicItemRoot(center, body.GetShape()->GetCenterOfMass(), 1.f);
     }
 
     void PhysicsTaskScheduler::forgetBodyExclusions(const JPH::Body& body)
@@ -1117,8 +1125,8 @@ namespace MWPhysics
     {
         if (!body)
             return;
-        if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic() && mTrackedLooseBodies > 0)
-            --mTrackedLooseBodies;
+        if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH)
+            mLooseTransforms.erase(body);
         forgetBody(body);
         const auto id = body->GetID();
         if (body->IsInBroadPhase())
@@ -1753,6 +1761,13 @@ namespace MWPhysics
         for (auto& [body, history] : mRagdollTransforms)
             if (body->IsActive() || !history.settled())
                 history.advance(body->GetCenterOfMassTransform());
+        for (auto& [body, history] : mLooseTransforms)
+        {
+            if (body->IsActive())
+                history.advance(body->GetCenterOfMassTransform());
+            else if (!history.settled())
+                history.reset(body->GetCenterOfMassTransform());
+        }
         for (auto& [body, prop] : mDynamicTransforms)
         {
             if (prop.atPublishedRest(*body))

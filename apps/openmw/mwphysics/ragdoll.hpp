@@ -184,7 +184,7 @@ namespace MWPhysics
         std::map<std::string, double> getSuperKickState() const;
         void guardSuperKickSpawn();
         std::size_t chooseWallPinPart(const osg::Vec3f& hitPos, bool headHit, float& outClearance) const;
-        osg::Vec3f getPartCenter(std::size_t part) const;
+        osg::Vec3f getPartCenter(std::size_t part, osg::Vec3f* rendered = nullptr) const;
         bool startWallPinCarry(std::size_t part, const osg::Vec3f& wallPos, const osg::Vec3f& wallNormal,
             const osg::Vec3f& pinDir, float carrySpeed, float maxTime, float partClearance);
         WallPinCarryStatus pollWallPinCarry(

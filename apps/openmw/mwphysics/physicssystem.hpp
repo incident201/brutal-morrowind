@@ -401,7 +401,7 @@ namespace MWPhysics
         bool promoteRagdollToCorpse(const MWWorld::Ptr& ptr);
         bool chooseRagdollWallPinPart(const MWWorld::Ptr& victim, const osg::Vec3f& hitPos, bool headHit,
             std::size_t& outPart, float& outClearance) const;
-        osg::Vec3f getRagdollPartCenter(const MWWorld::Ptr& victim, std::size_t part) const;
+        osg::Vec3f getRagdollPartCenter(const MWWorld::Ptr& victim, std::size_t part, osg::Vec3f* rendered = nullptr) const;
         bool startRagdollWallPinCarry(const MWWorld::Ptr& victim, std::size_t part, const osg::Vec3f& wallPos,
             const osg::Vec3f& wallNormal, const osg::Vec3f& pinDir, float carrySpeed, float maxTime,
             float partClearance);
@@ -718,6 +718,7 @@ namespace MWPhysics
         std::unique_ptr<MWRender::JoltDebugDrawer> mDebugDrawer;
 
         std::vector<Simulation> mSimulations;
+        std::vector<std::weak_ptr<Actor>> mSeveredHandOwners;
         std::vector<std::pair<MWWorld::Ptr, osg::Vec3f>> mActorsPositions;
         MWWorld::Ptr mHeldObject;
         unsigned mHeldFragment = 0;

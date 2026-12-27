@@ -1055,7 +1055,11 @@ namespace MWPhysics
             auto ptr = physicActor->getPtr();
             if (physicActor->hasDetachedHands() || (ptr.getClass().isNpc()
                     && ptr.getClass().getCreatureStats(ptr).mWristWound.active()))
+            {
                 physicActor->updateSeveredHands();
+                if (physicActor->hasDetachedHands())
+                    mSeveredHandOwners.emplace_back(physicActor);
+            }
             if (!physicActor->isActive() || physicActor->isRagdoll())
                 continue;
 
@@ -1145,6 +1149,7 @@ namespace MWPhysics
         mTaskScheduler->resetCollidedObjects();
 
         mTimeAccum += dt;
+        mSeveredHandOwners.clear();
 
         if (skipSimulation)
             mTaskScheduler->resetSimulation(mActors);
@@ -3448,6 +3453,12 @@ namespace MWPhysics
                         standUpYaw.value_or(ptr.getRefData().getPosition().rot[2]), recoveryTotal, standUp);
             }
         }
+
+        // Hand nodes are local to the NPC. Convert from world space only after
+        // both living actors and ragdolls have moved, including cell changes.
+        for (const auto& owner : mSeveredHandOwners)
+            if (const auto actor = owner.lock())
+                actor->syncSeveredHands();
     }
 
     void PhysicsSystem::updateFootContacts()
@@ -5619,10 +5630,11 @@ namespace MWPhysics
         return true;
     }
 
-    osg::Vec3f PhysicsSystem::getRagdollPartCenter(const MWWorld::Ptr& victim, std::size_t part) const
+    osg::Vec3f PhysicsSystem::getRagdollPartCenter(
+        const MWWorld::Ptr& victim, std::size_t part, osg::Vec3f* rendered) const
     {
         const auto found = mRagdolls.find(victim.mRef);
-        return found != mRagdolls.end() ? found->second->getPartCenter(part) : osg::Vec3f();
+        return found != mRagdolls.end() ? found->second->getPartCenter(part, rendered) : osg::Vec3f();
     }
 
     bool PhysicsSystem::startRagdollWallPinCarry(const MWWorld::Ptr& victim, std::size_t part,
