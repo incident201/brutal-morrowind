@@ -36,6 +36,7 @@ namespace MWRender
         float minElbowBend = 0.f;
         float maxElbowBend = osg::PI;
         std::array<Elbow, 2> elbows;
+        osg::Vec3f origin; // Subtract before converting world positions to float.
     };
 
     // Rotate the clavicle about its own neck attachment to gain a little
@@ -110,7 +111,9 @@ namespace MWRender
                 {
                     auto path = bone->getParentalNodePaths().front();
                     path.pop_back();
-                    arm.parent = osg::computeLocalToWorld(path);
+                    auto parent = osg::computeLocalToWorld(path);
+                    parent.setTrans(parent.getTrans() - osg::Vec3d(limits.origin));
+                    arm.parent = parent;
                 }
                 arm.world[joint] = arm.source[joint] * (joint ? arm.world[joint - 1] : arm.parent);
                 ++joint;

@@ -247,6 +247,7 @@ namespace MWRender
         float mHeldGripVisibility = 1.f;
         float mHeldGripVisibilityTarget = 1.f;
         std::array<osg::Matrixf, 2> mHeldGripHands;
+        std::array<std::optional<osg::Matrixf>, 2> mHeldFingerContacts;
         double mHeldGripSimulationTime = -1.;
         osg::Matrixf mHeldGripPickupTransform;
         std::string mSwordWallGroup, mSwordWallKey;
@@ -692,7 +693,7 @@ namespace MWRender
         const HeldGripPose& getHeldGripPoseForAudit() const { return mHeldGripPose; }
         HeldGripResult fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip, const osg::Matrixf& pickupTransform,
             const osg::Vec3f& eye, const osg::Quat& view,
-            const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
+            const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& sweep,
             const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
             float realDuration = -1.f);

@@ -1164,8 +1164,9 @@ namespace MWWorld
             osg::Quat rotation;
             bool lifted = false;
             const osg::Vec3f eye(camera->getViewPosition());
-            const auto sweep = [&](const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& orientation) {
-                return mPhysics->sweepHeldObject(from, to, orientation);
+            const auto sweep = [&](const osg::Vec3f& from, const osg::Vec3f& to, const osg::Quat& orientation,
+                                   osg::Vec3f* normal) {
+                return mPhysics->sweepHeldObject(from, to, orientation, normal);
             };
             const auto clear = [&](const osg::Vec3f& origin, const osg::Quat& orientation) {
                 return mPhysics->heldObjectPoseClear(origin, orientation, eye);

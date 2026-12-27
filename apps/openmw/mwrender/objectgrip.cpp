@@ -4,6 +4,7 @@
 
 #include <cmath>
 
+#include <components/misc/strings/algorithm.hpp>
 #include <components/sceneutil/skeleton.hpp>
 
 #include "../mwphysics/physicssystem.hpp"
@@ -429,6 +430,39 @@ namespace MWRender
             }
         }
 
+        // A low load can hit the next riser before the player steps up.
+        // Probe with its actual oriented hull, leaving room for walking bob.
+        // An empty result means the bottom is already well above the feet.
+        template <class Sweep>
+        std::optional<osg::Vec3f> stepOffset(const MWPhysics::HeldObjectGrip& grip, const osg::Vec3f& origin,
+            const osg::Quat& rotation, const osg::Vec3f& ahead, float feetZ, const Sweep& sweep)
+        {
+            constexpr float clearance = 22.f;
+            const osg::Vec3f vertical(0, 0, 1);
+            const auto axis = rotation.inverse() * vertical;
+            float height = (origin + rotation * grip.center).z() - feetZ;
+            for (unsigned i = 0; i < 3; ++i)
+                height -= std::abs(axis[i]) * grip.half[i];
+            if (height >= clearance)
+                return std::nullopt;
+
+            osg::Vec3f normal;
+            osg::Vec3f forward(ahead.x(), ahead.y(), 0.f);
+            const auto probe = origin + forward * clearance;
+            constexpr float start = 2.f * clearance;
+            constexpr float margin = 4.f;
+            const float floor = sweep(probe + vertical * start, probe - vertical * margin, rotation, &normal);
+            if (floor <= 0.f || floor >= 1.f || normal.z() <= .65f)
+                return osg::Vec3f();
+
+            // Looking down, a vertical lift also brings the rim toward the
+            // face. Extend the arms a little to preserve space for the wrists.
+            const float lift = std::min(clearance - height, (1.f - floor) * (start + margin));
+            const float along = forward.normalize();
+            const float reach = std::clamp((-ahead.z() * lift - 17.f) / std::max(.1f, along), 0.f, 24.f);
+            return vertical * lift + forward * reach;
+        }
+
         osg::Quat alignObject(const MWPhysics::HeldObjectGrip& grip, osg::Vec3f length, osg::Vec3f depth)
         {
             if (length.normalize() < 1e-4f)
@@ -548,7 +582,7 @@ namespace MWRender
     NpcAnimation::HeldGripResult NpcAnimation::fitHeldObjectGrip(const MWPhysics::HeldObjectGrip& grip,
         const osg::Matrixf& pickupTransform,
         const osg::Vec3f& eye, const osg::Quat& view,
-        const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&)>& sweep,
+        const std::function<float(const osg::Vec3f&, const osg::Vec3f&, const osg::Quat&, osg::Vec3f*)>& sweep,
         const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
         const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
         float realDuration)
@@ -663,7 +697,13 @@ namespace MWRender
         if (!rightHand || (grip.dual && !leftHand))
             return HeldGripResult::Waiting;
 
-        std::array<osg::Matrixf, 2> original{ *rightHand, leftHand.value_or(osg::Matrixf()) }, goals = original;
+        std::array<osg::Matrixf, 2> original{ *rightHand, leftHand.value_or(osg::Matrixf()) };
+        // At exterior coordinates a float step can be large enough to flip
+        // a fingertip between two sides of a triangle. Solve close to the eye,
+        // adding the world origin only for collision queries and placement.
+        for (auto& hand : original)
+            hand.setTrans(osg::Vec3f(hand.getTrans()) - eye);
+        auto goals = original;
         const osg::Vec3f up = view * osg::Vec3f(0, 0, 1);
         const osg::Vec3f ahead = view * osg::Vec3f(0, 1, 0);
         const osg::Vec3f screenRight = view * osg::Vec3f(1, 0, 0);
@@ -677,7 +717,7 @@ namespace MWRender
                 // Keep the neck supported by the solved palm and use the eye
                 // and its screen-up direction to orient the visible face.
                 const auto support = palms[0].center * hand + normal * .35f;
-                auto facing = eye - (support + up * (grip.center - grip.contact).length());
+                auto facing = -(support + up * (grip.center - grip.contact).length());
                 if (facing.normalize() < .001f || std::abs(facing * up) > .98f)
                     facing = -ahead;
                 osg::Quat look;
@@ -856,7 +896,7 @@ namespace MWRender
                 // Pull wide loads in until both palms can actually straddle
                 // the corners without opening the proximal finger joints backwards.
                 const float reach = std::clamp(39.f - (grip.span - 26.f) * .75f, 30.f, 39.f);
-                const auto carry = eye + ahead * (wide ? reach : sides ? 34.f : 35.f)
+                const auto carry = ahead * (wide ? reach : sides ? 34.f : 35.f)
                     - up * std::clamp(rim + 3.f, 9.f, bottom ? 18.f : 20.f);
                 center += (carry - center) * holdWeight;
             }
@@ -925,49 +965,73 @@ namespace MWRender
                 goals[i].setTrans(goals[i].getTrans() + tuck);
         }
 
+        bool nearFloor = false;
         if (!picking && !throwing && !stowing)
         {
             // Measure room for the natural grip, before lowering it. This keeps
             // avoidance tied to approaching/leaving scenery instead of fading
             // a stationary pose only after every placement has failed.
             const auto naturalCenter = position + rotation * grip.center;
-            const auto aheadAtEyeHeight = position + up * ((eye - naturalCenter) * up);
+            const auto aheadAtEyeHeight = position + up * (-naturalCenter * up);
             const auto probeTarget = aheadAtEyeHeight + (position - aheadAtEyeHeight) * raiseWeight;
-            const float fraction = sweep(eye - rotation * grip.center, probeTarget, rotation);
+            const float fraction = sweep(eye - rotation * grip.center, probeTarget + eye, rotation, nullptr);
             const float obstruction = broad ? std::clamp((.55f - fraction) / .45f, 0.f, 1.f)
                                             : std::clamp((1.f - fraction) / .65f, 0.f, 1.f);
             mHeldGripVisibilityTarget = 1.f - obstruction;
             mHeldGripHidden = obstruction >= .999f;
-            const auto lower = up * ((broad ? 14.f : 52.f) * (1.f - getHeldGripOpacity()) * (1.f - raiseWeight));
-            position -= lower;
-            center -= lower;
-            for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
-                goals[i].setTrans(goals[i].getTrans() - lower);
+            if (broad && raiseWeight == 0.f)
+            {
+                const auto adjust = stepOffset(grip, eye + position, rotation, ahead,
+                    mPtr.getRefData().getPosition().pos[2], sweep);
+                if (adjust)
+                {
+                    nearFloor = true;
+                    center += *adjust;
+                    position += *adjust;
+                }
+            }
+            if (!nearFloor)
+            {
+                const auto lower = up * ((broad ? 14.f : 52.f) * (1.f - getHeldGripOpacity()) * (1.f - raiseWeight));
+                position -= lower;
+                center -= lower;
+                for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
+                    goals[i].setTrans(goals[i].getTrans() - lower);
+            }
         }
 
         osg::Vec3f avoidanceOffset;
         const auto retreat = [&] {
             const auto offset = rotation * grip.center;
-            const auto from = eye + avoidanceOffset - offset;
-            const float fraction = sweep(from, position, rotation);
+            const auto from = avoidanceOffset - offset;
+            osg::Vec3f normal;
+            const float fraction = sweep(from + eye, position + eye, rotation, &normal);
             const auto delta = from - position;
+            // A leg grazing a slope only needs clearance along the surface
+            // normal. Retracting the entire grip toward the eye can bring
+            // another leg down onto the next step. The final hull check also
+            // covers sharp edges and other surfaces along the new path.
+            if (nearFloor && fraction < 1.f && normal.z() > .82f)
+                return normal * (std::max(0.f, delta * normal) * (1.f - fraction) + 2.8f);
             const float margin = broad ? 2.8f : .65f;
             auto step = delta * std::min(1.f, 1.f - fraction + (fraction < 1.f ? margin / std::max(delta.length(), 1.f) : 0.f));
             // Pull a large item toward the chest. Moving the centre of a
             // tall crate toward the eye would sweep its upper edge over it.
             if (broad && !throwing && raiseWeight < 1.f)
             {
-                const float along = (position + rotation * pivot + step - eye) * ahead;
-                const float amount = std::clamp((25.f - along) / 14.f, 0.f, 1.f);
+                const float amount = std::clamp((-step * ahead - 5.f) / 28.f, 0.f, 1.f);
                 step -= up * std::max(0.f, step * up) * holdWeight;
-                if (!bottom && !sides)
-                    step += up * (amount * 4.f * holdWeight);
+                // Keep the elbows bent as a rim comes close to the chest.
+                // Lifting the wrists into the shoulders flips the forearms
+                // and makes the item pivot sharply about the near hand.
+                if (!bottom && !sides && !nearFloor)
+                    step -= up * (amount * 19.f * holdWeight);
             }
             return step;
         };
         // Reach towards the prop's actual contact point before pulling it in.
         // The arm solver limits extension for props near the edge of pickup range.
-        const osg::Vec3f startingContact = picking ? pivot * pickupTransform : osg::Vec3f();
+        const osg::Vec3f startingContact = picking ? pivot * pickupTransform - eye : osg::Vec3f();
         osg::Vec3f reachOffset;
         if (reachWeight > 0.f)
         {
@@ -990,7 +1054,7 @@ namespace MWRender
             // Keep the eye outside the prop's oriented render envelope. A
             // world-axis AABB grows as the player turns and can falsely reject
             // an unchanged grip, forcing a sudden switch to another pose.
-            const auto delta = rotation.inverse() * (eye - position) - grip.center;
+            const auto delta = rotation.inverse() * -position - grip.center;
             osg::Vec3f outside;
             for (unsigned axis = 0; axis < 3; ++axis)
                 outside[axis] = std::max(0.f, std::abs(delta[axis]) - grip.half[axis]);
@@ -999,13 +1063,14 @@ namespace MWRender
         const double elapsed = realDuration >= 0.f ? realDuration
                                                    : (frameStamp.getSimulationTime() - mHeldGripSimulationTime);
         const bool history = !picking && mHeldGripSimulationTime >= 0. && elapsed >= 0. && elapsed <= .15
-            && pickupTransform == mHeldGripPickupTransform;
+            && !mHeldGripDisplayPose.empty() && pickupTransform == mHeldGripPickupTransform;
         osg::Vec3f fittedRetreat;
         bool solvable = true;
         const auto fitGoals = [&] {
             std::array<osg::Matrixf, 2> corrections;
             hands = goals;
             GripArmLimits limits;
+            limits.origin = eye;
             limits.minElbowBend = .16f + holdWeight * (wide ? .08f : .36f);
             limits.clavicleTurn = wide ? .36f : 0.f;
             limits.maxElbowBend = 2.55f;
@@ -1192,13 +1257,13 @@ namespace MWRender
                     position += push * std::min(penetration, 1.65f);
                 }
             }
-            if (broad && !throwing && !picking && !stowing && raiseWeight < .1f)
+            if (broad && !nearFloor && !throwing && !picking && !stowing && raiseWeight < .1f)
             {
-                const auto near = position + rotation * pivot - eye;
+                const auto near = position + rotation * pivot;
                 if ((near * ahead < 12.f && near * up > -12.f) || (!bottom && near * up > -2.f && grip.half.z() > 13.f))
                     return false;
             }
-            return picking || stowing || (cameraClear() && clear(position, rotation));
+            return picking || stowing || (cameraClear() && clear(position + eye, rotation));
         };
         // Evaluate candidates without changing the displayed skeleton. The
         // collision predicate applies to the final, joint-limited hand pose.
@@ -1257,8 +1322,9 @@ namespace MWRender
                             auto pad = grip.surface->pads[i];
                             if (!sides && !bottom && grip.half.z() > 12.f && holdWeight > 0.f)
                             {
-                                const float along = (center - eye) * ahead;
-                                const float width = std::min(dualSpan, std::max(6.f, along * .49f));
+                                const float along = center * ahead;
+                                // Keep both hands on their part of the rim as the elbows fold.
+                                const float width = std::clamp(along * .49f, dualSpan * .85f, dualSpan);
                                 const float reach = dualSpan + (width - dualSpan) * holdWeight;
                                 pad = grip.surface->at(pivot.x() + (i == 0 ? reach : -reach));
                             }
@@ -1411,7 +1477,7 @@ namespace MWRender
             if (pickupTransform == mHeldGripPickupTransform && reapplyHeldGripPose(frameStamp))
             {
                 position = eye + view * mHeldGripPose.item;
-                rotation = view * mHeldGripViewRotation;
+                rotation = mHeldGripViewRotation * view;
             }
             else
             {
@@ -1432,12 +1498,12 @@ namespace MWRender
             const auto targetRotation = rotation;
             const auto targetDepth = depth;
             const auto targetClearance = heldClearance;
-            const auto viewToWorld = osg::Matrixf::rotate(view) * osg::Matrixf::translate(eye);
+            const auto viewRotation = osg::Matrixf::rotate(view);
             std::array<osg::Matrixf, 2> previousHands;
             float distance = 0.f;
             for (unsigned i = 0; i < count; ++i)
             {
-                previousHands[i] = mHeldGripHands[i] * viewToWorld;
+                previousHands[i] = mHeldGripHands[i] * viewRotation;
                 distance = std::max(distance,
                     (osg::Vec3f(target[i].getTrans()) - osg::Vec3f(previousHands[i].getTrans())).length());
             }
@@ -1484,6 +1550,13 @@ namespace MWRender
             }
         }
 
+        if (nearFloor)
+        {
+            // Use the fitted rim height, so visibility follows the hands
+            // smoothly even after the leading edge clears a step.
+            const float rim = (position + rotation * pivot) * up;
+            mHeldGripVisibilityTarget = std::min(mHeldGripVisibilityTarget, std::clamp(.85f - rim / 22.f, .4f, 1.f));
+        }
         const auto setPose = [&](osg::MatrixTransform* bone, const osg::Matrixf& pose) {
             mHeldGripSourcePose.emplace_back(bone, bone->getMatrix());
             bone->setMatrix(pose);
@@ -1536,6 +1609,59 @@ namespace MWRender
                     : wrapsShaft         ? std::clamp(1.37f - relativeThickness * .65f, .60f, 1.f)
                                          : std::clamp(.80f - .20f * relativeThickness, .27f, .64f);
                 const char* prefix = i == 0 ? "Bip01 R Finger" : "Bip01 L Finger";
+                const bool steady = grip.surface && history && !mHeldGripPose.picking && holdWeight == 1.f && !stowing;
+                // Keep the solved finger chain while its contact patch stays
+                // put. In particular a tiny wrist correction must not switch
+                // a thumb between two valid sides of the same rim. Compare
+                // against the last *fit* so small real changes accumulate.
+                if (steady)
+                {
+                    const auto inverse = rotation.inverse();
+                    osg::Matrixf contact = hand * osg::Matrixf::rotate(inverse);
+                    contact.setTrans(inverse * (osg::Vec3f(hand.getTrans()) - position));
+                    const auto& last = mHeldFingerContacts[i];
+                    // Tolerate 0.1 units of drift and about one degree of wrist rotation.
+                    const bool fixed = last
+                        && (contact.getTrans() - last->getTrans()).length2() < .01f
+                        && std::abs(contact.getRotate().asVec4() * last->getRotate().asVec4()) > .99997;
+                    if (fixed)
+                    {
+                        bool restored = false;
+                        for (const auto& [node, pose] : mHeldGripDisplayPose)
+                            if (node.valid() && Misc::StringUtils::ciStartsWith(node->getName(), prefix))
+                            {
+                                setPose(node.get(), pose);
+                                restored = true;
+                            }
+                        if (restored)
+                            continue;
+                    }
+                    mHeldFingerContacts[i] = contact;
+                }
+                else
+                    mHeldFingerContacts[i].reset();
+
+                const auto setFinger = [&](osg::MatrixTransform* bone, const osg::Matrixf& pose) {
+                    if (!steady)
+                        return setPose(bone, pose);
+                    const auto it = std::find_if(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
+                        [bone](const auto& entry) { return entry.first == bone; });
+                    if (it == mHeldGripDisplayPose.end())
+                        return setPose(bone, pose);
+                    const auto from = it->second.getRotate();
+                    const auto to = pose.getRotate();
+                    const double angle = 2. * std::acos(std::min(1., std::abs(from.asVec4() * to.asVec4())));
+                    if (angle <= .012)
+                        return setPose(bone, pose);
+                    // Keep phalanx lengths fixed while changing contact.
+                    // Finish the transition before reusing a solved pose.
+                    mHeldFingerContacts[i].reset();
+                    osg::Quat local;
+                    local.slerp(std::min(1. - std::exp(-24. * elapsed), 7. * elapsed / angle), from, to);
+                    auto blended = osg::Matrixf::rotate(local);
+                    blended.setTrans(pose.getTrans());
+                    setPose(bone, blended);
+                };
                 GripClearance clearance = heldClearance;
                 const float thickness = grip.shieldStraps ? strapRadius[i] : grip.thickness;
                 if (grip.shieldStraps)
@@ -1569,7 +1695,7 @@ namespace MWRender
                     clearance.origin = position;
                     clearance.inverse = rotation.inverse();
                 }
-                curlGripFingers(nodes, prefix, hand, palms[i], curl * graspWeight, clearance, setPose);
+                curlGripFingers(nodes, prefix, hand, palms[i], curl * graspWeight, clearance, setFinger);
                 if (grip.surface && !wrapsShaft && !broad)
                 {
                     clearance.plane = true;
@@ -1578,7 +1704,7 @@ namespace MWRender
                 }
                 if (wrapsShaft || grip.shield || grip.surface)
                     closeGripThumb(nodes, prefix, hand, palms[i], thickness, (fists ? .84f : .65f) * graspWeight,
-                        clearance, setPose);
+                        clearance, setFinger);
             }
         if (picking)
         {
@@ -1596,10 +1722,10 @@ namespace MWRender
             if (bone.valid() && std::none_of(mHeldGripDisplayPose.begin(), mHeldGripDisplayPose.end(),
                     [&](const auto& entry) { return entry.first == bone; }))
                 mHeldGripDisplayPose.emplace_back(bone, bone->getMatrix());
-        mHeldGripViewRotation = view.inverse() * rotation;
+        mHeldGripViewRotation = rotation * view.inverse();
         // Cache the completed fit: a later animation transition may restore the
         // source bones before a Lua audit runs on the following frame.
-        const auto worldToView = osg::Matrixf::translate(-eye) * osg::Matrixf::rotate(view.inverse());
+        const auto worldToView = osg::Matrixf::rotate(view.inverse());
         for (unsigned i = 0; i < count; ++i)
             mHeldGripHands[i] = hands[i] * worldToView;
         mHeldGripSimulationTime = frameStamp.getSimulationTime();
@@ -1607,9 +1733,10 @@ namespace MWRender
         const auto inverseView = view.inverse();
         mHeldGripPose = { frameStamp.getFrameNumber(), time, picking,
             inverseView * avoidanceOffset, inverseView * fittedRetreat,
-            inverseView * (osg::Vec3f(hands[0].getTrans()) - eye),
-            count > 1 ? inverseView * (osg::Vec3f(hands[1].getTrans()) - eye) : osg::Vec3f(),
-            inverseView * (position - eye) };
+            inverseView * osg::Vec3f(hands[0].getTrans()),
+            count > 1 ? inverseView * osg::Vec3f(hands[1].getTrans()) : osg::Vec3f(),
+            inverseView * position };
+        position += eye;
         return HeldGripResult::Placed;
     }
 }
