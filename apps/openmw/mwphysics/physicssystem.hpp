@@ -418,6 +418,7 @@ namespace MWPhysics
         void clearHeldObject();
         bool hasHeldObject() const;
         MWWorld::Ptr getHeldObject() const;
+        MWWorld::Ptr takeAdrenalineThrowTarget(const MWWorld::Ptr& player, float lead);
         std::vector<ThrownObjectHit> takeThrownObjectHits();
         std::vector<DynamicObjectImpact> takeDynamicImpacts();
         ThrownObjectHitResult applyNpcThrownHit(const ThrownObjectHit& hit);

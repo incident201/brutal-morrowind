@@ -1,4 +1,5 @@
 #include "projectilemanager.hpp"
+#include "worldbrutalinternal.hpp"
 
 #include <components/esm3/saverecovery.hpp>
 
@@ -253,7 +254,6 @@ namespace
     }
 
     constexpr float sFinisherRadius = .07f; // Screen height units, measured from the crosshair.
-    constexpr float sSlowMotionLead = .17f; // Simulation seconds before the predicted contact.
     constexpr int sProjectileCover
         = MWPhysics::CollisionMask_Default | MWPhysics::Layers::DYNAMIC_WORLD;
 
@@ -1573,7 +1573,7 @@ namespace MWWorld
         state.mVelocity = direction * finisher.mSpeed;
 
         // Probe once the head is close enough for the actor's collision bounds to enter the last stretch.
-        const float leadDistance = finisher.mSpeed * sSlowMotionLead;
+        const float leadDistance = finisher.mSpeed * BrutalInternal::sSlowMotionLead;
         const float counterRange = std::max(leadDistance + 360.f, 450.f);
         if (!finisher.mCounterChecked && distance <= counterRange && player == MWMechanics::getPlayer()
             && target != player)

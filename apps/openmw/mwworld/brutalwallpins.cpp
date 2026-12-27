@@ -546,6 +546,11 @@ namespace MWWorld
             return false;
         };
 
+        const Ptr player = getPlayerPtr();
+        if (const auto target = mPhysics->takeAdrenalineThrowTarget(player, BrutalInternal::sSlowMotionLead);
+            !target.isEmpty())
+            lua->projectileFinisher(player, target, MWMechanics::nextCombatAttackId(), "objectApproach");
+
         for (const auto& hit : mPhysics->takeThrownObjectHits())
         {
             osg::Vec3f flight = hit.velocity;
@@ -817,7 +822,6 @@ namespace MWWorld
                 }
             }
         }
-        const Ptr player = getPlayerPtr();
         for (const auto& impact : mPhysics->takeDynamicImpacts())
             if (!player.isEmpty())
                 lua->dynamicObjectImpact(player, impact.item, impact.position, impact.normal, impact.speed);

@@ -5759,6 +5759,31 @@ namespace MWPhysics
         return hasHeldObject() ? mHeldObject : MWWorld::Ptr();
     }
 
+    MWWorld::Ptr PhysicsSystem::takeAdrenalineThrowTarget(const MWWorld::Ptr& player, float lead)
+    {
+        return mTaskScheduler->takeAdrenalineThrowTarget(
+            [&](const JPH::Body& item, const JPH::Body& owner) -> MWWorld::Ptr {
+                const auto* actor = getActor(player);
+                const auto* prop = Misc::Convert::toPointerFromUserData<PtrHolder>(item.GetUserData());
+                if (!actor || actor->getCollisionObject() != &owner || !prop)
+                    return {};
+
+                // Follow the actual flight, including inherited velocity and drop. A wall
+                // or another prop in front of the NPC must win the same ray as the target.
+                const osg::Vec3f start = Misc::Convert::toOsg(item.GetCenterOfMassPosition());
+                osg::Vec3f travel = Misc::Convert::toOsg(item.GetLinearVelocity()) * lead;
+                travel.z() -= .5f * Constants::GravityUnits * lead * lead;
+                const auto hit = castRay(start, start + travel, { player, prop->getPtr() }, {},
+                    Layers::WORLD | Layers::ACTOR | Layers::DOOR | Layers::HEIGHTMAP | Layers::DYNAMIC_WORLD
+                        | Layers::CAMERA_ONLY, Layers::ACTOR);
+                const auto& target = hit.mHitObject;
+                if (!hit.mHit || target.isEmpty() || target == player || !target.getClass().isNpc()
+                    || target.getClass().getCreatureStats(target).isDead())
+                    return {};
+                return target;
+            });
+    }
+
     std::vector<ThrownObjectHit> PhysicsSystem::takeThrownObjectHits()
     {
         const auto raw = mTaskScheduler->takeFlyingObjectHits();

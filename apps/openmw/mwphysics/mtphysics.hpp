@@ -282,6 +282,24 @@ namespace MWPhysics
             osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
+
+        // Observe live throws between steps, before their first impact retires them.
+        template <class Probe>
+        MWWorld::Ptr takeAdrenalineThrowTarget(Probe&& probe)
+        {
+            for (auto& flight : mFlyingObjects)
+            {
+                if (!flight.adrenaline || flight.approachSent || !flight.body || !flight.owner)
+                    continue;
+                if (auto target = probe(*flight.body, *flight.owner); !target.isEmpty())
+                {
+                    flight.approachSent = true;
+                    return target;
+                }
+            }
+            return {};
+        }
+
         struct DynamicObjectImpact
         {
             const JPH::Body* item = nullptr;
@@ -450,6 +468,7 @@ namespace MWPhysics
             bool adrenaline = false;
             SpearFlightParams spear{};
             std::vector<JPH::Body*> parts;
+            bool approachSent = false;
         };
         std::vector<FlyingObjectState> mFlyingObjects;
         std::unordered_map<const JPH::Body*, float> mImpactSoundCooldowns;

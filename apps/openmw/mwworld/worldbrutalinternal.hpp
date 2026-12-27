@@ -10,6 +10,8 @@
 
 namespace MWWorld::BrutalInternal
 {
+    inline constexpr float sSlowMotionLead = .17f; // Simulation seconds before the predicted contact.
+
     inline osg::Matrixf shieldTransform(float scale, const osg::Quat& rotation, const osg::Vec3f& position)
     {
         return osg::Matrixf::scale(scale, scale, scale) * osg::Matrixf::rotate(rotation)

@@ -729,7 +729,8 @@ end
 local function projectileFinisher(e)
     if e.phase=='launched' then
         resolved(e,true)
-    elseif (e.phase=='daggerApproach' or (e.phase=='approach' and settings.get('dynamicProps')))
+    elseif (e.phase=='daggerApproach' or e.phase=='objectApproach'
+        or (e.phase=='approach' and settings.get('dynamicProps')))
         and settings.get('finisherEnabled') and settings.get('slowMotionEnabled') then
         beginSlowMotion(e.attackId)
     end
