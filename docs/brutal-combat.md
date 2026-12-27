@@ -362,9 +362,12 @@ Jolt sweeps check the lift, turn and launch against scenery and other actors.
 Directions with clearance and a sustained drop take priority. Stairs, ramps
 and narrow trenches do not qualify. If the way out becomes obstructed during
 the lift, the NPC can release the player in place. The normal living ragdoll
-takes over at the last animated pose after a 1.8-second hold. Only ordinary
-fall damage applies. A survivor gets up or swims, a fatal fall continues into
-the death camera. The grab and cooldown are transient across loads.
+takes over at the last animated pose after a 1.8-second hold. The swing
+carries the body forward. The final pull at the collar accelerates the chest
+and, to a lesser extent, the head. The joints draw the limbs along behind
+them. A release in place skips this pull. Only ordinary fall damage applies.
+A survivor gets up or swims. A fatal fall continues into the death camera.
+The grab and cooldown are transient across loads.
 
 The [grab controller](../apps/openmw/mwmechanics/playergrab.cpp) reads contact
 and release keys from the [paired animation import](../tools/dm-import/scripts/animation/import_npc.py).

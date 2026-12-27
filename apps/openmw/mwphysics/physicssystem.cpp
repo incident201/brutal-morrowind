@@ -1766,8 +1766,6 @@ namespace MWPhysics
 
     bool PhysicsSystem::throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity)
     {
-        // Release the already posed body with its centre of mass moving along
-        // the chosen trajectory. A small chest lead turns it into the fall.
         return applyNpcKickImpl(MWMechanics::getPlayer(), velocity, attacker, false, true, false, false, {}, nullptr,
             false, true);
     }
@@ -1936,7 +1934,11 @@ namespace MWPhysics
         // subtracting it from inherited COM motion so momentum is not doubled.
         bool clear=false;
         const auto pending=actor->consumeExternalVelocity(clear);
-        constexpr float throwLead = .085f;
+        // Most of the speed comes from the swing. Reserve the last eighth of
+        // the momentum for the collar, enough to lead without flipping the
+        // player over. A cancelled hold only separates the two actors.
+        const bool collarThrow = playerThrow && kick.z() > 0.f;
+        const float throwLead = collarThrow ? .125f : 0.f;
         const bool recentFreshKick = !continuing && knockDown && !superKick && !slideTrip
             && mKickWatches.contains(ptr.mRef) && mKickWatches.at(ptr.mRef).age < 0.08f;
         const auto inherited = playerThrow ? kick * (1.f - throwLead)
@@ -2023,7 +2025,8 @@ namespace MWPhysics
         }
         const osg::Vec3f contact = impactPointOverride
             ? *impactPointOverride
-            : (rig ? creatureContact : humanContact);
+            : collarThrow ? osg::Vec3f(bones.at("Bip01 Neck").getTrans())
+                          : (rig ? creatureContact : humanContact);
         if (!isPlayer)
             MWBase::Environment::get().getMechanicsManager()->staggerActor(ptr);
         animation->beginRagdollPose();
@@ -2032,10 +2035,15 @@ namespace MWPhysics
             const Ragdoll::BoneMotion noMotion;
             const auto& motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
                 ? sample->second.motion : noMotion;
+            // beginRagdollPose restores the unadjusted pelvis. Put it back
+            // at the hand before sampling the hand/foot hulls and the eye.
+            if (playerThrow)
+                animation->setBoneWorldMatrix("Bip01 Pelvis", bones.at("Bip01 Pelvis"));
             Ragdoll::UnsupportedExtremityBones unsupportedBones;
             const auto surfaceVertices = rig ? Ragdoll::ExtremityVertices{}
                                              : animation->getRagdollExtremityVertices(&unsupportedBones);
-            const auto profile = lowTrip ? Ragdoll::KickProfile::LowTrip : Ragdoll::KickProfile::Chest;
+            const auto profile = collarThrow ? Ragdoll::KickProfile::CollarThrow
+                : lowTrip ? Ragdoll::KickProfile::LowTrip : Ragdoll::KickProfile::Chest;
             auto body = rig
                 ? std::make_unique<Ragdoll>(ptr,*rig,bones,inherited,kick*weight,mTaskScheduler.get(),contact,motion,profile)
                 : std::make_unique<Ragdoll>(ptr,bones,inherited,playerThrow ? kick * throwLead : kick,mTaskScheduler.get(),contact,motion,
@@ -2058,7 +2066,7 @@ namespace MWPhysics
                 playerStats.mBrutalSlidePhase = 0;
                 playerStats.mBrutalSliding = playerStats.mBrutalSlideLow = false;
                 if (auto* camera = world->getCamera())
-                    camera->startPlayerKnockdownView(playerThrow && kick.z() > 0.f);
+                    camera->startPlayerKnockdownView(collarThrow);
             }
             else
             {

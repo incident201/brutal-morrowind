@@ -871,8 +871,12 @@ namespace MWMechanics
         stats.mBrutalGrab = Phase::None;
         stats.mBrutalGrabber = {};
         auto& ctrl = playerActor->getCharacterController();
+        // Disabling the paired clip restores the pelvis to the standing
+        // actor's origin. Capture the fitted pose at the hand first, even
+        // when a turn has carried the player around the attacker.
+        const bool released = !stats.isDead() && launch && attackerValid && world->throwPlayer(g.attacker, *launch);
         ctrl.finishPairedAnimation(false);
-        if (stats.isDead() || (launch && attackerValid && world->throwPlayer(g.attacker, *launch)))
+        if (stats.isDead() || released)
             return;
         if (auto* camera = world->getCamera())
             camera->endPlayerKnockdownView();

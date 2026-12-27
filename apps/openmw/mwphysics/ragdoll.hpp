@@ -46,7 +46,7 @@ namespace MWPhysics
         using BoneMotion = std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>>;
         using ExtremityVertices = std::map<std::string, std::vector<osg::Vec3f>, std::less<>>;
         using UnsupportedExtremityBones = std::map<std::string, unsigned, std::less<>>;
-        enum class KickProfile { Chest, LowTrip };
+        enum class KickProfile { Chest, LowTrip, CollarThrow };
         void fitRestoredCreature(const CreatureRig& rig, bool legacyLayout, bool fitWhole);
         static const std::vector<std::string>& getRequiredBones();
         static BoneMotion sampleAnimationMotion(const BoneMatrices& previous, const BoneMatrices& current,

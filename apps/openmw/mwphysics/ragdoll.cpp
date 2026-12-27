@@ -456,6 +456,8 @@ namespace MWPhysics
             { "Bip01 R Calf", "Bip01 R Foot", 5.f, 4.f, 9, 70, 10, 10, 0.94f, JPH::ESwingType::Pyramid },
         };
 
+        constexpr std::size_t sChestPart = 1;
+        static_assert(sPartDefs[sChestPart].mBone == "Bip01 Spine1");
         constexpr std::size_t sHeadPart = 2;
         // How strongly a chest kick reaches each part along the joint chain (sPartDefs order):
         // the chest leads, its neighbours follow, the ends of the limbs lag the most.
@@ -1406,7 +1408,19 @@ namespace MWPhysics
             part->mBody->SetLinearVelocityClamped(partVelocity);
         }
         mInheritedVelocity += animatedMomentum / totalAnimatedMass;
-        if (contact)
+        if (contact && kickProfile == KickProfile::CollarThrow)
+        {
+            // The collar pulls the chest first. Give the head a smaller share
+            // so the neck can flex. The off-centre impulse already tips the
+            // torso back. Let the joints pull the pelvis and limbs along.
+            mImpulse = kick * mTotalMass;
+            mContact = *contact;
+            const auto impulse = Misc::Convert::toJolt<JPH::Vec3>(mImpulse);
+            constexpr float headShare = .1f;
+            mParts[sChestPart]->mBody->AddImpulse(impulse * (1.f - headShare));
+            mParts[sHeadPart]->mBody->AddImpulse(impulse * headShare);
+        }
+        else if (contact)
         {
             // Apply one physical kick at contact without changing the initial
             // pose or actor reference. Its total linear impulse is mass * kick.
@@ -1501,13 +1515,14 @@ namespace MWPhysics
         } rollback{ this };
         if (placement == RagdollStart::Active)
             configureEnhancement();
-        if (Settings::game().mRagdollEnhancement && kick.length2() > 0)
+        // The collar already drives the joints. Skip the extra limb torques used for strikes.
+        if (kickProfile != KickProfile::CollarThrow && Settings::game().mRagdollEnhancement && kick.length2() > 0)
         {
             // Compatibility start/ledge paths already own their velocity change.
             // Inform the controller once, adding only its bounded limb response.
-            const osg::Vec3f point = contact.value_or(Misc::Convert::toOsg(centerOfMass(*mParts[1]->mBody)));
+            const osg::Vec3f point = contact.value_or(Misc::Convert::toOsg(centerOfMass(*mParts[sChestPart]->mBody)));
             const std::size_t part = kickProfile == KickProfile::LowTrip
-                ? std::numeric_limits<std::size_t>::max() : 1;
+                ? std::numeric_limits<std::size_t>::max() : sChestPart;
             applyImpact(part, point, contact ? mImpulse : kick * 27.2f, 0, true);
         }
         mPartFragment.assign(mParts.size(), 0u);
