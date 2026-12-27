@@ -1,6 +1,8 @@
-<p align="center"><a href="README.md">English version (EN)</a></p>
+<p align="center">
+  <img src="docs/images/banner.png" alt="Brutal Morrowind" width="520">
+</p>
 
-# Brutal Morrowind
+<p align="center"><a href="README.md">English version (EN)</a></p>
 
 **Brutal Morrowind** переносит боевую систему, физику и расчленение из *Dark Messiah of Might and Magic* в *Morrowind*: пинки, направленные и заряженные атаки, парирования, клинчи клинков, подкат, адреналиновые добивания, рэгдоллы и процедурное расчленение — с оригинальными анимациями Dark Messiah от первого лица. В основе проекта — [OpenMW 0.52.0](https://gitlab.com/OpenMW/openmw/-/tags/openmw-0.52.0).
 

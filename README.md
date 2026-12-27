@@ -1,6 +1,8 @@
-<p align="center"><a href="README.ru.md">Русская версия (RU)</a></p>
+<p align="center">
+  <img src="docs/images/banner.png" alt="Brutal Morrowind" width="520">
+</p>
 
-# Brutal Morrowind
+<p align="center"><a href="README.ru.md">Русская версия (RU)</a></p>
 
 **Brutal Morrowind** brings the first-person melee, physics, and gore of *Dark Messiah of Might and Magic* into *Morrowind*: kicks, directional and charged attacks, parries, blade clinches, sliding, adrenaline finishers, ragdolls, and procedural dismemberment — using Dark Messiah's own first-person animations. Brutal Morrowind is based on [OpenMW 0.52.0](https://gitlab.com/OpenMW/openmw/-/tags/openmw-0.52.0).
 
