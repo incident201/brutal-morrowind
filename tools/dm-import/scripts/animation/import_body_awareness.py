@@ -112,7 +112,11 @@ class BodyAwareness(Importer):
         idle = self.clip('player_animations', self.armed_idle)
         duration, fade = self.duration(kick), 0.20000000298023224
         end = duration+fade
-        times = np.linspace(0., end, round(end*FPS)+1)
+        # pose() samples the nearest source frame. Baking the 24 Hz kick at
+        # 30 Hz duplicated every fourth pose, stopping the boot mid-strike.
+        # Let the KF interpolator join the original keys, then fade to idle.
+        times = np.concatenate((np.linspace(0., duration, kick[2].frame_count),
+                                np.linspace(duration, end, round(fade*FPS)+1)[1:]))
         rest = self.pose(idle, 0.)
         final = self.pose(kick, duration)
         poses = []

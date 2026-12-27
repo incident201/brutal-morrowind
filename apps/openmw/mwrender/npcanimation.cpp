@@ -4593,24 +4593,21 @@ namespace MWRender
             ? dynamic_cast<NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(target))
             : nullptr;
 
-        // Lower only the kicking thigh on mBodyAwarenessAnimation for the ENTIRE kick
-        // duration (including peak impact and retraction after the victim launches into
-        // ragdoll at kick hit) so brutal_kick1h strikes the kneeling chest cleanly without
-        // snapping high over the victim's head or leaning the torso into the camera.
+        // Both kick clips plant the left foot. Keep the last aim through
+        // release so the leg does not snap up as the victim enters ragdoll.
+        if (t < kickStart)
+            mImpaleKickElevation = -.28f;
         if (mBodyAwarenessAnimation && kickStart >= 0.f && t >= kickStart)
         {
             const float kickElapsed = t - kickStart;
             const float kickW = blend(kickElapsed / .12f) * (1.f - blend((kickElapsed - .62f) / .24f));
             if (kickW > .001f)
             {
-                const auto lFoot = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 L Foot");
-                const auto rFoot = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 R Foot");
-                const bool useLeft = lFoot && (!rFoot || lFoot->getTrans().z() >= rFoot->getTrans().z());
-                const char* thighName = useLeft ? "Bip01 L Thigh" : "Bip01 R Thigh";
+                const char* thighName = "Bip01 R Thigh";
                 const auto& bodyNodes = mBodyAwarenessAnimation->getNodeMap();
                 const auto thighIt = bodyNodes.find(thighName);
                 const auto thighWorld = mBodyAwarenessAnimation->getBoneWorldMatrix(thighName);
-                const auto footWorld = useLeft ? lFoot : rFoot;
+                const auto footWorld = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 R Foot");
                 if (thighIt != bodyNodes.end() && thighWorld && footWorld)
                 {
                     auto* thighNode = thighIt->second.get();
@@ -4625,9 +4622,6 @@ namespace MWRender
                         const osg::Vec3f legVec = foot - hip;
                         const float legHoriz = std::hypot(legVec.x(), legVec.y());
                         const float legLen = legVec.length();
-                        // Aim slightly below hip height (kneeling chest/belly level) consistently
-                        // across impact and follow-through so there is no snap on ragdoll handoff.
-                        float wantElev = -.28f;
                         if (victim && target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
                         {
                             if (const auto chest = victim->getBoneWorldMatrix("Bip01 Spine2"))
@@ -4635,15 +4629,15 @@ namespace MWRender
                                 const osg::Vec3f toChest = osg::Vec3f(chest->getTrans()) - osg::Vec3f(0.f, 0.f, 8.f) - hip;
                                 const float chestHoriz = std::hypot(toChest.x(), toChest.y());
                                 if (chestHoriz > 6.f)
-                                    wantElev = std::clamp(std::atan2(toChest.z(), chestHoriz), -.45f, -.18f);
+                                    mImpaleKickElevation = std::clamp(std::atan2(toChest.z(), chestHoriz), -.45f, -.18f);
                             }
                         }
                         if (legHoriz > 6.f && legLen > 8.f)
                         {
                             const float curElev = std::atan2(legVec.z(), legHoriz);
-                            if (curElev > wantElev)
+                            if (curElev > mImpaleKickElevation)
                             {
-                                const float targetElev = curElev - std::clamp(curElev - wantElev, 0.f, .72f) * kickW;
+                                const float targetElev = curElev - std::min(curElev - mImpaleKickElevation, .72f) * kickW;
                                 const osg::Vec3f horizDir(legVec.x() / legHoriz, legVec.y() / legHoriz, 0.f);
                                 const osg::Vec3f curDir = legVec / legLen;
                                 const osg::Vec3f wantDir
@@ -4720,6 +4714,11 @@ namespace MWRender
         limits.clavicleTurn = .35f;
         limits.minElbowBend = .12f;
         float clamp = 0.f;
+        // The authored arm is nearly straight. At exterior coordinates
+        // rounding can flip its elbow plane while the hilt stays still.
+        // Steer the elbow down and to the player's right during the hold.
+        limits.elbows[0].guide = osg::Vec3f(toVictim.y() * .55f, -toVictim.x() * .55f, -1.f);
+        limits.elbows[0].turn = osg::PI * weight;
         if (solveGripArms(getNodeMap(), correction,
                 [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, limits, nullptr, 1))
         {
