@@ -87,17 +87,29 @@ local function updatePendingNpcMove(dt)
     end
     req.wait = req.wait + dt
     local stance = types.Actor.getStance(target)
-    if req.move ~= 'grab' and stance ~= types.Actor.STANCE.Weapon
-        and not (req.move == 'shove' and stance == types.Actor.STANCE.Spell) then
-        if not req.engaged then
-            req.engaged = true
-            core.sendGlobalEvent('BrutalNpcMovePrepare', { actor = target, player = self })
-        end
+    local drawing = req.move ~= 'grab' and stance ~= types.Actor.STANCE.Weapon
+        and not (req.move == 'shove' and stance == types.Actor.STANCE.Spell)
+    local jump = req.move == 'jump'
+    local far = false
+    if jump then
+        -- Leave room for movement between this sample and the 420-unit engine check.
+        local d = target.position - self.position
+        far = d.x * d.x + d.y * d.y > 380 * 380
+    end
+    if (drawing or far) and not req.engaged then
+        req.engaged = true
+        core.sendGlobalEvent('BrutalNpcMovePrepare', { actor = target, player = self })
+    end
+    if drawing then
+        req.drawnAt = nil
         if req.wait < 1.25 then return end
-    elseif req.engaged and not req.drawnAt then
-        req.drawnAt = req.wait
-        return
-    elseif req.drawnAt and (req.wait - req.drawnAt) < 0.25 then
+    elseif req.engaged or jump then
+        -- Watch the draw while approaching. Even a drawn weapon may be
+        -- entering its holster on the frame the console closes.
+        req.drawnAt = req.drawnAt or req.wait
+        if req.wait - req.drawnAt < (req.engaged and 0.25 or 0.05) then return end
+    end
+    if jump and req.wait < 6 and (far or not types.Actor.isOnGround(target) or not types.Actor.isOnGround(self)) then
         return
     end
     pendingNpcMove = nil

@@ -96,6 +96,39 @@ namespace MWMechanics
                 }
                 return true;
             }
+
+            bool jump(NpcApproach& p, const osg::Vec3f& start, float travel, bool barrier,
+                float twiceObstacleCenter, float skill) const
+            {
+                p.action = BrutalNpcAction::AttackJump;
+                p.run = travel < 48.f ? 0.f : std::min(48.f, travel * .22f);
+                if (barrier)
+                    p.run = std::clamp(twiceObstacleCenter - travel, 0.f, p.run);
+                while (p.run > 0.f && !supported(start + p.direction * p.run))
+                    p.run = std::max(0.f, p.run - 10.f);
+                const auto takeoff = start + p.direction * p.run;
+                if (p.run > 0.f && !clear(start + up * 4.f, takeoff + up * 4.f))
+                    return false;
+                const float uphillMin = p.drop < 0.f ? (-p.drop + 30.f) : 0.f;
+                if (barrier)
+                {
+                    const float maxLift = std::min(126.f, 90.f + .5f * skill);
+                    for (p.lift = std::max(54.f, uphillMin); p.lift <= maxLift; p.lift += 16.f)
+                        if (arc(p, takeoff))
+                            return true;
+                    return false;
+                }
+                // Open-ground and ledge warrior leaps use a driving athletic arc scaled
+                // with horizontal travel, falling back to a lower arc only under low ceilings.
+                const float desiredLift = std::max(std::clamp(38.f + travel * .10f, 42.f, 64.f), uphillMin);
+                for (float candidate : { desiredLift, desiredLift + 16.f, std::max(34.f, uphillMin) })
+                {
+                    p.lift = candidate;
+                    if (arc(p, takeoff))
+                        return true;
+                }
+                return false;
+            }
         };
     }
 
@@ -104,10 +137,10 @@ namespace MWMechanics
     {
         if (isNpc)
         {
-            // Elite/veteran warriors (often lacking Acrobatics as a class skill,
+            // Trained warriors (often lacking Acrobatics as a class skill,
             // e.g. Umbra, Ordinators, Bloodmoon Reavers) OR agile skirmishers
             // (Assassins, Acrobats, Monks, Berserkers).
-            return agility >= 70.f
+            return agility >= 60.f
                 && (weaponSkill >= 60.f || (acrobatics >= 45.f && weaponSkill >= 50.f));
         }
         // Humanoid melee creatures (already gated by usesNpcMeleeRig()):
@@ -130,7 +163,7 @@ namespace MWMechanics
     }
 
     NpcApproach NpcApproach::plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-        bool chasing, float reach, float roll, bool openGroundLeap)
+        bool chasing, float reach, float roll, Leap leap)
     {
         const auto start = actor.getRefData().getPosition().asVec3();
         const auto dest = target.getRefData().getPosition().asVec3();
@@ -139,7 +172,8 @@ namespace MWMechanics
         p.direction.z() = 0.f;
         const float distance = p.direction.normalize();
         const float yaw = actor.getRefData().getPosition().rot[2];
-        if (distance < MinDistance || distance > MaxDistance || start.z() < dest.z() - 48.f
+        const bool forced = leap == Leap::Forced;
+        if ((!forced && distance < MinDistance) || distance > MaxDistance || start.z() < dest.z() - 48.f
             || p.direction * osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f) < .85f)
             return {};
 
@@ -155,12 +189,12 @@ namespace MWMechanics
         const auto probe = start + up * (Constants::sStepSizeUp + 2.f);
         const auto barrier = path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid);
         const bool ledge = start.z() - dest.z() > 32.f;
-        if (!ledge && !barrier.mHit && !chasing && !openGroundLeap)
+        if (!ledge && !barrier.mHit && !chasing && leap == Leap::Situational)
             return {};
 
         const bool lunge = !ledge && !barrier.mHit && chasing && roll > .25f;
-        const bool openGroundJump = !ledge && !barrier.mHit && !lunge && openGroundLeap && !chasing;
-        if (openGroundJump && distance < MinOpenLeapDistance)
+        p.openGround = !ledge && !barrier.mHit;
+        if (p.openGround && leap == Leap::OpenGround && distance < MinOpenLeapDistance)
             return {};
         const auto targetHalf = path.world->getHalfExtents(target);
         const float minSeparation = path.radius + std::max(targetHalf.x(), targetHalf.y()) + 6.f;
@@ -180,25 +214,49 @@ namespace MWMechanics
         }
         const float ahead = std::clamp(retreat, 0.f, lunge ? 100.f : 38.f);
         const float travel = distance - strike + ahead;
-        if (travel < (openGroundJump ? 84.f : 48.f) || travel > 340.f)
-            return {};
-        // Leave landing room in front of the target. During a pursuit the
-        // target can keep retreating, but can also stop or evade sideways.
-        const auto end = start + p.direction * travel;
-        const auto floor = path.rays->castRay(end + up * (dest.z() - start.z() + 44.f),
-            end + up * (dest.z() - start.z() - 48.f), solid);
-        if (!floor.mHit || std::abs(floor.mHitPos.z() - dest.z()) > 36.f)
-            return {};
-        p.landing = floor.mHitPos + up;
-        if (!path.supported(p.landing))
-            return {};
-        p.drop = start.z() - p.landing.z();
-        if (p.drop > 66.f + .75f * skill || p.drop < -48.f)
-            return {};
-        p.openGround = !ledge && !barrier.mHit;
         p.targetReach = reach;
-
-        if (!path.safeGroundBetween(start, p.direction, travel, p.drop))
+        // A console jump can start in place. AI still needs forward travel.
+        // On open ground, try landing a little short of the ideal point if
+        // the fighter's hull clips the target or uneven terrain there.
+        const bool openJump = p.openGround && !lunge;
+        const float minimum = !openJump ? 48.f : (forced ? 0.f : 24.f);
+        const float first = openJump ? std::clamp(travel, 0.f, 340.f) : travel;
+        if (first < minimum || first > 340.f)
+            return {};
+        const auto tryLanding = [&](float advance) {
+            const auto end = start + p.direction * advance;
+            const auto floor = path.rays->castRay(end + up * (dest.z() - start.z() + 44.f),
+                end + up * (dest.z() - start.z() - 48.f), solid);
+            if (!floor.mHit || std::abs(floor.mHitPos.z() - dest.z()) > 36.f)
+                return false;
+            p.landing = floor.mHitPos + up;
+            if (openJump)
+            {
+                // A centre ray can leave the uphill edge of the hull inside
+                // the floor. Find clearance within a small step of the surface.
+                const auto above = p.landing + up * 12.f;
+                while (p.landing.z() < above.z() && !path.clear(above, p.landing))
+                    p.landing += up * 2.f;
+                if (p.landing.z() >= above.z())
+                    return false;
+            }
+            p.drop = start.z() - p.landing.z();
+            return p.drop <= 66.f + .75f * skill && p.drop >= -48.f && path.supported(p.landing)
+                && path.safeGroundBetween(start, p.direction, advance, p.drop);
+        };
+        if (openJump)
+        {
+            for (float inset : { 0.f, 16.f, 32.f, 48.f })
+            {
+                const float advance = std::max(minimum, first - inset);
+                if (tryLanding(advance) && path.jump(p, start, advance, false, 0.f, skill))
+                    return p;
+                if (advance <= minimum)
+                    break;
+            }
+            return {};
+        }
+        if (!tryLanding(first))
             return {};
         if (lunge)
         {
@@ -211,33 +269,8 @@ namespace MWMechanics
                 return {};
             return p;
         }
-        p.action = BrutalNpcAction::AttackJump;
-        p.run = std::min(48.f, travel * .22f);
-        if (barrier.mHit)
-            p.run = std::clamp(twiceObstacleCenter - travel, 0.f, p.run);
-        while (p.run > 0.f && !path.supported(start + p.direction * p.run))
-            p.run = std::max(0.f, p.run - 10.f);
-        const auto takeoff = start + p.direction * p.run;
-        if (p.run > 0.f && !path.clear(start + up * 4.f, takeoff + up * 4.f))
-            return {};
-        const float uphillMin = p.drop < 0.f ? (-p.drop + 30.f) : 0.f;
-        if (barrier.mHit)
-        {
-            const float maxLift = std::min(126.f, 90.f + .5f * skill);
-            for (p.lift = std::max(54.f, uphillMin); p.lift <= maxLift; p.lift += 16.f)
-                if (path.arc(p, takeoff))
-                    return p;
-            return {};
-        }
-        // Open-ground and ledge warrior leaps use a driving athletic arc scaled
-        // with horizontal travel, falling back to a lower arc only under low ceilings.
-        const float desiredLift = std::max(std::clamp(38.f + travel * .10f, 42.f, 64.f), uphillMin);
-        for (float candidate : { desiredLift, desiredLift + 16.f, std::max(34.f, uphillMin) })
-        {
-            p.lift = candidate;
-            if (path.arc(p, takeoff))
-                return p;
-        }
+        if (path.jump(p, start, travel, barrier.mHit, twiceObstacleCenter, skill))
+            return p;
         return {};
     }
 

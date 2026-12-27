@@ -1173,7 +1173,8 @@ namespace MWMechanics
                 && Misc::Rng::rollProbability(rng) < leapOdds;
             const float roll = chase ? Misc::Rng::rollProbability(rng) : 0.f;
             const auto plan = NpcApproach::plan(actor, target, storage.mDmTargetAwaySpeed,
-                chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll, openLeap);
+                chase, storage.mAttackRange, spear || earlyLunge ? .26f + .74f * roll : roll,
+                openLeap ? NpcApproach::Leap::OpenGround : NpcApproach::Leap::Situational);
             if (!plan.active() || (spear && plan.jump())
                 || !characterController.startNpcApproach(plan, target, storage.mDmTargetAwaySpeed))
                 return false;

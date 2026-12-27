@@ -1333,7 +1333,7 @@ namespace MWMechanics
 
     bool rollExhaustedPlayerGuardBreakerKnockdown(const MWWorld::Ptr& target)
     {
-        constexpr float ExhaustedKnockdownChance = 0.30f;
+        constexpr float ExhaustedKnockdownChance = 0.50f;
         if (target != getPlayer() || !Settings::game().mBrutalRagdoll)
             return false;
         auto world = MWBase::Environment::get().getWorld();

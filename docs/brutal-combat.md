@@ -325,6 +325,10 @@ unless it reaches zero; strength snapshots remain per stroke. Depletion from
 sprinting or an incidental lowered-shield interception also counts. Non-exhausted charged guard-breaking contacts retain their one-third
 attacker cost. The exhaustion rule adds no UI message and is bypassed by god mode.
 
+A kick, shove, shoulder bash or shield bash that hits an already exhausted
+player has a 50% chance to knock them down when ragdolls are enabled.
+A hit that first empties the reserve does not get this roll.
+
 NPC melee defensive costs are multiplied by 0.85. Block skill still scales
 these costs by `1.25 - 0.005 * clamp(Block, 0, 100)`. A light block therefore
 costs an NPC with Block 50 about 9.44% of its own base maximum fatigue, and a
@@ -467,13 +471,21 @@ claymores, battle axes, warhammers and staves can leap down from a ledge or
 over low cover. Two-handed NPCs use their own overhead landing stroke.
 Spears and halberds can lunge on the ground and never use the leap.
 
+On open ground, a trained NPC can choose a jumping attack from 120 units
+away with at least 60 Agility and 60 weapon skill, or 60 Agility, 50 weapon
+skill and 45 Acrobatics. The planner can shorten the leap to find safe
+footing on a slope. `npcjump` on a selected opponent (or `npcjump umbra`)
+also allows a jump in place. A distant opponent gets up to six seconds to
+close the gap before the command reports a failure. The arc still needs
+clearance and a safe landing.
+
 During a sustained pursuit, a retreating opponent can draw a quick lunge,
 a longer windup or an occasional leap. Two-handed fighters can react
 earlier to a fast retreat. Before a ground lunge they compare the expected
 gap at impact with the distance covered by the step and the weapon.
 The attacker commits to a direction.
 A sidestep can leave them swinging at empty space. The approach has a
-6–10 second cooldown per attacker and a short reservation on the target
+5.5–9 second cooldown per ordinary attacker and a short reservation on the target
 so several guards cannot jump into the same landing at once.
 
 The [planner](../apps/openmw/mwmechanics/npcapproach.cpp) checks headroom

@@ -19,8 +19,15 @@ namespace MWMechanics
 {
     struct NpcApproach
     {
+        enum class Leap
+        {
+            Situational,
+            OpenGround,
+            Forced,
+        };
+
         static constexpr float MinDistance = 116.f;
-        static constexpr float MinOpenLeapDistance = 160.f;
+        static constexpr float MinOpenLeapDistance = 120.f;
         static constexpr float MaxDistance = 420.f;
         // Morrowind's vanilla gravity (627 u/s^2) makes horizontal NPC leap arcs
         // float in slow motion for ~1s. Use snappier athletic gravity during leaps.
@@ -44,7 +51,7 @@ namespace MWMechanics
             bool isNpc, int level, float weaponSkill, float agility, float acrobatics);
         static bool canOpenGroundLeap(const MWWorld::Ptr& actor, const ESM::Weapon& weapon);
         static NpcApproach plan(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float retreat,
-            bool chasing, float reach, float roll, bool openGroundLeap = false);
+            bool chasing, float reach, float roll, Leap leap = Leap::Situational);
         bool launch(const MWWorld::Ptr& actor, const MWWorld::Ptr& target);
         float travel(float time) const;
     };

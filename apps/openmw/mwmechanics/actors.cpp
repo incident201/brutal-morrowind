@@ -3117,11 +3117,10 @@ namespace MWMechanics
                 reason = "actor has no brutal_npc_attack_jump animation";
                 return false;
             }
-            if (horizDist < NpcApproach::MinDistance || horizDist > NpcApproach::MaxDistance)
+            if (horizDist > NpcApproach::MaxDistance)
             {
-                reason = "distance is " + std::to_string(static_cast<int>(std::round(horizDist)))
-                    + "u (jump attack requires " + std::to_string(static_cast<int>(NpcApproach::MinDistance)) + ".."
-                    + std::to_string(static_cast<int>(NpcApproach::MaxDistance)) + "u)";
+                reason = "still too far away to jump (" + std::to_string(static_cast<int>(std::round(horizDist)))
+                    + " units)";
                 return false;
             }
             if (delta.z() > 48.f)
@@ -3134,9 +3133,9 @@ namespace MWMechanics
                 reason = "target must be standing on ground";
                 return false;
             }
-            const float reach = meleeWeapon->mData.mReach * 100.f;
-            const auto plan = NpcApproach::plan(npc, target, 0.f, true, std::max(72.f, reach), 0.f);
-            if (!plan.active() || !plan.jump())
+            const float reach = std::max(72.f, meleeWeapon->mData.mReach * 100.f);
+            const auto plan = NpcApproach::plan(npc, target, 0.f, false, reach, 0.f, NpcApproach::Leap::Forced);
+            if (!plan.jump())
             {
                 reason = "no clear jump arc, ceiling clearance, or solid landing floor";
                 return false;
