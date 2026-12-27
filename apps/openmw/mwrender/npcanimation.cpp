@@ -4570,16 +4570,123 @@ namespace MWRender
             updateBounds(*this);
     }
 
+    namespace
+    {
+        float kickSmoothstep(float x)
+        {
+            x = std::clamp(x, 0.f, 1.f);
+            return x * x * (3.f - 2.f * x);
+        }
+    }
+
+    void NpcAnimation::fitImpaleKick(osg::NodeVisitor& visitor, const NpcAnimation* victim, float elapsed)
+    {
+        if (elapsed < 0.f)
+        {
+            mImpaleKickTarget.set(5.f, 64.f, -8.f);
+            return;
+        }
+        const float weight = kickSmoothstep((elapsed - .06f) / .09f) * (1.f - kickSmoothstep((elapsed - .56f) / .18f));
+        if (!mBodyAwarenessAnimation || weight <= .001f)
+            return;
+
+        auto& body = *mBodyAwarenessAnimation;
+        const auto& nodes = body.getNodeMap();
+        const auto thigh = nodes.find("Bip01 R Thigh");
+        const auto calf = nodes.find("Bip01 R Calf");
+        const auto foot = nodes.find("Bip01 R Foot");
+        const auto hipWorld = body.getBoneWorldMatrix("Bip01 R Thigh");
+        const auto kneeWorld = body.getBoneWorldMatrix("Bip01 R Calf");
+        const auto footWorld = body.getBoneWorldMatrix("Bip01 R Foot");
+        if (thigh == nodes.end() || calf == nodes.end() || foot == nodes.end() || !hipWorld || !kneeWorld || !footWorld
+            || !calf->second->getNumParents() || calf->second->getParent(0) != thigh->second.get()
+            || !foot->second->getNumParents() || foot->second->getParent(0) != calf->second.get())
+            return;
+
+        const osg::Vec3f hip = hipWorld->getTrans();
+        const osg::Vec3f leg = footWorld->getTrans() - hip;
+        const osg::Vec3f thighAxis = kneeWorld->getTrans() - hip;
+        const float yaw = mPtr.getRefData().getPosition().rot[2];
+        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+        const osg::Vec3f right(forward.y(), -forward.x(), 0.f);
+
+        // The victim faces us. Keep the last left shoulder target through
+        // release, allowing for the distance from the ankle to the sole.
+        if (victim)
+        {
+            if (const auto shoulder = victim->getBoneWorldMatrix("Bip01 L UpperArm"))
+            {
+                const osg::Vec3f aim = shoulder->getTrans() - hip;
+                if (aim * forward > 16.f)
+                    mImpaleKickTarget.set(aim * right, aim * forward - 9.f, aim.z() - 5.f);
+            }
+        }
+
+        // Follow the authored lift until the ankle reaches shoulder height.
+        const auto& target = mImpaleKickTarget;
+        const float bearing = std::clamp(std::atan2(target.x(), target.y()), 0.f, .2f);
+        const float elevation = std::atan2(leg.z(), std::hypot(leg.x(), leg.y()));
+        const float limit = std::clamp(std::atan2(target.z(), target.y()), -.24f, .05f);
+        const float pitch = elevation - std::clamp(elevation - limit, 0.f, .72f);
+        const osg::Vec3f direction = forward * std::cos(bearing) + right * std::sin(bearing);
+        const osg::Vec3f goal = direction * std::cos(pitch) + osg::Z_AXIS * std::sin(pitch);
+        const osg::Vec3f up = osg::Z_AXIS * std::cos(pitch) - direction * std::sin(pitch);
+        const osg::Vec3f side = goal ^ up;
+
+        const osg::Vec3f shin = leg - thighAxis;
+        const float length = leg.length();
+        const float full = thighAxis.length() + shin.length();
+        if (length < 1.f || thighAxis.length2() < 1.f || shin.length2() < 1.f)
+            return;
+        const float extension = kickSmoothstep((length / full - .70f) / .29f);
+        const float reach = length * std::lerp(1.f, std::clamp(target.length() / full, .75f, 1.f), extension);
+        const float along = .5f * (reach + (thighAxis.length2() - shin.length2()) / reach);
+        const float bend = std::sqrt(std::max(0.f, thighAxis.length2() - along * along));
+        const osg::Vec3f knee = goal * along + (up * std::cos(.09f) + side * std::sin(.09f)) * bend;
+
+        // Guide the knee forward instead of crossing the sword. Near full
+        // extension the bend plane is ill-defined, so keep the boot's roll
+        // steady and present the sole instead of stabbing with the toe.
+        osg::Quat swing;
+        swing.makeRotate(leg, goal);
+        const osg::Vec3f lifted = swing * thighAxis;
+        const float swivel = std::atan2(-(lifted * side), std::max(lifted * up, 5.f)) + .09f;
+        const osg::Quat guide = swing * osg::Quat(std::lerp(swivel, .82f, extension), goal);
+        osg::Quat upper, lower;
+        upper.makeRotate(guide * thighAxis, knee);
+        lower.makeRotate(guide * shin, goal * reach - knee);
+
+        auto paths = thigh->second->getParentalNodePaths();
+        if (paths.empty())
+            return;
+        paths.front().pop_back();
+        osg::Matrixf parent = osg::computeLocalToWorld(paths.front());
+        const auto apply = [&](osg::MatrixTransform* node, const osg::Matrixf& world, const osg::Quat& turn) {
+            osg::Quat rotation;
+            rotation.slerp(weight, osg::Quat(), turn);
+            const osg::Matrixf pose = world * osg::Matrixf::rotate(rotation);
+            osg::Matrixf local = pose * osg::Matrixf::inverse(parent);
+            local.setTrans(node->getMatrix().getTrans());
+            mBackstabSourcePose.emplace_back(node, node->getMatrix());
+            node->setMatrix(local);
+            parent = pose;
+        };
+        apply(thigh->second.get(), *hipWorld, guide * upper);
+        apply(calf->second.get(), *kneeWorld, guide * lower);
+        apply(foot->second.get(), *footWorld, guide * osg::Quat(.62f * extension, side));
+        if (body.mSkeleton && body.mObjectRoot)
+        {
+            body.mSkeleton->bumpPoseVersion();
+            NpcGuardIk::refreshBoundsAfterPose(body.mObjectRoot.get(), visitor);
+        }
+    }
+
     void NpcAnimation::fitAdrenalineFinisherPose(osg::NodeVisitor& visitor)
     {
         if (mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
             || !isPlaying("brutal_impale_sword") || !visitor.getFrameStamp())
             return;
 
-        const auto blend = [](float t) {
-            t = std::clamp(t, 0.f, 1.f);
-            return t * t * (3.f - 2.f * t);
-        };
         const float t = getCurrentTime("brutal_impale_sword");
         const float impale = getTextKeyTime("brutal_impale_sword: impale");
         const float kickStart = getTextKeyTime("brutal_impale_sword: kick start");
@@ -4593,122 +4700,56 @@ namespace MWRender
             ? dynamic_cast<NpcAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(target))
             : nullptr;
 
-        // Both kick clips plant the left foot. Keep the last aim through
-        // release so the leg does not snap up as the victim enters ragdoll.
-        if (t < kickStart)
-            mImpaleKickElevation = -.28f;
-        if (mBodyAwarenessAnimation && kickStart >= 0.f && t >= kickStart)
-        {
-            const float kickElapsed = t - kickStart;
-            const float kickW = blend(kickElapsed / .12f) * (1.f - blend((kickElapsed - .62f) / .24f));
-            if (kickW > .001f)
-            {
-                const char* thighName = "Bip01 R Thigh";
-                const auto& bodyNodes = mBodyAwarenessAnimation->getNodeMap();
-                const auto thighIt = bodyNodes.find(thighName);
-                const auto thighWorld = mBodyAwarenessAnimation->getBoneWorldMatrix(thighName);
-                const auto footWorld = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 R Foot");
-                if (thighIt != bodyNodes.end() && thighWorld && footWorld)
-                {
-                    auto* thighNode = thighIt->second.get();
-                    const auto paths = thighNode->getParentalNodePaths();
-                    if (!paths.empty())
-                    {
-                        auto parentPath = paths.front();
-                        parentPath.pop_back();
-                        const osg::Matrixf parentWorld = osg::computeLocalToWorld(parentPath);
-                        const osg::Vec3f hip = thighWorld->getTrans();
-                        const osg::Vec3f foot = footWorld->getTrans();
-                        const osg::Vec3f legVec = foot - hip;
-                        const float legHoriz = std::hypot(legVec.x(), legVec.y());
-                        const float legLen = legVec.length();
-                        if (victim && target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
-                        {
-                            if (const auto chest = victim->getBoneWorldMatrix("Bip01 Spine2"))
-                            {
-                                const osg::Vec3f toChest = osg::Vec3f(chest->getTrans()) - osg::Vec3f(0.f, 0.f, 8.f) - hip;
-                                const float chestHoriz = std::hypot(toChest.x(), toChest.y());
-                                if (chestHoriz > 6.f)
-                                    mImpaleKickElevation = std::clamp(std::atan2(toChest.z(), chestHoriz), -.45f, -.18f);
-                            }
-                        }
-                        if (legHoriz > 6.f && legLen > 8.f)
-                        {
-                            const float curElev = std::atan2(legVec.z(), legHoriz);
-                            if (curElev > mImpaleKickElevation)
-                            {
-                                const float targetElev = curElev - std::min(curElev - mImpaleKickElevation, .72f) * kickW;
-                                const osg::Vec3f horizDir(legVec.x() / legHoriz, legVec.y() / legHoriz, 0.f);
-                                const osg::Vec3f curDir = legVec / legLen;
-                                const osg::Vec3f wantDir
-                                    = horizDir * std::cos(targetElev) + osg::Vec3f(0.f, 0.f, std::sin(targetElev));
-                                osg::Quat lowerRot;
-                                lowerRot.makeRotate(curDir, wantDir);
-                                const osg::Matrixd worldAdjustD = osg::Matrixd::translate(-osg::Vec3d(hip))
-                                    * osg::Matrixd::rotate(lowerRot) * osg::Matrixd::translate(osg::Vec3d(hip));
-                                osg::Matrixd invParentWorldD;
-                                if (invParentWorldD.invert(osg::Matrixd(parentWorld)))
-                                {
-                                    const osg::Matrixf newLocal(
-                                        osg::Matrixd(*thighWorld) * worldAdjustD * invParentWorldD);
-                                    mBackstabSourcePose.emplace_back(thighNode, thighNode->getMatrix());
-                                    thighNode->setMatrix(newLocal);
-                                    if (mBodyAwarenessAnimation->mSkeleton && mBodyAwarenessAnimation->mObjectRoot)
-                                    {
-                                        mBodyAwarenessAnimation->mSkeleton->bumpPoseVersion();
-                                        NpcGuardIk::refreshBoundsAfterPose(
-                                            mBodyAwarenessAnimation->mObjectRoot.get(), visitor);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!victim || !target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
-            return;
-
-        const float weight = blend((t - impale + .08f) / .14f) * (1.f - blend((t - kickHit + .04f) / .22f));
-        if (weight <= 0.001f)
+        if (victim && !target.getClass().getCreatureStats(target).mBrutalAdrenalineFinisherVictim)
+            victim = nullptr;
+        if (kickStart >= 0.f)
+            fitImpaleKick(visitor, victim, t - kickStart);
+        const float release = 1.f - kickSmoothstep((t - kickHit) / .2f);
+        const float weight = kickSmoothstep((t - impale + .08f) / .14f) * release;
+        if (weight <= .001f || (!victim && t < kickHit))
             return;
 
         const auto blade = getWeaponBladeForBlood();
-        const auto spine = victim->getBoneWorldMatrix("Bip01 Spine1");
-        if (!blade || !spine)
+        if (!blade)
             return;
         osg::Vec3f bladeAxis = blade->second - blade->first;
         const float bladeLen = bladeAxis.normalize();
         if (bladeLen < 4.f)
             return;
 
-        osg::Vec3f toVictim = spine->getTrans() - mPtr.getRefData().getPosition().asVec3();
-        toVictim.z() = 0.f;
-        if (toVictim.normalize() < 1e-3f)
-            return;
+        const float yaw = mPtr.getRefData().getPosition().rot[2];
+        const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
+        osg::Vec3f entry = blade->first + forward * 32.f;
+        osg::Vec3f shift;
+        osg::Quat turn;
+        if (victim)
+        {
+            const auto spine = victim->getBoneWorldMatrix("Bip01 Spine1");
+            if (!spine)
+                return;
+            entry = spine->getTrans() - forward * 2.f;
+            osg::Vec3f desiredDir = entry - blade->first;
+            if (desiredDir.normalize() < 1e-3f)
+                desiredDir = forward;
+            const float buried = std::clamp(bladeLen * .55f, 10.f, 24.f);
+            const osg::Vec3f desiredHilt = entry - desiredDir * (bladeLen - buried);
+            shift = (desiredHilt - blade->first) * (weight * .55f);
+            shift.z() = std::min(shift.z(), 2.f);
+            const float shiftLen = shift.length();
+            if (shiftLen > 14.f)
+                shift *= 14.f / shiftLen;
 
-        const osg::Vec3f entry = spine->getTrans() - toVictim * 2.f;
-        osg::Vec3f desiredDir = entry - blade->first;
-        if (desiredDir.normalize() < 1e-3f)
-            desiredDir = toVictim;
-        // Keep ~55% of the blade buried in the abdomen and keep the hand/hilt
-        // cleanly lower-right (never lifting the forearm in front of the camera).
-        const float buried = std::clamp(bladeLen * .55f, 10.f, 24.f);
-        const osg::Vec3f desiredHilt = entry - desiredDir * (bladeLen - buried);
+            osg::Quat alignBlade;
+            alignBlade.makeRotate(bladeAxis, desiredDir);
+            turn.slerp(.60f * weight, osg::Quat(), alignBlade);
+        }
 
-        osg::Vec3f shift = (desiredHilt - blade->first) * (weight * .55f);
-        shift.z() = std::min(shift.z(), 2.f);
-        const float shiftLen = shift.length();
-        if (shiftLen > 14.f)
-            shift *= 14.f / shiftLen;
-
-        osg::Quat alignBlade, turn;
-        alignBlade.makeRotate(bladeAxis, desiredDir);
-        turn.slerp(.60f * weight, osg::Quat(), alignBlade);
-
-        const osg::Matrixf correction = osg::Matrixf::translate(-blade->first) * osg::Matrixf::rotate(turn)
-            * osg::Matrixf::translate(blade->first + shift);
+        // Pivot at the wound as the knee rises. Carry the hand through
+        // release so the guard does not jump back across the right shin.
+        const float clear = kickStart >= 0.f ? kickSmoothstep((t - kickStart + .20f) / .34f) * release : 0.f;
+        const osg::Quat pivot(-.21f * clear, osg::Z_AXIS);
+        const osg::Matrixf correction = osg::Matrixf::translate(-blade->first) * osg::Matrixf::rotate(turn * pivot)
+            * osg::Matrixf::translate(entry + pivot * (blade->first + shift - entry));
         std::array<GripArm, 2> arms;
         GripArmLimits limits;
         limits.clavicleTurn = .35f;
@@ -4716,8 +4757,8 @@ namespace MWRender
         float clamp = 0.f;
         // The authored arm is nearly straight. At exterior coordinates
         // rounding can flip its elbow plane while the hilt stays still.
-        // Steer the elbow down and to the player's right during the hold.
-        limits.elbows[0].guide = osg::Vec3f(toVictim.y() * .55f, -toVictim.x() * .55f, -1.f);
+        const float outward = std::lerp(.55f, -.55f, clear);
+        limits.elbows[0].guide = osg::Vec3f(forward.y() * outward, -forward.x() * outward, -1.f);
         limits.elbows[0].turn = osg::PI * weight;
         if (solveGripArms(getNodeMap(), correction,
                 [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, limits, nullptr, 1))
@@ -5107,12 +5148,6 @@ namespace MWRender
 
     namespace
     {
-        float kickSmoothstep(float x)
-        {
-            x = std::clamp(x, 0.f, 1.f);
-            return x * x * (3.f - 2.f * x);
-        }
-
         float lowKickWeight(float elevation)
         {
             return kickSmoothstep((osg::DegreesToRadians(9.3f) - elevation) / osg::DegreesToRadians(22.f));

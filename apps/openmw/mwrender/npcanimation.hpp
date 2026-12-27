@@ -202,7 +202,7 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mBackstabSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mKickSourcePose;
-        float mImpaleKickElevation = -.28f;
+        osg::Vec3f mImpaleKickTarget{ 5.f, 64.f, -8.f };
         struct ProceduralKickState
         {
             bool active = false;
@@ -639,6 +639,7 @@ namespace MWRender
         void fitPlayerGrabPose();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);
+        void fitImpaleKick(osg::NodeVisitor& visitor, const NpcAnimation* victim, float elapsed);
         void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);
         void setBrutalThrownDagger(VFS::Path::NormalizedView model, const osg::Matrixf& worldMatrix);
         void clearBrutalThrownDagger();
