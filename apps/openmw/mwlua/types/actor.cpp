@@ -2404,6 +2404,7 @@ namespace MWLua
             result["wounded"] = MWMechanics::isBrutalWoundedNpc(ptr);
             const MWRender::Animation* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
             result["creatureMelee"] = animation && animation->usesCreatureMelee();
+            result["stuckProjectiles"] = animation ? animation->getStuckProjectileCount() : 0;
             result["weaponsShown"] = animation && animation->getWeaponsShown();
             result["carriedLeftShown"] = animation && animation->getCarriedLeftShown();
             if (const auto* npc = dynamic_cast<const MWRender::WeaponActorAnimation*>(animation))

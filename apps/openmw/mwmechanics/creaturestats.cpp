@@ -218,6 +218,13 @@ namespace MWMechanics
 
         if (index == 0 && mDynamic[index].getCurrent() < 1)
         {
+            if (!mDead && mBrutalAdrenalineFinisherVictim && mBrutalAdrenalineFinisherVictimLethal)
+            {
+                // The dagger has landed. The throat reaction releases this lock
+                // just before delivering the final hit and handing off to ragdoll.
+                mDynamic[index].setCurrent(1.f);
+                return;
+            }
             if (!mDead && mBrutalDeferOnStrikeLethal)
             {
                 // Hold instant on-strike magic deaths at 1 HP for one frame so the

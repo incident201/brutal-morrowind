@@ -1920,8 +1920,9 @@ namespace MWMechanics
                 auto contact = victimAnim->findProjectileContact(neckPos, flight);
                 if (!contact)
                     contact = MWRender::ProjectileContact{ neckPos - flight * 3.5f, -flight, -1 };
-                victimAnim->attachStuckProjectile(
-                    model, *contact, flight, weapon.getCellRef().getRefId(), nullptr, 9.5f);
+                // This is a visual copy. The real dagger stays in the player's hand.
+                // An inventory-backed missile would be removed on the next loot sync.
+                victimAnim->attachStuckProjectile(model, *contact, flight, ESM::RefId{}, nullptr, 9.5f);
             }
         }
 
@@ -1955,6 +1956,9 @@ namespace MWMechanics
             victimAnim->enableHeadAnimation(false);
         }
 
+        // Commit the victim's death to the reaction clip before applying on-strike
+        // magic. Both the initial spell and subsequent damage ticks can be lethal.
+        victimStats.mBrutalAdrenalineFinisherVictimLethal = true;
         if (!weapon.isEmpty())
         {
             mPtr.getClass().skillUsageSucceeded(mPtr, ESM::Skill::ShortBlade, ESM::Skill::Weapon_SuccessfulHit);
@@ -1994,7 +1998,6 @@ namespace MWMechanics
             = std::max(0.f, mAdrenalineFinisher.mTotalDamage - mAdrenalineFinisher.mDealtDamage);
         victimStats.mBrutalAdrenalineFinisherVictimWeapon = mAdrenalineFinisher.mWeapon;
         victimStats.mBrutalAdrenalineFinisherVictimPush = flatDir * 22.f + osg::Vec3f(0.f, 0.f, -15.f);
-        victimStats.mBrutalAdrenalineFinisherVictimLethal = mAdrenalineFinisher.mLethal;
         // The victim must own the complete payload before a broken dagger
         // changes the equipped set and resets the player's action.
         if (!weapon.isEmpty())
@@ -2250,9 +2253,16 @@ namespace MWMechanics
 
             if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit)
             {
+                const float previous = mAdrenalineFinisher.mDaggerElapsed;
                 mAdrenalineFinisher.mDaggerElapsed += std::max(duration, 0.f);
                 if (mAdrenalineFinisher.mLethal && !victim.isEmpty())
                 {
+                    // Spend the slow-motion window on the final approach and the
+                    // impact, even on a long throw. Resisted throws can still miss.
+                    const float cue = std::max(0.f, mAdrenalineFinisher.mDaggerDuration - .08f);
+                    if (previous <= cue && mAdrenalineFinisher.mDaggerElapsed > cue)
+                        MWBase::Environment::get().getLuaManager()->projectileFinisher(
+                            mPtr, victim, mAdrenalineFinisher.mDaggerAttackId, "daggerApproach");
                     if (const auto* victimAnim = world->getAnimation(victim))
                         if (const auto neck = victimAnim->getBoneWorldMatrix("Bip01 Neck"))
                             mAdrenalineFinisher.mDaggerTarget = neck->getTrans() - osg::Vec3f(0.f, 0.f, 2.f);
