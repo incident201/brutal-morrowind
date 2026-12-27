@@ -43,7 +43,9 @@
 #include "../mwrender/actoranimation.hpp"
 #include "../mwrender/animation.hpp"
 #include "../mwrender/camera.hpp"
+#include "../mwrender/dynamicrigidbatcher.hpp"
 #include "../mwrender/npcanimation.hpp"
+#include "../mwrender/objects.hpp"
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/sackskin.hpp"
 #include "../mwrender/vismask.hpp"
@@ -1191,6 +1193,12 @@ namespace MWWorld
                     [](auto* current, const auto& tracked) { return current == tracked.node.get(); })))
             {
                 clearHeldVisual();
+                // A world-space batch bypasses the held node's first-person FOV and depth pass.
+                // Restore its original masks before saving them. Mask_Player prevents re-registration
+                // until clearHeldVisual hands the prop back to ordinary dynamic rendering.
+                if (!fragment)
+                    if (auto* batch = mRendering->getObjects().getDynamicRigidBatcher())
+                        batch->unregister(item.mRef);
                 for (auto* visual : nodes)
                 {
                     osg::ref_ptr<osg::Callback> cull = animation->makeHeldObjectCullCallback();

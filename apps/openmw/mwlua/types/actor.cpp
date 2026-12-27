@@ -38,6 +38,7 @@
 #include "apps/openmw/mwrender/camera.hpp"
 #include "apps/openmw/mwrender/npcanimation.hpp"
 #include "apps/openmw/mwrender/npcblood.hpp"
+#include "apps/openmw/mwrender/vismask.hpp"
 #include "apps/openmw/mwworld/class.hpp"
 #include "apps/openmw/mwworld/player.hpp"
 #include "apps/openmw/mwworld/datetimemanager.hpp"
@@ -2123,6 +2124,7 @@ namespace MWLua
                 {
                     if (const auto* node = item.getRefData().getBaseNode())
                     {
+                        pose["firstPerson"] = node->getNodeMask() == MWRender::Mask_Player && node->getCullCallback();
                         pose["renderPosition"] = osg::Vec3f(node->getPosition());
                         pose["renderRotation"] = LuaUtil::asTransform(node->getAttitude());
                     }
