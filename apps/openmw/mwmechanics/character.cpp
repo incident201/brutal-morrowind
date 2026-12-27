@@ -2269,6 +2269,17 @@ namespace MWMechanics
         // We should not play equipping animation and sound during weapon->weapon transition
         const bool isStillWeapon = isWeaponOrToolType(mWeaponTypeId) && isWeaponOrToolType(weaponTypeId);
 
+        // The DM draw starts by lowering the empty left hand. Attaching a shield
+        // to the outgoing pose (e.g. after throwing a prop) flashes it in view.
+        const auto drawingHiddenShield = [&](std::string_view group) {
+            if (group != "weapononehand" || mPtr != getPlayer() || !world->isFirstPerson()
+                || !brutalDmFirstPerson() || mAnimation->getCarriedLeftShown())
+                return false;
+            const auto& inv = cls.getInventoryStore(mPtr);
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            return left != inv.end() && left->getType() == ESM::Armor::sRecordId;
+        };
+
         // If the current weapon type was changed in the middle of attack (e.g. by Equip console command or when bound
         // spell expires), we should force actor to the "weapon equipped" state, interrupt attack and update animations.
         // Morrowind does this at the end of the attack (see #4646 and PR 1972).
@@ -2424,11 +2435,10 @@ namespace MWMechanics
                 if (weaponTypeId != mWeaponTypeId && mUpperBodyState <= UpperBodyState::WeaponEquipped)
                 {
                     forcestateupdate = true;
-                    bool useShieldAnims = mAnimation->useShieldAnimations();
-                    if (!useShieldAnims)
-                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
-
                     weapgroup = getWeaponAnimation(weaponTypeId);
+                    const bool useShieldAnims = mAnimation->useShieldAnimations();
+                    if (!useShieldAnims && (isStillWeapon || !drawingHiddenShield(weapgroup)))
+                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
 
                     // Note: controllers for ranged weapon should use time for beginning of animation to play shooting
                     // properly, for other weapons they should use absolute time. Some mods rely on this behaviour (to
@@ -3046,6 +3056,15 @@ namespace MWMechanics
 
         if (!animPlaying)
             animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete);
+
+        if (mUpperBodyState == UpperBodyState::Equipping && drawingHiddenShield(mCurrentWeapon)
+            && !mAnimation->useShieldAnimations() && updateCarriedLeftVisible(mWeaponTypeId))
+        {
+            // The hand is off-screen at the end of the 0.2s entry blend.
+            const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": equip start");
+            if (!animPlaying || complete >= 1.f || mAnimation->getCurrentTime(mCurrentWeapon) >= start + 0.2f)
+                mAnimation->showCarriedLeft(true);
+        }
 
         if (mBrutalFast != BrutalFast::None)
             updateBrutalFast(animPlaying, complete);
