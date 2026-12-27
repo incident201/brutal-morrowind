@@ -5777,7 +5777,7 @@ namespace MWPhysics
                     Layers::WORLD | Layers::ACTOR | Layers::DOOR | Layers::HEIGHTMAP | Layers::DYNAMIC_WORLD
                         | Layers::CAMERA_ONLY, Layers::ACTOR);
                 const auto& target = hit.mHitObject;
-                if (!hit.mHit || target.isEmpty() || target == player || !target.getClass().isNpc()
+                if (!hit.mHit || target.isEmpty() || target == player || !target.getClass().isActor()
                     || target.getClass().getCreatureStats(target).isDead())
                     return {};
                 return target;
