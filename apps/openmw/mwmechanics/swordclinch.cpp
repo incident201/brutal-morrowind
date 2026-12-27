@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include <components/debug/debuglog.hpp>
+#include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadweap.hpp>
+#include <components/misc/rng.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -23,9 +26,11 @@
 #include "brutaloptions.hpp"
 #include "brutalstamina.hpp"
 #include "character.hpp"
+#include "combat.hpp"
 #include "creaturestats.hpp"
 #include "damagesourcetype.hpp"
 #include "movement.hpp"
+#include "weapontype.hpp"
 
 namespace MWMechanics
 {
@@ -84,8 +89,9 @@ namespace MWMechanics
                 0.f, animation->getTextKeyTime(name + ": stop") - animation->getTextKeyTime(name + ": start"));
         }
 
-        int scaledClinchClicks(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
-            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, int baseRequired)
+        // Positive when the opponent has the advantage in strength and weapon skill.
+        float clinchAdvantage(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon)
         {
             const auto& pStats = player.getClass().getCreatureStats(player);
             const auto& oStats = opponent.getClass().getCreatureStats(opponent);
@@ -97,7 +103,13 @@ namespace MWMechanics
             const float oSkill = !opponentWeapon.isEmpty()
                 ? opponent.getClass().getSkill(opponent, opponentWeapon.getClass().getEquipmentSkill(opponentWeapon))
                 : 0.f;
-            const float diff = (oStr + oSkill) - (pStr + pSkill);
+            return (oStr + oSkill) - (pStr + pSkill);
+        }
+
+        int scaledClinchClicks(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, int baseRequired)
+        {
+            const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
             const int extra = diff > 20.f ? 2 : (diff > -10.f ? 1 : 0);
             return std::clamp(baseRequired + extra, 1, 30);
         }
@@ -109,6 +121,46 @@ namespace MWMechanics
             const auto& data = opponentWeapon.get<ESM::Weapon>()->mBase->mData;
             const float maxDmg = static_cast<float>(std::max({ data.mSlash[1], data.mChop[1], data.mThrust[1] }));
             return std::clamp(maxDmg * 0.45f, 10.f, 28.f);
+        }
+
+        // Final chance, on the same advantage bands as the click scaling.
+        float clinchDisarmChance(float diff, bool wounded)
+        {
+            if (diff > 20.f)
+                return 0.f;
+            if (wounded)
+                return .30f;
+            return diff > -10.f ? .10f : .20f;
+        }
+
+        // A shield stays equipped but unused while both hands hold the weapon.
+        bool carriesShield(const MWWorld::Ptr& actor, const MWWorld::Ptr& weapon)
+        {
+            if (getWeaponType(weapon.get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded)
+                return false;
+            const auto& inventory = actor.getClass().getInventoryStore(actor);
+            const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            return left != inventory.end() && left->getType() == ESM::Armor::sRecordId
+                && left->get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+        }
+
+        // Rolls once for a contest the player has just won.
+        bool tryClinchDisarm(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, const osg::Vec3f& away)
+        {
+            const auto world = MWBase::Environment::get().getWorld();
+            const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
+            const bool wounded = isBelowWoundedThreshold(opponent);
+            const bool shield = carriesShield(opponent, opponentWeapon);
+            const float chance = shield ? 0.f : clinchDisarmChance(diff, wounded);
+            const float roll = Misc::Rng::rollProbability(world->getPrng());
+            const bool success = roll < chance;
+            const bool disarmed = success && world->disarmNpcWeapon(opponent, away * 155.f + osg::Vec3f(0, 0, 75.f));
+            Log(Debug::Info) << "BRUTAL_CLINCH_DISARM opponent=" << opponent.getCellRef().getRefId()
+                             << " diff=" << diff << " wounded=" << wounded << " shield=" << shield
+                             << " chance=" << chance << " roll=" << roll << " disarmed=" << disarmed
+                             << (success && !disarmed ? " (weapon release refused)" : "");
+            return disarmed;
         }
     }
 
@@ -225,6 +277,9 @@ namespace MWMechanics
                 return invalid("teleported");
             if (stats.getDrawState() != DrawState::Weapon)
                 return invalid("weapon_sheathed");
+            // Winning can knock the weapon away; the paired exit still plays to its end.
+            if (actor == session.opponent && session.opponentDisarmed)
+                continue;
             if (clinchSword(actor, actor == session.player)
                 != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
                 return invalid("equipment_changed");
@@ -493,7 +548,13 @@ namespace MWMechanics
                     oStats.mBrutalClinchCooldownUntil
                         = std::max(oStats.mBrutalClinchCooldownUntil, now + pStats.mBrutalClinchCooldownPerTarget);
             }
-            if (!won)
+            if (won)
+            {
+                // Both exit clips have started, so they keep the armed animation set.
+                session.opponentDisarmed = tryClinchDisarm(session.player, session.opponent, session.playerWeapon,
+                    session.opponentWeapon, session.direction);
+            }
+            else
             {
                 // Use the normal attributed health-hit sink once. The scoped
                 // native flag distinguishes this authored loss from an incoming

@@ -230,6 +230,7 @@ namespace MWMechanics
             int clicks = 0, requiredClicks = 3, settledFrames = 0;
             float age = 0.f, duration = 1.4333333f, distance = 81.07684f, settledTime = 0.f, entryGrace = 0.f;
             bool resolved = false, waitingRelease = false;
+            bool opponentDisarmed = false; // The win itself removed the opponent's weapon.
         };
         std::optional<SwordClinch> mSwordClinch;
         uint64_t mNextSwordClinchId = 0;

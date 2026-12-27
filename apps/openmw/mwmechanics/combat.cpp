@@ -71,20 +71,17 @@ namespace
 
 namespace MWMechanics
 {
-    namespace
+    bool isBelowWoundedThreshold(const MWWorld::Ptr& actor)
     {
-        bool isBelowWoundedThreshold(const MWWorld::Ptr& actor)
-        {
-            if (actor.isEmpty() || !actor.getClass().isActor())
-                return false;
-            const CreatureStats& stats = actor.getClass().getCreatureStats(actor);
-            if (stats.isDead())
-                return false;
-            const float health = stats.getHealth().getCurrent();
-            const float maximum = stats.getHealth().getModified();
-            return maximum > 0.f && health > 0.f
-                && health < Settings::game().mBrutalNpcWoundedHealthFraction * maximum;
-        }
+        if (actor.isEmpty() || !actor.getClass().isActor())
+            return false;
+        const CreatureStats& stats = actor.getClass().getCreatureStats(actor);
+        if (stats.isDead())
+            return false;
+        const float health = stats.getHealth().getCurrent();
+        const float maximum = stats.getHealth().getModified();
+        return maximum > 0.f && health > 0.f
+            && health < Settings::game().mBrutalNpcWoundedHealthFraction * maximum;
     }
 
     bool isBrutalWoundedNpc(const MWWorld::Ptr& actor)

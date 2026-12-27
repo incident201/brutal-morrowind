@@ -1117,6 +1117,15 @@ joints throughout both phases. It no longer levels the pitch during alignment.
 The angle follows actor proportions and poses; there is no fixed dagger-specific
 camera rotation or extra grip turn.
 
+Winning a clinch can disarm the opponent. The chance follows the strength and
+weapon-skill difference already used for click scaling: none when the opponent
+leads by more than 20, 10% down to -10, and 20% from there. An opponent below
+the wounded health fraction has a 30% chance in both lower bands. These are
+final values. An opponent holding a shield is never disarmed; one that stays
+equipped behind a two-handed weapon does not count. Equipment physics must be
+enabled. The roll happens once, after the winning exit starts,
+and is logged as `BRUTAL_CLINCH_DISARM`.
+
 ## Dual-dagger shoulders
 
 The anatomical arm retarget preserves the palms and native segment lengths by
