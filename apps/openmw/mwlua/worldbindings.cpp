@@ -1199,6 +1199,12 @@ namespace MWLua
                 return sol::nullopt;
             return GObject(ptr);
         };
+        api["getHeldFragment"] = []() -> sol::optional<unsigned> {
+            const unsigned fragment = MWBase::Environment::get().getWorld()->getHeldFragment();
+            if (fragment == 0)
+                return sol::nullopt;
+            return fragment;
+        };
         api["wakeDynamicProp"] = [context](const GObject& object) {
             context.mLuaManager->addAction([object] {
                 const auto ptr = object.ptrOrEmpty();

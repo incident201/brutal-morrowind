@@ -147,6 +147,7 @@ namespace MWWorld
             osg::observer_ptr<osg::Node> node;
             unsigned mask = 0;
             osg::ref_ptr<osg::Callback> cull;
+            osg::ref_ptr<osg::Callback> fade;
         };
         std::vector<HeldVisual> mHeldVisuals;
         SafePtr mLastHeldObject;
@@ -580,6 +581,7 @@ namespace MWWorld
         void forceDropHeldObject() override;
         bool wakeDynamicProp(const Ptr& ptr) override;
         Ptr getHeldObject() const override;
+        unsigned getHeldFragment() const override;
         void syncDynamicObject(const Ptr& ptr, const osg::Vec3f& position, const osg::Quat& rotation,
             const osg::Vec3f& renderedPosition, const osg::Quat& renderedRotation, bool authoritativeChanged) override;
         void setDynamicObjectSleeping(const Ptr& ptr, bool sleeping) override;

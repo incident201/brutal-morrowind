@@ -549,6 +549,7 @@ namespace MWMechanics
         bool updateWeaponState();
         void updateIdleStormState(bool inwater);
         bool mStormLoweringForWeapon = false;
+        bool mDeferringCarriedLeft = false;
 
         std::string chooseRandomAttackAnimation() const;
         static bool isRandomAttackAnimation(std::string_view group);

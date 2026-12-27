@@ -5775,7 +5775,7 @@ namespace MWPhysics
                 travel.z() -= .5f * Constants::GravityUnits * lead * lead;
                 const auto hit = castRay(start, start + travel, { player, prop->getPtr() }, {},
                     Layers::WORLD | Layers::ACTOR | Layers::DOOR | Layers::HEIGHTMAP | Layers::DYNAMIC_WORLD
-                        | Layers::CAMERA_ONLY, Layers::ACTOR);
+                        | Layers::CAMERA_ONLY);
                 const auto& target = hit.mHitObject;
                 if (!hit.mHit || target.isEmpty() || target == player || !target.getClass().isActor()
                     || target.getClass().getCreatureStats(target).isDead())

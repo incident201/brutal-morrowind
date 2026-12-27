@@ -1623,14 +1623,14 @@ namespace MWRender
         osg::observer_ptr<NpcAnimation> mActor;
     };
 
-    osg::ref_ptr<osg::Callback> NpcAnimation::makeHeldObjectCullCallback() const
+    NpcAnimation::HeldObjectCullCallbacks NpcAnimation::makeHeldObjectCullCallback() const
     {
-        osg::ref_ptr<osg::Callback> callback = new OverrideFieldOfViewCallback(
-            mFirstPersonFieldOfView, MWBase::Environment::get().getWorld()->getRenderingManager(),
-            !useFullBodyFirstPerson());
-        callback->addNestedCallback(new HeldGripFadeCallback(const_cast<NpcAnimation*>(this),
-            mResourceSystem->getSceneManager()->getSupportsNormalsRT()));
-        return callback;
+        return {
+            new OverrideFieldOfViewCallback(mFirstPersonFieldOfView,
+                MWBase::Environment::get().getWorld()->getRenderingManager(), !useFullBodyFirstPerson()),
+            new HeldGripFadeCallback(
+                const_cast<NpcAnimation*>(this), mResourceSystem->getSceneManager()->getSupportsNormalsRT()),
+        };
     }
 
     bool NpcAnimation::isPlayingSwimArms() const
@@ -4685,14 +4685,20 @@ namespace MWRender
     {
         if (mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
             || !isPlaying("brutal_impale_sword") || !visitor.getFrameStamp())
+        {
+            mImpaleEntry.reset();
             return;
+        }
 
         const float t = getCurrentTime("brutal_impale_sword");
         const float impale = getTextKeyTime("brutal_impale_sword: impale");
         const float kickStart = getTextKeyTime("brutal_impale_sword: kick start");
         const float kickHit = getTextKeyTime("brutal_impale_sword: kick hit");
         if (impale < 0.f || kickHit <= impale)
+        {
+            mImpaleEntry.reset();
             return;
+        }
 
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const MWWorld::Ptr target = stats.mBrutalAdrenalineFinisherTarget.ptrOrEmpty();
@@ -4707,7 +4713,10 @@ namespace MWRender
         const float release = 1.f - kickSmoothstep((t - kickHit) / .2f);
         const float weight = kickSmoothstep((t - impale + .08f) / .14f) * release;
         if (weight <= .001f || (!victim && t < kickHit))
+        {
+            mImpaleEntry.reset();
             return;
+        }
 
         const auto blade = getWeaponBladeForBlood();
         if (!blade)
@@ -4719,30 +4728,35 @@ namespace MWRender
 
         const float yaw = mPtr.getRefData().getPosition().rot[2];
         const osg::Vec3f forward(std::sin(yaw), std::cos(yaw), 0.f);
-        osg::Vec3f entry = blade->first + forward * 32.f;
-        osg::Vec3f shift;
-        osg::Quat turn;
+        osg::Vec3f entry;
         if (victim)
         {
             const auto spine = victim->getBoneWorldMatrix("Bip01 Spine1");
             if (!spine)
                 return;
             entry = spine->getTrans() - forward * 2.f;
-            osg::Vec3f desiredDir = entry - blade->first;
-            if (desiredDir.normalize() < 1e-3f)
-                desiredDir = forward;
-            const float buried = std::clamp(bladeLen * .55f, 10.f, 24.f);
-            const osg::Vec3f desiredHilt = entry - desiredDir * (bladeLen - buried);
-            shift = (desiredHilt - blade->first) * (weight * .55f);
-            shift.z() = std::min(shift.z(), 2.f);
-            const float shiftLen = shift.length();
-            if (shiftLen > 14.f)
-                shift *= 14.f / shiftLen;
-
-            osg::Quat alignBlade;
-            alignBlade.makeRotate(bladeAxis, desiredDir);
-            turn.slerp(.60f * weight, osg::Quat(), alignBlade);
+            mImpaleEntry = entry;
         }
+        else if (mImpaleEntry)
+            entry = *mImpaleEntry;
+        else
+            entry = blade->first + forward * 32.f;
+
+        osg::Vec3f desiredDir = entry - blade->first;
+        if (desiredDir.normalize() < 1e-3f)
+            desiredDir = forward;
+        const float buried = std::clamp(bladeLen * .55f, 10.f, 24.f);
+        const osg::Vec3f desiredHilt = entry - desiredDir * (bladeLen - buried);
+        osg::Vec3f shift = (desiredHilt - blade->first) * (weight * .55f);
+        shift.z() = std::min(shift.z(), 2.f);
+        const float shiftLen = shift.length();
+        if (shiftLen > 14.f)
+            shift *= 14.f / shiftLen;
+
+        osg::Quat alignBlade;
+        alignBlade.makeRotate(bladeAxis, desiredDir);
+        osg::Quat turn;
+        turn.slerp(.60f * weight, osg::Quat(), alignBlade);
 
         // Pivot at the wound as the knee rises. Carry the hand through
         // release so the guard does not jump back across the right shin.

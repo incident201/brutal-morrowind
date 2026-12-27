@@ -2236,14 +2236,15 @@ namespace MWMechanics
             if (isWeaponOrToolType(mWeaponTypeId))
                 mAnimation->showWeapons(true);
             if (mAnimation->useShieldAnimations())
-            {
                 mAnimation->disable("shield");
+            if (mAnimation->useShieldAnimations() || mDeferringCarriedLeft)
                 mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
-            }
+            mDeferringCarriedLeft = false;
             mUpperBodyState = UpperBodyState::WeaponEquipped;
         }
         else if (mUpperBodyState == UpperBodyState::Unequipping)
         {
+            mDeferringCarriedLeft = false;
             mAnimation->showWeapons(false);
             if (!mAnimation->useShieldAnimations())
                 mAnimation->showCarriedLeft(updateCarriedLeftVisible(ESM::RefId{}));

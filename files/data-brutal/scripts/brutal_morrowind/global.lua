@@ -65,18 +65,26 @@ end
 
 -- Only the reference physically held at save time may resume without
 -- another pickup. A normal grab always uses the usual ownership checks.
-local savedGrip, savedFragment, requestedFragment
+local savedGrip, savedFragment
+local function savedObject(value)
+    return type(value) == 'userdata' and value:isValid() and value or nil
+end
 return {
     engineHandlers = {
         onPlayerAdded = sendPhysicsAvailability,
         onSave = function()
             local item = world.getHeldObject()
-            if item then return { held = item, fragment = requestedFragment } end
+            if item then
+                local fragment = type(world.getHeldFragment) == 'function' and world.getHeldFragment() or nil
+                return { held = item, fragment = fragment }
+            end
+            if savedGrip and savedGrip:isValid() then
+                return { held = savedGrip, fragment = savedFragment }
+            end
         end,
         onLoad = function(data)
-            savedGrip = type(data) == 'table' and data.held or nil
+            savedGrip = type(data) == 'table' and savedObject(data.held) or nil
             savedFragment = savedGrip and data.fragment or nil
-            requestedFragment = nil
         end,
     },
     eventHandlers = {BrutalPhysicsQuery = function(data)
@@ -135,28 +143,42 @@ return {
         local originZ = isBash and 72 or 40
         world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, originZ))
     end, BrutalGrabRequest = function(data)
-        if not S.get('enabled') then return end
+        local item, player = data.object, data.player
+        local resume = data.resume == true
+        local function rejectResume()
+            if resume then
+                savedGrip, savedFragment = nil, nil
+                if player and player:isValid() then
+                    player:sendEvent('BrutalObjectHoldFailed', { object = item })
+                end
+            end
+        end
+        if not S.get('enabled') then rejectResume(); return end
         if data.pocketTake then
             if not S.get('animatedPickupEnabled') then return end
         elseif not S.get('objectGrabEnabled') then
+            rejectResume()
             return
         end
-        local item, player = data.object, data.player
         if not item or not item:isValid() or not player or not player:isValid()
-            or not item.cell or types.Actor.isDead(player) then return end
+            or not item.cell or types.Actor.isDead(player) then
+            rejectResume()
+            return
+        end
         -- A detached part can be in a different cell from its owner.
         -- The engine checks the pickup ray or the saved part's reach.
-        if not data.fragment and not item.cell:isInSameSpace(player) then return end
-        local resume = data.resume == true
+        if not data.fragment and not item.cell:isInSameSpace(player) then
+            rejectResume()
+            return
+        end
         if resume and (item ~= savedGrip or data.fragment ~= savedFragment or data.pocketTake) then
-            player:sendEvent('BrutalObjectHoldFailed', { object = item })
+            rejectResume()
             return
         end
         savedGrip, savedFragment = nil, nil
-        -- A detached part shares the corpse reference. Keep the requested
-        -- part alongside the physical owner for the next save.
-        requestedFragment = data.fragment
         world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true, resume)
+    end, BrutalResumeAbandoned = function()
+        savedGrip, savedFragment = nil, nil
     end, BrutalBookOpen = function(data)
         local item, player = data and data.object, data and data.player
         if not player or not player:isValid() or not item or not item:isValid() then return end

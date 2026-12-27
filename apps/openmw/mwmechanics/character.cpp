@@ -617,6 +617,12 @@ namespace MWMechanics
                 mUpperBodyState = UpperBodyState::WeaponEquipped;
                 if (isWeaponType(mWeaponTypeId))
                     mAnimation->showWeapons(true);
+                if (mDeferringCarriedLeft)
+                {
+                    mDeferringCarriedLeft = false;
+                    if (!mAnimation->useShieldAnimations())
+                        mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
+                }
             }
         }
 
@@ -2312,6 +2318,7 @@ namespace MWMechanics
                 mAnimation->detachArrow();
                 mAnimation->showWeapons(false);
                 mAnimation->showCarriedLeft(false);
+                mDeferringCarriedLeft = false;
                 mUpperBodyState = UpperBodyState::None;
                 mReadyToHit = false;
                 stats.mBrutalSlashRight = false;
@@ -2365,6 +2372,7 @@ namespace MWMechanics
                     // Note: we do not disable the weapon unequipping animation automatically to avoid body desync
                     weapgroup = getWeaponAnimation(mWeaponTypeId);
                     int unequipMask = MWRender::BlendMask_All;
+                    mDeferringCarriedLeft = false;
                     mUpperBodyState = UpperBodyState::Unequipping;
                     mReadyToHit = false;
                     stats.mBrutalSlashRight = false;
@@ -2437,7 +2445,9 @@ namespace MWMechanics
                     forcestateupdate = true;
                     weapgroup = getWeaponAnimation(weaponTypeId);
                     const bool useShieldAnims = mAnimation->useShieldAnimations();
-                    if (!useShieldAnims && (isStillWeapon || !drawingHiddenShield(weapgroup)))
+                    const bool deferCarriedLeft = !useShieldAnims && !isStillWeapon && drawingHiddenShield(weapgroup);
+                    mDeferringCarriedLeft = deferCarriedLeft;
+                    if (!useShieldAnims && !deferCarriedLeft)
                         mAnimation->showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
 
                     // Note: controllers for ranged weapon should use time for beginning of animation to play shooting
@@ -3057,13 +3067,30 @@ namespace MWMechanics
         if (!animPlaying)
             animPlaying = mAnimation->getInfo(mCurrentWeapon, &complete);
 
-        if (mUpperBodyState == UpperBodyState::Equipping && drawingHiddenShield(mCurrentWeapon)
-            && !mAnimation->useShieldAnimations() && updateCarriedLeftVisible(mWeaponTypeId))
+        if (mDeferringCarriedLeft)
         {
-            // The hand is off-screen at the end of the 0.2s entry blend.
-            const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": equip start");
-            if (!animPlaying || complete >= 1.f || mAnimation->getCurrentTime(mCurrentWeapon) >= start + 0.2f)
-                mAnimation->showCarriedLeft(true);
+            if (stats.mBrutalCarryingObject || mUpperBodyState == UpperBodyState::None
+                || mUpperBodyState == UpperBodyState::Unequipping)
+                mDeferringCarriedLeft = false;
+            else if (mUpperBodyState == UpperBodyState::Equipping && drawingHiddenShield(mCurrentWeapon)
+                && !mAnimation->useShieldAnimations() && updateCarriedLeftVisible(mWeaponTypeId))
+            {
+                // The hand is off-screen at the end of the 0.2s entry blend.
+                const float start = mAnimation->getTextKeyTime(mCurrentWeapon + ": equip start");
+                if (!animPlaying || complete >= 1.f || mAnimation->getCurrentTime(mCurrentWeapon) >= start + 0.2f)
+                {
+                    mDeferringCarriedLeft = false;
+                    mAnimation->showCarriedLeft(true);
+                }
+            }
+            else
+            {
+                // Equip interrupted, item swapped (e.g. to torch/offhand), view mode or
+                // settings changed: restore carried-left visibility immediately so it cannot stick hidden.
+                mDeferringCarriedLeft = false;
+                if (!mAnimation->useShieldAnimations())
+                    mAnimation->showCarriedLeft(updateCarriedLeftVisible(mWeaponTypeId));
+            }
         }
 
         if (mBrutalFast != BrutalFast::None)

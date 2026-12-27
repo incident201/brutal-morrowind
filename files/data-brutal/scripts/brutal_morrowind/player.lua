@@ -95,6 +95,7 @@ local function updatePendingNpcMove(dt)
         -- Leave room for movement between this sample and the 420-unit engine check.
         local d = target.position - self.position
         far = d.x * d.x + d.y * d.y > 380 * 380
+        if not far then req.nearAt = req.nearAt or req.wait end
     end
     if (drawing or far) and not req.engaged then
         req.engaged = true
@@ -102,7 +103,11 @@ local function updatePendingNpcMove(dt)
     end
     if drawing then
         req.drawnAt = nil
-        if req.wait < 1.25 then return end
+        if jump then
+            if req.wait < 6 and (far or req.wait - (req.nearAt or 0) < 1.25) then return end
+        elseif req.wait < 1.25 then
+            return
+        end
     elseif req.engaged or jump then
         -- Watch the draw while approaching. Even a drawn weapon may be
         -- entering its holster on the frame the console closes.

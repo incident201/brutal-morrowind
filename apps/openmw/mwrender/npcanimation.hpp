@@ -203,6 +203,7 @@ namespace MWRender
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSprintSourcePose;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mKickSourcePose;
         osg::Vec3f mImpaleKickTarget{ 5.f, 64.f, -8.f };
+        std::optional<osg::Vec3f> mImpaleEntry;
         struct ProceduralKickState
         {
             bool active = false;
@@ -671,6 +672,11 @@ namespace MWRender
         void clearHeldGripPocketStow()
         {
             mHeldGripPocketStowDone = false;
+            mHeldGripDisplayPose.clear();
+        }
+        void clearHeldGripDisplayPose()
+        {
+            mHeldGripDisplayPose.clear();
         }
         bool isHeldGripHidden() const { return mHeldGripHidden; }
         void advanceHeldGripFade(float duration)
@@ -690,7 +696,12 @@ namespace MWRender
             const std::function<bool(const osg::Vec3f&, const osg::Quat&)>& clear,
             const osg::FrameStamp& frameStamp, osg::Vec3f& position, osg::Quat& rotation, bool& lifted,
             float realDuration = -1.f);
-        osg::ref_ptr<osg::Callback> makeHeldObjectCullCallback() const;
+        struct HeldObjectCullCallbacks
+        {
+            osg::ref_ptr<osg::Callback> fov;
+            osg::ref_ptr<osg::Callback> fade;
+        };
+        HeldObjectCullCallbacks makeHeldObjectCullCallback() const;
         bool sampleSwordWallContact(float duration, const osg::FrameStamp& frameStamp);
         void finishSwordWallSweep(bool blocked)
         {

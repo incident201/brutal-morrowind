@@ -662,6 +662,11 @@ namespace MWWorld
         return mPhysics ? mPhysics->getHeldObject() : Ptr();
     }
 
+    unsigned World::getHeldFragment() const
+    {
+        return mPhysics ? mPhysics->getHeldFragment() : 0;
+    }
+
     bool World::wakeDynamicProp(const Ptr& ptr)
     {
         if (mRendering)
@@ -1079,6 +1084,8 @@ namespace MWWorld
             if (entry.node.valid())
             {
                 entry.node->setNodeMask(entry.mask);
+                if (entry.fade)
+                    entry.node->removeCullCallback(entry.fade);
                 if (entry.cull)
                     entry.node->removeCullCallback(entry.cull);
             }
@@ -1137,6 +1144,8 @@ namespace MWWorld
             || (mPhysics->getHeldGrip().scenery && !mPhysics->canHoldObject(item))
             || player.getClass().getCreatureStats(player).isDead())
         {
+            if (animation)
+                animation->clearHeldGripDisplayPose();
             clearHeldVisual();
             resolveHeldThrow(false);
             mPhysics->releaseHeldObject(player, camera->getPosition(), camera->getOrient() * osg::Vec3f(0, 1, 0), 0.f, false);
@@ -1212,10 +1221,11 @@ namespace MWWorld
                         batch->unregister(item.mRef);
                 for (auto* visual : nodes)
                 {
-                    osg::ref_ptr<osg::Callback> cull = animation->makeHeldObjectCullCallback();
-                    mHeldVisuals.push_back({ visual, visual->getNodeMask(), cull });
+                    auto callbacks = animation->makeHeldObjectCullCallback();
+                    mHeldVisuals.push_back({ visual, visual->getNodeMask(), callbacks.fov, callbacks.fade });
                     visual->setNodeMask(MWRender::Mask_Player);
-                    visual->addCullCallback(cull);
+                    visual->addCullCallback(callbacks.fov);
+                    visual->addCullCallback(callbacks.fade);
                 }
             }
         }

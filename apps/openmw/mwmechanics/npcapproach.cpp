@@ -187,7 +187,9 @@ namespace MWMechanics
         if (start.z() - dest.z() > 66.f + .75f * skill)
             return {};
         const auto probe = start + up * (Constants::sStepSizeUp + 2.f);
-        const auto barrier = path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid);
+        const MWPhysics::RayCastingResult barrier
+            = distance > 25.f ? path.rays->castRay(probe, probe + p.direction * (distance - 25.f), solid)
+                              : MWPhysics::RayCastingResult{};
         const bool ledge = start.z() - dest.z() > 32.f;
         if (!ledge && !barrier.mHit && !chasing && leap == Leap::Situational)
             return {};

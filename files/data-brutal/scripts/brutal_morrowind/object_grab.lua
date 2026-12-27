@@ -451,6 +451,7 @@ end
 
 local function abandonResume()
     if not heldFragment then pendingWakeItem = requestedItem end
+    core.sendGlobalEvent('BrutalResumeAbandoned', {})
     restoreStance()
 end
 
@@ -460,11 +461,14 @@ local function onUpdate(dt)
     if state == 'resuming' then
         if dt <= 0 or I.UI.getMode() then return end
         stateTime = stateTime + dt
+        if resumeRequested then
+            if stateTime > .5 then abandonResume() end
+            return
+        end
         if stateTime > .6 then
             abandonResume()
             return
         end
-        if resumeRequested then return end
         if heldFragment then
             -- A local corpse restores its cuts asynchronously. A remote
             -- owner can already have a resident part in the player's cell.
@@ -483,6 +487,7 @@ local function onUpdate(dt)
             return
         end
         resumeRequested = true
+        stateTime = 0
         core.sendGlobalEvent('BrutalGrabRequest',
             { player = self, object = requestedItem, fragment = heldFragment, resume = true })
         return
