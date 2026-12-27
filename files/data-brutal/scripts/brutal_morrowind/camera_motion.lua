@@ -29,73 +29,44 @@ local DAGGER_THROW='brutal_dagger_throw'
 local DIRECTIONS={'N','NE','E','SE','S','SW','W','NW'}
 local ZERO={0,0,0,0,0,0}
 
--- The spear uses the same action mixer as the imported head layers. Each
--- curve segment runs between two arm text keys, so weapon speed, an
--- interrupted combo and a held charge all use the actual game clock.
--- Amplitudes follow DM's own staff thrust (bigslash_staff_B_out: -14 pitch,
--- -20 roll into the drive, +15 pitch rebound) and shield bash (-19/-17 in
--- .13 s), with the pitch sign turned so that the drive dips the eye into
--- the line instead of lifting it off the target (DM's negative pitch looks
--- up): the chamber cocks the head back, the drive dives into the line,
--- contact adds a short kick, then the head rebounds and settles.
--- Values: pitch, yaw, roll in degrees; x right, y forward, z up eye offset.
--- The eye offset stays zero: the arm KF already carries the eye and the arms
--- together on the lunge, and moving the eye alone toward the arms pushes the
--- front hand below the bottom edge of the view. The pitch never looks up for
--- the same reason. Pitch and yaw stay small (2-4 and 1-2 degrees): the arms do
--- not follow these camera extras, so a large pitch or yaw lifts the front hand
--- and swings the point off the aim on screen. Roll turns about the line of
--- sight, keeps the point on the aim and carries most of the impact.
+-- A thrust moves the view in one arc with the arms. The short impact
+-- keys belong to the weapon. Reversing the camera on them produces a
+-- one-frame jolt, especially when chaining quick thrusts.
 local function addSpearHeadMotion(set, clips)
-    local function add(group, from, to, a, b, shape)
+    local function add(group, from, to, a, b)
         local name='spear_'..group..'_'..from
         local frames={}
         for i=0,12 do
             local u=i/12
-            local w
-            if shape=='drive' then w=u*u*(2.6-1.6*u)          -- fastest at contact
-            elseif shape=='snap' then w=1-(1-u)^3             -- immediate kick
-            else w=u*u*(3-2*u) end
+            local w=u*u*(3-2*u)
             local frame={0,0,0,0,0,0}
             for k=1,3 do frame[k]=math.rad(a[k]+(b[k]-a[k])*w) end
-            for k=4,6 do frame[k]=a[k]+(b[k]-a[k])*w end
             frames[#frames+1]=frame
         end
         clips[name]={fps=12,loop=false,frames=frames}
         set[#set+1]={start=group..' '..from,stop=group..' '..to,clip=name,duration=1}
     end
-    -- Directional head commitment matching each chamber's strike line.
-    -- Roll carries the shoulder drive without pulling the point off-aim.
+    -- Pitch, yaw and roll in degrees. Leave translation to the arm rig.
     local quick={
-        fasta={cock={-0.35,-0.25,0.85,0,0,0},drive={1.9,0.35,-2.3,0,0,0},kick={3.4,0.55,-3.6,0,0,0},rebound={0.6,0,0.30,0,0,0}},
-        fastb={cock={-0.55, 0.25,1.35,0,0,0},drive={2.2,-0.45,-2.6,0,0,0},kick={3.8,-0.65,-4.0,0,0,0},rebound={0.7,0,0.35,0,0,0}},
-        fastc={cock={ 0.45,-0.35,-0.95,0,0,0},drive={1.6,0.45,-2.4,0,0,0},kick={3.1,0.65,-3.8,0,0,0},rebound={0.5,0,0.25,0,0,0}},
-        fastd={cock={-0.25,-0.45,1.25,0,0,0},drive={2.0,0.55,-2.8,0,0,0},kick={3.7,0.75,-4.3,0,0,0},rebound={0.7,0,0.40,0,0,0}},
-        fastloopa={cock={0.35,0.20,-0.75,0,0,0},drive={1.8,-0.30,-2.4,0,0,0},kick={3.4,-0.45,-3.8,0,0,0},rebound={0.6,0,0.30,0,0,0}},
+        fasta={.85,.14,-1.05},
+        fastb={1,-.16,-1.20},
+        fastc={.75,.16,-1.10},
+        fastd={.95,.18,-1.30},
+        fastloopa={.85,-.12,-1.10},
     }
-    for _,group in ipairs({'fasta','fastloopa','fastb','fastc','fastd'}) do
-        local q=quick[group]
-        add(group,'start','plant',ZERO,q.cock)
-        add(group,'plant','thrust hit',q.cock,q.drive,'drive')
-        add(group,'thrust hit','weight forward',q.drive,q.kick,'snap')
-        add(group,'weight forward','settle end',q.kick,q.rebound)
-        add(group,'settle end','stop',q.rebound,ZERO)
+    for group,peak in pairs(quick) do
+        add(group,'start','weight forward',ZERO,peak)
+        add(group,'weight forward','stop',peak,ZERO)
     end
-    -- Charged: deep coiled draw-back, taut hold breath, then heavy piercing lunge.
-    -- Apply identically to both moving ('thrust') and standing ('neutral') charges.
-    local charged={0.6,-1.6,4.2,0,0,0}
-    local inhale={0.4,-1.85,4.7,0,0,0}
-    local drive={2.8,2.0,-8.2,0,0,0}
-    local kick={3.6,2.3,-10.0,0,0,0}
-    local rebound={0.6,-1.1,-2.6,0,0,0}
+    local charged={.2,-.4,1.15}
+    local inhale={.15,-.45,1.25}
+    local drive={1.4,.45,-2.35}
     for _,group in ipairs({'thrust','neutral'}) do
         add(group,'start','max attack',ZERO,charged)
         add(group..' hold','start','breath',charged,inhale)
         add(group..' hold','breath','stop',inhale,charged)
-        add(group,'plant','hit',charged,drive,'drive')
-        add(group,'hit','weight forward',drive,kick,'snap')
-        add(group,'weight forward','settle end',kick,rebound)
-        add(group,'settle end','large follow stop',rebound,ZERO)
+        add(group,'plant','weight forward',charged,drive)
+        add(group,'weight forward','large follow stop',drive,ZERO)
     end
 end
 local okImpulse, nativeImpulse = pcall(require, 'scripts.brutal_morrowind.native_impulse')
