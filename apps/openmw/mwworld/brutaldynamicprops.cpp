@@ -296,8 +296,9 @@ namespace MWWorld
     }
 
     bool World::holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info, unsigned fragment,
-        const GrabRay* aim, bool pocketTake)
+        const GrabRay* aim, HoldPurpose purpose)
     {
+        const bool pocketTake = purpose == HoldPurpose::Pocket;
         if (!mPhysics || holder != getPlayerPtr() || mPhysics->hasHeldObject() || !grabControlsEnabled()
             || !ptr.isInCell() || !holder.isInCell()
             || (!fragment && ptr.getCell()->getCell()->getWorldSpace() != holder.getCell()->getCell()->getWorldSpace())
@@ -351,7 +352,8 @@ namespace MWWorld
             mLastHeldObject = SafePtr(ptr);
             mHadHeldObject = true;
         }
-        if (held && !fragment)
+        // Resuming an existing grip is not another theft or lock attempt.
+        if (held && !fragment && purpose != HoldPurpose::Resume)
         {
             if (!scenery && supportBounds.valid())
                 wakeSupportedProps(ptr, supportBounds);
@@ -1158,6 +1160,13 @@ namespace MWWorld
                 mPhysics->placeHeldObject(position, rotation, realDuration);
                 if (corpse)
                     mPhysics->poseHeldFragment(*corpse);
+                else if (lifted && !mPhysics->getHeldGrip().pocketTake)
+                {
+                    // Held bodies are excluded from dynamic transform readback.
+                    // Keep the real reference in the hand's cell and pose too,
+                    // so a save cannot put it back at the original pickup.
+                    syncDynamicObject(item, position, rotation, position, rotation, true);
+                }
                 else
                 {
                     mRendering->moveObject(item, position);

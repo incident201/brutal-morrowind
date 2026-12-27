@@ -1139,19 +1139,21 @@ namespace MWLua
         };
         api["holdObject"] = [context](const GObject& object, const GObject& holder, sol::optional<unsigned> part,
                                 sol::optional<Misc::FiniteVec3f> from, sol::optional<Misc::FiniteVec3f> to,
-                                sol::optional<bool> pocketTake) {
+                                sol::optional<bool> pocketTake, sol::optional<bool> resume) {
             std::optional<MWBase::World::GrabRay> aim;
             if (from && to)
                 aim = MWBase::World::GrabRay{ *from, *to };
-            const bool isPocketTake = pocketTake.value_or(false);
+            using Purpose = MWBase::World::HoldPurpose;
+            const Purpose purpose = pocketTake.value_or(false) ? Purpose::Pocket
+                : resume.value_or(false) && !part.value_or(0) ? Purpose::Resume : Purpose::Carry;
             context.mLuaManager->addAction([lua = context.mLua, manager = context.mLuaManager, object, holder,
-                                               fragment = part.value_or(0), aim, isPocketTake] {
+                                               fragment = part.value_or(0), aim, purpose] {
                 const auto itemPtr = object.ptrOrEmpty();
                 const auto actorPtr = holder.ptrOrEmpty();
                 MWPhysics::HeldObjectInfo info;
                 const bool ok = !itemPtr.isEmpty() && !actorPtr.isEmpty()
                     && MWBase::Environment::get().getWorld()->holdObject(itemPtr, actorPtr, &info, fragment,
-                        aim ? &*aim : nullptr, isPocketTake);
+                        aim ? &*aim : nullptr, purpose);
                 if (actorPtr.isEmpty())
                     return;
                 lua->protectedCall([&](LuaUtil::LuaView& view) {

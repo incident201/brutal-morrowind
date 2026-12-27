@@ -442,7 +442,35 @@ end
 input.registerTriggerHandler(bindings.GRAB, async:callback(onGrabTrigger))
 input.registerActionHandler('Use', async:callback(onUseChanged))
 
+-- A saved handle can be unresolved until its cell is active. Reject
+-- unrelated Lua values here and check the reference itself on update.
+local function savedObject(value)
+    if type(value) == 'userdata' and pcall(function() return value:isValid() end) then return value end
+end
+
+local function abandonResume()
+    pendingWakeItem = requestedItem
+    restoreStance()
+end
+
 local function onUpdate(dt)
+    -- Only a normal carry can be resumed. Reacquire the saved reference
+    -- once the scene is active, without replaying pickup or a queued throw.
+    if state == 'resuming' then
+        if dt <= 0 or I.UI.getMode() then return end
+        if stateTime == 0 then
+            if not canAct() or not canGrab(requestedItem) then
+                abandonResume()
+                return
+            end
+            core.sendGlobalEvent('BrutalGrabRequest', { player = self, object = requestedItem, resume = true })
+        elseif stateTime > .6 then
+            abandonResume()
+            return
+        end
+        stateTime = stateTime + dt
+        return
+    end
     if pendingWakeItem and not I.UI.getMode() and dt > 0 then
         local item = pendingWakeItem
         pendingWakeItem = nil
@@ -680,7 +708,7 @@ return {
             end
         end,
         BrutalObjectHeld = function(data)
-            if (state ~= 'picking' and state ~= 'taking' and state ~= 'book_reach')
+            if (state ~= 'picking' and state ~= 'taking' and state ~= 'book_reach' and state ~= 'resuming')
                 or not data or data.object ~= requestedItem then
                 if data and data.object then fireRelease(0, false, nil, false, data.object) end
                 return
@@ -691,7 +719,11 @@ return {
             meleeWeapon = data.meleeWeapon == true
             pocketTake = (state == 'taking' or state == 'book_reach') and data.pocketTake == true
             stateTime = 0
-            if state == 'book_reach' then
+            if state == 'resuming' then
+                state = 'holding'
+                pickupCuePlayed = true
+                playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
+            elseif state == 'book_reach' then
                 if not useDmAnims() then
                     local fallbackItem = heldItem
                     fireRelease(0, false, nil, true)
@@ -715,7 +747,9 @@ return {
         end,
         BrutalObjectHoldFailed = function(data)
             if data and data.object and requestedItem and data.object ~= requestedItem then return end
-            if state == 'picking' then
+            if state == 'resuming' then
+                abandonResume()
+            elseif state == 'picking' then
                 stats.rejected = stats.rejected + 1
                 restoreStance()
             elseif state == 'taking' or state == 'book_reach' then
@@ -747,29 +781,42 @@ return {
     engineHandlers = {
         onUpdate = onUpdate,
         onSave = function()
+            local item = state == 'resuming' and requestedItem or heldItem
+            if heldFragment or bookRead or not item or not item:isValid() then item = nil end
+            local carry = state == 'holding' or state == 'raising' or state == 'resuming'
             return {
                 stance = savedStance,
                 throwSerial = throwSerial,
-                droppedItem = (not heldFragment and not bookRead and heldItem and heldItem:isValid()) and heldItem or nil,
+                carriedItem = carry and item or nil,
+                droppedItem = not carry and item or nil,
             }
         end,
         onLoad = function(data)
-            local previousStance = data and data.stance
+            if type(data) ~= 'table' then data = {} end
+            local previousStance = data.stance
+            if previousStance ~= types.Actor.STANCE.Weapon and previousStance ~= types.Actor.STANCE.Spell then
+                previousStance = types.Actor.STANCE.Nothing
+            end
             heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, pocketTake, savedStance = nil, nil, nil, false, false, false, nil
             bookRead, bookTakeApproved, bookUiSeen, bookCloseFrames = false, false, false, 0
-            pendingWakeItem = data and data.droppedItem or nil
+            pendingWakeItem = savedObject(data.droppedItem)
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false
             throwAfterPickup = false
             throwFromUse, menuInterruptedThrow = false, false
-            local savedThrowSerial = data and type(data.throwSerial) == 'number'
+            local savedThrowSerial = type(data.throwSerial) == 'number'
                 and data.throwSerial == data.throwSerial and data.throwSerial or 0
             throwSerial, throwId, throwRequested = savedThrowSerial, nil, false
             cancelAnims()
-            if types.Actor.setBrutalCarryingObject then
-                types.Actor.setBrutalCarryingObject(self, false)
+            local carried = savedObject(data.carriedItem)
+            if carried then
+                state, requestedItem, savedStance = 'resuming', carried, previousStance
+                pendingWakeItem = nil
             end
-            if (previousStance == types.Actor.STANCE.Weapon or previousStance == types.Actor.STANCE.Spell)
+            if types.Actor.setBrutalCarryingObject then
+                types.Actor.setBrutalCarryingObject(self, state == 'resuming')
+            end
+            if state == 'idle' and previousStance ~= types.Actor.STANCE.Nothing
                 and types.Actor.getStance(self) == types.Actor.STANCE.Nothing then
                 types.Actor.setStance(self, previousStance)
             end

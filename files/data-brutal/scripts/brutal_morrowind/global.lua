@@ -63,8 +63,20 @@ local function sendPhysicsAvailability(player)
         objectGrab = type(world.holdObject) == 'function'})
 end
 
+-- Only the reference physically held at save time may resume without
+-- another pickup. A normal grab always uses the usual ownership checks.
+local savedGrip
 return {
-    engineHandlers = {onPlayerAdded = sendPhysicsAvailability},
+    engineHandlers = {
+        onPlayerAdded = sendPhysicsAvailability,
+        onSave = function()
+            local item = world.getHeldObject()
+            if item then return { held = item } end
+        end,
+        onLoad = function(data)
+            savedGrip = type(data) == 'table' and data.held or nil
+        end,
+    },
     eventHandlers = {BrutalPhysicsQuery = function(data)
         if data.player == world.players[1] then sendPhysicsAvailability(data.player) end
     end, BrutalSettingsChanged = function(data)
@@ -133,7 +145,13 @@ return {
         -- The engine verifies the exact fragment and the crosshair ray in
         -- the loaded cell. The shared inventory stays on its original actor.
         if not data.fragment and not item.cell:isInSameSpace(player) then return end
-        world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true)
+        local resume = data.resume == true
+        if resume and (item ~= savedGrip or data.fragment or data.pocketTake) then
+            player:sendEvent('BrutalObjectHoldFailed', { object = item })
+            return
+        end
+        savedGrip = nil
+        world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true, resume)
     end, BrutalBookOpen = function(data)
         local item, player = data and data.object, data and data.player
         if not player or not player:isValid() or not item or not item:isValid() then return end
