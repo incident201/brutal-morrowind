@@ -115,7 +115,7 @@ namespace MWPhysics
 
         MWWorld::Ptr getCaster() const;
         void setCaster(const MWWorld::Ptr& caster);
-        JPH::BodyID getCasterBodyId() const { return mCasterColObj; }
+        JPH::BodyID getCasterBodyId() const;
 
         ProjectileHitType getHitType() const { return mHitType; }
 

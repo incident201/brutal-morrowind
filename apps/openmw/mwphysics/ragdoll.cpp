@@ -108,7 +108,8 @@ namespace MWPhysics
             osg::Vec3f position, scale;
             osg::Quat rotation, scaleOrientation;
             mRenderFromBody.decompose(position, rotation, scale, scaleOrientation);
-            return Misc::Convert::toJolt(rotation).Normalized();
+            const JPH::Quat q = Misc::Convert::toJolt(rotation);
+            return (std::isfinite(q.LengthSq()) && q.LengthSq() > 1e-12f) ? q.Normalized() : JPH::Quat::sIdentity();
         }
         float mRelativeDensity = 1.05f; // to water: a creature's body sinks slowly (people's: see sPartDefs)
 
@@ -1476,9 +1477,11 @@ namespace MWPhysics
         {
             osg::Vec3f bonePosition, scale; osg::Quat rotation, stretch;
             bones.at(mParts[i]->mBone).decompose(bonePosition, rotation, scale, stretch);
-            mBoneInBody[i] = mParts[i]->mBody->GetRotation().Conjugated()
+            const JPH::Quat rawBoneInBody = mParts[i]->mBody->GetRotation().Conjugated()
                 * Misc::Convert::toJolt(rotation);
-            mBoneInBody[i] = mBoneInBody[i].Normalized();
+            if (!std::isfinite(rawBoneInBody.LengthSq()) || rawBoneInBody.LengthSq() <= 1e-12f)
+                throw std::runtime_error("Invalid ragdoll anatomical bone frame");
+            mBoneInBody[i] = rawBoneInBody.Normalized();
             if (!RagdollEnhancement::validRotation(mBoneInBody[i]))
                 throw std::runtime_error("Invalid ragdoll anatomical bone frame");
         }
@@ -2865,6 +2868,17 @@ namespace MWPhysics
         releaseWallPin(false);
         if (mRegistered)
             mTaskScheduler->removeRagdollBodies(mBodies, mConstraints, mController.get());
+        // Detach any held-object / joint references while both mParts and mJoints
+        // are still alive, then let member teardown destroy mJoints before mParts.
+        if (mTaskScheduler)
+        {
+            for (const auto& part : mParts)
+                if (part && part->mBody)
+                    mTaskScheduler->forgetBody(part->mBody);
+            for (const auto& loose : mLooseMeshes)
+                if (loose && loose->mBody)
+                    mTaskScheduler->forgetBody(loose->mBody);
+        }
     }
 
     void Ragdoll::updateDetachedHeadShape(osg::Node* geometry)
@@ -3789,6 +3803,8 @@ namespace MWPhysics
             return 0;
         if (mCreature && mCreature->mAnimalCuts.mMask)
         {
+            if (part >= mCreature->mAnimalCuts.mZones.size())
+                return 0;
             const unsigned zone = mCreature->mAnimalCuts.mZones[part];
             return zone & ~cutMask();
         }
@@ -4182,6 +4198,7 @@ namespace MWPhysics
         // Keep the fitted shapes and their joint frames. Only complete
         // connected islands enter or leave the active Jolt scene.
         auto& interface = mTaskScheduler->bodies();
+        std::size_t removedCount = 0;
         // Props remain in the owner's cell when a piece is carried away.
         for (const auto& prop : mLooseMeshes)
         {
@@ -4193,9 +4210,13 @@ namespace MWPhysics
                 {
                     mTaskScheduler->forgetBodyExclusions(*prop->mBody);
                     interface.RemoveBody(prop->mBody->GetID());
+                    ++removedCount;
                 }
             }
         }
+        const JPH::Body* pinWeapon = (!mWallPinWeapon.IsInvalid() && mWallPinned)
+            ? mTaskScheduler->world().GetBodyLockInterfaceNoLock().TryGetBody(mWallPinWeapon)
+            : nullptr;
         for (auto* body : mBodies)
         {
             const unsigned bit = detachedFragment(body);
@@ -4208,13 +4229,20 @@ namespace MWPhysics
             if (mWallPinConstraint && mWallPinPart < mBodies.size() && mBodies[mWallPinPart] == body)
                 mWallPinConstraint->SetEnabled(resident);
             if (resident)
+            {
                 interface.AddBody(body->GetID(), JPH::EActivation::DontActivate);
+                if (pinWeapon && pinWeapon->IsInBroadPhase())
+                    mTaskScheduler->excludeBodyCollision(*pinWeapon, *body, std::numeric_limits<float>::infinity());
+            }
             else
             {
                 mTaskScheduler->forgetBodyExclusions(*body);
                 interface.RemoveBody(body->GetID());
+                ++removedCount;
             }
         }
+        if (removedCount > 0)
+            mTaskScheduler->recordBroadPhaseRemovals(removedCount);
     }
 
     std::vector<JPH::Body*> Ragdoll::detachedBodies(unsigned fragment) const

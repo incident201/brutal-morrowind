@@ -9,6 +9,8 @@
 #include <components/misc/convert.hpp>
 
 #include <memory>
+#include <stdexcept>
+#include <string>
 
 namespace PhysicsSystemHelpers
 {
@@ -29,6 +31,8 @@ namespace PhysicsSystemHelpers
         if (createRes.HasError())
         {
             Log(Debug::Error) << "makePhysicsBodySettings shape create has error: " << createRes.GetError();
+            throw std::runtime_error(
+                "makePhysicsBodySettings shape create failed: " + std::string(createRes.GetError().c_str()));
         }
 
         auto shapeRef = createRes.Get();

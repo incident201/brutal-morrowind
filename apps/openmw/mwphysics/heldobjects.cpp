@@ -11,6 +11,8 @@
 
 #include <components/misc/convert.hpp>
 
+#include <cmath>
+
 namespace MWPhysics
 {
     namespace
@@ -34,9 +36,18 @@ namespace MWPhysics
             }
         };
 
+        JPH::Quat safeNormalizedQuat(const osg::Quat& rotation)
+        {
+            const JPH::Quat q = Misc::Convert::toJolt(rotation);
+            const float lenSq = q.LengthSq();
+            if (!std::isfinite(lenSq) || lenSq <= 1e-12f)
+                return JPH::Quat::sIdentity();
+            return q / std::sqrt(lenSq);
+        }
+
         JPH::RMat44 gripTransform(const osg::Vec3f& center, const osg::Quat& rotation)
         {
-            return JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(rotation).Normalized(),
+            return JPH::RMat44::sRotationTranslation(safeNormalizedQuat(rotation),
                 Misc::Convert::toJolt<JPH::RVec3>(center));
         }
     }
@@ -153,6 +164,8 @@ namespace MWPhysics
             *initialLinearVel = {};
         if (initialAngularVel)
             *initialAngularVel = {};
+        if (!object || hasHeldObject())
+            return;
         if (auto* prev = object->getCollisionObject(); prev && prev->IsDynamic())
         {
             if (initialLinearVel)
@@ -464,7 +477,7 @@ namespace MWPhysics
         if (auto* body = object.getCollisionObject(); body && body->IsInBroadPhase())
         {
             bodies().SetPositionAndRotation(body->GetID(), Misc::Convert::toJolt<JPH::RVec3>(origin),
-                Misc::Convert::toJolt(rotation).Normalized(), JPH::EActivation::DontActivate);
+                safeNormalizedQuat(rotation), JPH::EActivation::DontActivate);
             resetDynamicObjectHistory(object);
         }
     }

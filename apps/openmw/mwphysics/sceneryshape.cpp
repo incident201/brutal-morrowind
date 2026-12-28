@@ -193,7 +193,9 @@ namespace MWPhysics
 
             void box(Point center, Point half, float angle = 0.f)
             {
-                if (std::min({ half.x(), half.y(), half.z() }) < .25f)
+                if (!std::isfinite(center.x()) || !std::isfinite(center.y()) || !std::isfinite(center.z())
+                    || !std::isfinite(half.x()) || !std::isfinite(half.y()) || !std::isfinite(half.z())
+                    || !std::isfinite(angle) || std::min({ half.x(), half.y(), half.z() }) < .25f)
                     return;
                 const auto radius = toJolt<JPH::Vec3>(half) - JPH::Vec3::sReplicate(.04f);
                 parts.AddShape(toJolt<JPH::Vec3>(center), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), angle),
@@ -890,5 +892,12 @@ namespace MWPhysics
         const float displaced = shape->GetVolume() * (1000.f / (units * units * units));
         return std::make_shared<SceneryShape>(SceneryShape{ type, shape, bounds, density, std::max(mass, .5f),
             displaced, hasHandhold, std::move(sections) });
+    }
+
+    JPH::ShapeRefC testSceneryBoxPart(const osg::Vec3f& center, const osg::Vec3f& half, float angle)
+    {
+        Parts parts;
+        parts.box(center, half, angle);
+        return parts.finish();
     }
 }

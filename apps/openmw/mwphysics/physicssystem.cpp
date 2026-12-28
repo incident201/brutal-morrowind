@@ -12,9 +12,9 @@
 #include <memory>
 #include <vector>
 
-#include <osg/ComputeBoundsVisitor>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/LOD>
 #include <osg/TriangleFunctor>
 #include <osg/Group>
 #include <osg/Transform>
@@ -194,7 +194,7 @@ namespace MWPhysics
 
     void PhysicsSystem::optimize()
     {
-        mTaskScheduler->world().OptimizeBroadPhase();
+        mTaskScheduler->optimize();
     }
 
     void PhysicsSystem::clear()
@@ -213,6 +213,8 @@ namespace MWPhysics
     PhysicsSystem::~PhysicsSystem()
     {
         mResourceSystem->removeResourceManager(mShapeManager.get());
+        if (mTaskScheduler)
+            mTaskScheduler->setSuppressBroadPhaseReclaim(true);
 
         clear();
         mWater.reset();
@@ -465,6 +467,9 @@ namespace MWPhysics
         const std::vector<MWWorld::ConstPtr>& ignore, const std::vector<MWWorld::Ptr>& targets, int mask,
         int group) const
     {
+        if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z())
+            || !std::isfinite(to.x()) || !std::isfinite(to.y()) || !std::isfinite(to.z()))
+            return {};
         return makeRayResult(traceSurface(mTaskScheduler->world(), from, to, mask, group,
             RayFilter(ignore, targets, group)));
     }
@@ -539,6 +544,10 @@ namespace MWPhysics
     RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
         int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
     {
+        if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z())
+            || !std::isfinite(to.x()) || !std::isfinite(to.y()) || !std::isfinite(to.z())
+            || !std::isfinite(radius))
+            return {};
         const auto& world = mTaskScheduler->world();
         if (radius <= 0.f)
             return makeRayResult(traceSurface(world, from, to, mask, group, RayFilter(ignore, {}, group)));
@@ -700,9 +709,11 @@ namespace MWPhysics
         return MovementSolver::traceDown(ptr, position, found->second.get(), &mTaskScheduler->world(), maxHeight);
     }
 
-    void PhysicsSystem::addHeightField(const JPH::Shape& shape, int x, int y, int size)
+    void PhysicsSystem::addHeightField(const JPH::Shape& shape, int x, int y, int size,
+        std::shared_ptr<const ESMTerrain::LandObject> holdObject)
     {
-        mHeightFields[std::make_pair(x, y)] = std::make_unique<HeightField>(shape, x, y, size, mTaskScheduler.get());
+        mHeightFields[std::make_pair(x, y)]
+            = std::make_unique<HeightField>(shape, x, y, size, mTaskScheduler.get(), std::move(holdObject));
     }
 
     void PhysicsSystem::removeHeightField(int x, int y)
@@ -1039,8 +1050,13 @@ namespace MWPhysics
         const MWWorld::Ptr& caster, const osg::Vec3f& position, VFS::Path::NormalizedView mesh, bool magic)
     {
         std::shared_ptr<Resource::PhysicsShapeInstance> shapeInstance = mShapeManager->getInstance(mesh);
-        assert(shapeInstance);
-        float radius = magic ? shapeInstance->mCollisionBox.mExtents.length() / 2.f : 1.f;
+        float radius = 1.f;
+        if (magic && shapeInstance)
+        {
+            const float halfExt = shapeInstance->mCollisionBox.mExtents.length() / 2.f;
+            if (std::isfinite(halfExt) && halfExt > 0.f)
+                radius = halfExt;
+        }
 
         mProjectileId++;
 
@@ -1053,7 +1069,8 @@ namespace MWPhysics
     void PhysicsSystem::setCaster(int projectileId, const MWWorld::Ptr& caster)
     {
         const auto foundProjectile = mProjectiles.find(projectileId);
-        assert(foundProjectile != mProjectiles.end());
+        if (foundProjectile == mProjectiles.end())
+            return;
         auto* projectile = foundProjectile->second.get();
 
         projectile->setCaster(caster);
@@ -1276,8 +1293,15 @@ namespace MWPhysics
         if (!Settings::game().mBrutalEquipmentPhysics) return;
         const auto* release = ptr.getRefData().getReleasedEquipment();
         if (!release || !release->valid())
-            throw std::runtime_error("Invalid released equipment descriptor");
+        {
+            Log(Debug::Warning) << "Ignoring invalid released equipment descriptor on " << ptr.getCellRef().getRefId();
+            ptr.getRefData().setReleasedEquipment(nullptr);
+            return;
+        }
         if (mObjects.contains(ptr.mRef))
+            return;
+        const auto* baseNode = ptr.getRefData().getBaseNode();
+        if (!baseNode)
             return;
         auto shape = std::make_shared<Resource::PhysicsShape>();
         // createDynamic builds the physical hull once in the item's local frame.
@@ -1288,9 +1312,19 @@ namespace MWPhysics
         // Layers::WORLD below still explicitly owns physical contacts.
         shape->mVisualCollisionType = Resource::VisualCollisionType::Default;
         auto instance = Resource::makeInstance(shape);
-        auto object = std::make_shared<Object>(ptr, instance, ptr.getRefData().getBaseNode()->getAttitude(),
+        auto object = std::make_shared<Object>(ptr, instance, baseNode->getAttitude(),
             Layers::WORLD, mTaskScheduler.get());
-        mTaskScheduler->addReleasedObject(object, *release);
+        try
+        {
+            mTaskScheduler->addReleasedObject(object, *release);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Failed to build released equipment hull for " << ptr.getCellRef().getRefId()
+                                << ": " << e.what();
+            ptr.getRefData().setReleasedEquipment(nullptr);
+            return;
+        }
         mObjects.emplace(ptr.mRef, std::move(object));
     }
 
@@ -1543,8 +1577,13 @@ namespace MWPhysics
         for (std::size_t i = 0; i < parts.size(); ++i)
         {
             const auto& p = record.bodies[i].pose;
-            const auto pose = JPH::RMat44::sRotationTranslation(
-                JPH::Quat(p[3], p[4], p[5], p[6]).Normalized(), JPH::RVec3(p[0], p[1], p[2]));
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])
+                || !std::isfinite(p[3]) || !std::isfinite(p[4]) || !std::isfinite(p[5]) || !std::isfinite(p[6]))
+                return false;
+            const JPH::Quat rawQuat(p[3], p[4], p[5], p[6]);
+            if (rawQuat.LengthSq() <= 1e-12f)
+                return false;
+            const auto pose = JPH::RMat44::sRotationTranslation(rawQuat.Normalized(), JPH::RVec3(p[0], p[1], p[2]));
             mTaskScheduler->restoreRagdollPart(*parts[i], pose, JPH::Vec3::sZero(), JPH::Vec3::sZero());
         }
         it->second->sleep();
@@ -2976,6 +3015,13 @@ namespace MWPhysics
                     found->second.deadAge += duration;
                     if (found->second.deadAge > .25f) mRagdollAnimation.erase(found);
                 }
+                // Warm uncached dead creature rigs on the main thread (at most one per frame)
+                // so read-only Lua dismemberment queries succeed on corpses loaded from saves
+                // or killed outside melee combat.
+                if (isCreature && rigBuildBudget
+                    && (!hasPlayer || (actor->getPosition() - playerPos).length2() <= maxPassiveSampleDistSq)
+                    && tryFindCachedCreatureRig(ptr).mStatus == CachedCreatureRigStatus::Uncached)
+                    findCreatureRig(ptr, &rigBuildBudget);
                 continue;
             }
             auto& sample = mRagdollAnimation[ref];
@@ -3915,7 +3961,7 @@ namespace MWPhysics
         state.mBones.reserve(poses.size());
         for (const auto& [bone, matrix] : poses)
         {
-            const auto rendered = animation->getBoneWorldMatrix(bone);
+            const auto rendered = animation->tryGetBoneWorldMatrixReadOnly(bone);
             state.mBones.push_back(
                 { bone, matrix.getTrans(), rendered ? osg::Vec3f(rendered->getTrans()) : osg::Vec3f() });
         }
@@ -4132,15 +4178,104 @@ namespace MWPhysics
             }
         };
 
+        struct ReadOnlyBoundsVisitor final : osg::NodeVisitor
+        {
+            osg::BoundingBox mBounds;
+            std::vector<osg::Matrix> mMatrixStack;
+
+            ReadOnlyBoundsVisitor()
+                : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
+            {
+            }
+
+            void expandByBox(const osg::BoundingBox& box)
+            {
+                if (!box.valid())
+                    return;
+                if (mMatrixStack.empty())
+                {
+                    mBounds.expandBy(box);
+                    return;
+                }
+                const osg::Matrix& mat = mMatrixStack.back();
+                for (unsigned i = 0; i < 8; ++i)
+                    mBounds.expandBy(box.corner(i) * mat);
+            }
+
+            void expandByGeometry(const osg::Geometry* geometry)
+            {
+                if (!geometry)
+                    return;
+                osg::BoundingBox localBox;
+                if (const osg::BoundingBox& initial = geometry->getInitialBound(); initial.valid())
+                    localBox.expandBy(initial);
+                if (const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray()))
+                    for (const osg::Vec3f& v : *vertices)
+                        localBox.expandBy(v);
+                if (localBox.valid())
+                    expandByBox(localBox);
+            }
+
+            void apply(osg::Node& node) override
+            {
+                if (node.getNodeMask() == 0)
+                    return;
+                traverse(node);
+            }
+
+            void apply(osg::LOD& lod) override
+            {
+                if (lod.getNodeMask() == 0)
+                    return;
+                for (unsigned i = 0; i < lod.getNumChildren(); ++i)
+                    if (osg::Node* child = lod.getChild(i); child && child->getNodeMask() != 0)
+                        child->accept(*this);
+            }
+
+            void apply(osg::Transform& transform) override
+            {
+                if (transform.getNodeMask() == 0)
+                    return;
+                osg::Matrix matrix;
+                if (!mMatrixStack.empty())
+                    matrix = mMatrixStack.back();
+                transform.computeLocalToWorldMatrix(matrix, nullptr);
+                mMatrixStack.push_back(matrix);
+                traverse(transform);
+                mMatrixStack.pop_back();
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                if (drawable.getNodeMask() == 0)
+                    return;
+                if (const osg::BoundingBox& initial = drawable.getInitialBound(); initial.valid())
+                {
+                    expandByBox(initial);
+                    return;
+                }
+                if (const auto* morph = dynamic_cast<const SceneUtil::MorphGeometry*>(&drawable))
+                    expandByGeometry(morph->getSourceGeometry().get());
+                else if (const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(&drawable))
+                    expandByGeometry(rig->getSourceGeometry().get());
+            }
+
+            void apply(osg::Geometry& geometry) override
+            {
+                if (geometry.getNodeMask() == 0)
+                    return;
+                expandByGeometry(&geometry);
+            }
+        };
+
         osg::BoundingBox computeChildLocalBounds(const osg::Node* baseNode)
         {
-            osg::ComputeBoundsVisitor cbv;
-            cbv.setTraversalMode(osg::NodeVisitor::TRAVERSE_ACTIVE_CHILDREN);
+            ReadOnlyBoundsVisitor visitor;
             if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
                 for (unsigned i = 0; i < group->getNumChildren(); ++i)
                     if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
-                        child->accept(cbv);
-            return cbv.getBoundingBox();
+                        child->accept(visitor);
+            return visitor.mBounds;
         }
 
         using WeaponTriangle = SurfaceTriangle;
@@ -4283,7 +4418,12 @@ namespace MWPhysics
         JPH::TransformedShape inventoryPose(const MWWorld::Ptr& item, const JPH::Shape* hull)
         {
             const auto origin = Misc::Convert::toJolt<JPH::RVec3>(item.getRefData().getPosition().asVec3());
-            const auto rotation = Misc::Convert::toJolt(item.getRefData().getBaseNode()->getAttitude()).Normalized();
+            const auto rawRot = item.getRefData().getBaseNode()
+                ? Misc::Convert::toJolt(item.getRefData().getBaseNode()->getAttitude())
+                : JPH::Quat::sIdentity();
+            const auto rotation = (std::isfinite(rawRot.LengthSq()) && rawRot.LengthSq() > 1e-12f)
+                ? rawRot.Normalized()
+                : JPH::Quat::sIdentity();
             return JPH::TransformedShape(origin + rotation * hull->GetCenterOfMass(), rotation, hull, {});
         }
     }
@@ -5371,13 +5511,23 @@ namespace MWPhysics
             {
                 // A cancelled reach must restore authored collision, even on a
                 // slanted shelf where the temporary item hull misses the floor.
-                mTaskScheduler->discardHeldState();
                 if (mHeldPickupBody == PickupBody::Missing)
+                {
+                    mTaskScheduler->discardHeldState();
                     mObjects.erase(mHeldObject.mRef);
-                else if (const auto found = mObjects.find(mHeldObject.mRef); found != mObjects.end())
-                    found->second->makeStatic();
-                resetHeldTracking();
-                return true;
+                    resetHeldTracking();
+                    return true;
+                }
+                const auto found = mObjects.find(mHeldObject.mRef);
+                if (found == mObjects.end() || found->second->makeStatic())
+                {
+                    mTaskScheduler->discardHeldState();
+                    resetHeldTracking();
+                    return true;
+                }
+                // Static restoration failed and rolled back to the dynamic body;
+                // fall through to the normal leave-in-place release so the body
+                // leaves kinematic/held state cleanly.
             }
             float leaveMass = mHeldFragment ? 0.f : mHeldMass;
             if (mHeldGrip.scenery)
@@ -5413,8 +5563,11 @@ namespace MWPhysics
                 }
             };
             const auto [com, rot] = getHeldBodyPose();
-            const JPH::RMat44 pose = JPH::RMat44::sRotationTranslation(
-                Misc::Convert::toJolt(rot).Normalized(), Misc::Convert::toJolt<JPH::RVec3>(com));
+            const JPH::Quat rawHeldRot = Misc::Convert::toJolt(rot);
+            const JPH::Quat heldRot = (std::isfinite(rawHeldRot.LengthSq()) && rawHeldRot.LengthSq() > 1e-12f)
+                ? rawHeldRot.Normalized()
+                : JPH::Quat::sIdentity();
+            const JPH::RMat44 pose = JPH::RMat44::sRotationTranslation(heldRot, Misc::Convert::toJolt<JPH::RVec3>(com));
             JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
             JPH::ShapeCastSettings castSettings;
             castSettings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
@@ -5577,8 +5730,7 @@ namespace MWPhysics
         object.setPosition(position);
         object.setRotation(rotation);
         object.commitPositionChange();
-        object.makeStatic();
-        return true;
+        return object.makeStatic();
     }
 
     void PhysicsSystem::setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear,

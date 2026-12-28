@@ -37,12 +37,15 @@
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/releasedequipmentstate.hpp>
+#include <components/physicshelpers/aabb.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
 #include <components/resource/physicsshape.hpp>
 #include <components/terrain/landgrid.hpp>
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -53,6 +56,11 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
+
+namespace MWPhysics
+{
+    JPH::ShapeRefC testSceneryBoxPart(const osg::Vec3f& center, const osg::Vec3f& half, float angle = 0.f);
+}
 
 namespace
 {
@@ -4370,5 +4378,192 @@ namespace
         rig.collectCalmBodies(calm);
         ASSERT_EQ(calm.size(), 1u);
         EXPECT_EQ(calm[0], torso);
+    }
+
+    TEST(PhysicsHelpersAabb, GetTransformedShapeGuardsDegenerateScalesAndMatrices)
+    {
+        const JPH::ShapeRefC box = new JPH::BoxShape(Vec3(10.f, 20.f, 30.f));
+        const JPH::ShapeRefC offsetBox
+            = new JPH::RotatedTranslatedShape(Vec3(5.f, -3.f, 2.f), Quat::sIdentity(), box);
+
+        const auto expectFiniteBounds = [](const JPH::Shape& shape, const osg::Matrixd& transform, const char* label) {
+            const JPH::TransformedShape transformed = PhysicsSystemHelpers::getTransformedShape(shape, transform);
+            const JPH::Quat q = transformed.mShapeRotation;
+            EXPECT_TRUE(std::isfinite(q.GetX()) && std::isfinite(q.GetY()) && std::isfinite(q.GetZ())
+                && std::isfinite(q.GetW()))
+                << label;
+            EXPECT_NEAR(q.LengthSq(), 1.f, 1e-3f) << label;
+            const JPH::Vec3 s = transformed.GetShapeScale();
+            EXPECT_TRUE(std::isfinite(s.GetX()) && std::isfinite(s.GetY()) && std::isfinite(s.GetZ())) << label;
+            EXPECT_GT(std::abs(s.GetX()), 0.f) << label;
+            EXPECT_GT(std::abs(s.GetY()), 0.f) << label;
+            EXPECT_GT(std::abs(s.GetZ()), 0.f) << label;
+
+            const JPH::AABox bounds = transformed.GetWorldSpaceBounds();
+            EXPECT_TRUE(bounds.IsValid()) << label;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                EXPECT_TRUE(std::isfinite(bounds.mMin[axis])) << label << " min axis " << axis;
+                EXPECT_TRUE(std::isfinite(bounds.mMax[axis])) << label << " max axis " << axis;
+                EXPECT_LE(bounds.mMin[axis], bounds.mMax[axis]) << label << " axis " << axis;
+            }
+            return bounds;
+        };
+
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        const osg::Matrixd translate = osg::Matrixd::translate(10.0, 20.0, 30.0);
+        const osg::Matrixd rotate = osg::Matrixd::rotate(0.7, osg::Vec3d(0.0, 0.0, 1.0));
+
+        const std::pair<const char*, osg::Matrixd> cases[] = {
+            { "zero_uniform", osg::Matrixd::scale(0.0, 0.0, 0.0) * translate },
+            { "zero_single_axis", osg::Matrixd::scale(0.0, 2.0, 2.0) * rotate * translate },
+            { "negative_uniform", osg::Matrixd::scale(-2.0, -2.0, -2.0) * rotate * translate },
+            { "negative_reflection", osg::Matrixd::scale(-1.0, 2.0, 3.0) * rotate * translate },
+            { "nan_scale", osg::Matrixd::scale(nan, nan, nan) * translate },
+            { "inf_scale", osg::Matrixd::scale(inf, -inf, 1.0) * translate },
+            { "sub_threshold_scale", osg::Matrixd::scale(1e-9, 1e-9, 1e-9) * translate },
+        };
+
+        for (const auto& [label, matrix] : cases)
+        {
+            (void)expectFiniteBounds(*box, matrix, label);
+            (void)expectFiniteBounds(*offsetBox, matrix, label);
+        }
+
+        const JPH::AABox validBounds
+            = expectFiniteBounds(*box, osg::Matrixd::scale(2.0, 2.0, 2.0) * translate, "valid_positive");
+        EXPECT_NEAR(validBounds.mMin.GetX(), -10.f, 1e-3f);
+        EXPECT_NEAR(validBounds.mMax.GetX(), 30.f, 1e-3f);
+        EXPECT_NEAR(validBounds.mMin.GetY(), -20.f, 1e-3f);
+        EXPECT_NEAR(validBounds.mMax.GetY(), 60.f, 1e-3f);
+        EXPECT_NEAR(validBounds.mMin.GetZ(), -30.f, 1e-3f);
+        EXPECT_NEAR(validBounds.mMax.GetZ(), 90.f, 1e-3f);
+
+        // Verify exact world bounds for asymmetric shapes under reflections (det < 0),
+        // ensuring reflected axes map to the true octant rather than flipping the wrong axes.
+        const JPH::ShapeRefC smallBox = new JPH::BoxShape(Vec3(1.f, 2.f, 3.f));
+        const JPH::ShapeRefC asymBox
+            = new JPH::RotatedTranslatedShape(Vec3(10.f, 20.f, 30.f), Quat::sIdentity(), smallBox);
+        const auto checkExactBoxBounds = [&](const osg::Matrixd& m, const char* label) {
+            const JPH::AABox actual = expectFiniteBounds(*asymBox, m, label);
+            osg::BoundingBoxd expected;
+            for (double x : { 9.0, 11.0 })
+                for (double y : { 18.0, 22.0 })
+                    for (double z : { 27.0, 33.0 })
+                        expected.expandBy(osg::Vec3d(x, y, z) * m);
+            EXPECT_NEAR(actual.mMin.GetX(), expected.xMin(), 1e-2f) << label;
+            EXPECT_NEAR(actual.mMax.GetX(), expected.xMax(), 1e-2f) << label;
+            EXPECT_NEAR(actual.mMin.GetY(), expected.yMin(), 1e-2f) << label;
+            EXPECT_NEAR(actual.mMax.GetY(), expected.yMax(), 1e-2f) << label;
+            EXPECT_NEAR(actual.mMin.GetZ(), expected.zMin(), 1e-2f) << label;
+            EXPECT_NEAR(actual.mMax.GetZ(), expected.zMax(), 1e-2f) << label;
+        };
+        checkExactBoxBounds(osg::Matrixd::scale(-1.0, 2.0, 3.0), "asym_reflect_x");
+        checkExactBoxBounds(osg::Matrixd::scale(-2.0, -2.0, -2.0), "asym_invert_all");
+        checkExactBoxBounds(
+            osg::Matrixd::scale(-1.0, 2.0, 3.0) * osg::Matrixd::rotate(osg::PI_2, osg::Vec3d(0.0, 0.0, 1.0)) * translate,
+            "asym_reflect_rot_trans");
+    }
+
+    TEST_F(JoltWorld, BroadPhaseReclaimsNodesOnRepeatedAddRemoveWithoutActiveDynamics)
+    {
+        ASSERT_FALSE(mScheduler.hasTrackedDynamics());
+        const JPH::ShapeRefC shape = new JPH::BoxShape(Vec3(8.f, 8.f, 8.f));
+
+        const auto addRemoveBatch = [&](std::size_t count, float offset) {
+            std::vector<JPH::Body*> batch;
+            batch.reserve(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const float x = static_cast<float>(i % 64) * 32.f + offset;
+                const float y = static_cast<float>(i / 64) * 32.f;
+                JPH::BodyCreationSettings settings(
+                    shape, RVec3(x, y, 0.0), Quat::sIdentity(), JPH::EMotionType::Static, ObjectLayers::WORLD);
+                auto* body = mScheduler.createPhysicsBody(settings);
+                mScheduler.addCollisionObject(body, false);
+                batch.push_back(body);
+            }
+            for (auto* body : batch)
+                mScheduler.destroyCollisionObject(body);
+        };
+
+        addRemoveBatch(512, 0.f);
+        EXPECT_EQ(mScheduler.broadPhaseRemovalsSinceOptimize(), 512u);
+        mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_EQ(mScheduler.broadPhaseRemovalsSinceOptimize(), 512u);
+
+        addRemoveBatch(512, 16.f);
+        EXPECT_EQ(mScheduler.broadPhaseRemovalsSinceOptimize(), 1024u);
+        mScheduler.simulateDynamics(1.f / 60.f);
+        EXPECT_EQ(mScheduler.broadPhaseRemovalsSinceOptimize(), 0u);
+
+        // Even without calling simulateDynamics(), sustained add/remove churn must reclaim nodes.
+        for (int round = 0; round < 9; ++round)
+            addRemoveBatch(512, static_cast<float>(round) * 4.f);
+        EXPECT_LT(mScheduler.broadPhaseRemovalsSinceOptimize(), 4096u);
+
+        auto* probe = add(shape, RVec3(0.0, 0.0, 0.0), ObjectLayers::WORLD);
+        ASSERT_NE(probe, nullptr);
+        JPH::RRayCast ray(RVec3(0.0, 0.0, 50.0), Vec3(0.f, 0.f, -100.f));
+        JPH::RayCastResult hit;
+        EXPECT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(ray, hit));
+        EXPECT_EQ(hit.mBodyID, probe->GetID());
+    }
+
+    TEST_F(JoltWorld, EnablingWaterWakesSubmergedSleepingPartsAndLooseMeshes)
+    {
+        auto body = [&](float x, float z) {
+            JPH::BodyCreationSettings settings(new JPH::SphereShape(2.f), RVec3(x, 0, z), Quat::sIdentity(),
+                JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
+            configureDynamicBody(settings, 1.f);
+            auto* b = mScheduler.createPhysicsBody(settings);
+            mScheduler.addCollisionObject(b, true);
+            mBodies.push_back(b);
+            return b;
+        };
+        auto* submergedLimb = body(0, 0);
+        auto* submergedLoose = body(30, 0);
+        auto* dryAbove = body(60, 30);
+        RagdollController rig;
+        rig.mBodies = { submergedLimb };
+        rig.mPartFragment = { 0 };
+        rig.mWaterBodies = { { submergedLimb, .9f }, { submergedLoose, .9f }, { dryAbove, .9f } };
+
+        RagdollControlConfig dryConfig;
+        dryConfig.waterEnabled = false;
+        dryConfig.waterHeight = 0.f;
+        rig.configure(dryConfig, &mWorld);
+        for (auto* b : { submergedLimb, submergedLoose, dryAbove })
+            mScheduler.bodies().DeactivateBody(b->GetID());
+        ASSERT_FALSE(submergedLimb->IsActive());
+        ASSERT_FALSE(submergedLoose->IsActive());
+        ASSERT_FALSE(dryAbove->IsActive());
+
+        RagdollControlConfig wetConfig = dryConfig;
+        wetConfig.waterEnabled = true;
+        wetConfig.waterHeight = 5.f;
+        rig.configure(wetConfig, &mWorld);
+        EXPECT_TRUE(submergedLimb->IsActive());
+        EXPECT_TRUE(submergedLoose->IsActive());
+        EXPECT_FALSE(dryAbove->IsActive());
+    }
+
+    TEST(SceneryShape, PartsBoxRejectsNonFiniteHalfExtentsAndCenter)
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(nan, 2.f, 2.f)), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(2.f, nan, 2.f)), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(2.f, 2.f, inf)), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(nan, 0.f, 0.f), osg::Vec3f(2.f, 2.f, 2.f)), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, inf, 0.f), osg::Vec3f(2.f, 2.f, 2.f)), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(2.f, 2.f, 2.f), nan), nullptr);
+        EXPECT_EQ(testSceneryBoxPart(osg::Vec3f(0.f, 0.f, 0.f), osg::Vec3f(0.1f, 2.f, 2.f)), nullptr);
+
+        const JPH::ShapeRefC valid = testSceneryBoxPart(osg::Vec3f(1.f, 2.f, 3.f), osg::Vec3f(4.f, 5.f, 6.f));
+        ASSERT_NE(valid, nullptr);
+        EXPECT_GT(valid->GetVolume(), 0.f);
     }
 }

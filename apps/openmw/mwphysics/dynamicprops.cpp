@@ -254,6 +254,8 @@ namespace MWPhysics
         {
             const auto* profile = object.getScenery();
             const float scale = object.getPtr().getCellRef().getScale();
+            if (!std::isfinite(scale) || scale <= 1e-4f)
+                return profile->density;
             const float volumeScale = scale * scale * scale;
             const float cargo = std::max(0.f, object.getDynamicMass() - std::max(.5f, profile->mass * volumeScale));
             // Inventory changes the mass but not the displaced volume. Let Jolt

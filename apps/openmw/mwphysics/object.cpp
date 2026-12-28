@@ -25,9 +25,22 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace MWPhysics
 {
+    namespace
+    {
+        JPH::Quat safeNormalizedQuat(const osg::Quat& rotation)
+        {
+            const JPH::Quat q = Misc::Convert::toJolt(rotation);
+            const float lenSq = q.LengthSq();
+            if (!std::isfinite(lenSq) || lenSq <= 1e-12f)
+                return JPH::Quat::sIdentity();
+            return q / std::sqrt(lenSq);
+        }
+    }
+
     Object::Object(const MWWorld::Ptr& ptr, std::shared_ptr<Resource::PhysicsShapeInstance> shapeInstance,
         osg::Quat rotation, int collisionType, PhysicsTaskScheduler* scheduler)
         : PtrHolder(ptr, osg::Vec3f())
@@ -107,7 +120,7 @@ namespace MWPhysics
             && (getPtr().getType() == ESM::REC_STAT || (getPtr().getType() == ESM::REC_ACTI && !isAnimated()));
         const auto create = [&](JPH::ObjectLayer layer) {
             JPH::BodyCreationSettings settings(scaledShape(layer == ObjectLayers::MOVEMENT_HULL),
-                Misc::Convert::toJolt<JPH::RVec3>(mPosition), Misc::Convert::toJolt(mRotation).Normalized(),
+                Misc::Convert::toJolt<JPH::RVec3>(mPosition), safeNormalizedQuat(mRotation),
                 JPH::EMotionType::Static, layer);
             settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
             auto* body = mTaskScheduler->createPhysicsBody(settings);
@@ -131,20 +144,46 @@ namespace MWPhysics
     // Dynamic bodies (makeStatic, makeDynamic, applyDynamicImpulse) are
     // derived from sunspotdark/morrowind-modern-physics
     // (https://github.com/sunspotdark/morrowind-modern-physics, commit eb50a40), GPLv3.
-    void Object::makeStatic()
+    bool Object::makeStatic()
     {
         if (!isDynamic())
-            return;
-        removeSackJoint(false);
-        mTaskScheduler->destroyCollisionObject(mPhysicsBody);
+            return true;
+        const auto savedDynamicShape = std::exchange(mDynamicShape, nullptr);
+        const float savedDynamicMass = std::exchange(mDynamicMass, 0.f);
+        JPH::Body* const oldBody = mPhysicsBody;
+        JPH::Body* const oldMovementHull = mMovementHull;
         mPhysicsBody = nullptr;
-        mDynamicShape = nullptr;
-        mDynamicMass = 0.f;
+        mMovementHull = nullptr;
+        try
+        {
+            createStatic();
+        }
+        catch (const std::exception& e)
+        {
+            mPhysicsBody = oldBody;
+            mMovementHull = oldMovementHull;
+            mDynamicShape = savedDynamicShape;
+            mDynamicMass = savedDynamicMass;
+            Log(Debug::Error) << "Failed to revert dynamic object '" << getPtr().getCellRef().getRefId()
+                              << "' to static: " << e.what();
+            return false;
+        }
+        catch (...)
+        {
+            mPhysicsBody = oldBody;
+            mMovementHull = oldMovementHull;
+            mDynamicShape = savedDynamicShape;
+            mDynamicMass = savedDynamicMass;
+            throw;
+        }
+        removeSackJoint(false);
+        mTaskScheduler->destroyCollisionObject(oldMovementHull);
+        mTaskScheduler->destroyCollisionObject(oldBody);
         mMassPropertiesDirty = false;
         mSheet = false;
         mSheetNormal = JPH::Vec3::sAxisZ();
         mDynamicTransformReady = false;
-        createStatic();
+        return true;
     }
 
     JPH::ShapeRefC Object::itemHull(
@@ -247,6 +286,8 @@ namespace MWPhysics
 
     void Object::createDynamic(float mass, const std::vector<osg::Vec3f>& vertices, const ReleasedHull* release)
     {
+        if (!mPhysicsBody)
+            throw std::runtime_error("Dynamic item requires an existing physics body");
         if (!std::isfinite(mass) || mass <= 0.f || mass > 500.f || (release && mass < 0.05f))
             throw std::runtime_error("Invalid dynamic item mass");
 
@@ -350,8 +391,11 @@ namespace MWPhysics
         else
         {
             restoreDynamicProperties(mass);
-            mPhysicsBody->ResetMotion();
-            mTaskScheduler->bodies().ActivateBody(getPhysicsBody());
+            if (mPhysicsBody)
+            {
+                mPhysicsBody->ResetMotion();
+                mTaskScheduler->bodies().ActivateBody(getPhysicsBody());
+            }
         }
     }
 
@@ -393,18 +437,22 @@ namespace MWPhysics
 
     osg::Vec3f Object::getDynamicHalfExtents() const
     {
+        if (!mPhysicsBody)
+            return {};
         return Misc::Convert::toOsg(mPhysicsBody->GetShape()->GetLocalBounds().GetExtent());
     }
 
     JPH::Vec3 Object::getDynamicCenterWorldOffset(const osg::Quat& rotation) const
     {
+        if (!mPhysicsBody)
+            return JPH::Vec3::sZero();
         return Misc::Convert::toJolt(rotation) * mPhysicsBody->GetShape()->GetCenterOfMass();
     }
 
     void Object::applyDynamicImpulse(const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin)
     {
-        if (!isDynamic() || !mPhysicsBody->IsDynamic())
+        if (!isDynamic() || !mPhysicsBody || !mPhysicsBody->IsDynamic())
             return;
         if (mass != mDynamicMass)
             restoreDynamicProperties(mass);
@@ -436,7 +484,7 @@ namespace MWPhysics
     void Object::captureDynamicTransform()
     {
         std::lock_guard lock(mPositionMutex);
-        if (!isDynamic() || mTransformUpdatePending || mScaleUpdatePending)
+        if (!isDynamic() || !mPhysicsBody || mTransformUpdatePending || mScaleUpdatePending)
             return;
         const auto transform = mPhysicsBody->GetWorldTransform();
         mDynamicTransformReady |= transform != mDynamicTransform;
@@ -449,7 +497,7 @@ namespace MWPhysics
         JPH::RMat44& authoritative, JPH::RMat44& rendered, bool& authoritativeChanged)
     {
         std::lock_guard lock(mPositionMutex);
-        if (!isDynamic() || mTransformUpdatePending || mScaleUpdatePending)
+        if (!isDynamic() || !mPhysicsBody || mTransformUpdatePending || mScaleUpdatePending)
             return false;
         authoritative = mPhysicsBody->GetWorldTransform();
         rendered = dynamicItemRoot(renderedCenterOfMass, mPhysicsBody->GetShape()->GetCenterOfMass(), 1.f);
@@ -497,7 +545,7 @@ namespace MWPhysics
     bool Object::commitPositionChange()
     {
         std::lock_guard lock(mPositionMutex);
-        if (!mScaleUpdatePending && !mTransformUpdatePending)
+        if (!mPhysicsBody || (!mScaleUpdatePending && !mTransformUpdatePending))
             return false;
         auto& bodies = mTaskScheduler->bodies();
         // Scripted teleport/scale changes apply to both halves together.
@@ -518,7 +566,7 @@ namespace MWPhysics
         if (bodyDynamic)
             mPhysicsBody->ResetMotion();
         const auto position = Misc::Convert::toJolt<JPH::RVec3>(mPosition);
-        const auto rotation = Misc::Convert::toJolt(mRotation).Normalized();
+        const auto rotation = safeNormalizedQuat(mRotation);
         if (mMovementHull)
             bodies.SetPositionAndRotation(mMovementHull->GetID(), position, rotation, activation);
         bodies.SetPositionAndRotation(getPhysicsBody(), position, rotation, activation);
@@ -531,7 +579,8 @@ namespace MWPhysics
     osg::Matrixd Object::getTransform() const
     {
         std::lock_guard lock(mPositionMutex);
-        return osg::Matrixd::scale(mScale, mScale, mScale) * osg::Matrixd::rotate(mRotation)
+        const float scale = (!std::isfinite(mScale) || mScale <= 1e-4f) ? 1.f : mScale;
+        return osg::Matrixd::scale(scale, scale, scale) * osg::Matrixd::rotate(mRotation)
             * osg::Matrixd::translate(mPosition);
     }
 
@@ -602,7 +651,7 @@ namespace MWPhysics
                 transform = osg::computeLocalToWorld(*nodePath);
             result |= mShapeInstance->updateAnimatedChild(shapeIndex, transform);
         }
-        if (result && !isDynamic())
+        if (result && !isDynamic() && mPhysicsBody)
             mTaskScheduler->bodies().NotifyShapeChanged(getPhysicsBody(), mPhysicsBody->GetShape()->GetCenterOfMass(),
                 false, JPH::EActivation::DontActivate);
         return result;

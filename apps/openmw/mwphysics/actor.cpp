@@ -156,12 +156,20 @@ namespace MWPhysics
         {
             const SceneUtil::PositionAttitudeTransform* baseNode = mPtr.getRefData().getBaseNode();
             if (baseNode)
-                mRotation = baseNode->getAttitude();
+            {
+                const osg::Quat att = baseNode->getAttitude();
+                const double len2 = att.length2();
+                if (std::isfinite(len2) && len2 > 1e-12)
+                    mRotation = att / std::sqrt(len2);
+            }
         }
 
+        const JPH::Quat initRot = Misc::Convert::toJolt(mRotation);
+        const JPH::Quat safeInitRot
+            = (std::isfinite(initRot.LengthSq()) && initRot.LengthSq() > 1e-12f) ? initRot.Normalized() : JPH::Quat::sIdentity();
         JPH::BodyCreationSettings settings(mStandingShape,
             Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition),
-            Misc::Convert::toJolt(mRotation), JPH::EMotionType::Kinematic, ObjectLayers::ACTOR);
+            safeInitRot, JPH::EMotionType::Kinematic, ObjectLayers::ACTOR);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
         mPhysicsBody = mTaskScheduler->createPhysicsBody(settings);
         mTaskScheduler->addCollisionObject(mPhysicsBody);
@@ -396,8 +404,11 @@ namespace MWPhysics
                 mPosition + mRotation * osg::componentMultiply(mMeshTranslation, mScale));
             StandingClearanceCallback callback;
             const int clearanceMask = getCollisionMask() & ~Layers::PROJECTILE;
+            const JPH::Quat rawRot = Misc::Convert::toJolt(mRotation);
+            const JPH::Quat safeRot
+                = (std::isfinite(rawRot.LengthSq()) && rawRot.LengthSq() > 1e-12f) ? rawRot.Normalized() : JPH::Quat::sIdentity();
             world->GetNarrowPhaseQuery().CollideShape(mStandingShape, JPH::Vec3::sReplicate(1.f),
-                JPH::RMat44::sRotationTranslation(Misc::Convert::toJolt(mRotation), center), {}, center,
+                JPH::RMat44::sRotationTranslation(safeRot, center), {}, center,
                 callback, MaskedBroadPhaseLayerFilter(clearanceMask | Layers::DYNAMIC_WORLD, Layers::ACTOR),
                 StandingClearanceLayerFilter(clearanceMask),
                 JPH::IgnoreSingleBodyFilter(getPhysicsBody()));
@@ -450,7 +461,10 @@ namespace MWPhysics
         if (shapeChanged)
             bodies.SetShape(getPhysicsBody(), shape, false, JPH::EActivation::DontActivate);
         const JPH::RVec3 newPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
-        const JPH::Quat newRot = Misc::Convert::toJolt(mRotation);
+        const JPH::Quat rawNewRot = Misc::Convert::toJolt(mRotation);
+        const JPH::Quat newRot = (std::isfinite(rawNewRot.LengthSq()) && rawNewRot.LengthSq() > 1e-12f)
+            ? rawNewRot.Normalized()
+            : JPH::Quat::sIdentity();
         const double distSq = (newPos - oldPos).LengthSq();
         if (kinematicDt > 0.f && wasActiveActor && !shapeChanged && distSq > 1e-2 && distSq < 256.0 * 256.0)
         {

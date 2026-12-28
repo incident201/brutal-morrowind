@@ -3401,24 +3401,24 @@ namespace MWPhysics
         return out;
     }
 
-    std::string resolveHumanoidBoneName(const MWRender::Animation& animation, std::string_view canonical)
+    std::string resolveHumanoidBoneName(const MWRender::Animation& animation, std::string_view canonical, bool readOnly)
     {
         for (const auto& candidate : humanoidBoneCandidates(canonical))
-            if (animation.getBoneWorldMatrix(candidate))
+            if (readOnly ? animation.tryGetBoneWorldMatrixReadOnly(candidate) : animation.getBoneWorldMatrix(candidate))
                 return candidate;
         return {};
     }
 
     DismemberCapabilities classifyDismemberment(
-        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use, bool computeScale)
+        const MWWorld::Ptr& ptr, const MWRender::Animation* animation, CutUse use, bool computeScale, bool readOnly)
     {
         DismemberCapabilities caps;
         if (ptr.isEmpty() || !animation || ptr == MWMechanics::getPlayer())
             return caps;
 
         const auto computeTorsoScale = [&](const CreatureRig* rig = nullptr) {
-            const std::string pName = resolveHumanoidBoneName(*animation, "Bip01 Pelvis");
-            const std::string nName = resolveHumanoidBoneName(*animation, "Bip01 Neck");
+            const std::string pName = resolveHumanoidBoneName(*animation, "Bip01 Pelvis", readOnly);
+            const std::string nName = resolveHumanoidBoneName(*animation, "Bip01 Neck", readOnly);
             if (!pName.empty() && !nName.empty())
             {
                 // A bisected corpse may have its upper body in a different
@@ -3436,8 +3436,10 @@ namespace MWPhysics
                             return std::clamp(length * scale / 45.f, .5f, 3.f);
                     }
                 }
-                const auto p = animation->getBoneWorldMatrix(pName);
-                const auto n = animation->getBoneWorldMatrix(nName);
+                const auto p = readOnly ? animation->tryGetBoneWorldMatrixReadOnly(pName)
+                                        : animation->getBoneWorldMatrix(pName);
+                const auto n = readOnly ? animation->tryGetBoneWorldMatrixReadOnly(nName)
+                                        : animation->getBoneWorldMatrix(nName);
                 if (p && n)
                 {
                     const float len = (n->getTrans() - p->getTrans()).length();
@@ -3479,7 +3481,7 @@ namespace MWPhysics
         if (dismemberBlacklist().contains(key))
             return caps;
 
-        const auto* rig = findCreatureRig(ptr);
+        const auto* rig = readOnly ? tryFindCachedCreatureRig(ptr).mRig : findCreatureRig(ptr);
         if (!rig)
             return caps;
 
@@ -3503,7 +3505,8 @@ namespace MWPhysics
             caps.canBisect = found->second.canBisect;
             caps.canSeverArms = found->second.canSeverArms;
             caps.canSeverLegs = found->second.canSeverLegs;
-            caps.torsoScale = computeTorsoScale(rig);
+            if (computeScale)
+                caps.torsoScale = computeTorsoScale(rig);
             return sized();
         }
 
@@ -3639,6 +3642,45 @@ namespace MWPhysics
         return hulls;
     }
 
+    namespace
+    {
+        struct CreatureRigCacheState
+        {
+            std::mutex mMutex;
+            std::map<std::string, std::optional<CreatureRig>, std::less<>> mCache;
+            std::map<std::string, unsigned, std::less<>> mTransientFailures;
+            bool mHooked = false;
+        };
+
+        CreatureRigCacheState& creatureRigCacheState()
+        {
+            static CreatureRigCacheState state;
+            return state;
+        }
+    }
+
+    CachedCreatureRigResult tryFindCachedCreatureRig(const MWWorld::Ptr& ptr)
+    {
+        if (ptr.isEmpty() || ptr.getType() != ESM::Creature::sRecordId)
+            return { CachedCreatureRigStatus::Unsupported, nullptr };
+        const auto* record = ptr.get<ESM::Creature>()->mBase;
+        if (!record || record->mModel.empty())
+            return { CachedCreatureRigStatus::Unsupported, nullptr };
+        const std::string key = rigKey(record->mModel.getOriginal());
+        if (key == "r\\heart_akulakhan.nif")
+            return { CachedCreatureRigStatus::Unsupported, nullptr };
+
+        auto& state = creatureRigCacheState();
+        std::lock_guard lock(state.mMutex);
+        if (const auto it = state.mCache.find(key); it != state.mCache.end())
+        {
+            if (it->second)
+                return { CachedCreatureRigStatus::Ready, &*it->second };
+            return { CachedCreatureRigStatus::Unsupported, nullptr };
+        }
+        return { CachedCreatureRigStatus::Uncached, nullptr };
+    }
+
     const CreatureRig* findCreatureRig(const MWWorld::Ptr& ptr, bool* buildBudget)
     {
         if (ptr.isEmpty() || ptr.getType() != ESM::Creature::sRecordId)
@@ -3651,22 +3693,20 @@ namespace MWPhysics
         if (key == "r\\heart_akulakhan.nif")
             return nullptr;
 
-        static std::mutex rigMutex;
-        static std::map<std::string, std::optional<CreatureRig>, std::less<>> rigCache;
-        static std::map<std::string, unsigned, std::less<>> transientFailures;
-        static bool rigHooked = false;
+        auto& state = creatureRigCacheState();
         {
-            std::lock_guard lock(rigMutex);
-            if (!rigHooked)
+            std::lock_guard lock(state.mMutex);
+            if (!state.mHooked)
             {
-                rigHooked = true;
+                state.mHooked = true;
                 PhysicsSystemHelpers::Runtime::addShutdownHook([] {
-                    std::lock_guard guard(rigMutex);
-                    rigCache.clear();
-                    transientFailures.clear();
+                    auto& cache = creatureRigCacheState();
+                    std::lock_guard guard(cache.mMutex);
+                    cache.mCache.clear();
+                    cache.mTransientFailures.clear();
                 });
             }
-            if (const auto it = rigCache.find(key); it != rigCache.end())
+            if (const auto it = state.mCache.find(key); it != state.mCache.end())
                 return it->second ? &*it->second : nullptr;
         }
 
@@ -3687,18 +3727,18 @@ namespace MWPhysics
             : knownFleshyHumanoids().contains(key) ? CutModel::Humanoid : CutModel::Automatic;
         RigBuildResult built = buildRuntimeCreatureRig(ptr, *animation, key, cutModel);
 
-        std::lock_guard lock(rigMutex);
+        std::lock_guard lock(state.mMutex);
         if (built.mStatus == RigBuildStatus::TransientFailure)
         {
             constexpr unsigned maxTransientRetries = 3;
-            if (++transientFailures[key] < maxTransientRetries)
+            if (++state.mTransientFailures[key] < maxTransientRetries)
                 return nullptr;
-            transientFailures.erase(key);
-            rigCache.emplace(key, std::nullopt);
+            state.mTransientFailures.erase(key);
+            state.mCache.emplace(key, std::nullopt);
             return nullptr;
         }
-        transientFailures.erase(key);
-        auto [it, inserted] = rigCache.emplace(key, std::move(built.mRig));
+        state.mTransientFailures.erase(key);
+        auto [it, inserted] = state.mCache.emplace(key, std::move(built.mRig));
         if (inserted && it->second)
         {
             std::size_t totalHulls = 0;

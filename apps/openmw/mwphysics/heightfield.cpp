@@ -38,8 +38,10 @@ namespace MWPhysics
         return shape.Get();
     }
 
-    HeightField::HeightField(const JPH::Shape& shape, int x, int y, int size, PhysicsTaskScheduler* scheduler)
+    HeightField::HeightField(const JPH::Shape& shape, int x, int y, int size, PhysicsTaskScheduler* scheduler,
+        std::shared_ptr<const ESMTerrain::LandObject> holdObject)
         : mTaskScheduler(scheduler)
+        , mHoldObject(std::move(holdObject))
     {
         JPH::BodyCreationSettings body(&shape, JPH::RVec3(x * size, y * size, 0), JPH::Quat::sIdentity(),
             JPH::EMotionType::Static, ObjectLayers::HEIGHTMAP);

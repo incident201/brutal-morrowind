@@ -931,22 +931,56 @@ namespace MWPhysics
                     f(i);
                 return;
             }
+            auto* barrier = jobs.CreateBarrier();
+            if (!barrier)
+            {
+                for (std::size_t i = 0; i < count; ++i)
+                    f(i);
+                return;
+            }
             std::atomic_size_t cursor{ 0 };
+            std::atomic_bool failed{ false };
+            std::exception_ptr firstError;
+            std::mutex errorMutex;
             auto run = [&] {
                 for (;;)
                 {
+                    if (failed.load(std::memory_order_relaxed))
+                        break;
                     const auto i = cursor.fetch_add(1, std::memory_order_relaxed);
                     if (i >= count)
                         break;
-                    f(i);
+                    try
+                    {
+                        f(i);
+                    }
+                    catch (...)
+                    {
+                        failed.store(true, std::memory_order_relaxed);
+                        std::lock_guard lock(errorMutex);
+                        if (!firstError)
+                            firstError = std::current_exception();
+                        break;
+                    }
                 }
             };
-            auto* barrier = jobs.CreateBarrier();
-            for (std::size_t i = 1; i < numJobs; ++i)
-                barrier->AddJob(jobs.CreateJob("OpenMW casts", JPH::Color::sBlue, run));
-            run();
-            jobs.WaitForJobs(barrier);
-            jobs.DestroyBarrier(barrier);
+            {
+                struct BarrierGuard
+                {
+                    JPH::JobSystem& jobs;
+                    JPH::JobSystem::Barrier* barrier;
+                    ~BarrierGuard()
+                    {
+                        jobs.WaitForJobs(barrier);
+                        jobs.DestroyBarrier(barrier);
+                    }
+                } guard{ jobs, barrier };
+                for (std::size_t i = 1; i < numJobs; ++i)
+                    barrier->AddJob(jobs.CreateJob("OpenMW casts", JPH::Color::sBlue, run));
+                run();
+            }
+            if (firstError)
+                std::rethrow_exception(firstError);
         }
     }
 
@@ -1094,6 +1128,23 @@ namespace MWPhysics
         assert(mWorld.GetNumBodies() == 0);
     }
 
+    void PhysicsTaskScheduler::optimize()
+    {
+        mWorld.OptimizeBroadPhase();
+        mBroadPhaseRemovals = 0;
+        mBroadPhaseUpdatesSinceRemoval = 0;
+    }
+
+    void PhysicsTaskScheduler::recordBroadPhaseRemovals(std::size_t count)
+    {
+        if (count == 0)
+            return;
+        mBroadPhaseRemovals += count;
+        mBroadPhaseUpdatesSinceRemoval = 0;
+        if (!mSuppressBroadPhaseReclaim && mBroadPhaseRemovals >= sBroadPhaseReclaimThreshold * 4)
+            optimize();
+    }
+
     JPH::Body* PhysicsTaskScheduler::createPhysicsBody(const JPH::BodyCreationSettings& settings)
     {
         if (auto* body = bodies().CreateBody(settings))
@@ -1112,7 +1163,10 @@ namespace MWPhysics
     {
         if (!body.IsActive())
             return body.GetWorldTransform();
-        const auto center = mLooseTransforms.at(&body).rendered(mRagdollInterpolation);
+        const auto it = mLooseTransforms.find(&body);
+        if (it == mLooseTransforms.end())
+            return body.GetWorldTransform();
+        const auto center = it->second.rendered(mRagdollInterpolation);
         return dynamicItemRoot(center, body.GetShape()->GetCenterOfMass(), 1.f);
     }
 
@@ -1130,9 +1184,12 @@ namespace MWPhysics
             mLooseTransforms.erase(body);
         forgetBody(body);
         const auto id = body->GetID();
-        if (body->IsInBroadPhase())
+        const bool removedFromBroadPhase = body->IsInBroadPhase();
+        if (removedFromBroadPhase)
             bodies().RemoveBody(id);
         bodies().DestroyBody(id);
+        if (removedFromBroadPhase)
+            recordBroadPhaseRemovals(1);
     }
 
     PtrHolder* PhysicsTaskScheduler::getUserPointer(const JPH::Body* object) const
@@ -1501,7 +1558,11 @@ namespace MWPhysics
     void PhysicsTaskScheduler::simulateDynamics(float dt)
     {
         if (!hasTrackedDynamics())
+        {
+            if (mBroadPhaseRemovals >= sBroadPhaseReclaimThreshold)
+                optimize();
             return;
+        }
 
         auto& tel = mFrameTelemetry;
         if (!mUnverifiedEquipment.empty())
@@ -1551,11 +1612,14 @@ namespace MWPhysics
                         continue;
                     prop.publishedSleep = false;
                     prop.history.advance(body->GetCenterOfMassTransform());
-                    static_cast<Object*>(getUserPointer(body))->advanceSackPose();
+                    if (auto* obj = static_cast<Object*>(getUserPointer(body)))
+                        obj->advanceSackPose();
                     anyUnsettled = true;
                 }
                 mHasUnsettledHistory = anyUnsettled;
             }
+            if (mBroadPhaseRemovals >= sBroadPhaseReclaimThreshold)
+                optimize();
             tel.transformHistoryMs += msSince(t2, Misc::FrameClock::now());
             return;
         }
@@ -1636,14 +1700,22 @@ namespace MWPhysics
                         continue;
                     collisionSteps = propCollisionSteps(mWorld, *body, subDt, collisionSteps, propStepCap);
                     if (body->IsActive() && body->GetObjectLayer() == ObjectLayers::FURNITURE)
-                        if (const auto* tip = static_cast<Object*>(getUserPointer(body))->getSackTip())
-                            collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps, propStepCap);
+                        if (auto* obj = static_cast<Object*>(getUserPointer(body)))
+                            if (const auto* tip = obj->getSackTip())
+                                collisionSteps = propCollisionSteps(mWorld, *tip, subDt, collisionSteps, propStepCap);
                 }
             }
             const auto tJolt0 = Misc::FrameClock::now();
             tel.substepDecisionMs += msSince(tDec0, tJolt0);
             const double cpu0 = processCpuSeconds();
             const auto error = mWorld.Update(subDt, collisionSteps, mAllocator.get(), mJobs.get());
+            // Jolt's BroadPhaseQuadTree::UpdatePrepare() rebuilds at most one BroadPhaseLayer per
+            // Update() call; only clear removal accounting after a full cycle across all layers.
+            if (mBroadPhaseRemovals > 0 && ++mBroadPhaseUpdatesSinceRemoval >= BroadPhaseLayers::Count)
+            {
+                mBroadPhaseRemovals = 0;
+                mBroadPhaseUpdatesSinceRemoval = 0;
+            }
             const double cpu1 = processCpuSeconds();
             const auto tJolt1 = Misc::FrameClock::now();
             tel.joltUpdateMs += msSince(tJolt0, tJolt1);
@@ -1774,7 +1846,8 @@ namespace MWPhysics
                 continue;
             prop.publishedSleep = false;
             prop.history.advance(body->GetCenterOfMassTransform());
-            static_cast<Object*>(getUserPointer(body))->advanceSackPose();
+            if (auto* obj = static_cast<Object*>(getUserPointer(body)))
+                obj->advanceSackPose();
         }
         tel.transformHistoryMs += msSince(tHist0, Misc::FrameClock::now());
     }

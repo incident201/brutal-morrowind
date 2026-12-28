@@ -55,7 +55,9 @@ namespace MWPhysics
 
     void Object::enableSackJoint(const std::array<float, 6>& bend)
     {
-        if (mSack || !mScenery || !mScenery->sections || !isDynamic() || !mPhysicsBody->IsDynamic())
+        if (mSack || !mScenery || !mScenery->sections || !isSimulatingDynamic())
+            return;
+        if (!std::isfinite(mScale) || mScale <= 1e-4f)
             return;
 
         const auto& sections = *mScenery->sections;
@@ -84,12 +86,44 @@ namespace MWPhysics
         settings.mAngularDamping = .42f;
         settings.mUserData = mPhysicsBody->GetUserData();
         settings.mCollisionGroup = group;
-        auto link = std::make_unique<SackJoint>();
         auto* tip = bodies.CreateBody(settings);
         if (!tip)
             return;
+
+        const JPH::ShapeRefC prevShape = mPhysicsBody->GetShape();
+        const JPH::CollisionGroup prevGroup = mPhysicsBody->GetCollisionGroup();
+        const float prevFriction = mPhysicsBody->GetFriction();
+        const float prevRestitution = mPhysicsBody->GetRestitution();
+        bool committed = false;
+        struct Rollback
+        {
+            PhysicsTaskScheduler* scheduler;
+            JPH::Body* base;
+            JPH::Body* tip;
+            JPH::BodyID id;
+            JPH::ShapeRefC shape;
+            JPH::CollisionGroup group;
+            float friction;
+            float restitution;
+            bool* committed;
+            ~Rollback()
+            {
+                if (*committed)
+                    return;
+                scheduler->destroyCollisionObject(tip);
+                auto& iface = scheduler->bodies();
+                iface.SetShape(id, shape.GetPtr(), false, JPH::EActivation::DontActivate);
+                iface.SetCollisionGroup(id, group);
+                base->SetFriction(friction);
+                base->SetRestitution(restitution);
+            }
+        } rollback{ mTaskScheduler, mPhysicsBody, tip, id, prevShape, prevGroup, prevFriction, prevRestitution,
+            &committed };
+
+        auto link = std::make_unique<SackJoint>();
         link->tip = tip;
         link->current = link->previous = link->rendered = relative;
+
         const auto active = mPhysicsBody->IsActive();
         bodies.SetShape(id, lower, false, JPH::EActivation::DontActivate);
         bodies.SetCollisionGroup(id, group);
@@ -125,6 +159,7 @@ namespace MWPhysics
         link->constraint->SetTwistMotorState(JPH::EMotorState::Position);
         mTaskScheduler->world().AddConstraint(link->constraint);
         mSack = std::move(link);
+        committed = true;
         restoreDynamicProperties(mDynamicMass);
         if (active)
         {

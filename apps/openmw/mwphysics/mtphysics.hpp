@@ -324,6 +324,9 @@ namespace MWPhysics
         std::vector<FallingHit> takeFallingHits() { return std::exchange(mFallingHits, {}); }
 
         JPH::PhysicsSystem& world() { return mWorld; }
+        void optimize();
+        void setSuppressBroadPhaseReclaim(bool suppress) { mSuppressBroadPhaseReclaim = suppress; }
+        std::size_t broadPhaseRemovalsSinceOptimize() const { return mBroadPhaseRemovals; }
         // All scheduler entry points run on the main thread outside Update() and parallelFor().
         JPH::BodyInterface& bodies() { return mWorld.GetBodyInterfaceNoLock(); }
         JPH::Body* createPhysicsBody(const JPH::BodyCreationSettings& settings);
@@ -335,6 +338,7 @@ namespace MWPhysics
         bool getLineOfSight(const std::shared_ptr<Actor>& actor1, const std::shared_ptr<Actor>& actor2);
         PtrHolder* getUserPointer(const JPH::Body* object) const;
         PtrHolder* getUserPointer(JPH::BodyID id) const;
+        void forgetBody(JPH::Body* body);
 
         std::optional<float> findCachedContainerBaseMass(
             const MWWorld::ESMStore* store, const ESM::Container* base);
@@ -345,13 +349,13 @@ namespace MWPhysics
         std::vector<ActiveBodyDiagnostic> diagnoseActiveBodies(std::size_t maxCount = 256) const;
         PhysicsTelemetry& frameTelemetry() { return mFrameTelemetry; }
         const PhysicsTelemetry& frameTelemetry() const { return mFrameTelemetry; }
+        void recordBroadPhaseRemovals(std::size_t count);
 
     private:
         friend class DynamicsStepListener;
         bool hasLineOfSight(const Actor* actor1, const Actor* actor2) const;
         void refreshLOSCache();
         std::tuple<unsigned, float> calculateStepConfig(float timeAccum) const;
-        void forgetBody(JPH::Body* body);
         JoltBPLayerInterface mLayers;
         JoltObjectLayerPairFilter mPairs;
         JoltObjectVsBroadPhaseLayerFilter mTrees;
@@ -516,6 +520,10 @@ namespace MWPhysics
         std::mutex mContainerBaseMassMutex;
         const MWWorld::ESMStore* mContainerBaseMassStore = nullptr;
         std::unordered_map<const ESM::Container*, float> mContainerBaseMassCache;
+        static constexpr std::size_t sBroadPhaseReclaimThreshold = 1024;
+        std::size_t mBroadPhaseRemovals = 0;
+        std::size_t mBroadPhaseUpdatesSinceRemoval = 0;
+        bool mSuppressBroadPhaseReclaim = false;
         PhysicsTelemetry mFrameTelemetry;
     };
 

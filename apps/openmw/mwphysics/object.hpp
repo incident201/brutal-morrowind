@@ -71,7 +71,7 @@ namespace MWPhysics
         void advanceSackPose();
         void interpolateSackPose(float fraction);
         osg::Quat sackPose() const;
-        void makeStatic();
+        bool makeStatic();
         // Release-only geometry is already expressed in this item's rigid local frame.
         struct ReleasedHull
         {

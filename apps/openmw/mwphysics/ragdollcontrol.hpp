@@ -1316,8 +1316,9 @@ namespace MWPhysics
             // Connected limbs receive light carry assist only in open air (far from the wall)
             // so they coast naturally around sloped walls/columns on arrival.
             const JPH::Vec3 dir = remDist > 1e-4f ? (toTarget / remDist) : pinDir;
+            const float maxCarrySpeed = std::max(90.f, p.carrySpeed);
             const float approachSpeed
-                = std::clamp(std::max(0.f, wallGap) / std::max(dt * 1.35f, 0.022f), 90.f, p.carrySpeed);
+                = std::clamp(std::max(0.f, wallGap) / std::max(dt * 1.35f, 0.022f), 90.f, maxCarrySpeed);
             const JPH::Vec3 desiredVel = dir * approachSpeed - mWorld->GetGravity() * dt;
             const float steer = std::clamp(dt * 28.f, 0.f, 1.f);
             const JPH::Vec3 curVel = pinned->GetLinearVelocity();

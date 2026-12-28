@@ -38,7 +38,10 @@ namespace PhysicsSystemHelpers
             return std::nullopt;
         if (JPH::ScaleHelpers::IsNotScaled(scale))
             scale = JPH::Vec3::sOne();
-        return ShapeTransform{ rigid.GetTranslation(), rigid.GetQuaternion().Normalized(), scale };
+        const JPH::Quat q = rigid.GetQuaternion();
+        if (!std::isfinite(q.LengthSq()) || q.LengthSq() <= 1e-12f)
+            return std::nullopt;
+        return ShapeTransform{ rigid.GetTranslation(), q.Normalized(), scale };
     }
 }
 

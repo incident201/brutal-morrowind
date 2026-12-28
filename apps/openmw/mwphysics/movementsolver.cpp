@@ -810,8 +810,10 @@ namespace MWPhysics
                 if (group == Layers::PROJECTILE)
                 {
                     const auto* other = static_cast<const Projectile*>(holder);
-                    return other->isActive() && !other->getCasterBodyId().IsInvalid()
-                        && shot.isValidTarget(other->getCasterBodyId());
+                    if (!other)
+                        return false;
+                    const auto otherCaster = other->getCasterBodyId();
+                    return other->isActive() && !otherCaster.IsInvalid() && shot.isValidTarget(otherCaster);
                 }
                 if (group == Layers::RAGDOLL)
                 {
@@ -892,8 +894,9 @@ namespace MWPhysics
         const auto type = getProjectileHitType(Layers::group(target.GetObjectLayer()));
         if (type == ProjectileHitType::Projectile)
         {
-            auto* other = static_cast<Projectile*>(Misc::Convert::toPointerFromUserData<PtrHolder>(target.GetUserData()));
-            other->hit(projectile.mCollisionObject, projectile.mPosition, -normal, type);
+            if (auto* other
+                = static_cast<Projectile*>(Misc::Convert::toPointerFromUserData<PtrHolder>(target.GetUserData())))
+                other->hit(projectile.mCollisionObject, projectile.mPosition, -normal, type);
         }
         projectile.mProjectile->hit(&target, projectile.mPosition, normal, type);
     }

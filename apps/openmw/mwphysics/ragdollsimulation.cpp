@@ -964,7 +964,10 @@ namespace MWPhysics
             mWorld.RemoveConstraints(joints.data(), static_cast<int>(joints.size()));
         auto ids = bodyIds(bodies, true);
         if (!ids.empty())
+        {
             mWorld.GetBodyInterfaceNoLock().RemoveBodies(ids.data(), static_cast<int>(ids.size()));
+            recordBroadPhaseRemovals(ids.size());
+        }
         // Parts own the body IDs until their constraints have been released.
         for (auto* body : bodies)
             mRagdollTransforms.erase(body);

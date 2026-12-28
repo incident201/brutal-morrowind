@@ -233,7 +233,8 @@ namespace MWPhysics
         // Trajectories are integrated by ProjectileManager (including water drag).
         // Keep a query body for crossing actors and other missiles. The swept cast
         // below is the only integration of this path in the collision world.
-        JPH::BodyCreationSettings settings(new JPH::SphereShape(std::max(0.01f, radius)),
+        const float safeRadius = (std::isfinite(radius) && radius > 0.01f) ? radius : 0.01f;
+        JPH::BodyCreationSettings settings(new JPH::SphereShape(safeRadius),
             Misc::Convert::toJolt<JPH::RVec3>(position), JPH::Quat::sIdentity(),
             JPH::EMotionType::Kinematic, ObjectLayers::PROJECTILE);
         settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
@@ -286,7 +287,14 @@ namespace MWPhysics
 
     MWWorld::Ptr Projectile::getCaster() const
     {
+        std::scoped_lock lock(mMutex);
         return mCaster;
+    }
+
+    JPH::BodyID Projectile::getCasterBodyId() const
+    {
+        std::scoped_lock lock(mMutex);
+        return mCasterColObj;
     }
 
     void Projectile::setCaster(const MWWorld::Ptr& caster)

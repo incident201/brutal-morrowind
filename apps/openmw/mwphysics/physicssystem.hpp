@@ -452,7 +452,8 @@ namespace MWPhysics
         void updateRotation(const MWWorld::Ptr& ptr, osg::Quat rotate);
         void updatePosition(const MWWorld::Ptr& ptr);
 
-        void addHeightField(const JPH::Shape& shape, int x, int y, int size);
+        void addHeightField(const JPH::Shape& shape, int x, int y, int size,
+            std::shared_ptr<const ESMTerrain::LandObject> holdObject = {});
 
         void removeHeightField(int x, int y);
 

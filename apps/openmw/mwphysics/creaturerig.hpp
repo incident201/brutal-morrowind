@@ -218,13 +218,30 @@ namespace MWPhysics
 
     // Resolve canonical Bip01 bone name on an animation's skeleton, supporting
     // Frost Giant ("Bip01 Head nolook"), Riekling ("B_Bip01 *"), and TR aliases.
-    std::string resolveHumanoidBoneName(const MWRender::Animation& animation, std::string_view canonical);
+    std::string resolveHumanoidBoneName(
+        const MWRender::Animation& animation, std::string_view canonical, bool readOnly = false);
 
     // Unified native predicate for who can be dismembered (NPCs, humanoids and animals),
     // which cuts are allowed, and the skeleton's torso scale relative to a human (~45 units).
     enum class CutUse { New, Rebuild };
     DismemberCapabilities classifyDismemberment(const MWWorld::Ptr& ptr, const MWRender::Animation* animation,
-        CutUse use = CutUse::New, bool computeScale = true);
+        CutUse use = CutUse::New, bool computeScale = true, bool readOnly = false);
+
+    enum class CachedCreatureRigStatus
+    {
+        Uncached,
+        Unsupported,
+        Ready,
+    };
+
+    struct CachedCreatureRigResult
+    {
+        CachedCreatureRigStatus mStatus = CachedCreatureRigStatus::Unsupported;
+        const CreatureRig* mRig = nullptr;
+    };
+
+    // Thread-safe read-only lookup into the creature rig cache. Never builds a rig or touches scene-graph state.
+    CachedCreatureRigResult tryFindCachedCreatureRig(const MWWorld::Ptr& ptr);
 
     // Build (and cache per model path) the geometry-driven creature ragdoll blueprint directly from
     // the creature's loaded OSG template (works for vanilla, expansions, Tamriel Rebuilt, and mods).
