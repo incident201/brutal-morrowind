@@ -107,6 +107,7 @@ namespace MWClass
             brutalMultiplier = armed.multiplier;
             brutalToken = armed.token;
             getCreatureStats(ptr).mLastConsumedPowerStrikeToken = brutalToken;
+            getCreatureStats(ptr).mBrutalPoweredStrokeId = getCreatureStats(ptr).mBrutalMeleeStrokeId;
             armed = {}; // Consumed even if the charged swing misses, is blocked, or hits cover.
         }
         struct Receipt { std::function<void()> send; ~Receipt() { send(); } } receipt{ [&] {

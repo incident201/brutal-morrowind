@@ -1370,12 +1370,26 @@ namespace MWMechanics
             // Same threshold for both sides. NPCs do not rely on the guard-break flag here.
             if (strength < .8f || isBrutalWeakMeleeStrike(attacker))
                 return false;
+            const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
+            auto& victimStats = victim.getClass().getCreatureStats(victim);
             // The victim's swing has not landed: its exhaustion snapshot still describes the
             // previous strike, and a ready adrenaline charge is only consumed on contact.
-            if ((brutalCombatStaminaEnabled() && isBrutalMeleeExhausted(victim))
-                || !victim.getClass().getCreatureStats(victim).mPowerStrike.token.empty())
+            if (brutalCombatStaminaEnabled() && isBrutalMeleeExhausted(victim))
                 return false;
-            if (attacker == player && attacker.getClass().getCreatureStats(attacker).mBrutalFastStrike)
+            // The paired animation would discard a ready charge. An offhand strike leaves one armed.
+            if (!attackerStats.mPowerStrike.token.empty() || !victimStats.mPowerStrike.token.empty())
+                return false;
+            // Follow-throughs of an adrenaline strike arrive without its power flag.
+            if (attackerStats.mBrutalPoweredStrokeId != 0
+                && attackerStats.mBrutalPoweredStrokeId == attackerStats.mBrutalMeleeStrokeId)
+                return false;
+            // The one-handed rush opens with a weak cut at nominal full strength.
+            if (attackerStats.mBrutalComboMultiplier < 1.f)
+                return false;
+            if (attacker == player && attackerStats.mBrutalFastStrike)
+                return false;
+            // Entering the pair would cut the slide's camera and body pose without a blend.
+            if (player.getClass().getCreatureStats(player).mBrutalSlidePhase != 0)
                 return false;
             if (!isInFrontalGuard(attacker, victim) || !isInFrontalGuard(victim, attacker))
                 return false;
@@ -1396,6 +1410,7 @@ namespace MWMechanics
                 guard = { blade->getCellRef().getRefId(), hitPosition, {} };
             MWBase::Environment::get().getSoundManager()->playSound3D(
                 victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+            ++victimStats.mBrutalLastBlockSerial; // The sweep ends here, like on any other blocked blow.
             return true;
         }
     }

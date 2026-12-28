@@ -1287,7 +1287,8 @@ namespace MWMechanics
         // windup a braced shield still owns the contact.
         return mActiveStroke.mActive && mActiveStroke.mUseSweep && !mActiveStroke.mFinalized
             && !mActiveStroke.mStopSweeping && !mActiveStroke.mHitKeySeen && !mActiveStroke.mPrimaryHitDone
-            && !mActiveStroke.mFast && mActiveStroke.mStrength >= .8f && hasActiveStrokeSwingStarted()
+            && !mActiveStroke.mFast && mActiveStroke.mStrength >= .8f && mActiveStroke.mComboMultiplier >= 1.f
+            && hasActiveStrokeSwingStarted()
             && !mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing;
     }
 
