@@ -258,6 +258,10 @@ namespace MWWorld
 
         void setCount(int value);
 
+        // Reserve the entire stack until a queued Lua move commits or is cancelled.
+        // Only the final removal should unregister the local script.
+        void reserveForMove() { setCountImpl(0); }
+
         // Write the content of this CellRef into the given ObjectState
         void writeState(ESM::ObjectState& state) const;
 
@@ -265,6 +269,8 @@ namespace MWWorld
         bool hasChanged() const { return mChanged; }
 
     private:
+        void setCountImpl(int value);
+
         bool mChanged = false;
         ESM::ReferenceVariant mCellRef;
     };

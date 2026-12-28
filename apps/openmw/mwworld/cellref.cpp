@@ -379,18 +379,22 @@ namespace MWWorld
 
     void CellRef::setCount(int value)
     {
-        if (value != getCount(false))
-        {
-            mChanged = true;
-            std::visit(ESM::VisitOverload{
-                           [&](ESM4::Reference& ref) { ref.mCount = value; },
-                           [&](ESM4::ActorCharacter& ref) { ref.mCount = value; },
-                           [&](ESM::CellRef& ref) { ref.mCount = value; },
-                       },
-                mCellRef.mVariant);
-            if (value == 0)
-                MWBase::Environment::get().getWorld()->removeRefScript(this);
-        }
+        if (value == getCount(false))
+            return;
+        setCountImpl(value);
+        if (value == 0)
+            MWBase::Environment::get().getWorld()->removeRefScript(this);
+    }
+
+    void CellRef::setCountImpl(int value)
+    {
+        mChanged = true;
+        std::visit(ESM::VisitOverload{
+                       [&](ESM4::Reference& ref) { ref.mCount = value; },
+                       [&](ESM4::ActorCharacter& ref) { ref.mCount = value; },
+                       [&](ESM::CellRef& ref) { ref.mCount = value; },
+                   },
+            mCellRef.mVariant);
     }
 
     void CellRef::writeState(ESM::ObjectState& state) const

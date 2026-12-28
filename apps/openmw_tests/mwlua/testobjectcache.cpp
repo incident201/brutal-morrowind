@@ -1,9 +1,13 @@
 #include "apps/openmw/mwbase/environment.hpp"
+#include "apps/openmw/mwclass/container.hpp"
 #include "apps/openmw/mwclass/creature.hpp"
+#include "apps/openmw/mwclass/misc.hpp"
 #include "apps/openmw/mwlua/context.hpp"
 #include "apps/openmw/mwlua/magicbindings.hpp"
 #include "apps/openmw/mwlua/object.hpp"
+#include "apps/openmw/mwlua/objectbindings.hpp"
 #include "apps/openmw/mwmechanics/creaturestats.hpp"
+#include "apps/openmw/mwscript/scriptmanagerimp.hpp"
 #include "apps/openmw/mwworld/esmstore.hpp"
 #include "apps/openmw/mwworld/livecellref.hpp"
 #include "apps/openmw/mwworld/worldimp.hpp"
@@ -16,11 +20,16 @@
 #include <gtest/gtest.h>
 
 #include <components/esm3/activespells.hpp>
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadmisc.hpp>
+#include <components/esm3/loadscpt.hpp>
 #include <components/lua/luastate.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/testing/util.hpp>
+
+#include "../mwscript/testutils.hpp"
 
 namespace MWLua
 {
@@ -189,6 +198,67 @@ namespace MWLua
             lua.collect_garbage();
 
             EXPECT_TRUE(probe.raw_get<sol::object>(1) == sol::nil);
+        }
+
+        TEST(MWLuaMoveInto, LostDestinationPreservesRestockingStackAndScript)
+        {
+            MWBase::Environment env;
+            MWWorld::World world{ nullptr, -1, {}, {} };
+            auto& model = world.getWorldModel();
+            TestCompilerContext compiler;
+            MWScript::ScriptManager scripts{ world.getStore(), compiler, 0 };
+            env.setScriptManager(scripts);
+            env.setWorld(world);
+            env.setESMStore(world.getStore());
+            env.setWorldModel(model);
+            MWClass::Miscellaneous::registerSelf();
+            MWClass::Container::registerSelf();
+
+            ESM::Script script;
+            script.blank();
+            script.mId = ESM::RefId::stringRefId("move_script");
+            script.mScriptText = "begin move_script\nshort runs\nend\n";
+            world.getStore().insertStatic(script);
+            ESM::Miscellaneous item;
+            item.blank();
+            item.mId = ESM::RefId::stringRefId("move_item");
+            item.mScript = script.mId;
+            ESM::Container container;
+            container.blank();
+            container.mId = ESM::RefId::stringRefId("move_target");
+            ESM::CellRef ref;
+            ref.blank();
+            ref.mRefID = container.mId;
+            MWWorld::LiveCellRef<ESM::Container> target(ref, &container);
+            ref.mRefID = item.mId;
+            ref.mCount = -5;
+            MWWorld::LiveCellRef<ESM::Miscellaneous> stack(ref, &item);
+            const MWWorld::Ptr source(&stack);
+            const MWWorld::Ptr dest(&target);
+            model.registerPtr(source);
+            model.registerPtr(dest);
+            source.getRefData().disable();
+            world.getLocalScripts().add(script.mId, source);
+            ASSERT_TRUE(world.getLocalScripts().isRunning(script.mId, source));
+
+            auto move = prepareMoveInto(GObject(source), GObject(dest));
+            EXPECT_EQ(source.getCellRef().getCount(), 0);
+            EXPECT_THROW(prepareMoveInto(GObject(source), GObject(dest)), std::runtime_error);
+            dest.getCellRef().setCount(0);
+            move();
+            EXPECT_EQ(source.getCellRef().getCount(false), -5);
+            EXPECT_FALSE(source.getRefData().isEnabled());
+            EXPECT_TRUE(world.getLocalScripts().isRunning(script.mId, source));
+
+            dest.getCellRef().setCount(1);
+            source.getRefData().enable();
+            source.getCellRef().setCount(3);
+            move = prepareMoveInto(GObject(source), GObject(dest));
+            model.deregisterLiveCellRef(target);
+            move();
+            EXPECT_EQ(source.getCellRef().getCount(false), 3);
+            EXPECT_TRUE(source.getRefData().isEnabled());
+            EXPECT_TRUE(world.getLocalScripts().isRunning(script.mId, source));
         }
 
         TEST(MWLuaMagicBindingsTest, activeSpellsAndEffectsPairsSurviveCoroutineCollection)

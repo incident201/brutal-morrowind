@@ -61,6 +61,58 @@ namespace MWLua
 
     namespace
     {
+        void finishRemoval(const MWWorld::Ptr& ptr, int count)
+        {
+            if (ptr.getContainerStore())
+                ptr.getContainerStore()->remove(ptr, count, false);
+            else
+            {
+                MWBase::Environment::get().getWorld()->disable(ptr);
+                MWBase::Environment::get().getWorld()->deleteObject(ptr);
+            }
+        }
+    }
+
+    std::function<void()> prepareMoveInto(const GObject& item, const GObject& destination)
+    {
+        const MWWorld::Ptr ptr = item.ptr();
+        const MWWorld::Ptr dest = destination.ptr();
+        dest.getClass().getContainerStore(dest); // Validate before reserving the stack.
+        const int rawCount = ptr.getCellRef().getCount(false);
+        if (rawCount == 0)
+            throw std::runtime_error("Object is already removed or being moved");
+
+        ptr.getCellRef().reserveForMove();
+        return [item, destination, rawCount] {
+            const MWWorld::Ptr source = item.ptrOrEmpty();
+            if (source.isEmpty())
+                return;
+
+            // Undo the reservation even if the destination disappeared. Negative counts restock.
+            source.getCellRef().setCount(rawCount);
+            const MWWorld::Ptr target = destination.ptrOrEmpty();
+            if (target.isEmpty() || target.getBase()->isDeleted())
+                return;
+
+            auto& store = target.getClass().getContainerStore(target);
+            const bool enabled = source.getRefData().isEnabled();
+            source.getRefData().enable();
+            try
+            {
+                store.add(source, std::abs(rawCount), false);
+            }
+            catch (...)
+            {
+                if (!enabled)
+                    source.getRefData().disable();
+                throw;
+            }
+            finishRemoval(source, std::abs(rawCount));
+        };
+    }
+
+    namespace
+    {
         MWWorld::CellStore* findCell(const sol::object& cellOrName, const osg::Vec3f& pos)
         {
             MWWorld::WorldModel* wm = MWBase::Environment::get().getWorldModel();
@@ -466,14 +518,7 @@ namespace MWLua
                     return [signedCountToRemove](MWWorld::Ptr p) {
                         // Restore the original count
                         p.getCellRef().setCount(p.getCellRef().getCount(false) + signedCountToRemove);
-                        // And now remove properly
-                        if (p.getContainerStore())
-                            p.getContainerStore()->remove(p, std::abs(signedCountToRemove), false);
-                        else
-                        {
-                            MWBase::Environment::get().getWorld()->disable(p);
-                            MWBase::Environment::get().getWorld()->deleteObject(p);
-                        }
+                        finishRemoval(p, std::abs(signedCountToRemove));
                     };
                 };
                 objectT["remove"] = [removeFn, context](const GObject& object, sol::optional<int> count) {
@@ -504,36 +549,10 @@ namespace MWLua
 
                     return GObject(splitted);
                 };
-                objectT["moveInto"] = [removeFn, context](const GObject& object, const sol::object& dest) {
-                    const MWWorld::Ptr& ptr = object.ptr();
-                    int count = ptr.getCellRef().getCount();
-                    MWWorld::Ptr destPtr;
-                    if (dest.is<GObject>())
-                        destPtr = dest.as<GObject>().ptr();
-                    else
-                        destPtr = LuaUtil::cast<Inventory<GObject>>(dest).mObj.ptr();
-                    destPtr.getClass().getContainerStore(destPtr); // raises an error if there is no container store
-
-                    std::optional<DelayedRemovalFn> delayedRemovalFn = removeFn(ptr, count);
-                    context.mLuaManager->addAction([item = object, count, cont = GObject(destPtr), delayedRemovalFn] {
-                        const MWWorld::Ptr oldPtr = item.ptrOrEmpty();
-                        if (oldPtr.isEmpty())
-                            return;
-                        const MWWorld::Ptr contPtr = cont.ptrOrEmpty();
-                        if (contPtr.isEmpty())
-                        {
-                            if (delayedRemovalFn.has_value())
-                                (*delayedRemovalFn)(oldPtr);
-                            return;
-                        }
-                        auto& refData = oldPtr.getCellRef();
-                        refData.setCount(count); // temporarily undo removal to run ContainerStore::add
-                        oldPtr.getRefData().enable();
-                        contPtr.getClass().getContainerStore(contPtr).add(oldPtr, count, false);
-                        refData.setCount(0);
-                        if (delayedRemovalFn.has_value())
-                            (*delayedRemovalFn)(oldPtr);
-                    });
+                objectT["moveInto"] = [context](const GObject& object, const sol::object& dest) {
+                    const GObject destination
+                        = dest.is<GObject>() ? dest.as<GObject>() : LuaUtil::cast<Inventory<GObject>>(dest).mObj;
+                    context.mLuaManager->addAction(prepareMoveInto(object, destination));
                 };
                 objectT["teleport"] = [removeFn, context](const GObject& object, const sol::object& cellOrName,
                                           const osg::Vec3f& pos, const sol::object& options) {
