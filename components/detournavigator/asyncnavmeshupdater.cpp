@@ -186,8 +186,9 @@ namespace DetourNavigator
 
         if (tileJobs.empty())
         {
+            const IndexValue value = *it;
+            mIndex.remove(value);
             mValues.erase(mapIt);
-            mIndex.remove(*it);
         }
 
         return result;
