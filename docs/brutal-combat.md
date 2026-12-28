@@ -1148,9 +1148,10 @@ weapon-skill difference already used for click scaling: none when the opponent
 leads by more than 20, 10% down to -10, and 20% from there. An opponent below
 the wounded health fraction has a 30% chance in both lower bands. These are
 final values. An opponent holding a shield is never disarmed; one that stays
-equipped behind a two-handed weapon does not count. Equipment physics must be
-enabled. The roll happens once, after the winning exit starts,
-and is logged as `BRUTAL_CLINCH_DISARM`.
+equipped behind a two-handed weapon does not count. Without
+equipment physics nothing is rolled or logged. Otherwise the result is decided
+once, after the winning exit starts, and logged as `BRUTAL_CLINCH_DISARM`. A zero
+chance does not consume a random number and is logged with `roll=none`.
 
 ## Dual-dagger shoulders
 

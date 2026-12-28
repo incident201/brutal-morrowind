@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadarmo.hpp>
@@ -174,17 +175,21 @@ namespace MWMechanics
         bool tryClinchDisarm(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
             const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, const osg::Vec3f& away)
         {
+            if (!Settings::game().mBrutalEquipmentPhysics)
+                return false;
             const auto world = MWBase::Environment::get().getWorld();
             const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
             const bool wounded = isBelowWoundedThreshold(opponent);
             const bool shield = carriesShield(opponent, opponentWeapon);
             const float chance = shield ? 0.f : clinchDisarmChance(diff, wounded);
-            const float roll = Misc::Rng::rollProbability(world->getPrng());
-            const bool success = roll < chance;
+            const bool rolled = chance > 0.f;
+            const float roll = rolled ? Misc::Rng::rollProbability(world->getPrng()) : 0.f;
+            const bool success = rolled && roll < chance;
             const bool disarmed = success && world->disarmNpcWeapon(opponent, away * 155.f + osg::Vec3f(0, 0, 75.f));
             Log(Debug::Info) << "BRUTAL_CLINCH_DISARM opponent=" << opponent.getCellRef().getRefId()
                              << " diff=" << diff << " wounded=" << wounded << " shield=" << shield
-                             << " chance=" << chance << " roll=" << roll << " disarmed=" << disarmed
+                             << " chance=" << chance << " roll=" << (rolled ? std::to_string(roll) : "none")
+                             << " disarmed=" << disarmed
                              << (success && !disarmed ? " (weapon release refused)" : "");
             return disarmed;
         }
