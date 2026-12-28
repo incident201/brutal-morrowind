@@ -234,6 +234,9 @@ namespace MWRender
         osg::observer_ptr<osg::Node> mClinchBladeNode;
         osg::Vec3f mClinchBladeRange;
         std::uint64_t mClinchPoseId = 0;
+        mutable std::mutex mCachedClinchContactMutex;
+        std::uint64_t mCachedClinchContactId = 0;
+        std::optional<osg::Vec3f> mCachedClinchContact;
         bool mClinchWasContest = false;
         double mClinchExitTime = 0.;
         osg::Vec3f mClinchLastCorrection, mClinchExitCorrection;

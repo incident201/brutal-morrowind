@@ -348,13 +348,16 @@ namespace MWRender
 
     std::optional<osg::Vec3f> NpcAnimation::getSwordClinchContact(std::uint64_t id) const
     {
-        if (id == 0 || id != mClinchPoseId)
+        if (id == 0)
             return std::nullopt;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (!stats.mBrutalClinchActive || stats.mBrutalClinchId != id
             || stats.mBrutalClinchPhase < 1 || stats.mBrutalClinchPhase > 2)
             return std::nullopt;
-        return mSwordClinchGeometry.contact();
+        std::lock_guard<std::mutex> lock(mCachedClinchContactMutex);
+        if (id != mCachedClinchContactId)
+            return std::nullopt;
+        return mCachedClinchContact;
     }
 
     void NpcAnimation::fitSwordClinchPose(osg::NodeVisitor& visitor)
@@ -366,6 +369,16 @@ namespace MWRender
         audit.weight = 0.f;
         // Unknown until this frame's fit completes; an early return must not report a contact.
         audit.finalGap = std::numeric_limits<float>::infinity();
+        struct ClinchContactPublisher
+        {
+            NpcAnimation& mSelf;
+            ~ClinchContactPublisher()
+            {
+                std::lock_guard<std::mutex> lock(mSelf.mCachedClinchContactMutex);
+                mSelf.mCachedClinchContactId = mSelf.mClinchPoseId;
+                mSelf.mCachedClinchContact = mSelf.mSwordClinchGeometry.contact();
+            }
+        } contactPublisher{ *this };
         if (mPtr != MWMechanics::getPlayer() || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
             || mBodyAwareness || isRagdollPose() || !visitor.getFrameStamp())
         {

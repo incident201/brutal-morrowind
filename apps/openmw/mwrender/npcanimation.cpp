@@ -2066,6 +2066,11 @@ namespace MWRender
             std::lock_guard<std::mutex> lock(mCachedKickMutex);
             mCachedKickBootWorld.reset();
         }
+        {
+            std::lock_guard<std::mutex> lock(mCachedClinchContactMutex);
+            mCachedClinchContactId = 0;
+            mCachedClinchContact.reset();
+        }
         mWeaponPreloads.clear();
         mWeaponPreloader.reset();
         mDecapitationRenderPrewarm.reset();

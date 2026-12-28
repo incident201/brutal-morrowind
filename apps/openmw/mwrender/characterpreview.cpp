@@ -379,7 +379,7 @@ namespace MWRender
 
     void InventoryPreview::update()
     {
-        if (!mAnimation.get())
+        if (!mAnimation.get() || mCharacter.isEmpty())
             return;
 
         mAnimation->showWeapons(true);
@@ -488,6 +488,8 @@ namespace MWRender
     void InventoryPreview::updatePtr(const MWWorld::Ptr& ptr)
     {
         mCharacter = MWWorld::Ptr(ptr.getBase(), nullptr);
+        if (mCharacter.isEmpty())
+            mAnimation = nullptr;
     }
 
     void InventoryPreview::onSetup()
