@@ -7,6 +7,7 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/worldmodel.hpp"
 
 #include "actorutil.hpp"
 #include "creaturestats.hpp"
@@ -17,7 +18,7 @@ static const int MAX_DIRECTIONS = 4;
 
 MWMechanics::AiAvoidDoor::AiAvoidDoor(const MWWorld::ConstPtr& doorPtr)
     : mDuration(1)
-    , mDoorPtr(doorPtr)
+    , mDoorRefNum(doorPtr.isEmpty() ? ESM::RefNum{} : doorPtr.getCellRef().getRefNum())
     , mDirection(0)
 {
 }
@@ -43,10 +44,15 @@ bool MWMechanics::AiAvoidDoor::execute(
             return true; // We have tried backing up for more than one second, we've probably cleared it
     }
 
-    if (mDoorPtr.getClass().getDoorState(mDoorPtr) == MWWorld::DoorState::Idle)
+    const MWWorld::Ptr doorPtr
+        = mDoorRefNum.isSet() ? MWBase::Environment::get().getWorldModel()->getPtr(mDoorRefNum) : MWWorld::Ptr();
+    if (doorPtr.isEmpty() || !doorPtr.isInCell())
+        return true;
+
+    if (doorPtr.getClass().getDoorState(doorPtr) == MWWorld::DoorState::Idle)
         return true; // Door is no longer opening
 
-    ESM::Position tPos = mDoorPtr.getRefData().getPosition(); // Position of the door
+    ESM::Position tPos = doorPtr.getRefData().getPosition(); // Position of the door
     float x = pos.pos[1] - tPos.pos[1];
     float y = pos.pos[0] - tPos.pos[0];
 
@@ -71,7 +77,7 @@ bool MWMechanics::AiAvoidDoor::execute(
         auto& seq = stats.getAiSequence();
         if (!seq.isInCombat() && seq.getTypeId() != AiPackageTypeId::AvoidDoor && !stats.isDead()
             && !stats.getKnockedDown() && !stats.isParalyzed())
-            seq.stack(MWMechanics::AiAvoidDoor(mDoorPtr), neighbor);
+            seq.stack(MWMechanics::AiAvoidDoor(doorPtr), neighbor);
     }
 
     return false;

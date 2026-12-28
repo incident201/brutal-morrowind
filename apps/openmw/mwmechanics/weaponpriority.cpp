@@ -81,7 +81,8 @@ namespace MWMechanics
         {
             const float slash = (weapon->mData.mSlash[0] + weapon->mData.mSlash[1]) / 2.f;
             const float thrust = (weapon->mData.mThrust[0] + weapon->mData.mThrust[1]) / 2.f;
-            rating = (slash * slash + thrust * thrust + chop * chop) / (slash + thrust + chop);
+            const float sum = slash + thrust + chop;
+            rating = sum > 0.f ? (slash * slash + thrust * thrust + chop * chop) / sum : 0.f;
         }
 
         adjustWeaponDamage(rating, item, actor);

@@ -191,7 +191,7 @@ namespace MWMechanics
 
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
         int roll = Misc::Rng::roll0to99(prng);
-        if (roll > x)
+        if (x <= 0.f || roll > x)
         {
             return std::nullopt;
         }
@@ -205,10 +205,14 @@ namespace MWMechanics
             effect.mDuration = static_cast<int>(y);
         if (!(magicEffect->mData.mFlags & ESM::MagicEffect::NoMagnitude))
         {
-            if (!(magicEffect->mData.mFlags & ESM::MagicEffect::NoDuration))
-                magnitude = floor((0.05f * y) / (0.1f * magicEffect->mData.mBaseCost));
-            else
-                magnitude = floor(y / (0.1f * magicEffect->mData.mBaseCost));
+            const float costDenom = 0.1f * magicEffect->mData.mBaseCost;
+            if (costDenom > 0.f)
+            {
+                if (!(magicEffect->mData.mFlags & ESM::MagicEffect::NoDuration))
+                    magnitude = floor((0.05f * y) / costDenom);
+                else
+                    magnitude = floor(y / costDenom);
+            }
             magnitude = std::max(1.f, magnitude);
         }
         else

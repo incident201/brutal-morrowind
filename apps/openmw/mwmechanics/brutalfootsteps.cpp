@@ -261,6 +261,8 @@ namespace MWMechanics::BrutalFootsteps
             const osg::Vec3f position = actor.getRefData().getPosition().asVec3();
             if (world->isWalkingOnWater(actor))
                 return "water";
+            if (!actor.isInCell())
+                return "concrete";
             const MWWorld::CellStore* cell = actor.getCell();
             if (cell->getCell()->hasWater() && position.z() < cell->getWaterLevel())
                 return cell->getWaterLevel() - position.z() < 25.f ? "water" : "wade";

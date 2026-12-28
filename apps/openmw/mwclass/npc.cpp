@@ -1369,10 +1369,10 @@ namespace MWClass
                 ptr.getRefData().getAnimationState().mBodyProjectiles.clear();
 
                 // Reset to original position
-                MWBase::Environment::get().getWorld()->moveObject(
+                MWWorld::Ptr moved = MWBase::Environment::get().getWorld()->moveObject(
                     ptr, ptr.getCell()->getOriginCell(ptr), ptr.getCellRef().getPosition().asVec3());
                 MWBase::Environment::get().getWorld()->rotateObject(
-                    ptr, ptr.getCellRef().getPosition().asRotationVec3(), MWBase::RotationFlag_none);
+                    moved, moved.getCellRef().getPosition().asRotationVec3(), MWBase::RotationFlag_none);
             }
         }
     }

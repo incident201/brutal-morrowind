@@ -49,9 +49,10 @@ namespace MWMechanics
 
         auto& prng = MWBase::Environment::get().getWorld()->getPrng();
         int roll = Misc::Rng::roll0to99(prng);
-        if (t < pcSneak / iPickMinChance)
+        const float minChance = iPickMinChance > 0 ? (pcSneak / iPickMinChance) : 0.f;
+        if (iPickMinChance > 0 && t < minChance)
         {
-            return (roll > int(pcSneak / iPickMinChance));
+            return (roll > int(minChance));
         }
         else
         {

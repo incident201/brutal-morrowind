@@ -1,6 +1,7 @@
 #ifndef GAME_MWMECHANICS_PATHFINDING_H
 #define GAME_MWMECHANICS_PATHFINDING_H
 
+#include <algorithm>
 #include <cassert>
 #include <deque>
 #include <iterator>
@@ -50,7 +51,7 @@ namespace MWMechanics
     inline float getXAngleToDir(const osg::Vec3f& dir)
     {
         float dirLen = dir.length();
-        return (dirLen != 0) ? -std::asin(dir.z() / dirLen) : 0;
+        return (dirLen != 0) ? -std::asin(std::clamp(dir.z() / dirLen, -1.f, 1.f)) : 0;
     }
 
     inline float getZAngleToPoint(const osg::Vec3f& origin, const osg::Vec3f& dest)

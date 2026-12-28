@@ -64,6 +64,8 @@ namespace MWMechanics
         }
 
         // Is this another levelled item or a real item?
+        static thread_local int recursionDepth = 0;
+        constexpr int maxRecursionDepth = 64;
         MWWorld::ManualRef ref(*MWBase::Environment::get().getESMStore(), item, 1);
         if (ref.getPtr().getType() != ESM::ItemLevList::sRecordId
             && ref.getPtr().getType() != ESM::CreatureLevList::sRecordId)
@@ -72,6 +74,17 @@ namespace MWMechanics
         }
         else
         {
+            if (recursionDepth >= maxRecursionDepth)
+            {
+                Log(Debug::Warning) << "Warning: cyclic or overly nested levelled list detected at " << levItem->mId;
+                return ESM::RefId();
+            }
+            struct DepthGuard
+            {
+                int& d;
+                DepthGuard(int& v) : d(v) { ++d; }
+                ~DepthGuard() { --d; }
+            } guard(recursionDepth);
             if (ref.getPtr().getType() == ESM::ItemLevList::sRecordId)
                 return getLevelledItem(ref.getPtr().get<ESM::ItemLevList>()->mBase, false, prng, level);
             else

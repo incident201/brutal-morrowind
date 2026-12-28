@@ -309,7 +309,7 @@ namespace MWMechanics
             // 2. Actors in combat and pursue mode do not bother to headtrack anyone except their target
             // 3. Player character does not use headtracking in the 1st-person view
             const auto& actorRefData = ptr.getRefData();
-            if (!stats.getKnockedDown() && !firstPersonPlayer && actorRefData.getBaseNode())
+            if (!stats.getKnockedDown() && !firstPersonPlayer && actorRefData.getBaseNode() && ptr.isInCell())
             {
                 const bool inCombatOrPursue = stats.getAiSequence().isInCombat() || stats.getAiSequence().isInPursuit();
                 static const float fMaxHeadTrackDistance = MWBase::Environment::get()
@@ -1706,20 +1706,23 @@ namespace MWMechanics
         const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
         const float torsoDist = (playerPos - ptr.getRefData().getPosition().asVec3()).length();
         const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
+        auto* baseNode = ptr.getRefData().getBaseNode();
         MWRender::Animation* anim = cachedAnim ? cachedAnim : MWBase::Environment::get().getWorld()->getAnimation(ptr);
         if (anim && anim->isBakedInCorpseBatch())
         {
             if (torsoDist > actorsProcessingRange)
             {
                 anim->setRagdollSleeping(false);
-                ptr.getRefData().getBaseNode()->setNodeMask(0);
+                if (baseNode)
+                    baseNode->setNodeMask(0);
                 return;
             }
             const float fade = MWWorld::actorFade(torsoDist, actorsProcessingRange);
             if (fade < 0.999f)
             {
                 anim->setRagdollSleeping(false);
-                ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+                if (baseNode)
+                    baseNode->setNodeMask(MWRender::Mask_Actor);
                 ctrl.setVisibility(fade);
             }
             return;
@@ -1730,11 +1733,13 @@ namespace MWMechanics
         {
             if (torsoDist > actorsProcessingRange)
             {
-                ptr.getRefData().getBaseNode()->setNodeMask(0);
+                if (baseNode)
+                    baseNode->setNodeMask(0);
                 return;
             }
             const float fade = MWWorld::actorFade(torsoDist, actorsProcessingRange);
-            ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+            if (baseNode)
+                baseNode->setNodeMask(MWRender::Mask_Actor);
             ctrl.setVisibility(fade);
             return;
         }
@@ -1753,11 +1758,13 @@ namespace MWMechanics
         if (maxVisibility <= 0.f)
         {
             ctrl.setVisibility(1.f);
-            ptr.getRefData().getBaseNode()->setNodeMask(0);
+            if (baseNode)
+                baseNode->setNodeMask(0);
             return;
         }
 
-        ptr.getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+        if (baseNode)
+            baseNode->setNodeMask(MWRender::Mask_Actor);
         ctrl.setDetachedVisibility(torsoVisibility, fragmentVisibilities);
     }
 
@@ -1995,6 +2002,8 @@ namespace MWMechanics
 
                 float collisionDist = minGap + halfExtents.x() + otherHalfExtents.x();
                 collisionDist = std::min(collisionDist, relPos.length());
+                if (collisionDist <= 1e-4f || maxSpeed <= 1e-4f)
+                    continue;
 
                 // Find the earliest `t` when |relPos + relSpeed * t| == collisionDist.
                 const float vr = relPos.x() * relSpeed.x() + relPos.y() * relSpeed.y();
@@ -2600,7 +2609,8 @@ namespace MWMechanics
                         updateFatigue(actor.getPtr(), duration, false, true);
                     if (auto* anim = world->getAnimation(actor.getPtr()); anim && anim->isBakedInCorpseBatch())
                         anim->setRagdollSleeping(false);
-                    actor.getPtr().getRefData().getBaseNode()->setNodeMask(0);
+                    if (auto* baseNode = actor.getPtr().getRefData().getBaseNode())
+                        baseNode->setNodeMask(0);
                     world->setActorActive(actor.getPtr(), false);
                     continue;
                 }
@@ -2621,7 +2631,8 @@ namespace MWMechanics
 
                 MWRender::Animation* anim = world->getAnimation(actor.getPtr());
                 if (!anim || !anim->isBakedInCorpseBatch())
-                    actor.getPtr().getRefData().getBaseNode()->setNodeMask(MWRender::Mask_Actor);
+                    if (auto* baseNode = actor.getPtr().getRefData().getBaseNode())
+                        baseNode->setNodeMask(MWRender::Mask_Actor);
                 if (!anim || !anim->isBakedInCorpseBatch() || !isDead || !stats.isDeathAnimationFinished())
                     world->setActorCollisionMode(actor.getPtr(), true, !stats.isDeathAnimationFinished());
 
@@ -2815,11 +2826,14 @@ namespace MWMechanics
                 MWBase::Environment::get().getWorld()->spawnEffect(
                     Misc::ResourceHelpers::correctMeshPath(fx->mModel.getNormalized()), "", fxPos);
 
-            // Remove the summoned creature's summoned creatures as well
+            // Remove the summoned creature's summoned creatures as well.
+            // Move out and clear first so cyclic summon chains cannot recurse infinitely.
             auto& creatureMap = ptr.getClass().getCreatureStats(ptr).getSummonedCreatureMap();
-            for (const auto& [_, refNum] : creatureMap)
-                cleanupSummonedCreature(refNum);
+            auto children = std::move(creatureMap);
             creatureMap.clear();
+            for (const auto& [_, refNum] : children)
+                if (refNum != creature)
+                    cleanupSummonedCreature(refNum);
         }
 
         purgeSpellEffects(creature);

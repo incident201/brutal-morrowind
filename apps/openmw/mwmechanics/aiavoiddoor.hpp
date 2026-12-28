@@ -31,7 +31,7 @@ namespace MWMechanics
 
     private:
         float mDuration;
-        const MWWorld::ConstPtr mDoorPtr;
+        ESM::RefNum mDoorRefNum;
         osg::Vec3f mLastPos;
         int mDirection;
 

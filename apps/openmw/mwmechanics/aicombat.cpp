@@ -4847,9 +4847,11 @@ namespace
             vTargetMoveDirNormalized.normalize();
 
             float projDistDiff = vDirToTarget * vTargetMoveDirNormalized; // dot product
-            projDistDiff = std::sqrt(distToTarget * distToTarget - projDistDiff * projDistDiff);
+            projDistDiff = std::sqrt(std::max(0.f, distToTarget * distToTarget - projDistDiff * projDistDiff));
 
-            tCollision = projDistDiff / (std::sqrt(projVelDirSquared) - velDir);
+            const float denom = std::sqrt(projVelDirSquared) - velDir;
+            const float maxLead = projSpeed > 1e-3f ? std::min(4.f * distToTarget / projSpeed, 10.f) : 0.f;
+            tCollision = denom > 1e-3f ? std::min(projDistDiff / denom, maxLead) : 0.f;
         }
         else
             tCollision = 0; // speed of projectile is not enough to reach moving target

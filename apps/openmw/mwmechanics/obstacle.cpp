@@ -146,8 +146,9 @@ namespace MWMechanics
             if (actorToDoor.length2() > mMinDist * mMinDist)
                 return true;
 
-            actorToDoor.normalize();
-            const float angle = std::acos(mDir * actorToDoor);
+            if (actorToDoor.normalize() <= 1e-4f)
+                return true;
+            const float angle = std::acos(std::clamp(mDir * actorToDoor, -1.f, 1.f));
 
             // Allow 60 degrees angle between actor and door
             if (angle < -osg::PI / 3 || angle > osg::PI / 3)
@@ -164,6 +165,8 @@ namespace MWMechanics
 
     const MWWorld::Ptr getNearbyDoor(const MWWorld::Ptr& actor, float minDist)
     {
+        if (!actor.isInCell() || !actor.getRefData().getBaseNode())
+            return {};
         GetNearbyDoorVisitor visitor(actor, minDist);
         actor.getCell()->forEachType<ESM::Door>(visitor);
         return visitor.mResult;

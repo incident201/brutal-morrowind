@@ -2788,13 +2788,17 @@ namespace MWMechanics
                 return ProjectileOutcome::Missed;
             }
 
-            const bool playerBow = physicalProjectiles() && attacker == getPlayer()
+            const bool hasWeapon = !weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId;
+            const bool hasProjectile = !projectile.isEmpty() && projectile.getType() == ESM::Weapon::sRecordId;
+            const bool playerBow = physicalProjectiles() && attacker == getPlayer() && hasProjectile
                 && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow;
             const float strength = playerBow ? 1.f : attackStrength;
+            if (hasWeapon)
             {
                 const auto& attack = weapon.get<ESM::Weapon>()->mBase->mData.mChop;
                 damage = attack[0] + (attack[1] - attack[0]) * strength; // Bow/crossbow damage
             }
+            if (hasProjectile)
             {
                 // Arrow/bolt damage
                 // NB in case of thrown weapons, we are applying the damage twice since projectile == weapon
@@ -3352,8 +3356,12 @@ namespace MWMechanics
         stats.mBrutalWoundedFall = {};
         if (targets.armed)
         {
-            auto away = target.getRefData().getPosition().asVec3() - getPlayer().getRefData().getPosition().asVec3();
-            away.normalize();
+            const MWWorld::Ptr player = getPlayer();
+            osg::Vec3f away = !player.isEmpty()
+                ? (target.getRefData().getPosition().asVec3() - player.getRefData().getPosition().asVec3())
+                : osg::Vec3f(0.f, 1.f, 0.f);
+            if (away.normalize() <= 1e-4f)
+                away = osg::Vec3f(0.f, 1.f, 0.f);
             if (!world->disarmNpcWeapon(target, away * 88.f + osg::Vec3f(0, 0, 45)))
                 target.getClass().getInventoryStore(target).unequipSlot(MWWorld::InventoryStore::Slot_CarriedRight);
         }

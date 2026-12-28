@@ -1865,27 +1865,30 @@ namespace MWMechanics
 
         if (!drawActive && inStorm)
         {
-            osg::Vec3f stormDirection = world->getStormDirection();
-            osg::Vec3f characterDirection = mPtr.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
-            stormDirection.normalize();
-            characterDirection.normalize();
-            if (stormDirection * characterDirection < -0.5f)
+            if (auto* baseNode = mPtr.getRefData().getBaseNode())
             {
-                if (!animPlaying)
+                osg::Vec3f stormDirection = world->getStormDirection();
+                osg::Vec3f characterDirection = baseNode->getAttitude() * osg::Vec3f(0, 1, 0);
+                stormDirection.normalize();
+                characterDirection.normalize();
+                if (stormDirection * characterDirection < -0.5f)
                 {
-                    // On the Dark Messiah first-person rig, drive only the right arm so torso
-                    // breathing, walk/run bobbing, and left-hand torches remain untouched.
-                    const int mask = brutalFpStorm
-                        ? MWRender::BlendMask_RightArm
-                        : (MWRender::BlendMask_Torso | MWRender::BlendMask_RightArm);
-                    playBlendedAnimation("idlestorm", Priority_Storm, mask, true, 1.0f, "start", "stop", 0.0f,
-                        std::numeric_limits<uint32_t>::max(), true);
+                    if (!animPlaying)
+                    {
+                        // On the Dark Messiah first-person rig, drive only the right arm so torso
+                        // breathing, walk/run bobbing, and left-hand torches remain untouched.
+                        const int mask = brutalFpStorm
+                            ? MWRender::BlendMask_RightArm
+                            : (MWRender::BlendMask_Torso | MWRender::BlendMask_RightArm);
+                        playBlendedAnimation("idlestorm", Priority_Storm, mask, true, 1.0f, "start", "stop", 0.0f,
+                            std::numeric_limits<uint32_t>::max(), true);
+                    }
+                    else
+                    {
+                        mAnimation->setLoopingEnabled("idlestorm", true);
+                    }
+                    return;
                 }
-                else
-                {
-                    mAnimation->setLoopingEnabled("idlestorm", true);
-                }
-                return;
             }
         }
 
@@ -5492,18 +5495,20 @@ namespace MWMechanics
                     // no head node to look at, fall back to look at center of collision box
                     direction = MWBase::Environment::get().getWorld()->aimToTarget(mPtr, mHeadTrackTarget, false);
             }
-            direction.normalize();
+            if (direction.normalize() >= 1e-3f)
+            {
+                if (!mPtr.getRefData().getBaseNode())
+                    return;
+                const osg::Vec3f actorDirection = mPtr.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
 
-            if (!mPtr.getRefData().getBaseNode())
-                return;
-            const osg::Vec3f actorDirection = mPtr.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
-
-            zAngleRadians
-                = std::atan2(actorDirection.x(), actorDirection.y()) - std::atan2(direction.x(), direction.y());
-            zAngleRadians = static_cast<float>(
-                Misc::normalizeAngle(zAngleRadians - mAnimation->getHeadYaw()) + mAnimation->getHeadYaw());
-            zAngleRadians *= (1 - direction.z() * direction.z());
-            xAngleRadians = std::asin(direction.z());
+                zAngleRadians
+                    = std::atan2(actorDirection.x(), actorDirection.y()) - std::atan2(direction.x(), direction.y());
+                zAngleRadians = static_cast<float>(
+                    Misc::normalizeAngle(zAngleRadians - mAnimation->getHeadYaw()) + mAnimation->getHeadYaw());
+                const float clampedZ = std::clamp(direction.z(), -1.f, 1.f);
+                zAngleRadians *= (1.f - clampedZ * clampedZ);
+                xAngleRadians = std::asin(clampedZ);
+            }
         }
 
         const float xLimit = osg::DegreesToRadians(40.f);

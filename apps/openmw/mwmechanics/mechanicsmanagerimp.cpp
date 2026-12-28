@@ -1402,7 +1402,8 @@ namespace MWMechanics
         else if (type == OT_Murder)
             fight = fightVictim = esmStore.get<ESM::GameSetting>().find("iFightKilling")->mValue.getInteger();
         else if (type == OT_Theft)
-            fight = fightVictim = esmStore.get<ESM::GameSetting>().find("fFightStealing")->mValue.getInteger() * arg;
+            fight = fightVictim = static_cast<int>(
+                esmStore.get<ESM::GameSetting>().find("fFightStealing")->mValue.getFloat() * arg);
 
         bool reported = false;
 
@@ -1765,7 +1766,10 @@ namespace MWMechanics
         {
             osg::Vec3f observerDir = (observer.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0));
 
-            float angleRadians = std::acos(observerDir * vec / (observerDir.length() * vec.length()));
+            const float denom = observerDir.length() * vec.length();
+            float angleRadians = denom <= 1e-6f
+                ? 0.f
+                : std::acos(std::clamp((observerDir * vec) / denom, -1.f, 1.f));
             if (angleRadians > osg::DegreesToRadians(90.f))
                 y = obsTerm * observerStats.getFatigueTerm() * fSneakNoViewMult;
             else

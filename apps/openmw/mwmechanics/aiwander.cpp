@@ -850,8 +850,8 @@ namespace MWMechanics
 
         state.reset();
 
-        MWBase::Environment::get().getWorld()->moveObject(actor, dest);
-        actor.getClass().adjustPosition(actor, false);
+        const MWWorld::Ptr moved = MWBase::Environment::get().getWorld()->moveObject(actor, dest);
+        moved.getClass().adjustPosition(moved, false);
     }
 
     void AiWander::getNeighbouringNodes(

@@ -2080,8 +2080,8 @@ namespace MWMechanics
     {
         auto world = MWBase::Environment::get().getWorld();
         // The player may have taken or grabbed it, or it fell out of reach during the crouch.
-        if (item.isEmpty() || !item.isInCell() || item.getCellRef().getCount() <= 0 || !item.getRefData().isEnabled()
-            || !item.getRefData().getBaseNode() || world->getHeldObject() == item)
+        if (item.isEmpty() || !item.isInCell() || !mPtr.isInCell() || item.getCellRef().getCount() <= 0
+            || !item.getRefData().isEnabled() || !item.getRefData().getBaseNode() || world->getHeldObject() == item)
             return false;
         bool reachable = false;
         if (allowWaterReach)

@@ -1114,7 +1114,7 @@ namespace MWMechanics
             const float raised = backstabBlend((time - .10f) / .27f);
             const float recovered = backstabBlend((time - release) / .34f);
             playerStats.mBrutalBackstabEyeLift = mBackstab.mEyeLift * raised * (1.f - recovered);
-            const MWWorld::Ptr victim = mBackstab.mVictim.ptrOrEmpty();
+            MWWorld::Ptr victim = mBackstab.mVictim.ptrOrEmpty();
             if (!mBackstab.mReleased)
             {
                 if (victim.isEmpty() || !victim.isInCell() || !victim.getRefData().isEnabled()
@@ -1124,21 +1124,21 @@ namespace MWMechanics
                     cancelBackstab(false);
                     return false;
                 }
-                const auto& victimPosition = victim.getRefData().getPosition();
+                const osg::Vec3f victimPos = victim.getRefData().getPosition().asVec3();
                 const osg::Vec3f next = mBackstab.mVictimOrigin
                     + (mBackstab.mVictimGoal - mBackstab.mVictimOrigin) * placed;
-                if (placed > 0.f && (next - victimPosition.asVec3()).length2() > .04f)
+                if (placed > 0.f && (next - victimPos).length2() > .04f)
                 {
-                    if (!backstabPathClear(*world, victimPosition.asVec3(), next, world->getHalfExtents(victim)))
+                    if (!backstabPathClear(*world, victimPos, next, world->getHalfExtents(victim)))
                     {
                         cancelBackstab(false);
                         return false;
                     }
-                    world->moveObject(victim, next, true, false);
+                    victim = world->moveObject(victim, next, true, false);
                 }
                 const float yaw = mBackstab.mVictimYaw
                     + std::remainder(mBackstab.mPairYaw - mBackstab.mVictimYaw, 2.f * osg::PIf) * placed;
-                if (std::abs(std::remainder(yaw - victimPosition.rot[2], 2.f * osg::PIf)) > .001f)
+                if (std::abs(std::remainder(yaw - victim.getRefData().getPosition().rot[2], 2.f * osg::PIf)) > .001f)
                     world->rotateObject(victim, osg::Vec3f(0.f, 0.f, yaw));
             }
             const float yaw = mBackstab.mPlayerYaw
@@ -2163,7 +2163,7 @@ namespace MWMechanics
 
         const auto& position = mPtr.getRefData().getPosition();
         const float time = mAnimation->getCurrentTime(clip);
-        const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
+        MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
 
         if (isImpale)
         {
@@ -2182,23 +2182,23 @@ namespace MWMechanics
                     cancelAdrenalineFinisher();
                     return false;
                 }
-                const auto& victimPos = victim.getRefData().getPosition();
                 // Align the victim before contact only. Once the blade is in, do not
                 // re-run obstacle sweeps that could trip over the victim's own dropped
                 // weapon/shield (DYNAMIC_WORLD) and abort the finisher mid-animation.
                 if (!mAdrenalineFinisher.mImpaled)
                 {
+                    const osg::Vec3f victimPos = victim.getRefData().getPosition().asVec3();
                     const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
                         + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * placed;
-                    if (placed > 0.f && (next - victimPos.asVec3()).length2() > .04f
-                        && backstabPathClear(*world, victimPos.asVec3(), next, world->getHalfExtents(victim), CharacterBrutal::sFinisherGround))
+                    if (placed > 0.f && (next - victimPos).length2() > .04f
+                        && backstabPathClear(*world, victimPos, next, world->getHalfExtents(victim), CharacterBrutal::sFinisherGround))
                     {
-                        world->moveObject(victim, next, true, false);
+                        victim = world->moveObject(victim, next, true, false);
                     }
                     const float victimGoalYaw = mAdrenalineFinisher.mPairYaw + osg::PIf;
                     const float vYaw = mAdrenalineFinisher.mVictimYaw
                         + std::remainder(victimGoalYaw - mAdrenalineFinisher.mVictimYaw, 2.f * osg::PIf) * placed;
-                    if (std::abs(std::remainder(vYaw - victimPos.rot[2], 2.f * osg::PIf)) > .001f)
+                    if (std::abs(std::remainder(vYaw - victim.getRefData().getPosition().rot[2], 2.f * osg::PIf)) > .001f)
                         world->rotateObject(victim, osg::Vec3f(0.f, 0.f, vYaw));
                 }
             }
@@ -2249,16 +2249,16 @@ namespace MWMechanics
             }
             if (!mAdrenalineFinisher.mDaggerHit && mAdrenalineFinisher.mLethal)
             {
-                const auto& victimPos = victim.getRefData().getPosition();
+                const osg::Vec3f victimPos = victim.getRefData().getPosition().asVec3();
                 const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
                     + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * aligned;
-                if (aligned > 0.f && (next - victimPos.asVec3()).length2() > .04f
-                    && backstabPathClear(*world, victimPos.asVec3(), next, world->getHalfExtents(victim), CharacterBrutal::sFinisherGround))
-                    world->moveObject(victim, next, true, false);
+                if (aligned > 0.f && (next - victimPos).length2() > .04f
+                    && backstabPathClear(*world, victimPos, next, world->getHalfExtents(victim), CharacterBrutal::sFinisherGround))
+                    victim = world->moveObject(victim, next, true, false);
                 const float victimGoalYaw = mAdrenalineFinisher.mPairYaw + osg::PIf;
                 const float vYaw = mAdrenalineFinisher.mVictimYaw
                     + std::remainder(victimGoalYaw - mAdrenalineFinisher.mVictimYaw, 2.f * osg::PIf) * aligned;
-                if (std::abs(std::remainder(vYaw - victimPos.rot[2], 2.f * osg::PIf)) > .001f)
+                if (std::abs(std::remainder(vYaw - victim.getRefData().getPosition().rot[2], 2.f * osg::PIf)) > .001f)
                     world->rotateObject(victim, osg::Vec3f(0.f, 0.f, vYaw));
             }
 
