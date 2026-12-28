@@ -37,6 +37,12 @@ namespace MWRender
 
         void dirty() { mDirty.store(true, std::memory_order_release); }
 
+        static bool needsFboRebuild(unsigned int handle, std::atomic<bool>& dirty)
+        {
+            // Initial creation also satisfies a pending rebuild request.
+            return dirty.exchange(false, std::memory_order_acq_rel) || handle == 0;
+        }
+
         void setDirtyAttachments(const std::vector<Fx::Types::RenderTarget>& attachments)
         {
             std::lock_guard<std::mutex> lock(mDirtyAttachmentsMutex);

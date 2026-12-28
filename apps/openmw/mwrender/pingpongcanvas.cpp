@@ -147,7 +147,7 @@ namespace MWRender
         const unsigned int handle = mFbos[0] ? mFbos[0]->getHandle(state.getContextID()) : 0;
 
         bool drawFboClobbered = false;
-        if (handle == 0 || mDirty.exchange(false, std::memory_order_acq_rel))
+        if (needsFboRebuild(handle, mDirty))
         {
             drawFboClobbered = true;
             GLfloat prevClearColor[4] = { 0.f, 0.f, 0.f, 0.f };

@@ -4,6 +4,7 @@
 #include <apps/openmw/mwlua/localscripts.hpp>
 #include <apps/openmw/mwrender/animation.hpp>
 #include <apps/openmw/mwrender/globalmap.hpp>
+#include <apps/openmw/mwrender/pingpongcanvas.hpp>
 #include <apps/openmw/mwrender/skyutil.hpp>
 #include <apps/openmw/mwworld/positioncellgrid.hpp>
 #include <apps/openmw/mwworld/scene.hpp>
@@ -437,6 +438,18 @@ namespace
         EXPECT_EQ(exteriorPositions[1].mCellBounds,
             osg::Vec4i(esm4Cell.x() - Constants::ESM4CellGridRadius, esm4Cell.y() - Constants::ESM4CellGridRadius,
                 esm4Cell.x() + Constants::ESM4CellGridRadius + 1, esm4Cell.y() + Constants::ESM4CellGridRadius + 1));
+    }
+
+    TEST(UpstreamRenderFixes, InitialFboCreationConsumesPendingRebuild)
+    {
+        using Canvas = MWRender::PingPongCanvas;
+        std::atomic<bool> dirty{ true };
+        EXPECT_TRUE(Canvas::needsFboRebuild(0, dirty));
+        EXPECT_FALSE(Canvas::needsFboRebuild(1, dirty));
+        dirty.store(true);
+        EXPECT_TRUE(Canvas::needsFboRebuild(1, dirty));
+        EXPECT_FALSE(Canvas::needsFboRebuild(1, dirty));
+        EXPECT_TRUE(Canvas::needsFboRebuild(0, dirty));
     }
 
     // -------------------------------------------------------------------------
