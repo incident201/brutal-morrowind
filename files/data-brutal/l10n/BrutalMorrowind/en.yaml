@@ -2,13 +2,31 @@ PageName: Brutal Morrowind
 Blank: ''
 "On": 'On'
 "Off": 'Off'
-PageDescription: "Choose which components to use."
-PageDescriptionNoDarkMessiah: "Choose which components to use.\n\nDark Messiah data is not imported: Morrowind animations are used and the components that need Dark Messiah animations, sounds or textures are off. Import it on the Dark Messiah page of the launcher."
-GroupName: Options
+PageDescription: "Configure Brutal Morrowind components, controls and effects."
+PageDescriptionNoDarkMessiah: "Configure Brutal Morrowind components, controls and effects.\n\nDark Messiah data is not imported: Morrowind animations are used and components requiring Dark Messiah assets are off. Import it on the Dark Messiah page of the launcher."
+
+GroupName: General & Components
 StaminaGroupName: Dark Messiah Stamina
-StaminaGroupDescription: "Configure individual Dark Messiah stamina rules or mix them with vanilla fatigue and balance mods."
+StaminaGroupDescription: "Mix Dark Messiah stamina rules with vanilla fatigue or balance mods."
 AdrenalineGroupName: Adrenaline & Finishers
-AdrenalineGroupDescription: "Configure adrenaline charging, risk penalties, weapon finishers, super kick and screen effects."
+AdrenalineGroupDescription: "Adrenaline charge, risk penalties, full-charge attacks and screen effects."
+
+SectionControls: Controls
+SectionControlsDescription: "Keyboard, mouse or gamepad buttons. Click to rebind, Esc to clear."
+SectionCamera: Camera & Animations
+SectionMelee: Melee Combat
+SectionMovement: Movement & Actions
+SectionFinishers: Finishers & Dismemberment
+SectionPhysics: Physics & Interaction
+SectionNpc: NPC Behavior
+SectionEffects: Blood & Visual Effects
+SectionAudio: Audio & Voice
+SectionDebug: Debug
+SectionDebugDescription: "Diagnostic overlays for testing and development."
+SectionAdrenalineCharge: Charge & Decay
+SectionAdrenalineAbilities: Full-Charge Abilities
+SectionAdrenalineHud: HUD & Effects
+
 darkMessiah: Dark Messiah
 morrowind: Morrowind
 vanilla: Vanilla GMST
@@ -17,176 +35,192 @@ aggressive: "Risk & Aggression"
 classic: "Classic"
 standard: "Damage & healing"
 damageOnly: "Damage only"
+
+# General
 enabled: Enable Brutal Morrowind
-enabledDescription: "Master switch. Individual component choices are preserved."
+enabledDescription: "Master switch. Individual settings are preserved."
 allowThirdPerson: Allow third person view
-allowThirdPersonDescription: "Click the mouse wheel to switch views. Temporarily disables first-person components."
-firstPersonBody: Visible first-person body (FPV)
-firstPersonBodyDescription: "Show your own body and unarmed idle hands when looking down."
-firstPersonIdleHands: Visible unarmed idle hands
-firstPersonIdleHandsDescription: "Show relaxed empty hands while unarmed (requires visible first-person body). Turn off to show only legs when looking down."
+allowThirdPersonDescription: "Switch views with the POV key (default: mouse wheel). Disables first-person components."
+
+# Controls
+blockBinding: "Block / parry"
+blockBindingDescription: "Hold to guard; press while aiming to cancel a bow shot. Esc clears."
+kickBinding: "Kick"
+kickBindingDescription: "Click to rebind, Esc to clear."
+sprintBinding: "Sprint"
+sprintBindingDescription: "Hold to sprint. Click to rebind, Esc to clear."
+walkBinding: "Walk"
+walkBindingDescription: "Hold to walk. Click to rebind, Esc to clear."
+grabBinding: "Grab / drop item"
+grabBindingDescription: "Click to rebind, Esc to clear."
+wipeBinding: "Wipe weapon"
+wipeBindingDescription: "Wipes blood off a drawn 1H sword. Click to rebind, Esc to clear."
+
+# Camera & Animations
+firstPersonBody: First-person body (FPV)
+firstPersonBodyDescription: "Show your own body when looking down."
+firstPersonIdleHands: Unarmed idle hands
+firstPersonIdleHandsDescription: "Show empty hands when unarmed. Turn off for legs only."
 firstPersonAnimations: First-person animations
-firstPersonAnimationsDescription: "Choose the arm and weapon animation set."
+firstPersonAnimationsDescription: "Arm and weapon animation set."
 npcAnimations: NPC animations
-npcAnimationsDescription: "Choose the NPC animation set."
-guaranteedHits: 100% melee hit chance
-guaranteedHitsDescription: "The player's weapon skill scales melee damage. Turn off to restore skill- and fatigue-based hit rolls."
-meleeGeometry: Weapon contact and wide swings
-meleeGeometryDescription: "Use real weapon geometry and swept swing collision for melee hits, blocks, parries and walls."
-meleeSweepDebug: Weapon sweep and contact debug
-meleeSweepDebugDescription: "Visualize weapon geometry, swept swing volume, physical contact points, anatomical dismemberment zones, and NPC/prop/kick/slide colliders in 3D."
-ragdollEnabled: Ragdoll
-ragdollEnabledDescription: "Physical falls for NPCs and creatures, including body enhancements, joint limits, dropped equipment physics and living NPC recovery (recovery needs Dark Messiah animations)."
-ragdollWeaponDrop: Weapon drop chance, %
-ragdollWeaponDropDescription: "Chance per held weapon when a living NPC is knocked down. Held weapons always drop on death. This chance also applies to shields and loaded ammunition."
-companionWeaponDrop: Companions drop weapons
-companionWeaponDropDescription: "Allow living player companions and escorts to drop held weapons and shields when knocked down or disarmed. Turn off to keep companions from dropping their gear while alive."
+npcAnimationsDescription: "Character animation set."
+cameraMotionMovement: Camera motion
+cameraMotionMovementDescription: "Head tilt while strafing, backing up and landing. Action motion always stays."
 deathSceneEnabled: Player death scene
-deathSceneEnabledDescription: "The camera follows the player's head and the scene fades behind the death menu. Turn off for the standard third-person death animation."
-dynamicProps: Physical projectiles and movable items
-dynamicPropsDescription: "Impacts move loose items, freestanding furniture and containers. Contents affect weight and buoyancy. Arrows, bolts and thrown weapons fly on an arc and hit on contact. The player's Marksman skill scales their damage. Missiles stick in bodies, wood and wooden shields, and glance off stone and metal."
-objectGrabEnabled: Grab and throw items
-objectGrabEnabledDescription: "Pick up, carry, drop or throw items. With movable items enabled, you can also lift small crates, baskets and barrels. Size and loaded weight limit what you can lift and how far you can throw it. During adrenaline, throws knock enemies down."
-animatedPickupEnabled: Animated item pickup
-animatedPickupEnabledDescription: "Reach out and tuck items into your inventory on activation (E). Books and scrolls open immediately and animate only when you choose Take. Manual grabbing (G) is independent."
-movementEnabled: Walking, running and sprinting
-movementEnabledDescription: "Speed improves running up to 100. Forward sprinting also benefits from Speed above 100. Hold the assigned walk or sprint button to change pace."
-staminaEnabled: Dark Messiah stamina
-staminaEnabledDescription: "Master switch for Dark Messiah stamina rules below. Turn off to restore Morrowind fatigue (sprinting, kicks, shield bashes and slides still consume stamina)."
-staminaRegen: Dark Messiah regeneration
-staminaRegenDescription: "Percentage-based recovery (~5.6%/s, scaled by Athletics) with a brief pause after attacks, slides and jumps and slower recovery while blocking. Turn off for vanilla/mod fatigue regeneration."
-staminaCombat: Combat stamina costs
-staminaCombatDescription: "Melee swings spend fatigue by weapon weight, charge and fast-attack chains; guard contacts, kicks and slides spend Dark Messiah stamina with exhaustion at zero."
-staminaSprint: Sprint stamina cost
-staminaSprintDescription: "Higher Speed increases sprint fatigue cost. Athletics reduces it. After exhaustion, recover 20% of your fatigue and press sprint again."
-staminaVanillaMovement: Vanilla run, swim and sneak drain
-staminaVanillaMovementDescription: "Keep Morrowind's fatigue drain while running, swimming and sneaking (sprinting still uses its own cost when enabled)."
-staminaJump: Jump stamina cost
-staminaJumpDescription: "Dark Messiah: spends a percentage of max fatigue scaled by Acrobatics and encumbrance without knocking you out. Vanilla GMST: uses Morrowind's fFatigueJumpBase/Mult. Off: free jumps."
-kickEnabled: Kick
-kickEnabledDescription: "Kick using the assigned button."
-kickAlwaysRagdoll: Kick always triggers ragdoll
-kickAlwaysRagdollDescription: "Ordinary non-adrenaline kicks always knock NPCs and supported creatures into ragdoll with normal kick damage, stamina cost, and pushback."
-slideEnabled: Slide
-slideEnabledDescription: "Crouch after a brief sprint run-up to slide. Costs stamina on entry with no recovery during the slide (low stamina drains to zero with slightly less momentum) and stops on the first tripped enemy (bowls through multiple enemies at full adrenaline)."
-activeBlockEnabled: Manual blocking
-activeBlockEnabledDescription: "Hold the block button to guard with a shield."
-shieldBashEnabled: Shield bash
-shieldBashEnabledDescription: "Click attack while blocking with a shield to bash."
-parryEnabled: Sword parry
-parryEnabledDescription: "Hold the block button to guard with a melee weapon."
-clinchEnabled: Blade clinch
-clinchEnabledDescription: "Attack after a parry. Requires Dark Messiah animations."
+deathSceneEnabledDescription: "Camera follows your head as the screen fades behind the death menu."
+
+# Melee Combat
+guaranteedHits: 100% melee hit chance
+guaranteedHitsDescription: "Weapon skill scales damage instead of hit chance. Off restores vanilla hit rolls."
+meleeGeometry: Physical weapon hit detection
+meleeGeometryDescription: "Hits, blocks, parries and wall strikes follow real weapon geometry and swing arcs."
+wallBounceEnabled: Weapon recoil from walls
+wallBounceEnabledDescription: "Weapons bounce back when hitting scenery."
+dualWieldEnabled: Dual short blades
+dualWieldEnabledDescription: "Paired animations and attacks with two equipped short blades."
+fastAttacksEnabled: Fast attack chains
+fastAttacksEnabledDescription: "Chain strikes with quick clicks (requires Dark Messiah animations)."
 attackCombosEnabled: Rush and falling attacks
 attackCombosEnabledDescription: "Special strikes while rushing or falling."
-fastAttacksEnabled: Fast attack chains
-fastAttacksEnabledDescription: "Chain attacks with short clicks. Requires Dark Messiah arm animations."
-swapSideAttacks: Swap left/right sidestep attacks
-swapSideAttacksDescription: "Swap left and right sidestep slash directions (Dark Messiah style: left sidestep swings left-to-right, right sidestep swings right-to-left). Applies to 1H weapons, sword and shield, 2H weapons, and spear strafe sweeps."
-wallBounceEnabled: Weapon recoil from walls
-wallBounceEnabledDescription: "Weapons recoil after striking scenery."
-npcAiTweaks: NPC AI tweaks
-npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges. At 90% health or less, a strong opponent can grab and throw you if you are exhausted."
-npcStagger: NPC hit reactions
-npcStaggerDescription: "Enemies flinch and stagger when hit."
-hitPoseEnabled: Directional hit reactions (pose)
-hitPoseEnabledDescription: "Procedural directional body and head recoil layered over living NPCs and creatures on normal and charged hits."
-woundedNpcs: Wounded NPCs
-woundedNpcsDescription: "Below 30% health an NPC fights and walks wounded, as in Dark Messiah: its parry and shield block often give way, blows stagger it, and a charged blow, kick or shield bash can knock it down. Argonians and Khajiit keep their own stance and walk."
-npcFlee: NPC flight
-npcWeaponPickup: NPCs pick up weapons
-npcWeaponPickupDescription: "An NPC left without a weapon in a fight runs to a weapon lying nearby (including bows and crossbows), picks it up and fights with it. A shield lying right beside it is taken too. After combat, surviving NPCs and companions also return for their own dropped weapons and shields."
-npcFleeDescription: "A blow that leaves an NPC below 10% health makes it run away for up to 20 seconds; then it fights on until the next blow."
-hitRecovery: Suppress player hit recoil
-hitRecoveryDescription: "Damage does not interrupt player actions."
-adrenalineEnabled: Adrenaline and finishers
-adrenalineEnabledDescription: "Physical health damage charges a finisher or super kick."
-slowMotionEnabled: Finisher slow motion
-slowMotionEnabledDescription: "Brief slow motion after a lethal adrenaline strike."
-dismemberment: Dismemberment
-dismembermentDescription: "Sever body parts on adrenaline finishers and, with a chance, on ordinary lethal melee hits. Requires ragdoll."
-normalDismembermentChance: Charged attack dismemberment chance, %
-normalDismembermentChanceDescription: "Base chance to sever a body part on an ordinary non-adrenaline charged melee hit (1.5x higher for a strike to the neck). Set to 0 for adrenaline finishers only."
-fastAttackDismembermentChance: Light/fast attack dismemberment chance, %
-fastAttackDismembermentChanceDescription: "Base chance to sever a body part on an ordinary light or fast melee hit (1.5x higher for a strike to the neck). Set to 0 to disable dismemberment on light attacks."
-corpseDismemberment: Corpse dismemberment
-corpseDismembermentDescription: "Allow ordinary melee strikes to sever heads, torsos, and limbs on dead ragdoll bodies using the charged and light attack chances above."
-damageFlash: Damage flash
-damageFlashDescription: "Briefly reddens the edges of the screen when the player takes damage."
-lowHealthVignette: Low health vignette
-lowHealthVignetteDescription: "Shows red edges while the player has less than 5 health."
-bloodEffects: Blood effects
-bloodEffectsDescription: "The mod’s blood sprays."
-sparkEffects: Impact sparks
-sparkEffectsDescription: "Sparks on metal and scenery impacts."
-bloodDecals: Blood marks
-bloodDecalsDescription: "Blood marks on bodies and surfaces."
-weaponBlood: Blood on weapons
-weaponBloodDescription: "Melee weapons keep the blood of those they strike. It dries, washes off in rain or water, is cleaned by repair and wears away after a day."
-worldBlood: Blood on floors and walls
-worldBloodDescription: "Hits leave splatters on floors and walls. Fresh pools leave bloody footprints."
-combatSounds: Dark Messiah sounds
-combatSoundsDescription: "Weapon, impact, kick, adrenaline, footstep, jump and landing sounds from Dark Messiah. Off: Morrowind sounds."
-heroVoice: Hero voice
-heroVoiceDescription: "The hero's grunts from Dark Messiah: on an adrenaline strike or super kick, on a throw and on a jump. Other Dark Messiah sounds stay."
-deathVoiceInterrupt: Interrupt voice on death
-deathVoiceInterruptDescription: "Cuts off an NPC's speech on death with a native hurt vocalization of their race and sex, or silent cutoff on decapitation and backstab. Off: Morrowind behavior."
-adrenalineHudEnabled: Adrenaline gauge
-adrenalineHudEnabledDescription: "A charge indicator beside the native status bars."
-adrenalineFxEnabled: Adrenaline screen effect
-adrenalineFxEnabledDescription: "A screen effect at full charge."
-slideFxEnabled: Slide speed effect
-slideFxEnabledDescription: "Speed streaks at the edges of the screen."
-clinchFxEnabled: Clinch blur
-clinchFxEnabledDescription: "Brief blur after losing a clinch."
-superKickSpeed: Adrenaline kick impulse
-superKickSpeedDescription: "Super kick launch speed. Ordinary kicks use 460 units/s."
-adrenalineMode: Adrenaline charge style
-adrenalineModeDescription: "Risk & Aggression: rewards sustained pressure, charged and risky strikes, gates clinch and perfect shield block bonuses behind follow-up ripostes (with cooldowns and diminishing returns), and drains faster when kiting. Classic: straightforward damage-based charge without tempo or lull decay."
-adrenalineGainRate: Adrenaline gain rate, %
-adrenalineGainRateDescription: "Overall charge speed multiplier (25–200%). 100% is calibrated for typical 1–3 enemy skirmishes and tough duels."
-adrenalinePenalties: Damage and healing loss
-adrenalinePenaltiesDescription: "Damage & healing: unblocked hits taken and active combat healing drain part of the gauge (blocks and parries are never penalized). Damage only: healing does not reduce charge. Off: no penalties."
-adrenalineDecay: Adrenaline decay
-adrenalineDecayDescription: "Charge drains quickly outside combat, slowly in active combat, and faster during long combat lulls without landing hits (in Risk & Aggression mode)."
-finisherEnabled: Adrenaline weapon finishers
-finisherEnabledDescription: "Spend a full charge on a lethal charged weapon strike. Against a healthy enemy's active block or parry, it knocks their shield or weapon away instead."
+swapSideAttacks: Swap sidestep attacks (L/R)
+swapSideAttacksDescription: "Dark Messiah style: left strafe swings left-to-right, right strafe swings right-to-left."
+activeBlockEnabled: Manual shield block
+activeBlockEnabledDescription: "Hold block to guard with a shield."
+shieldBashEnabled: Shield bash
+shieldBashEnabledDescription: "Click attack while blocking with a shield to bash."
+parryEnabled: Weapon parry
+parryEnabledDescription: "Hold block to guard with a melee weapon."
+clinchEnabled: Blade clinch
+clinchEnabledDescription: "Attack right after a parry (requires Dark Messiah animations)."
+hitRecovery: No player hit recoil
+hitRecoveryDescription: "Incoming damage does not interrupt your actions."
+
+# Movement & Actions
+movementEnabled: Walking, running & sprinting
+movementEnabledDescription: "Speed boosts running up to 100 and forward sprinting beyond 100."
+kickEnabled: Kick
+kickEnabledDescription: "Kick enemies and props with the assigned button."
+kickAlwaysRagdoll: Kick always triggers ragdoll
+kickAlwaysRagdollDescription: "Ordinary kicks always knock NPCs and supported creatures into ragdoll."
+slideEnabled: Slide
+slideEnabledDescription: "Crouch after a sprint run-up to slide and trip enemies. Costs stamina on entry."
+
+# Finishers & Dismemberment
 groundFinisherEnabled: Ground finishers
-groundFinisherEnabledDescription: "Release a charged attack at a fallen enemy below the health threshold, or whenever that charged attack would be lethal (including weapon enchantment damage over 3 seconds)."
+groundFinisherEnabledDescription: "Charged attack against a fallen enemy below the threshold, or if the hit is lethal."
+groundFinisherHealth: Health threshold, %
+groundFinisherHealthDescription: "Fallen enemies below this HP share can always be finished."
 backstabEnabled: Dual-dagger backstab
-backstabEnabledDescription: "Sneak behind an unaware humanoid NPC with two short blades to ready and execute a stealth backstab."
-groundFinisherHealth: Ground finisher health threshold, %
-groundFinisherHealthDescription: "Fallen enemies strictly below this percentage of maximum health can always be finished; enemies above it can still be finished if the charged attack is lethal."
-superKickEnabled: Adrenaline super kick
-superKickEnabledDescription: "A stronger kick at full charge. Requires kick, adrenaline and ragdoll."
-dualWieldEnabled: Dual short blades
-dualWieldEnabledDescription: "Paired animations and strikes with two equipped short blades."
+backstabEnabledDescription: "Sneak behind an unaware humanoid with two short blades for a stealth kill."
+dismemberment: Dismemberment
+dismembermentDescription: "Sever limbs on finishers and, by chance, on lethal melee hits (requires ragdoll)."
+normalDismembermentChance: "Charged attack chance, %"
+normalDismembermentChanceDescription: "Base chance on non-adrenaline charged hits (1.5x at neck). 0 = finishers only."
+fastAttackDismembermentChance: "Light/fast attack chance, %"
+fastAttackDismembermentChanceDescription: "Base chance on light or fast hits (1.5x at neck). 0 = off."
+corpseDismemberment: Corpse dismemberment
+corpseDismembermentDescription: "Allow melee hits to sever parts of dead ragdoll bodies using the chances above."
 
-kickBinding: "Kick button"
+# Physics & Interaction
+ragdollEnabled: Ragdoll
+ragdollEnabledDescription: "Physical falls, joint limits, gear physics and living NPC recovery (needs DM animations)."
+ragdollWeaponDrop: Weapon drop chance, %
+ragdollWeaponDropDescription: "Per-item chance when a living NPC is knocked down (weapons, shields, loaded ammo). Always drops on death."
+companionWeaponDrop: Companions drop weapons
+companionWeaponDropDescription: "Allow living companions and escorts to drop weapons and shields when knocked down."
+dynamicProps: Movable items & physical projectiles
+dynamicPropsDescription: "Impacts move loose items and furniture. Arrows, bolts and thrown weapons fly on arcs, stick in wood/bodies, and bounce off stone/metal."
+objectGrabEnabled: Grab & throw items
+objectGrabEnabledDescription: "Lift, carry and throw items and small containers (limited by size and weight). Full adrenaline throws knock enemies down."
+animatedPickupEnabled: Animated item pickup
+animatedPickupEnabledDescription: "Reach out when activating (E). Books open first and animate on Take. Manual grab works independently."
 
-kickBindingDescription: "Click, then press a button; Esc clears."
+# NPC Behavior
+npcAiTweaks: Dark Messiah NPC AI
+npcAiTweaksDescription: "DM pacing, windups and dodges. Strong foes can grab exhausted players at <=90% HP."
+npcStagger: NPC hit stagger
+npcStaggerDescription: "Enemies flinch and stagger when struck."
+hitPoseEnabled: Directional hit pose
+hitPoseEnabledDescription: "Procedural body and head recoil on normal and charged hits."
+woundedNpcs: Wounded NPCs
+woundedNpcsDescription: "Below 30% HP NPCs fight wounded: weaker guards and easier knockdowns (beast races keep their gait)."
+npcWeaponPickup: NPCs pick up weapons
+npcWeaponPickupDescription: "Unarmed NPCs grab nearby weapons (incl. bows) and shields. Survivors recover dropped gear after combat."
+npcFlee: NPC flee
+npcFleeDescription: "Hits leaving an NPC below 10% HP make it flee for up to 20 seconds."
 
-grabBinding: "Grab / drop item button"
+# Blood & Visual Effects
+bloodEffects: Blood sprays
+bloodEffectsDescription: "Particle blood sprays on hit."
+bloodDecals: Blood on bodies
+bloodDecalsDescription: "Wounds and blood marks on NPC and creature bodies."
+weaponBlood: Blood on weapons
+weaponBloodDescription: "Blood stays on melee blades; dries, washes off in water/rain, or clears on repair."
+worldBlood: Blood on floors & walls
+worldBloodDescription: "Splatters on floors and walls. Fresh pools leave bloody footprints."
+sparkEffects: Impact sparks
+sparkEffectsDescription: "Sparks when hitting metal and stone."
+damageFlash: Damage flash
+damageFlashDescription: "Brief red screen edges when taking damage."
+lowHealthVignette: Low health vignette
+lowHealthVignetteDescription: "Persistent red screen edges below 5 HP."
+slideFxEnabled: Slide speed streaks
+slideFxEnabledDescription: "Motion streaks at the screen edges while sliding."
+clinchFxEnabled: Clinch blur
+clinchFxEnabledDescription: "Brief blur after losing a blade clinch."
 
-grabBindingDescription: "Click, then press a button; Esc clears."
+# Audio & Voice
+combatSounds: Dark Messiah sounds
+combatSoundsDescription: "Weapon, impact, kick, adrenaline and movement sounds from Dark Messiah."
+heroVoice: Hero voice
+heroVoiceDescription: "Dark Messiah grunts on adrenaline attacks, super kicks, throws and jumps."
+deathVoiceInterrupt: Cut off speech on death
+deathVoiceInterruptDescription: "Interrupts NPC speech on death with a hurt sound (silent on decapitation/backstab)."
 
-sprintBinding: "Sprint button"
+# Debug
+meleeSweepDebug: Melee sweep & contact debug (3D)
+meleeSweepDebugDescription: "Draws weapon geometry, swing volume, hit points, cut zones and colliders in 3D."
 
-sprintBindingDescription: "Click, then press a button; Esc clears."
+# Stamina
+staminaEnabled: Enable Dark Messiah stamina
+staminaEnabledDescription: "Off restores vanilla Morrowind fatigue (sprint, kick, bash and slide still use stamina)."
+staminaRegen: Regeneration
+staminaRegenDescription: "Percent recovery (~5.6%/s, Athletics scales it) with brief action pauses. Off restores vanilla regen."
+staminaCombat: Combat cost
+staminaCombatDescription: "Swings, blocks, kicks and slides spend stamina with exhaustion at zero."
+staminaSprint: Sprint cost
+staminaSprintDescription: "Speed raises cost; Athletics lowers it. Recover 20% after exhaustion to sprint again."
+staminaVanillaMovement: Vanilla move drain
+staminaVanillaMovementDescription: "Keep Morrowind fatigue drain while running, swimming and sneaking."
+staminaJump: Jump cost
+staminaJumpDescription: "Dark Messiah: % of max fatigue (Acrobatics & weight). Vanilla GMST: stock formula. Off: free."
 
-walkBinding: "Walk button"
+# Adrenaline
+adrenalineEnabled: Enable adrenaline
+adrenalineEnabledDescription: "Physical health damage charges finishers and super kicks."
+adrenalineMode: Charge style
+adrenalineModeDescription: "Risk & Aggression: rewards pressure, charged hits and ripostes; drains faster when kiting. Classic: damage-based only."
+adrenalineGainRate: Gain rate, %
+adrenalineGainRateDescription: "Charge speed multiplier (25-200%). 100% suits 1-3 enemy skirmishes."
+adrenalinePenalties: Damage & healing penalty
+adrenalinePenaltiesDescription: "Damage & healing: unblocked hits and combat healing drain charge. Damage only: healing is free. Off: no loss."
+adrenalineDecay: Charge decay
+adrenalineDecayDescription: "Drains quickly out of combat, slowly in combat, and faster during lulls (Risk & Aggression)."
+finisherEnabled: Weapon finisher
+finisherEnabledDescription: "Full charge enables a lethal charged strike, or breaks an active guard/parry."
+superKickEnabled: Super kick
+superKickEnabledDescription: "Stronger kick at full charge (requires kick, adrenaline and ragdoll)."
+superKickSpeed: Super kick impulse
+superKickSpeedDescription: "Launch speed in units/s (ordinary kicks use 460)."
+slowMotionEnabled: Finisher slow motion
+slowMotionEnabledDescription: "Brief slow motion on a lethal adrenaline strike."
+adrenalineHudEnabled: Adrenaline gauge
+adrenalineHudEnabledDescription: "Charge bar beside the native status bars."
+adrenalineFxEnabled: Screen effect
+adrenalineFxEnabledDescription: "Screen overlay at full adrenaline."
 
-walkBindingDescription: "Hold to walk. Click to rebind, Esc to clear."
-
-blockBinding: "Block / parry button"
-
-blockBindingDescription: "Hold to guard. Press while aiming to cancel the shot. Esc clears the binding."
-
-wipeBinding: "Wipe weapon button"
-
-wipeBindingDescription: "Click, then press a button; Esc clears. Wipes a drawn one-handed sword without sheathing it."
-cameraMotionMovement: Camera motion when moving
-cameraMotionMovementDescription: "Dark Messiah's head tilt while strafing, backing up and landing. With the first-person body the view always rides its torso, so steps and crouching move it with the body. Action camera motion stays."
+# Compatibility notices
 hraPaused: "Hit Reactions Animated is paused while Brutal Morrowind is enabled."
 reAnimationPaused: "ReAnimation v3 is paused while Brutal Morrowind is enabled."
 precisionAndMomentumPaused: "Precision & Momentum is paused while Brutal Morrowind is enabled."

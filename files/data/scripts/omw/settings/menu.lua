@@ -38,6 +38,11 @@ local spacer = {
         size = util.vector2(0, 10),
     },
 }
+local compactSpacer = {
+    props = {
+        size = util.vector2(0, 8),
+    },
+}
 local bigSpacer = {
     props = {
         size = util.vector2(0, 50),
@@ -165,19 +170,64 @@ local groupLayoutName = function(key, global)
     return ('%s%s'):format(global and 'global_' or 'player_', key)
 end
 
+local function sectionHeaderLayout(l10n, argument, addTopGap)
+    local content = ui.content {}
+    if addTopGap then
+        content:add { props = { size = util.vector2(0, 20) } }
+    end
+    content:add {
+        template = I.MWUI.templates.textHeader,
+        props = {
+            text = l10n(argument.sectionHeader),
+            textSize = 18,
+        },
+    }
+    content:add { props = { size = util.vector2(0, 4) } }
+    content:add(stretchingLine)
+    if argument.sectionDescription then
+        content:add { props = { size = util.vector2(0, 4) } }
+        content:add {
+            template = I.MWUI.templates.textParagraph,
+            external = { stretch = 1 },
+            props = {
+                text = l10n(argument.sectionDescription),
+                size = util.vector2(0, 0),
+                relativeSize = util.vector2(1, 0),
+                alpha = 0.85,
+            },
+        }
+    end
+    content:add { props = { size = util.vector2(0, 8) } }
+    return {
+        type = ui.TYPE.Flex,
+        props = { autoSizeWidth = false },
+        external = { stretch = 1 },
+        content = content,
+    }
+end
+
 local function renderGroup(group, global)
     local l10n = core.l10n(group.l10n)
 
     local valueSection = common.getSection(global, group.key)
-    local settingLayouts = {}
     local sortedSettings = {}
     for _, setting in pairs(group.settings) do
         sortedSettings[setting.order] = setting
     end
-    for _, setting in ipairs(sortedSettings) do
-        table.insert(settingLayouts, renderSetting(group, setting, valueSection:getCopy(setting.key), global))
+    local settingsItems = {}
+    for i, setting in ipairs(sortedSettings) do
+        local argument = common.getArgumentSection(global, group.key):get(setting.key)
+        local isArgTable = argument ~= nil and (type(argument) == 'table' or type(argument) == 'userdata')
+        local compact = isArgTable and argument.compact == true
+        local sectionHeader = isArgTable and argument.sectionHeader or nil
+        if sectionHeader then
+            table.insert(settingsItems, sectionHeaderLayout(l10n, argument, i > 1))
+        elseif i > 1 then
+            table.insert(settingsItems, compact and compactSpacer or spacedLines(1))
+        end
+        table.insert(settingsItems, renderSetting(group, setting, valueSection:getCopy(setting.key), global))
     end
-    local settingsContent = ui.content(interlaceSeparator(settingLayouts, spacedLines(1)))
+    local settingsContent = ui.content(settingsItems)
 
     local resetButtonLayout = {
         template = I.MWUI.templates.box,
