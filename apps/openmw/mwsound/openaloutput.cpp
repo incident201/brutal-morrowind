@@ -1548,13 +1548,13 @@ namespace MWSound
 
     void OpenALOutput::finishStream(Stream* sound)
     {
-        if (!sound->mHandle)
+        if (!sound || !sound->mHandle)
             return;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
         ALuint source = stream->mSource;
 
-        sound->mHandle = nullptr;
         mStreamThread->remove(stream);
+        sound->mHandle = nullptr;
 
         // Rewind the stream to put the source back into an AL_INITIAL state, for
         // the next time it's used.
@@ -1570,33 +1570,41 @@ namespace MWSound
 
     double OpenALOutput::getStreamDelay(Stream* sound)
     {
-        if (!sound->mHandle)
+        if (!sound)
             return 0.0;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
+        if (!stream)
+            return 0.0;
         return stream->getStreamDelay();
     }
 
     float OpenALOutput::getStreamOffset(Stream* sound)
     {
-        if (!sound->mHandle)
+        if (!sound)
             return 0.f;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
+        if (!stream)
+            return 0.f;
         return stream->getStreamOffset();
     }
 
     float OpenALOutput::getStreamLoudness(Stream* sound)
     {
-        if (!sound->mHandle)
+        if (!sound)
             return 0.0;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
+        if (!stream)
+            return 0.0;
         return stream->getCurrentLoudness();
     }
 
     bool OpenALOutput::isStreamPlaying(Stream* sound)
     {
-        if (!sound->mHandle)
+        if (!sound)
             return false;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
+        if (!stream)
+            return false;
         return stream->isPlaying();
     }
 

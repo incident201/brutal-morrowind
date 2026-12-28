@@ -552,11 +552,15 @@ namespace MWSound
 
     void SoundManager::stopTrack(Stream* stream)
     {
-        mOutput->finishStream(stream);
+        if (!stream)
+            return;
         TrackList::iterator iter = std::lower_bound(mActiveTracks.begin(), mActiveTracks.end(), stream,
             [](const StreamPtr& lhs, Stream* rhs) { return lhs.get() < rhs; });
         if (iter != mActiveTracks.end() && iter->get() == stream)
+        {
+            mOutput->finishStream(stream);
             mActiveTracks.erase(iter);
+        }
     }
 
     double SoundManager::getTrackTimeDelay(Stream* stream)

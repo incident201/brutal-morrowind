@@ -292,6 +292,10 @@ namespace MWSound
     bool FFmpegDecoder::openContext(const char* name, const AVInputFormat* fmt, bool limitProbe, AVIOContextPtr& ioCtx,
         AVFormatContextPtr& formatCtx, AVStream**& stream)
     {
+        // Close any previous AVFormatContext before replacing ioCtx so ctx->pb never dangles.
+        stream = nullptr;
+        formatCtx.reset();
+
         // A real IO buffer is required: with a named input format the demuxer
         // reads through it directly, and a zero-size buffer fails the open
         // (the probed path tolerates it, which hid this).
