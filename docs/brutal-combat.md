@@ -1146,9 +1146,10 @@ camera rotation or extra grip turn.
 
 Winning a clinch can disarm the opponent. The chance follows the strength and
 weapon-skill difference already used for click scaling: none when the opponent
-leads by more than 20, 10% down to -10, and 20% from there. An opponent below
-the wounded health fraction has a 30% chance in both lower bands. These are
-final values. An opponent holding a shield is never disarmed; one that stays
+leads by more than 20, 10% down to -10, and 20% from there. A wounded
+opponent has a 30% chance in both lower bands. As for a guard-break disarm, that
+means a wrist wound, or health below the wounded fraction while the wounded NPC
+option is on. These are final values. An opponent holding a shield is never disarmed; one that stays
 equipped behind a two-handed weapon does not count. Without
 equipment physics nothing is rolled or logged. Otherwise the result is decided
 once, after the winning exit starts, and logged as `BRUTAL_CLINCH_DISARM`. A zero

@@ -179,7 +179,7 @@ namespace MWMechanics
                 return false;
             const auto world = MWBase::Environment::get().getWorld();
             const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
-            const bool wounded = isBelowWoundedThreshold(opponent);
+            const bool wounded = isBrutalWoundedNpc(opponent);
             const bool shield = carriesShield(opponent, opponentWeapon);
             const float chance = shield ? 0.f : clinchDisarmChance(diff, wounded);
             const bool rolled = chance > 0.f;
