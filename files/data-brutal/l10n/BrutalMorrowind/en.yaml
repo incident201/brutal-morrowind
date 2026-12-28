@@ -50,7 +50,7 @@ objectGrabEnabledDescription: "Pick up, carry, drop or throw items. With movable
 animatedPickupEnabled: Animated item pickup
 animatedPickupEnabledDescription: "Reach out and tuck items into your inventory on activation (E). Books and scrolls open immediately and animate only when you choose Take. Manual grabbing (G) is independent."
 movementEnabled: Walking, running and sprinting
-movementEnabledDescription: "Speed improves running up to 100. Forward sprinting also benefits from Speed above 100. Hold Alt to walk and use the assigned button to sprint."
+movementEnabledDescription: "Speed improves running up to 100. Forward sprinting also benefits from Speed above 100. Hold the assigned walk or sprint button to change pace."
 staminaEnabled: Dark Messiah stamina
 staminaEnabledDescription: "Master switch for Dark Messiah stamina rules below. Turn off to restore Morrowind fatigue (sprinting, kicks, shield bashes and slides still consume stamina)."
 staminaRegen: Dark Messiah regeneration
@@ -70,11 +70,11 @@ kickAlwaysRagdollDescription: "Ordinary non-adrenaline kicks always knock NPCs a
 slideEnabled: Slide
 slideEnabledDescription: "Crouch after a brief sprint run-up to slide. Costs stamina on entry with no recovery during the slide (low stamina drains to zero with slightly less momentum) and stops on the first tripped enemy (bowls through multiple enemies at full adrenaline)."
 activeBlockEnabled: Manual blocking
-activeBlockEnabledDescription: "Hold RMB to guard with a shield."
+activeBlockEnabledDescription: "Hold the block button to guard with a shield."
 shieldBashEnabled: Shield bash
 shieldBashEnabledDescription: "Click attack while blocking with a shield to bash."
 parryEnabled: Sword parry
-parryEnabledDescription: "Hold RMB to guard with a melee weapon."
+parryEnabledDescription: "Hold the block button to guard with a melee weapon."
 clinchEnabled: Blade clinch
 clinchEnabledDescription: "Attack after a parry. Requires Dark Messiah animations."
 attackCombosEnabled: Rush and falling attacks
@@ -173,6 +173,14 @@ grabBindingDescription: "Click, then press a button; Esc clears."
 sprintBinding: "Sprint button"
 
 sprintBindingDescription: "Click, then press a button; Esc clears."
+
+walkBinding: "Walk button"
+
+walkBindingDescription: "Hold to walk. Click to rebind, Esc to clear."
+
+blockBinding: "Block / parry button"
+
+blockBindingDescription: "Hold to guard. Press while aiming to cancel the shot. Esc clears the binding."
 
 wipeBinding: "Wipe weapon button"
 

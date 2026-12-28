@@ -50,7 +50,7 @@ objectGrabEnabledDescription: "Поднимайте, переносите и б�
 animatedPickupEnabled: Анимированный подбор предметов
 animatedPickupEnabledDescription: "При активации (E) персонаж тянется к предмету и убирает его в инвентарь. Книги и свитки открываются сразу, а анимация запускается только при нажатии «Взять». Ручной захват (G) работает независимо."
 movementEnabled: Ходьба, бег и спринт
-movementEnabledDescription: "Атрибут «Скорость» влияет на обычный бег до 100 очков, на спринт вперёд — и выше 100. Для ходьбы удерживайте Alt. Кнопка спринта задаётся выше."
+movementEnabledDescription: "Атрибут «Скорость» влияет на обычный бег до 100 очков, на спринт вперёд — и выше 100. Для ходьбы или спринта удерживайте назначенную кнопку."
 staminaEnabled: Выносливость Dark Messiah
 staminaEnabledDescription: "Общий выключатель правил выносливости Dark Messiah ниже. При выключении возвращается стандартная усталость Morrowind (спринт, пинок, удар щитом и подкат продолжают расходовать выносливость)."
 staminaRegen: Регенерация Dark Messiah
@@ -70,11 +70,11 @@ kickAlwaysRagdollDescription: "Обычный не адреналиновый п
 slideEnabled: Подкат
 slideEnabledDescription: "Присядьте после короткого разбега в спринте, чтобы сделать подкат. Расходует силы при входе без их восстановления во время подката (при нехватке уходит в ноль со сниженным импульсом) и тормозит об первого сбитого врага (в полном адреналине сбивает нескольких)."
 activeBlockEnabled: Ручной блок
-activeBlockEnabledDescription: "Удерживайте ПКМ для защиты щитом."
+activeBlockEnabledDescription: "Удерживайте кнопку блока для защиты щитом."
 shieldBashEnabled: Удар щитом
 shieldBashEnabledDescription: "Клик атаки из блока щитом наносит толчок."
 parryEnabled: Парирование оружием
-parryEnabledDescription: "Удерживайте ПКМ для защиты оружием."
+parryEnabledDescription: "Удерживайте кнопку блока для защиты оружием."
 clinchEnabled: Клинч клинков
 clinchEnabledDescription: "Атакуйте после парирования. Нужны анимации Dark Messiah."
 attackCombosEnabled: Атаки с разбега и в падении
@@ -173,6 +173,14 @@ grabBindingDescription: "Нажмите и задайте кнопку; Esc — 
 sprintBinding: "Кнопка спринта"
 
 sprintBindingDescription: "Нажмите и задайте кнопку; Esc — убрать."
+
+walkBinding: "Кнопка ходьбы"
+
+walkBindingDescription: "Удерживайте для ходьбы. Нажмите, чтобы переназначить. Esc — убрать."
+
+blockBinding: "Кнопка блока / парирования"
+
+blockBindingDescription: "Удерживайте для защиты. При прицеливании отменяет выстрел. Esc — убрать."
 
 wipeBinding: "Кнопка вытирания оружия"
 

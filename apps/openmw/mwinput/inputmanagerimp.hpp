@@ -68,6 +68,7 @@ namespace MWInput
         void processChangedSettings(const Settings::CategorySettingVector& changed) override;
 
         void setDragDrop(bool dragDrop) override;
+        void setBrutalBlockMouseButton(Uint8 button) override;
         void setGamepadGuiCursorEnabled(bool enabled) override;
         bool isGamepadGuiCursorEnabled() override;
 

@@ -739,13 +739,12 @@ namespace MWInput
     void BindingsManager::mousePressed(const SDL_MouseButtonEvent& arg, Uint8 deviceID)
     {
         mGamepadChordState.reset();
-        // A standalone held guard must coexist with the original RMB inventory
-        // binding. Consume only that physical button in an eligible armed stance;
-        // raw SDL button state still reaches Lua, and no user binding is rewritten.
-        if (arg.button == SDL_BUTTON_RIGHT && !isDetectingBindingState()
+        // Legacy profiles can share a mouse button between inventory and guard.
+        // Only intercept a press while the two bindings coincide and guard is available.
+        if (mBrutalBlockMouseButton && arg.button == mBrutalBlockMouseButton && !isDetectingBindingState()
             && Settings::game().mBrutalEnabled && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mInputBinder->getMouseButtonBinding(mInputBinder->getControl(A_Inventory), ICS::Control::INCREASE)
-                == SDL_BUTTON_RIGHT)
+                == arg.button)
         {
             const auto player = MWBase::Environment::get().getWorld()->getPlayerPtr();
             if (!player.isEmpty() && player.getClass().hasInventoryStore(player))
@@ -772,21 +771,22 @@ namespace MWInput
                     && ((shield && Settings::game().mPlayerActiveShieldBlock)
                         || (!shield && parryWeapon && Settings::game().mDarkMessiahSwordParry)))
                 {
-                    mSwallowedRightMouse = true;
+                    mSwallowedMouseButton = arg.button;
                     return;
                 }
             }
         }
-        if (arg.button == SDL_BUTTON_RIGHT)
-            mSwallowedRightMouse = false;
+        if (arg.button == mSwallowedMouseButton)
+            mSwallowedMouseButton = 0;
         mInputBinder->mousePressed(arg, deviceID);
     }
 
     void BindingsManager::mouseReleased(const SDL_MouseButtonEvent& arg, Uint8 deviceID)
     {
-        if (arg.button == SDL_BUTTON_RIGHT && mSwallowedRightMouse)
+        // The binding may have changed between the press and release.
+        if (arg.button == mSwallowedMouseButton)
         {
-            mSwallowedRightMouse = false;
+            mSwallowedMouseButton = 0;
             return;
         }
         mInputBinder->mouseReleased(arg, deviceID);

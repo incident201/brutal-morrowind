@@ -79,6 +79,9 @@ local function bindingLabel(recording, binding)
     elseif not binding or not binding.button then
         return interfaceL10n('None')
     elseif binding.device == 'keyboard' then
+        if binding.alternateButton then
+            return input.getKeyName(binding.button) .. ' / ' .. input.getKeyName(binding.alternateButton)
+        end
         return input.getKeyName(binding.button)
     elseif binding.device == 'mouse' then
         return string.format('Mouse %s', mouseButtonNames[binding.button] or 'Unknown')
@@ -162,13 +165,16 @@ end)
 
 local function bindButton(device, button)
     if recording == nil then return end
-    local binding = {
-        device = device,
-        button = button,
-        type = recording.arg.type,
-        key = recording.arg.key,
-    }
-    bindingSection:set(recording.id, binding)
+    -- The recorder cleared the previous binding when it started. Escape leaves it empty.
+    if device then
+        local binding = { device = device, button = button, type = recording.arg.type, key = recording.arg.key }
+        -- An action may treat two keys as one modifier. Re-selecting either restores the pair.
+        local pair = recording.arg.keyPair
+        if device == 'keyboard' and pair and (button == pair[1] or button == pair[2]) then
+            binding.button, binding.alternateButton = pair[1], pair[2]
+        end
+        bindingSection:set(recording.id, binding)
+    end
     local refresh = recording.refresh
     recording = nil
     refresh()

@@ -4,11 +4,24 @@ local ui=require('openmw.ui')
 local util=require('openmw.util')
 local core=require('openmw.core')
 local async=require('openmw.async')
+local input=require('openmw.input')
+local storage=require('openmw.storage')
 local S=require('scripts.brutal_morrowind.settings')
 local bindings=require('scripts.brutal_morrowind.input_bindings')
 S.migrateLegacySettings()
 local L='BrutalMorrowind'
 local D=S.DEFAULTS
+-- The native inventory conflict check runs before Lua input actions update.
+local inputSection=storage.playerSection('OMWInputBindings')
+local function syncBlockMouseButton(_,id)
+    if id and id~=D.blockBinding then return end
+    local binding=inputSection:get(D.blockBinding)
+    local mouse=binding and binding.key==bindings.BLOCK and binding.type=='action' and binding.device=='mouse'
+    input._setBrutalBlockMouseButton(mouse and binding.button or 0)
+end
+syncBlockMouseButton()
+inputSection:subscribe(async:callback(syncBlockMouseButton))
+
 local labels=core.l10n(L)
 local renderers={}
 require('scripts.omw.settings.renderers')(function(name,render) renderers[name]=render end)
@@ -42,12 +55,8 @@ end
 local function setting(key,renderer,argument)
     return {key=key,renderer='brutalCompact',argument=settingArg(key,renderer,argument,false),name='Blank',default=D[key]}
 end
-local options={setting('enabled','checkbox'),setting('allowThirdPerson','checkbox'),
-    {key='kickBinding',renderer='inputBinding',argument={key=bindings.KICK,type='trigger',selfLabelled=true},name='Blank',default=D.kickBinding},
-    {key='grabBinding',renderer='inputBinding',argument={key=bindings.GRAB,type='trigger',selfLabelled=true},name='Blank',default=D.grabBinding},
-    {key='sprintBinding',renderer='inputBinding',argument={key=bindings.SPRINT,type='action',selfLabelled=true},name='Blank',default=D.sprintBinding},
-    {key='wipeBinding',renderer='inputBinding',argument={key=bindings.WIPE,type='trigger',selfLabelled=true},name='Blank',default=D.wipeBinding},
-}
+local options={setting('enabled','checkbox'),setting('allowThirdPerson','checkbox')}
+for _,option in ipairs(bindings.options) do options[#options+1]=option end
 for _,key in ipairs({
     'firstPersonBody','firstPersonIdleHands','firstPersonAnimations','cameraMotionMovement','dualWieldEnabled','npcAnimations','guaranteedHits','meleeGeometry','meleeSweepDebug',
     'ragdollEnabled','ragdollWeaponDrop','companionWeaponDrop','deathSceneEnabled','dynamicProps','objectGrabEnabled','animatedPickupEnabled','movementEnabled',

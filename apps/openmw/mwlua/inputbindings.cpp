@@ -242,6 +242,8 @@ namespace MWLua
         };
         api["isMouseButtonPressed"]
             = [](int button) -> bool { return SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON(button); };
+        if (context.mType == Context::Menu)
+            api["_setBrutalBlockMouseButton"] = [input](Uint8 button) { input->setBrutalBlockMouseButton(button); };
         api["_isGamepadCursorActive"] = [input]() -> bool { return input->isGamepadGuiCursorEnabled(); };
         api["_isControllerMenusEnabled"] = []() -> bool { return Settings::gui().mControllerMenus; };
         api["_setGamepadCursorActive"] = [input](bool v) {

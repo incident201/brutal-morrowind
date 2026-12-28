@@ -1,6 +1,5 @@
 -- OpenMW world units. These values are deliberately conservative for the first slice.
 return {
-    blockButton = 3, -- Right mouse; held to raise the shield (engine setting `player active shield block`).
     reach = 150,
     cone = 0.80,
     -- Dark Messiah stamina, in its own units out of `staminaMax` (player_stamina_base_max);

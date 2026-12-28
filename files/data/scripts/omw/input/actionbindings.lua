@@ -166,7 +166,8 @@ local function bindAction(binding, id)
         input.bindAction(action, async:callback(function()
             for _, binding in pairs(actionBindings[action] or {}) do
                 if binding.device == 'keyboard' then
-                    if input.isKeyPressed(binding.button) then
+                    if input.isKeyPressed(binding.button)
+                        or (binding.alternateButton and input.isKeyPressed(binding.alternateButton)) then
                         return true
                     end
                 elseif binding.device == 'mouse' then

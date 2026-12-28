@@ -12,6 +12,7 @@
 ## Table of Contents
 
 - [Combat mechanics](#combat-mechanics)
+- [Controls](#controls)
 - [Engine modifications](#engine-modifications)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -43,6 +44,10 @@ Brutal Morrowind overhauls melee, ranged, and physical combat across one-handed 
 > **Fully modular:** Every major feature (combat, stamina, adrenaline, ragdolls, dismemberment, FPV, blood, NPC AI) can be toggled independently in **Settings → Scripts → Brutal Morrowind**. Turning all features off restores vanilla Morrowind gameplay while keeping Jolt Physics for collisions and movement. Magic casting itself remains standard Morrowind, with lethal magic transitioning targets into ragdolls.
 
 ---
+
+## Controls
+
+In **Settings → Scripts → Brutal Morrowind**, click a binding and press a key, mouse button or digital controller button. Press `Esc` to clear it. By default, hold `RMB` to block or parry, or press it while aiming to cancel a shot. Hold either `Alt` key to walk. These bindings also include sprint (`Left Shift`), kick (`V`), grab/drop (`G`) and wipe weapon (`H`).
 
 ## Engine modifications
 
