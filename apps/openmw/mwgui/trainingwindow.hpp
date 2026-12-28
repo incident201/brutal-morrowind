@@ -29,7 +29,12 @@ namespace MWGui
 
         WindowBase* getProgressBar() { return &mProgressBar; }
 
-        void clear() override { resetReference(); }
+        void clear() override
+        {
+            mTimeAdvancer.stop();
+            mProgressBar.setVisible(false);
+            resetReference();
+        }
 
         std::string_view getWindowIdForLua() const override { return "Training"; }
 

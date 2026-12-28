@@ -142,6 +142,8 @@ namespace MWGui
         void updateEffectsView();
 
         void startEditing();
+        void closeEffectDialogs();
+        void resetEffectEditor();
         void setWidgets(Gui::MWList* availableEffectsList, MyGUI::ScrollView* usedEffectsView);
 
         virtual void notifyEffectsChanged() {}
@@ -164,7 +166,12 @@ namespace MWGui
         SpellCreationDialog();
 
         void onOpen() override;
-        void clear() override { resetReference(); }
+        void onClose() override;
+        void clear() override
+        {
+            resetEffectEditor();
+            resetReference();
+        }
 
         void onFrame(float dt) override { checkReferenceAvailable(); }
 

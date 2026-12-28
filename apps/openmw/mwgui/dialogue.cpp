@@ -548,6 +548,7 @@ namespace MWGui
     {
         if (MWBase::Environment::get().getWindowManager()->containsMode(GM_Dialogue))
             return;
+        mPersuasionDialog.setVisible(false);
         // Reset history
         mHistoryContents.clear();
         resetReference();
@@ -810,6 +811,7 @@ namespace MWGui
 
     void DialogueWindow::onReferenceUnavailable()
     {
+        mPersuasionDialog.setVisible(false);
         MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Dialogue);
     }
 

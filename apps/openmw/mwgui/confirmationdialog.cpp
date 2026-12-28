@@ -61,6 +61,13 @@ namespace MWGui
         return true;
     }
 
+    void ConfirmationDialog::clear()
+    {
+        eventOkClicked.clear();
+        eventCancelClicked.clear();
+        setVisible(false);
+    }
+
     void ConfirmationDialog::onCancelButtonClicked(MyGUI::Widget* /*sender*/)
     {
         exit();

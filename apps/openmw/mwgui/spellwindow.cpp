@@ -231,6 +231,8 @@ namespace MWGui
 
     void SpellWindow::onDeleteSpellAccept()
     {
+        if (mSpellToDelete.empty())
+            return;
         MWWorld::Ptr player = MWMechanics::getPlayer();
         MWMechanics::CreatureStats& stats = player.getClass().getCreatureStats(player);
         MWMechanics::Spells& spells = stats.getSpells();

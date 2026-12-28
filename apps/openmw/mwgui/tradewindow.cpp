@@ -250,12 +250,16 @@ namespace MWGui
 
     void TradeWindow::onNameFilterChanged(MyGUI::EditBox* sender)
     {
+        if (!mSortModel)
+            return;
         mSortModel->setNameFilter(sender->getCaption());
         mItemView->update();
     }
 
     void TradeWindow::onFilterChanged(MyGUI::Widget* sender)
     {
+        if (!mSortModel)
+            return;
         if (sender == mFilterAll)
             mSortModel->setCategory(SortFilterItemModel::Category_All);
         else if (sender == mFilterWeapon)
@@ -320,12 +324,16 @@ namespace MWGui
 
     void TradeWindow::sellItem(MyGUI::Widget* /*sender*/, std::size_t count)
     {
+        if (!mTradeModel || mPtr.isEmpty())
+            return;
         const ItemStack& item = mTradeModel->getItem(mItemToSell);
         const ESM::RefId& sound = item.mBase.getClass().getUpSoundId(item.mBase);
         MWBase::Environment::get().getWindowManager()->playSound(sound);
 
         TradeItemModel* playerTradeModel
             = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getTradeModel();
+        if (!playerTradeModel)
+            return;
 
         if (item.mType == ItemStack::Type_Barter)
         {
@@ -348,8 +356,12 @@ namespace MWGui
 
     void TradeWindow::borrowItem(int index, size_t count)
     {
+        if (!mTradeModel)
+            return;
         TradeItemModel* playerTradeModel
             = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getTradeModel();
+        if (!playerTradeModel)
+            return;
         mTradeModel->borrowItemToUs(index, playerTradeModel, count);
         mItemView->update();
         updateOffer();
@@ -357,8 +369,12 @@ namespace MWGui
 
     void TradeWindow::returnItem(int index, size_t count)
     {
+        if (!mTradeModel)
+            return;
         TradeItemModel* playerTradeModel
             = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getTradeModel();
+        if (!playerTradeModel)
+            return;
         mTradeModel->returnItemBorrowedFromUs(index, playerTradeModel, count);
         mItemView->update();
         updateOffer();
@@ -380,6 +396,8 @@ namespace MWGui
 
     void TradeWindow::onOfferSubmitted(MyGUI::Widget* /*sender*/, size_t offerAmount)
     {
+        if (!mTradeModel || mPtr.isEmpty())
+            return;
         mCurrentBalance = static_cast<int>(offerAmount) * (mCurrentBalance < 0 ? -1 : 1);
         updateLabels();
         onOfferButtonClicked(mOfferButton);
@@ -387,8 +405,12 @@ namespace MWGui
 
     void TradeWindow::onOfferButtonClicked(MyGUI::Widget* /*sender*/)
     {
+        if (!mTradeModel || mPtr.isEmpty())
+            return;
         TradeItemModel* playerItemModel
             = MWBase::Environment::get().getWindowManager()->getInventoryWindow()->getTradeModel();
+        if (!playerItemModel)
+            return;
 
         const MWWorld::Store<ESM::GameSetting>& gmst
             = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
@@ -660,6 +682,13 @@ namespace MWGui
 
     void TradeWindow::resetReference()
     {
+        if (auto* dialog = MWBase::Environment::get().getWindowManager()->getCountDialog())
+        {
+            dialog->eventOkClicked -= MyGUI::newDelegate(this, &TradeWindow::sellItem);
+            dialog->eventOkClicked -= MyGUI::newDelegate(this, &TradeWindow::onOfferSubmitted);
+            if (dialog->eventOkClicked.empty())
+                dialog->setVisible(false);
+        }
         ReferenceInterface::resetReference();
         mItemView->setModel(nullptr);
         mTradeModel = nullptr;

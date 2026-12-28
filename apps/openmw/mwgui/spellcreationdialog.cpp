@@ -686,8 +686,18 @@ namespace MWGui
         MWBase::Environment::get().getWindowManager()->setKeyFocusWidget(mNameEdit);
     }
 
+    void SpellCreationDialog::onClose()
+    {
+        if (MWBase::Environment::get().getWindowManager()->containsMode(GM_SpellCreation))
+            closeEffectDialogs();
+        else
+            resetEffectEditor();
+        WindowBase::onClose();
+    }
+
     void SpellCreationDialog::onReferenceUnavailable()
     {
+        resetEffectEditor();
         MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Dialogue);
         MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_SpellCreation);
     }
@@ -771,8 +781,38 @@ namespace MWGui
 
     EffectEditorBase::~EffectEditorBase() = default;
 
+    void EffectEditorBase::closeEffectDialogs()
+    {
+        mAddEffectDialog.setVisible(false);
+        if (mSelectSkillDialog)
+        {
+            mSelectSkillDialog->setVisible(false);
+            MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectSkillDialog));
+        }
+        if (mSelectAttributeDialog)
+        {
+            mSelectAttributeDialog->setVisible(false);
+            MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectAttributeDialog));
+        }
+    }
+
+    void EffectEditorBase::resetEffectEditor()
+    {
+        closeEffectDialogs();
+        mSelectedEffect = 0;
+        mSelectedKnownEffectId = ESM::RefId();
+        mEffects.clear();
+        mEffectButtons.clear();
+        if (mUsedEffectsView)
+        {
+            MyGUI::EnumeratorWidgetPtr oldWidgets = mUsedEffectsView->getEnumerator();
+            MyGUI::Gui::getInstance().destroyWidgets(oldWidgets);
+        }
+    }
+
     void EffectEditorBase::startEditing()
     {
+        resetEffectEditor();
         // get the list of magic effects that are known to the player
 
         MWWorld::Ptr player = MWMechanics::getPlayer();
@@ -857,21 +897,29 @@ namespace MWGui
     void EffectEditorBase::onSelectAttribute()
     {
         const ESM::MagicEffect* effect
-            = MWBase::Environment::get().getESMStore()->get<ESM::MagicEffect>().find(mSelectedKnownEffectId);
+            = MWBase::Environment::get().getESMStore()->get<ESM::MagicEffect>().search(mSelectedKnownEffectId);
 
-        mAddEffectDialog.newEffect(effect);
-        mAddEffectDialog.setAttribute(mSelectAttributeDialog->getAttributeId());
-        MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectAttributeDialog));
+        if (effect && mSelectAttributeDialog)
+        {
+            mAddEffectDialog.newEffect(effect);
+            mAddEffectDialog.setAttribute(mSelectAttributeDialog->getAttributeId());
+        }
+        if (mSelectAttributeDialog)
+            MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectAttributeDialog));
     }
 
     void EffectEditorBase::onSelectSkill()
     {
         const ESM::MagicEffect* effect
-            = MWBase::Environment::get().getESMStore()->get<ESM::MagicEffect>().find(mSelectedKnownEffectId);
+            = MWBase::Environment::get().getESMStore()->get<ESM::MagicEffect>().search(mSelectedKnownEffectId);
 
-        mAddEffectDialog.newEffect(effect);
-        mAddEffectDialog.setSkill(mSelectSkillDialog->getSkillId());
-        MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectSkillDialog));
+        if (effect && mSelectSkillDialog)
+        {
+            mAddEffectDialog.newEffect(effect);
+            mAddEffectDialog.setSkill(mSelectSkillDialog->getSkillId());
+        }
+        if (mSelectSkillDialog)
+            MWBase::Environment::get().getWindowManager()->removeDialog(std::move(mSelectSkillDialog));
     }
 
     void EffectEditorBase::onAttributeOrSkillCancel()
@@ -935,6 +983,8 @@ namespace MWGui
 
     void EffectEditorBase::onEffectModified(ESM::ENAMstruct effect)
     {
+        if (mSelectedEffect < 0 || static_cast<size_t>(mSelectedEffect) >= mEffects.size())
+            return;
         mEffects[mSelectedEffect] = effect;
 
         updateEffectsView();
@@ -942,6 +992,8 @@ namespace MWGui
 
     void EffectEditorBase::onEffectRemoved(ESM::ENAMstruct effect)
     {
+        if (mSelectedEffect < 0 || static_cast<size_t>(mSelectedEffect) >= mEffects.size())
+            return;
         mEffects.erase(mEffects.begin() + mSelectedEffect);
         updateEffectsView();
     }

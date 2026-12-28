@@ -11,6 +11,7 @@ namespace MWGui
         ConfirmationDialog();
         void askForConfirmation(const std::string& message);
         bool exit() override;
+        void clear() override;
 
         typedef MyGUI::delegates::MultiDelegate<> EventHandle_Void;
 

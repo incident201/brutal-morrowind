@@ -1227,8 +1227,15 @@ namespace MWGui
         mGlobalMapRender->exploreCell(x, y, *mLocalMapRender);
     }
 
+    void MapWindow::cleanupGlobalMapCameras()
+    {
+        if (mGlobalMapRender)
+            mGlobalMapRender->cleanupCameras();
+    }
+
     void MapWindow::onFrame(float dt)
     {
+        cleanupGlobalMapCameras();
         LocalMapBase::onFrame(dt);
         NoDrop::onFrame(dt);
     }

@@ -69,6 +69,12 @@ namespace MWGui
         setVisible(false);
     }
 
+    void CountDialog::clear()
+    {
+        eventOkClicked.clear();
+        setVisible(false);
+    }
+
     void CountDialog::onOkButtonClicked(MyGUI::Widget* /*sender*/)
     {
         // The order here matters. Hide the dialog first so the OK event tooltips reappear.

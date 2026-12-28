@@ -196,6 +196,10 @@ namespace MWGui
             mItemSelectionDialog->setVisible(false);
             mItemSelectionDialog.reset();
         }
+        if (MWBase::Environment::get().getWindowManager()->containsMode(GM_Enchanting))
+            closeEffectDialogs();
+        else
+            resetEffectEditor();
         WindowBase::onClose();
     }
 
@@ -206,6 +210,7 @@ namespace MWGui
             mItemSelectionDialog->setVisible(false);
             mItemSelectionDialog.reset();
         }
+        resetEffectEditor();
         ReferenceInterface::resetReference();
         setItem(MWWorld::Ptr());
         setSoulGem(MWWorld::Ptr());

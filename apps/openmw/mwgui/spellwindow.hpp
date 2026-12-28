@@ -19,6 +19,7 @@ namespace MWGui
         void updateSpells();
 
         void onFrame(float dt) override;
+        void clear() override { mSpellToDelete = ESM::RefId(); }
 
         /// Cycle to next/previous spell
         void cycle(bool next);

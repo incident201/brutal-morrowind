@@ -124,17 +124,21 @@ namespace MWGui
 
     void CompanionWindow::dragItem(MyGUI::Widget* /*sender*/, std::size_t count)
     {
+        if (!mModel || !mSortModel)
+            return;
         mDragAndDrop->startDrag(mSelectedItem, mSortModel, mModel, mItemView, count);
     }
 
     void CompanionWindow::transferItem(MyGUI::Widget* /*sender*/, std::size_t count)
     {
+        if (!mModel)
+            return;
         mItemTransfer->apply(mModel->getItem(mSelectedItem), count, *mItemView);
     }
 
     void CompanionWindow::onBackgroundSelected()
     {
-        if (mDragAndDrop->mIsOnDragAndDrop)
+        if (mModel && mDragAndDrop->mIsOnDragAndDrop)
         {
             mDragAndDrop->drop(mModel, mItemView);
             updateEncumbranceBar();
@@ -224,6 +228,13 @@ namespace MWGui
 
     void CompanionWindow::resetReference()
     {
+        if (auto* dialog = MWBase::Environment::get().getWindowManager()->getCountDialog())
+        {
+            dialog->eventOkClicked -= MyGUI::newDelegate(this, &CompanionWindow::dragItem);
+            dialog->eventOkClicked -= MyGUI::newDelegate(this, &CompanionWindow::transferItem);
+            if (dialog->eventOkClicked.empty())
+                dialog->setVisible(false);
+        }
         ReferenceInterface::resetReference();
         mItemView->setModel(nullptr);
         mModel = nullptr;
@@ -244,6 +255,9 @@ namespace MWGui
     void CompanionWindow::onClose()
     {
         mItemTransfer->removeTarget(*mItemView);
+        if (MWBase::Environment::get().getWindowManager()->containsMode(GM_Companion))
+            return;
+        resetReference();
     }
 
     bool CompanionWindow::onControllerButtonEvent(const SDL_ControllerButtonEvent& arg)

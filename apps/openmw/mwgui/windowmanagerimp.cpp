@@ -1077,6 +1077,8 @@ namespace MWGui
 
         if (mLocalMapRender)
             mLocalMapRender->cleanupCameras();
+        if (mMap)
+            mMap->cleanupGlobalMapCameras();
 
         mDebugWindow->onFrame(frameDuration);
 
