@@ -1100,20 +1100,31 @@ no new import is required. Classic arm mode retains its original behavior.
 The arms, item-grip animation and camera motion start together at contact while
 the opponent approaches the paired position. Alignment no longer freezes the
 first pose or restarts the animation and contest clock. The contest runs once
-for the original 43/30-second interval; three fresh Attack presses win, and
-holding Attack does not repeatedly add presses. The outcome is evaluated at the
+for the original 43/30-second interval. Classic mode needs three fresh Attack
+presses to win. Risk & Aggression needs four to six, depending on the strength
+and weapon-skill difference, and ignores presses in the first 0.22 seconds.
+Holding Attack does not repeatedly add presses. The outcome is evaluated at the
 deadline. Menus pause the contest and animation together.
 
 A weapon deflection plays its short contact impact. The sustained versus grind
 starts once when the paired animation actually begins. A late timed parry,
 ineligible weapon or interrupted pending pair therefore retains ordinary
-deflection feedback without announcing a clinch. Entry windows and eligibility
-checks are unchanged.
+deflection feedback without announcing a clinch. The parry entry window and
+eligibility checks are unchanged.
 
-That grind is Dark Messiah's own contest sound, `Sword_Versus_Sword`, imported as
-`parry_01` to `parry_03`. Its recordings outlast the contest, so it fades out on
-a win, loss or cancellation. A menu stops it, and it continues from the current
-contest time afterwards.
+Two charged swings that meet head-on also start a clinch. When one lands, the
+struck fighter's own swing must still be on its way, before its hit moment. Both
+swings must have at least 80% strength. The fighters must face each other, and
+one of them must be the player. Exhausted and adrenaline strikes are excluded.
+The weapon, distance, stamina and cooldown checks are the same as for a parry.
+The landing blow then deals no damage and the usual contest follows. If any
+check fails, the blow resolves normally. The entry is logged as
+`BRUTAL_CHARGED_CLINCH`.
+
+The versus grind is Dark Messiah's own contest sound, `Sword_Versus_Sword`,
+imported as `parry_01` to `parry_03`. Its recordings outlast the contest, so it
+fades out on a win, loss or cancellation. A menu stops it, and it continues from
+the current contest time afterwards.
 
 While the blades are held, metal weapons throw a small burst of sparks every 0.1
 to 0.25 seconds. Each burst starts midway between the closest points of the two
