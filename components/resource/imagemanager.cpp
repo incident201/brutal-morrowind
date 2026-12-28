@@ -140,6 +140,11 @@ namespace Resource
             }
 
             osg::ref_ptr<osg::Image> image = result.getImage();
+            if (!image)
+            {
+                Log(Debug::Error) << "Error loading " << path << ": reader returned null image";
+                return mWarningImage;
+            }
 
             image->setFileName(std::string(path.value()));
             if (!checkSupported(image))

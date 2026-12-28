@@ -394,7 +394,7 @@ namespace Fx
             error("'fragment' block already defined. Usage is ambiguous.");
         else if (pass->mVertex)
             error("'vertex' block already defined. Usage is ambiguous.");
-        else if (!pass->mFragment)
+        else if (!pass->mCompute)
             pass->mCompute = new osg::Shader(osg::Shader::COMPUTE, getBlockWithLineDirective());
         else
             error(std::format("duplicate compute shader for block '{}'", mBlockName));

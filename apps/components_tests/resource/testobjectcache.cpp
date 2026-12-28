@@ -450,5 +450,33 @@ namespace Resource
             cache.addEntryToObjectCache(key, value);
             EXPECT_TRUE(cache.checkInObjectCache(std::string_view("key"), 0));
         }
+
+        struct ReleaseTrackingObject : osg::Object
+        {
+            ReleaseTrackingObject() = default;
+
+            ReleaseTrackingObject(const ReleaseTrackingObject& other, const osg::CopyOp& copyOp = osg::CopyOp())
+                : osg::Object(other, copyOp)
+            {
+            }
+
+            META_Object(ResourceTest, ReleaseTrackingObject)
+
+            void releaseGLObjects(osg::State* = nullptr) const override { ++mReleaseCount; }
+
+            mutable int mReleaseCount = 0;
+        };
+
+        TEST(ResourceGenericObjectCacheTest, releaseGLObjectsShouldSkipNullptrEntries)
+        {
+            ObjectCache cache;
+            osg::ref_ptr<ReleaseTrackingObject> tracked(new ReleaseTrackingObject);
+            cache.addEntryToObjectCache(1, nullptr);
+            cache.addEntryToObjectCache(2, tracked);
+            cache.addEntryToObjectCache(3, nullptr);
+
+            EXPECT_NO_THROW(cache.releaseGLObjects(nullptr));
+            EXPECT_EQ(tracked->mReleaseCount, 1);
+        }
     }
 }

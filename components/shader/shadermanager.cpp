@@ -59,14 +59,20 @@ namespace
 
     int getLineNumber(std::string_view source, std::size_t foundPos, int lineNumber, int offset)
     {
+        foundPos = std::min(foundPos, source.size());
         constexpr std::string_view tag = "#line";
         std::size_t lineDirectivePosition = source.rfind(tag, foundPos);
         if (lineDirectivePosition != std::string_view::npos)
         {
             std::size_t lineNumberStart = lineDirectivePosition + tag.size() + 1;
-            std::size_t lineNumberEnd = source.find_first_not_of("0123456789", lineNumberStart);
-            std::string_view lineNumberString = source.substr(lineNumberStart, lineNumberEnd - lineNumberStart);
-            lineNumber = Misc::StringUtils::toNumeric<int>(lineNumberString, 2) + offset;
+            if (lineNumberStart < source.size())
+            {
+                std::size_t lineNumberEnd = source.find_first_not_of("0123456789", lineNumberStart);
+                std::string_view lineNumberString = lineNumberEnd == std::string_view::npos
+                    ? source.substr(lineNumberStart)
+                    : source.substr(lineNumberStart, lineNumberEnd - lineNumberStart);
+                lineNumber = Misc::StringUtils::toNumeric<int>(lineNumberString, 2) + offset;
+            }
         }
         else
         {
@@ -224,69 +230,89 @@ namespace Shader
 
         void reloadTouchedShaders(ShaderManager& manager, osgViewer::Viewer& viewer)
         {
-            bool threadsRunningToStop = false;
-            for (auto& [pathShaderToTest, shaderKeys] : mShaderFiles)
+            std::vector<std::pair<std::string, ShaderManager::DefineMap>> touchedKeys;
             {
-                const std::filesystem::file_time_type writeTime = std::filesystem::last_write_time(pathShaderToTest);
-                if (writeTime.time_since_epoch() > mLastAutoRecompileTime.time_since_epoch())
+                std::lock_guard<std::mutex> lock(manager.mMutex);
+                for (const auto& [pathShaderToTest, shaderKeys] : mShaderFiles)
                 {
-                    if (!threadsRunningToStop)
+                    std::error_code ec;
+                    const std::filesystem::file_time_type writeTime
+                        = std::filesystem::last_write_time(pathShaderToTest, ec);
+                    if (ec)
                     {
-                        threadsRunningToStop = viewer.areThreadsRunning();
-                        if (threadsRunningToStop)
-                            viewer.stopThreading();
+                        Log(Debug::Warning) << "Failed to stat shader " << pathShaderToTest << ": " << ec.message();
+                        continue;
                     }
-
-                    for (const auto& [templateName, shaderDefines] : shaderKeys)
-                    {
-                        ShaderManager::ShaderMap::iterator shaderIt
-                            = manager.mShaders.find(std::make_pair(templateName, shaderDefines));
-                        if (shaderIt == manager.mShaders.end())
-                        {
-                            Log(Debug::Error) << "Failed to find shader " << templateName;
-                            continue;
-                        }
-
-                        ShaderManager::TemplateMap::iterator templateIt = manager.mShaderTemplates.find(
-                            templateName); // Can't be Null, if we're here it means the template was added
-                        assert(templateIt != manager.mShaderTemplates.end());
-                        std::string& shaderSource = templateIt->second;
-                        std::set<std::filesystem::path> insertedPaths;
-                        std::filesystem::path path = (std::filesystem::path(manager.mPath) / templateName);
-                        std::ifstream stream;
-                        stream.open(path);
-                        if (stream.fail())
-                        {
-                            Log(Debug::Error)
-                                << "Failed to open " << path << ": " << std::generic_category().message(errno);
-                            continue;
-                        }
-                        std::stringstream buffer;
-                        buffer << stream.rdbuf();
-
-                        // parse includes
-                        int fileNumber = 1;
-                        std::string source = buffer.str();
-                        if (!addLineDirectivesAfterConditionalBlocks(source)
-                            || !parseIncludes(std::filesystem::path(manager.mPath), source, templateName, fileNumber,
-                                {}, insertedPaths))
-                        {
-                            break;
-                        }
-                        shaderSource = std::move(source);
-
-                        std::vector<std::string> linkedShaderNames;
-                        if (!manager.createSourceFromTemplate(
-                                shaderSource, linkedShaderNames, templateName, shaderDefines))
-                        {
-                            break;
-                        }
-                        shaderIt->second->setShaderSource(shaderSource);
-                    }
+                    if (writeTime.time_since_epoch() > mLastAutoRecompileTime.time_since_epoch())
+                        touchedKeys.insert(touchedKeys.end(), shaderKeys.begin(), shaderKeys.end());
                 }
             }
-            if (threadsRunningToStop)
-                viewer.startThreading();
+
+            if (!touchedKeys.empty())
+            {
+                const bool threadsRunningToStop = viewer.areThreadsRunning();
+                if (threadsRunningToStop)
+                    viewer.stopThreading();
+                struct ThreadResumeGuard
+                {
+                    osgViewer::Viewer& mViewer;
+                    bool mResume;
+                    ~ThreadResumeGuard()
+                    {
+                        if (mResume)
+                            mViewer.startThreading();
+                    }
+                } resumeGuard{ viewer, threadsRunningToStop };
+
+                std::lock_guard<std::mutex> lock(manager.mMutex);
+                for (const auto& [templateName, shaderDefines] : touchedKeys)
+                {
+                    ShaderManager::ShaderMap::iterator shaderIt
+                        = manager.mShaders.find(std::make_pair(templateName, shaderDefines));
+                    if (shaderIt == manager.mShaders.end() || !shaderIt->second)
+                    {
+                        Log(Debug::Error) << "Failed to find shader " << templateName;
+                        continue;
+                    }
+
+                    ShaderManager::TemplateMap::iterator templateIt = manager.mShaderTemplates.find(templateName);
+                    if (templateIt == manager.mShaderTemplates.end())
+                        continue;
+                    std::set<std::filesystem::path> insertedPaths;
+                    std::filesystem::path path = (std::filesystem::path(manager.mPath) / templateName);
+                    std::ifstream stream;
+                    stream.open(path);
+                    if (stream.fail())
+                    {
+                        Log(Debug::Error)
+                            << "Failed to open " << path << ": " << std::generic_category().message(errno);
+                        continue;
+                    }
+                    std::stringstream buffer;
+                    buffer << stream.rdbuf();
+
+                    // parse includes
+                    int fileNumber = 1;
+                    std::string source = buffer.str();
+                    if (!addLineDirectivesAfterConditionalBlocks(source)
+                        || !parseIncludes(std::filesystem::path(manager.mPath), source, templateName, fileNumber, {},
+                            insertedPaths))
+                    {
+                        continue;
+                    }
+                    templateIt->second = source;
+
+                    // Expand into a local copy so templateIt->second retains the unexpanded template.
+                    std::string expandedSource = templateIt->second;
+                    std::vector<std::string> linkedShaderNames;
+                    if (!manager.createSourceFromTemplate(
+                            expandedSource, linkedShaderNames, templateName, shaderDefines))
+                    {
+                        continue;
+                    }
+                    shaderIt->second->setShaderSource(expandedSource);
+                }
+            }
             mLastAutoRecompileTime = std::filesystem::file_time_type::clock::now();
         }
     };
@@ -639,6 +665,11 @@ namespace Shader
     void SamplerProgram::apply(osg::State& state) const
     {
         const PerContextProgram* pcp = getPCP(state);
+        if (!pcp)
+        {
+            osg::Program::apply(state);
+            return;
+        }
         const bool relink = pcp->needsLink();
 
         osg::Program::apply(state);
@@ -707,6 +738,7 @@ namespace Shader
 
     ShaderManager::DefineMap ShaderManager::getGlobalDefines()
     {
+        std::lock_guard<std::mutex> lock(mMutex);
         return DefineMap(mGlobalDefines);
     }
 
@@ -799,6 +831,7 @@ namespace Shader
 
     int ShaderManager::reserveGlobalTextureUnits(Slot slot, int count)
     {
+        std::lock_guard<std::mutex> lock(mMutex);
         // TODO: Reuse units when count increase forces reallocation
         // TODO: Warn if trampling on the ~8 units needed by model textures
         auto unit = mReservedTextureUnitsBySlot[static_cast<int>(slot)];

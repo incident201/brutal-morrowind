@@ -1,6 +1,7 @@
 #ifndef OPENMW_COMPONENTS_TERRAIN_CHUNKMANAGER_H
 #define OPENMW_COMPONENTS_TERRAIN_CHUNKMANAGER_H
 
+#include <mutex>
 #include <tuple>
 
 #include <components/resource/resourcemanager.hpp>
@@ -113,6 +114,7 @@ namespace Terrain
         TextureManager* mTextureManager;
         CompositeMapRenderer* mCompositeMapRenderer;
         BufferCache mBufferCache;
+        std::mutex mMissMutex;
 
         osg::ref_ptr<osg::StateSet> mMultiPassRoot;
 

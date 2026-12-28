@@ -799,11 +799,14 @@ namespace Shader
         else if (auto osgaRig = dynamic_cast<SceneUtil::RigGeometryHolder*>(&drawable))
         {
             osg::ref_ptr<SceneUtil::OsgaRigGeometry> sourceOsgaRigGeometry = osgaRig->getSourceRigGeometry();
-            osg::ref_ptr<osg::Geometry> sourceGeometry = sourceOsgaRigGeometry->getSourceGeometry();
-            if (sourceGeometry && adjustGeometry(*sourceGeometry, reqs))
+            if (sourceOsgaRigGeometry)
             {
-                sourceOsgaRigGeometry->setSourceGeometry(std::move(sourceGeometry));
-                osgaRig->setSourceRigGeometry(std::move(sourceOsgaRigGeometry));
+                osg::ref_ptr<osg::Geometry> sourceGeometry = sourceOsgaRigGeometry->getSourceGeometry();
+                if (sourceGeometry && adjustGeometry(*sourceGeometry, reqs))
+                {
+                    sourceOsgaRigGeometry->setSourceGeometry(std::move(sourceGeometry));
+                    osgaRig->setSourceRigGeometry(std::move(sourceOsgaRigGeometry));
+                }
             }
         }
 

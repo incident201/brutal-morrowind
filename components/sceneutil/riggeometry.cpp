@@ -541,15 +541,21 @@ namespace SceneUtil
         {
             osg::Matrixf matrix(0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1);
             for (const auto& [index, weight] : influences)
+            {
+                if (index < 0 || static_cast<std::size_t>(index) >= matrices.size())
+                    continue;
                 for (int i=0; i<16; ++i)
                     if (i%4 != 3) matrix.ptr()[i] += matrices[index].ptr()[i] * weight;
+            }
             matrix *= suffix;
             for (auto vertex : vertices)
             {
+                if (vertex >= positions->size() || !sourcePositions || vertex >= sourcePositions->size())
+                    continue;
                 (*positions)[vertex] = (*sourcePositions)[vertex] * matrix;
-                if (normals && normals->size() == positions->size())
+                if (normals && sourceNormals && vertex < normals->size() && vertex < sourceNormals->size())
                     (*normals)[vertex] = osg::Matrixf::transform3x3((*sourceNormals)[vertex], matrix);
-                if(tangents && tangents->size()==positions->size())
+                if (tangents && sourceTangents && vertex < tangents->size() && vertex < sourceTangents->size())
                 {
                     const auto& t=(*sourceTangents)[vertex];
                     (*tangents)[vertex]=osg::Vec4f(osg::Matrixf::transform3x3(osg::Vec3f(t.x(),t.y(),t.z()),matrix),t.w());

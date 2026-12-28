@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_TERRAIN_TEXTUREMANAGER_H
 #define OPENMW_COMPONENTS_TERRAIN_TEXTUREMANAGER_H
 
+#include <mutex>
+
 #include <osg/Texture2D>
 
 #include <components/resource/resourcemanager.hpp>
@@ -27,6 +29,7 @@ namespace Terrain
 
     private:
         Resource::SceneManager* mSceneManager;
+        std::mutex mMissMutex;
     };
 
 }

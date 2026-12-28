@@ -2,6 +2,7 @@
 
 #include <components/debug/debuglog.hpp>
 
+#include <exception>
 #include <numeric>
 
 namespace SceneUtil
@@ -56,12 +57,21 @@ namespace SceneUtil
 
     void WorkQueue::stop()
     {
+        std::deque<std::shared_ptr<WorkItem>> pending;
         {
             std::unique_lock<std::mutex> lock(mMutex);
-            while (!mQueue.empty())
-                mQueue.pop_back();
+            pending.swap(mQueue);
             mIsReleased = true;
             mCondition.notify_all();
+        }
+
+        for (const auto& item : pending)
+        {
+            if (item)
+            {
+                item->abort();
+                item->signalDone();
+            }
         }
 
         mThreads.clear();
@@ -75,11 +85,20 @@ namespace SceneUtil
             return;
         }
 
-        std::unique_lock<std::mutex> lock(mMutex);
-        if (front)
-            mQueue.push_front(std::move(item));
-        else
-            mQueue.push_back(std::move(item));
+        {
+            std::unique_lock<std::mutex> lock(mMutex);
+            if (mIsReleased)
+            {
+                lock.unlock();
+                item->abort();
+                item->signalDone();
+                return;
+            }
+            if (front)
+                mQueue.push_front(std::move(item));
+            else
+                mQueue.push_back(std::move(item));
+        }
         mCondition.notify_one();
     }
 
@@ -131,7 +150,18 @@ namespace SceneUtil
             if (!item)
                 return;
             mActive = true;
-            item->doWork();
+            try
+            {
+                item->doWork();
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Error) << "WorkQueue item failed: " << e.what();
+            }
+            catch (...)
+            {
+                Log(Debug::Error) << "WorkQueue item failed with unknown exception";
+            }
             item->signalDone();
             mActive = false;
         }

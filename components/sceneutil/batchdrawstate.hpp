@@ -8,11 +8,68 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <osg/GLExtensions>
 #include <osg/Program>
 #include <osg/State>
+#include <osg/VertexArrayState>
 
 namespace SceneUtil
 {
+    // Shared VertexArrayState + GL VBO/EBO synchronization helpers used by every custom
+    // batch drawable so VBO support flags, texcoord dispatcher slots, null-buffer fallbacks,
+    // and attribute cleanup stay consistent across OSG 3.6 and strict AMD/NVIDIA drivers.
+    namespace BatchVertexArrayUtil
+    {
+        inline void restoreVboSupport(osg::State& state, osg::VertexArrayState& vas)
+        {
+            vas.setVertexBufferObjectSupported(state.useVertexBufferObject(true));
+        }
+
+        inline void ensureTexCoordUnits(osg::VertexArrayState& vas, unsigned int minUnits)
+        {
+            if (vas._texCoordArrays.size() < minUnits)
+                vas.assignTexCoordArrayDispatcher(minUnits);
+        }
+
+        inline void bindOrUnbindVbo(osg::State& state, osg::VertexArrayState& vas, osg::GLBufferObject* vbo)
+        {
+            if (vbo)
+            {
+                vas.bindVertexBufferObject(vbo);
+                return;
+            }
+            vas.unbindVertexBufferObject();
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+        }
+
+        inline void bindOrUnbindEbo(osg::State& state, osg::VertexArrayState& vas, osg::GLBufferObject* ebo)
+        {
+            if (ebo)
+            {
+                vas.bindElementBufferObject(ebo);
+                return;
+            }
+            vas.unbindElementBufferObject();
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+        }
+
+        inline void cleanup(osg::State& state, osg::VertexArrayState& vas)
+        {
+            vas.lazyDisablingOfVertexAttributes();
+            vas.applyDisablingOfVertexAttributes(state);
+            vas.unbindElementBufferObject();
+            vas.unbindVertexBufferObject();
+            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+            {
+                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+            }
+            vas.dirty();
+            state.dirtyAllVertexArrays();
+        }
+    }
     // One instance per draw pass. OSG still owns the program and inherited state.
     // Textures and uniforms applied directly to GL must be reconciled on every exit.
     class BatchDrawState

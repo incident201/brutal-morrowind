@@ -140,6 +140,9 @@ namespace SceneUtil
     void DynamicRigidBatchDrawable::releaseGLObjects(osg::State* state) const
     {
         osg::Drawable::releaseGLObjects(state);
+        const auto isUnsharedBuffer = [](const osg::BufferObject* bo) {
+            return bo && bo->referenceCount() <= static_cast<int>(1 + bo->getNumBufferData());
+        };
         for (const FrameSlot& slot : mFrames)
         {
             const std::uint64_t tag = slot.frameTag.load(std::memory_order_acquire);
@@ -150,10 +153,20 @@ namespace SceneUtil
                 continue;
             if (const auto& snap = slot.snapshot)
             {
-                if (snap->vbo)
-                    snap->vbo->releaseGLObjects(state);
-                if (snap->ebo)
-                    snap->ebo->releaseGLObjects(state);
+                if (state != nullptr)
+                {
+                    if (snap->vbo)
+                        snap->vbo->releaseGLObjects(state);
+                    if (snap->ebo)
+                        snap->ebo->releaseGLObjects(state);
+                }
+                else
+                {
+                    if (isUnsharedBuffer(snap->vbo.get()))
+                        snap->vbo->releaseGLObjects(nullptr);
+                    if (isUnsharedBuffer(snap->ebo.get()))
+                        snap->ebo->releaseGLObjects(nullptr);
+                }
             }
         }
     }
@@ -209,6 +222,7 @@ namespace SceneUtil
         osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
         if (!vas)
             return;
+        BatchVertexArrayUtil::restoreVboSupport(state, *vas);
 
         if (useMerged)
         {
@@ -219,18 +233,12 @@ namespace SceneUtil
             BatchReadGuard poolGuard;
             if (!BatchStream::rigid().ensureUploaded(mb.poolSlot, mb.poolTag, state, poolGuard, true))
             {
-                if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-                {
-                    ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-                    ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
-                }
-                vas->dirty();
-                state.dirtyAllVertexArrays();
+                BatchVertexArrayUtil::cleanup(state, *vas);
                 return;
             }
 
-            if (mb.hasTangents || (mb.uvMask & 0xEu) != 0)
-                vas->assignTexCoordArrayDispatcher(8);
+            if (mb.hasTangents || (mb.uvMask & 0xFu) != 0)
+                BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
 
             vas->dirty();
             vas->lazyDisablingOfVertexAttributes();
@@ -283,24 +291,17 @@ namespace SceneUtil
                 }
             }
 
-            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-            {
-                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
-                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-            }
-            vas->dirty();
-            state.dirtyAllVertexArrays();
+            BatchVertexArrayUtil::cleanup(state, *vas);
             return;
         }
 
-        if (snap.tangents || snap.uvs[1] || snap.uvs[2] || snap.uvs[3])
-            vas->assignTexCoordArrayDispatcher(8);
+        if (snap.tangents || snap.uvs[0] || snap.uvs[1] || snap.uvs[2] || snap.uvs[3])
+            BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
 
         vas->lazyDisablingOfVertexAttributes();
 
         osg::GLBufferObject* vbo = snap.vbo ? snap.vbo->getOrCreateGLBufferObject(contextID) : nullptr;
-        if (vbo)
-            vas->bindVertexBufferObject(vbo);
+        BatchVertexArrayUtil::bindOrUnbindVbo(state, *vas, vbo);
 
         vas->setVertexArray(state, snap.positions.get());
         if (snap.normals)
@@ -318,15 +319,11 @@ namespace SceneUtil
         osg::GLBufferObject* ebo = snap.ebo ? snap.ebo->getOrCreateGLBufferObject(contextID) : nullptr;
         std::uintptr_t eboBaseOffset = 0;
         const std::uint32_t* clientIndices = nullptr;
+        BatchVertexArrayUtil::bindOrUnbindEbo(state, *vas, ebo);
         if (ebo)
-        {
-            vas->bindElementBufferObject(ebo);
             eboBaseOffset = static_cast<std::uintptr_t>(ebo->getOffset(snap.indices->getBufferIndex()));
-        }
         else
-        {
             clientIndices = snap.indices->asVector().data();
-        }
 
         const auto drawOne = [&](const DrawItem& item) {
             const osg::Matrixd instMV = item.worldMatrix * origMV;
@@ -411,18 +408,6 @@ namespace SceneUtil
         if (touchedMV)
             state.applyModelViewMatrix(origMV);
 
-        if (ebo)
-            vas->unbindElementBufferObject();
-        if (vbo)
-            vas->unbindVertexBufferObject();
-        if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-        {
-            if (ebo)
-                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
-            if (vbo)
-                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-        }
-        vas->dirty();
-        state.dirtyAllVertexArrays();
+        BatchVertexArrayUtil::cleanup(state, *vas);
     }
 }

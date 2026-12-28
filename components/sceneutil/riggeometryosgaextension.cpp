@@ -45,6 +45,8 @@ namespace SceneUtil
                                 << getName() << ") is not attached to a Skeleton subgraph";
             return;
         }
+        if (mtxList.empty())
+            return;
         osg::Matrix notRoot = _root->getMatrix();
         _matrixFromSkeletonToGeometry = mtxList[0] * osg::Matrix::inverse(notRoot);
         _invMatrixFromSkeletonToGeometry = osg::Matrix::inverse(_matrixFromSkeletonToGeometry);
@@ -420,7 +422,8 @@ namespace SceneUtil
 
     void RigGeometryHolder::accept(osg::PrimitiveFunctor& func) const
     {
-        getRigGeometryPerFrame(mLastFrameNumber)->accept(func);
+        if (OsgaRigGeometry* geom = getRigGeometryPerFrame(mLastFrameNumber))
+            geom->accept(func);
     }
 
     OsgaRigGeometry* RigGeometryHolder::getRigGeometryPerFrame(unsigned int frame) const

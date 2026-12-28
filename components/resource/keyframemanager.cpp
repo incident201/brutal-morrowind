@@ -108,13 +108,9 @@ namespace Resource
             if (animation)
             {
                 //"Default" is osg dae plugin's default naming scheme for unnamed animations
-                if (animation->getName() == "Default")
-                {
-                    animation->setName(std::string("idle"));
-                }
-
                 osg::ref_ptr<Resource::Animation> mergedAnimationTrack = new Resource::Animation;
-                const std::string animationName = animation->getName();
+                const std::string animationName
+                    = animation->getName() == "Default" ? std::string("idle") : animation->getName();
                 mergedAnimationTrack->setName(animationName);
 
                 const osgAnimation::ChannelList& channels = animation->getChannels();

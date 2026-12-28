@@ -1,6 +1,7 @@
 #include "pass.hpp"
 
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 
@@ -300,7 +301,10 @@ float omw_EstimateFogCoverageFromUV(vec2 uv)
                 header.replace(pos, define.size(), value);
 
         for (const auto& target : mRenderTargets)
-            header.append("uniform sampler2D " + target + ";");
+        {
+            if (!target.empty())
+                header.append("uniform sampler2D " + target + ";");
+        }
 
         for (auto& uniform : technique.getUniformMap())
             if (auto glsl = uniform->getGLSL())
@@ -316,12 +320,15 @@ float omw_EstimateFogCoverageFromUV(vec2 uv)
         osg::ref_ptr<osg::Program> program = new osg::Program;
         if (mType == Type::Pixel)
         {
-            program->addShader(new osg::Shader(*mVertex));
-            program->addShader(new osg::Shader(*mFragment));
+            if (mVertex)
+                program->addShader(new osg::Shader(*mVertex));
+            if (mFragment)
+                program->addShader(new osg::Shader(*mFragment));
         }
         else if (mType == Type::Compute)
         {
-            program->addShader(new osg::Shader(*mCompute));
+            if (mCompute)
+                program->addShader(new osg::Shader(*mCompute));
         }
 
         if (mUBO)
@@ -361,6 +368,9 @@ float omw_EstimateFogCoverageFromUV(vec2 uv)
 
         if (mType == Type::Pixel)
         {
+            if (!mFragment)
+                throw std::runtime_error("missing fragment shader in pass '" + mName + "'");
+
             if (!mVertex)
                 mVertex = new osg::Shader(
                     osg::Shader::VERTEX, Stereo::getMultiview() ? s_DefaultVertexMultiview : s_DefaultVertex);
@@ -373,6 +383,9 @@ float omw_EstimateFogCoverageFromUV(vec2 uv)
         }
         else if (mType == Type::Compute)
         {
+            if (!mCompute)
+                throw std::runtime_error("missing compute shader in pass '" + mName + "'");
+
             mCompute->setShaderSource(getPassHeader(technique, preamble).append(mCompute->getShaderSource()));
             mCompute->setName(mName);
         }

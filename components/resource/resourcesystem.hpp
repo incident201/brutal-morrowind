@@ -2,6 +2,7 @@
 #define OPENMW_COMPONENTS_RESOURCE_RESOURCESYSTEM_H
 
 #include <memory>
+#include <shared_mutex>
 #include <vector>
 
 namespace VFS
@@ -50,11 +51,11 @@ namespace Resource
 
         /// Indicates to each resource manager to clear the cache, i.e. to drop cached objects that are no longer
         /// referenced.
-        /// @note May be called from any thread if you do not add or remove resource managers at that point.
+        /// @note May be called from any thread.
         void updateCache(double referenceTime);
 
         /// Indicates to each resource manager to clear the entire cache.
-        /// @note May be called from any thread if you do not add or remove resource managers at that point.
+        /// @note May be called from any thread.
         void clearCache();
 
         /// Add this ResourceManager to be handled by the ResourceSystem.
@@ -85,6 +86,7 @@ namespace Resource
 
         // Store the base classes separately to get convenient access to the common interface
         // Here users can register their own resourcemanager as well
+        mutable std::shared_mutex mResourceManagersMutex;
         std::vector<BaseResourceManager*> mResourceManagers;
 
         const VFS::Manager* mVFS;

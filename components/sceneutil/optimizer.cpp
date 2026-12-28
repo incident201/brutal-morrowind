@@ -89,9 +89,10 @@ void Optimizer::optimize(osg::Node* node, unsigned int options)
 
     if (options & SHARE_DUPLICATE_STATE && _sharedStateManager)
     {
-        if (_sharedStateMutex) _sharedStateMutex->lock();
+        std::unique_lock<std::mutex> lock;
+        if (_sharedStateMutex)
+            lock = std::unique_lock<std::mutex>(*_sharedStateMutex);
         _sharedStateManager->share(node);
-        if (_sharedStateMutex) _sharedStateMutex->unlock();
     }
 
     if (options & REMOVE_REDUNDANT_NODES)

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <unordered_map>
 
+#include <osg/GLExtensions>
 #include <osg/Program>
 #include <osg/State>
 #include <osg/VertexArrayState>
@@ -236,22 +237,35 @@ namespace SceneUtil
     void StaticBatchDrawable::releaseGLObjects(osg::State* state) const
     {
         osg::Drawable::releaseGLObjects(state);
-        const auto snap = mSnapshot;
+        const auto& snap = mSnapshot;
         if (!snap)
+            return;
+        if (state != nullptr)
+        {
+            if (snap->vbo)
+                snap->vbo->releaseGLObjects(state);
+            if (snap->ebo)
+                snap->ebo->releaseGLObjects(state);
+            return;
+        }
+        if (snap.use_count() > 1)
             return;
         // Skip releasing BufferObjects shared with sibling live drawables (e.g.
         // cloneWithExcludedOwners() sharing oldSnap->vbo); OSG's buffer GC will
         // reclaim them once the final owning drawable releases them.
-        if (snap->vbo && snap->vbo->referenceCount() <= 1)
-            snap->vbo->releaseGLObjects(state);
-        if (snap->ebo && snap->ebo->referenceCount() <= 1)
-            snap->ebo->releaseGLObjects(state);
+        const auto isUnsharedBuffer = [](const osg::BufferObject* bo) {
+            return bo && bo->referenceCount() <= static_cast<int>(1 + bo->getNumBufferData());
+        };
+        if (isUnsharedBuffer(snap->vbo.get()))
+            snap->vbo->releaseGLObjects(nullptr);
+        if (isUnsharedBuffer(snap->ebo.get()))
+            snap->ebo->releaseGLObjects(nullptr);
     }
 
     void StaticBatchDrawable::drawImplementation(osg::RenderInfo& renderInfo) const
     {
         const auto snap = mSnapshot;
-        if (!snap || !snap->positions || !snap->indices || snap->subBatches.empty())
+        if (!snap || !snap->positions || !snap->indices || snap->subBatches.empty() || !renderInfo.getState())
             return;
 
         osg::State& state = *renderInfo.getState();
@@ -279,15 +293,15 @@ namespace SceneUtil
         osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
         if (!vas)
             return;
+        BatchVertexArrayUtil::restoreVboSupport(state, *vas);
 
-        if (snap->tangents || snap->uvs[1] || snap->uvs[2] || snap->uvs[3])
-            vas->assignTexCoordArrayDispatcher(8);
+        if (snap->tangents || snap->uvs[0] || snap->uvs[1] || snap->uvs[2] || snap->uvs[3])
+            BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
 
         vas->lazyDisablingOfVertexAttributes();
 
         osg::GLBufferObject* vbo = snap->vbo ? snap->vbo->getOrCreateGLBufferObject(contextID) : nullptr;
-        if (vbo)
-            vas->bindVertexBufferObject(vbo);
+        BatchVertexArrayUtil::bindOrUnbindVbo(state, *vas, vbo);
 
         vas->setVertexArray(state, snap->positions.get());
         if (snap->normals)
@@ -305,15 +319,11 @@ namespace SceneUtil
         osg::GLBufferObject* ebo = snap->ebo ? snap->ebo->getOrCreateGLBufferObject(contextID) : nullptr;
         std::uintptr_t eboBaseOffset = 0;
         const std::uint32_t* clientIndices = nullptr;
+        BatchVertexArrayUtil::bindOrUnbindEbo(state, *vas, ebo);
         if (ebo)
-        {
-            vas->bindElementBufferObject(ebo);
             eboBaseOffset = static_cast<std::uintptr_t>(ebo->getOffset(snap->indices->getBufferIndex()));
-        }
         else
-        {
             clientIndices = snap->indices->asVector().data();
-        }
 
         if (drawState.opaqueShadow())
         {
@@ -381,12 +391,7 @@ namespace SceneUtil
         }
 
         // Synchronize / invalidate all touched OSG GL state caches before returning.
-        if (ebo)
-            vas->unbindElementBufferObject();
-        if (vbo)
-            vas->unbindVertexBufferObject();
-        vas->dirty();
-        state.dirtyAllVertexArrays();
+        BatchVertexArrayUtil::cleanup(state, *vas);
     }
 
     osg::ref_ptr<StaticBatchDrawable> StaticBatchDrawable::cloneWithExcludedOwners(

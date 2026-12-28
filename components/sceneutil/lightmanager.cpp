@@ -3,6 +3,7 @@
 #include "batchmaterial.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include <osgUtil/CullVisitor>
@@ -58,7 +59,7 @@ namespace
 
 namespace SceneUtil
 {
-    static int sLightId = 0;
+    static std::atomic<int> sLightId{ 0 };
 
     void configureStateSetSunOverride(const Light* light, osg::StateSet* stateset, int mode)
     {
@@ -474,7 +475,8 @@ namespace SceneUtil
         mPointLightFadeEnd = maximumLightDistance;
         if (mPointLightFadeEnd > 0)
             mPointLightFadeStart = mPointLightFadeEnd * lightFadeStart;
-        mCullCallback->reset();
+        if (mCullCallback)
+            mCullCallback->reset();
     }
 
     void LightManager::enableClustered(bool enabled)
@@ -496,13 +498,15 @@ namespace SceneUtil
 
         getOrCreateStateSet()->addUniform(generateLightBufferUniform());
 
-        mCullCallback->reset();
+        if (mCullCallback)
+            mCullCallback->reset();
     }
 
     void LightManager::initClustered()
     {
         mClusteredLighting = true;
-        mCullCallback->reset();
+        if (mCullCallback)
+            mCullCallback->reset();
     }
 
     void LightManager::setLightingMask(size_t mask)
@@ -602,12 +606,11 @@ namespace SceneUtil
     {
         osg::Camera* camera = cv->getCurrentCamera();
 
-        osg::observer_ptr<osg::Camera> camPtr(camera);
-        auto it = mLightsInViewSpace.find(camPtr);
+        auto it = mLightsInViewSpace.find(camera);
 
         if (it == mLightsInViewSpace.end())
         {
-            it = mLightsInViewSpace.insert(std::make_pair(camPtr, LightSourceViewBoundCollection())).first;
+            it = mLightsInViewSpace.insert(std::make_pair(camera, LightSourceViewBoundCollection())).first;
 
             for (const auto& transform : mLights)
             {
@@ -622,7 +625,8 @@ namespace SceneUtil
                 {
                     const float fadeDelta = mPointLightFadeEnd - mPointLightFadeStart;
                     const float viewDelta = viewBound.center().length() - mPointLightFadeStart;
-                    float fade = 1 - std::clamp(viewDelta / fadeDelta, 0.f, 1.f);
+                    const float fade = fadeDelta > 0.f ? (1.f - std::clamp(viewDelta / fadeDelta, 0.f, 1.f))
+                                                       : (viewDelta > 0.f ? 0.f : 1.f);
                     if (fade == 0.f)
                         continue;
 
@@ -638,7 +642,7 @@ namespace SceneUtil
                 it->second.push_back(l);
             }
 
-            const bool fillPPBuffer = mPPLightBuffer && it->first->getName() == Constants::SceneCamera;
+            const bool fillPPBuffer = mPPLightBuffer && camera && camera->getName() == Constants::SceneCamera;
 
             if (mClusteredLighting || fillPPBuffer)
             {
@@ -693,7 +697,7 @@ namespace SceneUtil
         , mLastAppliedFrame(0)
     {
         setUpdateCallback(new CollectLightCallback);
-        mId = sLightId++;
+        mId = sLightId.fetch_add(1, std::memory_order_relaxed);
     }
 
     LightSource::LightSource(const LightSource& copy, const osg::CopyOp& copyop)
@@ -703,7 +707,7 @@ namespace SceneUtil
         , mActorFade(copy.mActorFade)
         , mLastAppliedFrame(copy.mLastAppliedFrame)
     {
-        mId = sLightId++;
+        mId = sLightId.fetch_add(1, std::memory_order_relaxed);
     }
 
     void LightListCallback::operator()(osg::Node* node, osgUtil::CullVisitor* cv)

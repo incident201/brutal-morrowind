@@ -29,6 +29,7 @@ namespace SceneUtil
         osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
         if (!vas)
             return;
+        BatchVertexArrayUtil::restoreVboSupport(state, *vas);
 
         // Ensure OSG's cached VBO binding is cleared before we bind the streaming VBO.
         vas->unbindVertexBufferObject();
@@ -36,17 +37,14 @@ namespace SceneUtil
         const GLuint streamVbo = BatchStream::skin().ensureUploaded(fb.poolSlot, fb.poolTag, state, poolGuard);
         if (streamVbo == 0)
         {
-            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-            vas->dirty();
-            state.dirtyAllVertexArrays();
+            BatchVertexArrayUtil::cleanup(state, *vas);
             return;
         }
 
         BatchDrawState drawState(state, *snap);
 
-        if (snap->hasTangents || snap->uvs[1] || snap->uvs[2] || snap->uvs[3])
-            vas->assignTexCoordArrayDispatcher(8);
+        if (snap->hasTangents || snap->uvs[0] || snap->uvs[1] || snap->uvs[2] || snap->uvs[3])
+            BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
 
         // Explicitly clear cached array pointers on dynamic attributes so OSG's raw-pointer
         // setArray() overload always enables & dispatches against our bound streaming VBO
@@ -67,8 +65,7 @@ namespace SceneUtil
 
         osg::GLBufferObject* staticVbo
             = snap->staticVbo ? snap->staticVbo->getOrCreateGLBufferObject(contextID) : nullptr;
-        if (staticVbo)
-            vas->bindVertexBufferObject(staticVbo);
+        BatchVertexArrayUtil::bindOrUnbindVbo(state, *vas, staticVbo);
 
         if (snap->colors)
             vas->setColorArray(state, snap->colors.get());
@@ -81,15 +78,11 @@ namespace SceneUtil
         osg::GLBufferObject* ebo = snap->ebo ? snap->ebo->getOrCreateGLBufferObject(contextID) : nullptr;
         std::uintptr_t eboBaseOffset = 0;
         const std::uint32_t* clientIndices = nullptr;
+        BatchVertexArrayUtil::bindOrUnbindEbo(state, *vas, ebo);
         if (ebo)
-        {
-            vas->bindElementBufferObject(ebo);
             eboBaseOffset = static_cast<std::uintptr_t>(ebo->getOffset(snap->indices->getBufferIndex()));
-        }
         else
-        {
             clientIndices = snap->indices->asVector().data();
-        }
 
         if (drawState.opaqueShadow())
         {
@@ -126,14 +119,7 @@ namespace SceneUtil
         }
 
         // Synchronize / invalidate all touched OSG GL state caches on exit.
-        if (ebo)
-            vas->unbindElementBufferObject();
-        if (staticVbo)
-            vas->unbindVertexBufferObject();
-        if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-            ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-        vas->dirty();
-        state.dirtyAllVertexArrays();
+        BatchVertexArrayUtil::cleanup(state, *vas);
     }
 
     void WorldSkinDrawable::drawImplementation(osg::RenderInfo& renderInfo) const
@@ -159,6 +145,7 @@ namespace SceneUtil
         osg::VertexArrayState* vas = state.getCurrentVertexArrayState();
         if (!vas)
             return;
+        BatchVertexArrayUtil::restoreVboSupport(state, *vas);
 
         vas->unbindVertexBufferObject();
         vas->unbindElementBufferObject();
@@ -167,20 +154,14 @@ namespace SceneUtil
             = BatchStream::skin().ensureUploaded(slot.poolSlot, slot.poolTag, state, poolGuard, true);
         if (streamVbo == 0)
         {
-            if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-            {
-                ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-                ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
-            }
-            vas->dirty();
-            state.dirtyAllVertexArrays();
+            BatchVertexArrayUtil::cleanup(state, *vas);
             return;
         }
 
         BatchDrawState drawState(state, slot);
 
-        if (slot.hasTangents || (slot.uvMask & 0xEu))
-            vas->assignTexCoordArrayDispatcher(8);
+        if (slot.hasTangents || (slot.uvMask & 0xFu) != 0)
+            BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
 
         vas->dirty();
         vas->lazyDisablingOfVertexAttributes();
@@ -227,12 +208,6 @@ namespace SceneUtil
             }
         }
 
-        if (osg::GLExtensions* ext = state.get<osg::GLExtensions>(); ext && ext->glBindBuffer)
-        {
-            ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
-            ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
-        }
-        vas->dirty();
-        state.dirtyAllVertexArrays();
+        BatchVertexArrayUtil::cleanup(state, *vas);
     }
 }

@@ -26,6 +26,7 @@
 #include <osg/Depth>
 #include <osg/ClipControl>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -642,7 +643,7 @@ void MWShadowTechnique::ShadowData::updateTextureSize()
     const ShadowSettings* settings = _viewDependentData->getViewDependentShadowMap()->getShadowedScene()->getShadowSettings();
 
     const osg::Vec2s textureSize = settings->getDebugDraw() ? osg::Vec2s(512, 512) : settings->getTextureSize();
-    if (_texture->getTextureWidth() == textureSize.x() || _texture->getTextureHeight() == textureSize.y())
+    if (_texture->getTextureWidth() == textureSize.x() && _texture->getTextureHeight() == textureSize.y())
         return;
 
     _texture->setTextureSize(textureSize.x(), textureSize.y());
@@ -1002,7 +1003,7 @@ MWShadowTechnique::ViewDependentData* MWShadowTechnique::getViewDependentData(os
 
     osg::ref_ptr<ViewDependentData> vdd = createViewDependentData(cv);
     _viewDependentDataMap[cv] = vdd;
-    return vdd.release();
+    return vdd.get();
 }
 
 void SceneUtil::MWShadowTechnique::copyShadowMap(osgUtil::CullVisitor& cv, ViewDependentData* lhs, ViewDependentData* rhs)
@@ -1512,8 +1513,8 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 else
                 {
                     // compute the split point in main camera view
-                    double ciLog = n * pow(f / n, i / m);
                     double ciUniform = n + (f - n) * i / m;
+                    double ciLog = (n > 0.0 && f > n) ? (n * pow(f / n, i / m)) : ciUniform;
                     double ci = _splitPointUniformLogRatio * ciLog + (1.0 - _splitPointUniformLogRatio) * ciUniform + _splitPointDeltaBias;
                     cascaseNear = ci;
 
@@ -1528,8 +1529,8 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 else
                 {
                     // compute the split point in main camera view
-                    double ciLog = n * pow(f / n, (i + 1) / m);
                     double ciUniform = n + (f - n) * (i + 1) / m;
+                    double ciLog = (n > 0.0 && f > n) ? (n * pow(f / n, (i + 1) / m)) : ciUniform;
                     double ci = _splitPointUniformLogRatio * ciLog + (1.0 - _splitPointUniformLogRatio) * ciUniform + _splitPointDeltaBias;
                     cascadeFar = ci;
                     
@@ -1587,10 +1588,13 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
                     // OSG_NOTICE<<"  mid_r = "<<mid_r<<", range_r = "<<range_r<<std::endl;
 
-                    camera->setProjectionMatrix(
-                        camera->getProjectionMatrix() *
-                        osg::Matrixd::translate(osg::Vec3d(0.0,-mid_r,0.0)) *
-                        osg::Matrixd::scale(osg::Vec3d(1.0,2.0/range_r,1.0)));
+                    if (std::abs(range_r) > 1e-6)
+                    {
+                        camera->setProjectionMatrix(
+                            camera->getProjectionMatrix() *
+                            osg::Matrixd::translate(osg::Vec3d(0.0,-mid_r,0.0)) *
+                            osg::Matrixd::scale(osg::Vec3d(1.0,2.0/range_r,1.0)));
+                    }
                     
                 }
             }
@@ -1985,7 +1989,7 @@ bool MWShadowTechnique::computeShadowCameraSettings(Frustum& frustum, LightData&
 
     const ShadowSettings* settings = getShadowedScene()->getShadowSettings();
 
-    double dotProduct_v = positionedLight.lightDir * frustum.frustumCenterLine;
+    double dotProduct_v = std::clamp(positionedLight.lightDir * frustum.frustumCenterLine, -1.0, 1.0);
     double gamma_v = acos(dotProduct_v);
     if (gamma_v<osg::DegreesToRadians(settings->getPerspectiveShadowMapCutOffAngle()) || gamma_v>osg::DegreesToRadians(180.0-settings->getPerspectiveShadowMapCutOffAngle()))
     {
@@ -2124,7 +2128,7 @@ bool MWShadowTechnique::computeShadowCameraSettings(Frustum& frustum, LightData&
                 else
                 {
                     double dotProduct = cornerDelta*positionedLight.lightDir;
-                    double angle = 2.0*osg::RadiansToDegrees( acos(dotProduct/length) );
+                    double angle = 2.0*osg::RadiansToDegrees( acos(std::clamp(dotProduct/length, -1.0, 1.0)) );
                     fov = osg::maximum(fov, angle);
                 }
             }
@@ -2239,6 +2243,8 @@ struct ConvexHull
                 bearings.push_back(atan2(transformedVertex.y(), transformedVertex.x()));
             }
             std::sort(bearings.begin(), bearings.end());
+            if (bearings.empty())
+                continue;
             bool keep = false;
             for (auto itr = bearings.begin(); itr + 1 != bearings.end(); ++itr)
             {
@@ -3025,7 +3031,7 @@ bool MWShadowTechnique::adjustPerspectiveShadowMapCameraSettings(osgUtil::Render
     osg::Vec3d center_v = frustum.center * light_v;
     osg::Vec3d viewdir_v = center_v-eye_v; viewdir_v.normalize();
 
-    double dotProduct_v = lightdir * viewdir_v;
+    double dotProduct_v = std::clamp(lightdir * viewdir_v, -1.0, 1.0);
     double gamma_v = acos(dotProduct_v);
     if (gamma_v<osg::DegreesToRadians(settings->getPerspectiveShadowMapCutOffAngle()) || gamma_v>osg::DegreesToRadians(180-settings->getPerspectiveShadowMapCutOffAngle()))
     {
@@ -3382,6 +3388,21 @@ void MWShadowTechnique::releaseGLObjects(osg::State* state) const
             vdd->releaseGLObjects(state);
         }
     }
+    if (_shadowRecievingPlaceholderStateSet)
+        _shadowRecievingPlaceholderStateSet->releaseGLObjects(state);
+    if (_shadowCastingStateSet)
+        _shadowCastingStateSet->releaseGLObjects(state);
+    if (_fallbackBaseTexture)
+        _fallbackBaseTexture->releaseGLObjects(state);
+    if (_fallbackShadowMapTexture)
+        _fallbackShadowMapTexture->releaseGLObjects(state);
+    if (_program)
+        _program->releaseGLObjects(state);
+    for (const auto& program : _castingPrograms)
+        if (program)
+            program->releaseGLObjects(state);
+    if (_shadowsBinStateSet)
+        _shadowsBinStateSet->releaseGLObjects(state);
     if (_debugHud)
         _debugHud->releaseGLObjects(state);
 }
@@ -3457,7 +3478,7 @@ SceneUtil::MWShadowTechnique::DebugHUD::DebugHUD(int numberOfShadowMapsPerLight)
 void SceneUtil::MWShadowTechnique::DebugHUD::draw(osg::ref_ptr<osg::Texture2D> texture, unsigned int shadowMapNumber, const osg::Matrixd &matrix, osgUtil::CullVisitor& cv)
 {
     // It might be possible to change shadow settings at runtime
-    if (shadowMapNumber > mDebugCameras.size())
+    while (shadowMapNumber >= mDebugCameras.size())
         addAnotherShadowMap();
     
     osg::ref_ptr<osg::StateSet> stateSet = new osg::StateSet();

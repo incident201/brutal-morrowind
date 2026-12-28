@@ -343,7 +343,7 @@ namespace SceneUtil
         // A captured cascade ends with a pooled leaf. Do not let the next camera inherit
         // its shadow program override when it dispatches the clustered lighting shaders.
         // RenderLeaf applies its own StateSet directly, only its ancestors are on the stack.
-        if (mSorted && !_stateGraphList.empty() && previous)
+        if (mSorted && !_stateGraphList.empty() && previous && previous->_parent && previous->_parent->_parent)
         {
             StateGraph::moveToRootStateGraph(*renderInfo.getState(), previous->_parent->_parent);
             previous = nullptr;

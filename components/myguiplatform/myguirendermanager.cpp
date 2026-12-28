@@ -1,8 +1,13 @@
 #include "myguirendermanager.hpp"
 
+#include <array>
+#include <condition_variable>
+#include <mutex>
+
 #include <MyGUI_Timer.h>
 
 #include <osg/Drawable>
+#include <osg/GLExtensions>
 #include <osg/Texture2D>
 
 #include <osgViewer/Viewer>
@@ -86,6 +91,32 @@ namespace MyGUIPlatform
         // of the next frame.
         void drawImplementation(osg::RenderInfo& renderInfo) const override
         {
+            int slot = -1;
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                slot = mLatestSlot;
+                if (slot < 0)
+                    return;
+                ++mSlotReaders[slot];
+            }
+            struct SlotReadGuard
+            {
+                std::mutex& mMutex;
+                std::condition_variable& mSlotFreeCv;
+                std::array<int, sNumBuffers>& mReaders;
+                int mSlot;
+                ~SlotReadGuard()
+                {
+                    bool nowZero = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mMutex);
+                        nowZero = (--mReaders[mSlot] == 0);
+                    }
+                    if (nowZero)
+                        mSlotFreeCv.notify_all();
+                }
+            } readGuard{ mMutex, mSlotFreeCv, mSlotReaders, slot };
+
             osg::State* state = renderInfo.getState();
 
             state->pushStateSet(mStateSet);
@@ -97,12 +128,13 @@ namespace MyGUIPlatform
             glEnableClientState(GL_TEXTURE_COORD_ARRAY);
             glEnableClientState(GL_COLOR_ARRAY);
 
-            mReadFrom = (mReadFrom + 1) % sNumBuffers;
-            const std::vector<Batch>& vec = mBatchVector[mReadFrom];
+            const std::vector<Batch>& vec = mBatchVector[slot];
             for (std::vector<Batch>::const_iterator it = vec.begin(); it != vec.end(); ++it)
             {
                 const Batch& batch = *it;
                 osg::VertexBufferObject* vbo = batch.mVertexBuffer;
+                if (!vbo || batch.mVertexCount == 0)
+                    continue;
 
                 if (batch.mStateSet)
                 {
@@ -130,14 +162,26 @@ namespace MyGUIPlatform
                     glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(MyGUI::Vertex), reinterpret_cast<char*>(12));
                     glTexCoordPointer(2, GL_FLOAT, sizeof(MyGUI::Vertex), reinterpret_cast<char*>(16));
                 }
+                else if (const osg::Array* array = vbo->getArray(0); array && array->getDataPointer())
+                {
+                    state->unbindVertexBufferObject();
+                    if (osg::GLExtensions* ext = state->get<osg::GLExtensions>(); ext && ext->glBindBuffer)
+                        ext->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
+                    glVertexPointer(
+                        3, GL_FLOAT, sizeof(MyGUI::Vertex), reinterpret_cast<const char*>(array->getDataPointer()));
+                    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(MyGUI::Vertex),
+                        reinterpret_cast<const char*>(array->getDataPointer()) + 12);
+                    glTexCoordPointer(2, GL_FLOAT, sizeof(MyGUI::Vertex),
+                        reinterpret_cast<const char*>(array->getDataPointer()) + 16);
+                }
                 else
                 {
-                    glVertexPointer(3, GL_FLOAT, sizeof(MyGUI::Vertex),
-                        reinterpret_cast<const char*>(vbo->getArray(0)->getDataPointer()));
-                    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(MyGUI::Vertex),
-                        reinterpret_cast<const char*>(vbo->getArray(0)->getDataPointer()) + 12);
-                    glTexCoordPointer(2, GL_FLOAT, sizeof(MyGUI::Vertex),
-                        reinterpret_cast<const char*>(vbo->getArray(0)->getDataPointer()) + 16);
+                    if (batch.mStateSet)
+                    {
+                        state->popStateSet();
+                        state->apply();
+                    }
+                    continue;
                 }
 
                 glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(batch.mVertexCount));
@@ -163,8 +207,8 @@ namespace MyGUIPlatform
     public:
         Drawable(MyGUIPlatform::RenderManager* parent = nullptr)
             : mParent(parent)
-            , mWriteTo(0)
-            , mReadFrom(0)
+            , mWriteSlot(0)
+            , mLatestSlot(-1)
         {
             setSupportsDisplayList(false);
 
@@ -190,8 +234,8 @@ namespace MyGUIPlatform
             : osg::Drawable(copy, copyop)
             , mParent(copy.mParent)
             , mStateSet(copy.mStateSet)
-            , mWriteTo(0)
-            , mReadFrom(0)
+            , mWriteSlot(0)
+            , mLatestSlot(-1)
             , mDummyTexture(copy.mDummyTexture)
         {
         }
@@ -212,12 +256,68 @@ namespace MyGUIPlatform
             size_t mVertexCount;
         };
 
-        void addBatch(const Batch& batch) { mBatchVector[mWriteTo].push_back(batch); }
+        void addBatch(const Batch& batch) { mBatchVector[mWriteSlot].push_back(batch); }
 
         void clear()
         {
-            mWriteTo = (mWriteTo + 1) % sNumBuffers;
-            mBatchVector[mWriteTo].clear();
+            std::vector<Batch> discarded;
+            {
+                std::unique_lock<std::mutex> lock(mMutex);
+                auto findFreeSlot = [this]() -> int {
+                    for (int i = 0; i < sNumBuffers; ++i)
+                    {
+                        const int candidate = (mWriteSlot + 1 + i) % sNumBuffers;
+                        if (mSlotReaders[candidate] == 0 && candidate != mLatestSlot)
+                            return candidate;
+                    }
+                    for (int i = 0; i < sNumBuffers; ++i)
+                    {
+                        const int candidate = (mWriteSlot + 1 + i) % sNumBuffers;
+                        if (mSlotReaders[candidate] == 0)
+                            return candidate;
+                    }
+                    return -1;
+                };
+
+                int nextSlot = findFreeSlot();
+                while (nextSlot < 0)
+                {
+                    mSlotFreeCv.wait(lock);
+                    nextSlot = findFreeSlot();
+                }
+                if (nextSlot == mLatestSlot)
+                    mLatestSlot = -1;
+                mWriteSlot = nextSlot;
+                discarded.swap(mBatchVector[mWriteSlot]);
+            }
+        }
+
+        void publish()
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mLatestSlot = mWriteSlot;
+        }
+
+        void releaseGLObjects(osg::State* state = nullptr) const override
+        {
+            osg::Drawable::releaseGLObjects(state);
+            if (mStateSet)
+                mStateSet->releaseGLObjects(state);
+            if (mDummyTexture)
+                mDummyTexture->releaseGLObjects(state);
+            std::lock_guard<std::mutex> lock(mMutex);
+            for (const auto& batches : mBatchVector)
+            {
+                for (const Batch& batch : batches)
+                {
+                    if (batch.mTexture)
+                        batch.mTexture->releaseGLObjects(state);
+                    if (batch.mVertexBuffer)
+                        batch.mVertexBuffer->releaseGLObjects(state);
+                    if (batch.mStateSet)
+                        batch.mStateSet->releaseGLObjects(state);
+                }
+            }
         }
 
         osg::StateSet* getDrawableStateSet() { return mStateSet; }
@@ -226,21 +326,26 @@ namespace MyGUIPlatform
 
     private:
         // 2 would be enough in most cases, use 4 to get stereo working
-        static const int sNumBuffers = 4;
+        static constexpr int sNumBuffers = 4;
 
-        // double buffering approach, to avoid the need for synchronization with the draw thread
+        // ring-buffered batches with synchronized Cull->Draw slot handoff
         std::vector<Batch> mBatchVector[sNumBuffers];
 
-        int mWriteTo;
-        mutable int mReadFrom;
+        mutable std::mutex mMutex;
+        mutable std::condition_variable mSlotFreeCv;
+        int mWriteSlot;
+        int mLatestSlot;
+        mutable std::array<int, sNumBuffers> mSlotReaders{};
 
         osg::ref_ptr<osg::Texture2D> mDummyTexture;
     };
 
     class OSGVertexBuffer : public MyGUI::IVertexBuffer
     {
-        osg::ref_ptr<osg::VertexBufferObject> mBuffer[2];
-        osg::ref_ptr<osg::UByteArray> mVertexArray[2];
+        static constexpr unsigned int sNumBuffers = 4;
+
+        osg::ref_ptr<osg::VertexBufferObject> mBuffer[sNumBuffers];
+        osg::ref_ptr<osg::UByteArray> mVertexArray[sNumBuffers];
 
         size_t mNeedVertexCount;
 
@@ -295,7 +400,7 @@ namespace MyGUIPlatform
     {
         if (mUsed)
         {
-            mCurrentBuffer = (mCurrentBuffer + 1) % 2;
+            mCurrentBuffer = (mCurrentBuffer + 1) % sNumBuffers;
             mUsed = false;
         }
         osg::UByteArray* array = mVertexArray[mCurrentBuffer];
@@ -308,13 +413,15 @@ namespace MyGUIPlatform
             array->resize(mNeedVertexCount * sizeof(MyGUI::Vertex));
         }
 
-        return (MyGUI::Vertex*)&(*array)[0];
+        return array->empty() ? nullptr : reinterpret_cast<MyGUI::Vertex*>(&(*array)[0]);
     }
 
     void OSGVertexBuffer::unlock()
     {
-        mVertexArray[mCurrentBuffer]->dirty();
-        mBuffer[mCurrentBuffer]->dirty();
+        if (mVertexArray[mCurrentBuffer])
+            mVertexArray[mCurrentBuffer]->dirty();
+        if (mBuffer[mCurrentBuffer])
+            mBuffer[mCurrentBuffer]->dirty();
     }
 
     osg::UByteArray* OSGVertexBuffer::create()
@@ -404,8 +511,12 @@ namespace MyGUIPlatform
 
     void RenderManager::shutdown()
     {
-        mGuiRoot->removeChildren(0, mGuiRoot->getNumChildren());
-        mSceneRoot->removeChild(mGuiRoot);
+        if (mGuiRoot)
+            mGuiRoot->removeChildren(0, mGuiRoot->getNumChildren());
+        if (mSceneRoot && mGuiRoot)
+            mSceneRoot->removeChild(mGuiRoot);
+        mGuiRoot = nullptr;
+        mDrawable = nullptr;
     }
 
     void RenderManager::enableShaders(Shader::ShaderManager& shaderManager)
@@ -435,6 +546,8 @@ namespace MyGUIPlatform
 
     void RenderManager::doRender(MyGUI::IVertexBuffer* buffer, MyGUI::ITexture* texture, size_t count)
     {
+        if (!buffer || !mDrawable)
+            return;
         Drawable::Batch batch;
         batch.mVertexCount = count;
         batch.mVertexBuffer = static_cast<OSGVertexBuffer*>(buffer)->getVertexBuffer();
@@ -444,7 +557,7 @@ namespace MyGUIPlatform
         if (OSGTexture* osgtexture = static_cast<OSGTexture*>(texture))
         {
             batch.mTexture = osgtexture->getTexture();
-            if (batch.mTexture->getDataVariance() == osg::Object::DYNAMIC)
+            if (batch.mTexture && batch.mTexture->getDataVariance() == osg::Object::DYNAMIC)
                 mDrawable->setDataVariance(osg::Object::DYNAMIC); // only for this frame, reset in begin()
             if (!mInjectState && osgtexture->getInjectState())
                 batch.mStateSet = osgtexture->getInjectState();
@@ -460,7 +573,10 @@ namespace MyGUIPlatform
         mInjectState = stateSet;
     }
 
-    void RenderManager::end() {}
+    void RenderManager::end()
+    {
+        mDrawable->publish();
+    }
 
     void RenderManager::update()
     {

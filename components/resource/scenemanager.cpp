@@ -680,6 +680,9 @@ namespace Resource
             SceneUtil::FindByNameVisitor nameFinder("Collision");
 
             auto node = result.getNode();
+            if (!node)
+                throw std::runtime_error(
+                    std::format("Error loading {}: reader returned null node", normalizedFilename.value()));
             node->accept(nameFinder);
             if (nameFinder.mFoundNode)
                 nameFinder.mFoundNode->setNodeMask(hiddenNodeMask);
@@ -714,10 +717,13 @@ namespace Resource
                     if (foundRigGeometry->getStateSet())
                         newRig->setStateSet(foundRigGeometry->getStateSet());
 
-                    if (osg::Group* parent = dynamic_cast<osg::Group*>(foundRigGeometry->getParent(0)))
+                    if (foundRigGeometry->getNumParents() > 0)
                     {
-                        parent->removeChild(foundRigGeometry);
-                        parent->addChild(newRig);
+                        if (osg::Group* parent = dynamic_cast<osg::Group*>(foundRigGeometry->getParent(0)))
+                        {
+                            parent->removeChild(foundRigGeometry);
+                            parent->addChild(newRig);
+                        }
                     }
                 }
             }
@@ -952,9 +958,8 @@ namespace Resource
 
     void SceneManager::shareState(osg::ref_ptr<osg::Node> node)
     {
-        mSharedStateMutex.lock();
+        std::lock_guard<std::mutex> lock(mSharedStateMutex);
         mSharedStateManager->share(node.get());
-        mSharedStateMutex.unlock();
     }
 
     osg::ref_ptr<osg::Node> SceneManager::loadErrorMarker()
@@ -1201,9 +1206,10 @@ namespace Resource
     {
         NodeResourceManager<std::string>::updateCache(referenceTime);
 
-        mSharedStateMutex.lock();
-        mSharedStateManager->prune();
-        mSharedStateMutex.unlock();
+        {
+            std::lock_guard<std::mutex> lock(mSharedStateMutex);
+            mSharedStateManager->prune();
+        }
 
         if (mIncrementalCompileOperation)
         {

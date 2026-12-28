@@ -69,6 +69,10 @@ namespace Terrain
         if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(key))
             return static_cast<osg::Node*>(obj.get());
 
+        std::lock_guard<std::mutex> lock(mMissMutex);
+        if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(key))
+            return static_cast<osg::Node*>(obj.get());
+
         const TerrainDrawable* templateGeometry = nullptr;
         const TemplateKey templateKey{ .mCenter = center, .mLod = lod };
         const auto pair = mCache->lowerBound(templateKey);
@@ -283,8 +287,6 @@ namespace Terrain
 
                 createCompositeMapGeometry(chunkSize, chunkCenter, osg::Vec4f(0, 0, 1, 1), *compositeMap);
 
-                mCompositeMapRenderer->addCompositeMap(compositeMap, false);
-
                 geometry->setCompositeMap(compositeMap);
                 geometry->setCompositeMapRenderer(mCompositeMapRenderer);
 
@@ -294,6 +296,8 @@ namespace Terrain
                 layer.mSpecular = false;
                 geometry->setPasses(::Terrain::createPasses(mSceneManager, std::vector<TextureLayer>(1, layer),
                     std::vector<osg::ref_ptr<osg::Texture2D>>(), 1, 1.f, false));
+
+                mCompositeMapRenderer->addCompositeMap(compositeMap, false);
             }
             else
             {
@@ -302,12 +306,12 @@ namespace Terrain
         }
 
         geometry->setupWaterBoundingBox(-1, chunkSize * mStorage->getCellWorldSize(mWorldspace) / numVerts);
+        geometry->setNodeMask(mNodeMask);
 
         if (!templateGeometry && compile && mSceneManager->getIncrementalCompileOperation())
         {
             mSceneManager->getIncrementalCompileOperation()->add(geometry);
         }
-        geometry->setNodeMask(mNodeMask);
 
         return geometry;
     }

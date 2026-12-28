@@ -1,6 +1,8 @@
 #include "buffercache.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 
 #include <osg/PrimitiveSet>
 
@@ -25,9 +27,11 @@ namespace
             || lodDeltas[Terrain::East]);
 
         size_t increment = static_cast<size_t>(1) << lodLevel;
+        osg::ref_ptr<IndexArrayType> indices(new IndexArrayType(osg::PrimitiveSet::TRIANGLES));
+        if (verts <= 1 || increment >= verts)
+            return indices;
         assert(increment < verts);
 
-        osg::ref_ptr<IndexArrayType> indices(new IndexArrayType(osg::PrimitiveSet::TRIANGLES));
         indices->reserve((verts - 1) * (verts - 1) * 2 * 3 / increment);
 
         size_t rowStart = 0, colStart = 0, rowEnd = verts - 1, colEnd = verts - 1;
@@ -71,13 +75,20 @@ namespace
         size_t innerStep = increment;
         if (anyDeltas)
         {
+            auto clampedOuterStep = [&](Terrain::Direction dir) -> size_t {
+                const size_t shift = lodDeltas[dir] + lodLevel;
+                if (shift >= sizeof(size_t) * 8)
+                    return verts - 1;
+                return std::min(static_cast<size_t>(1) << shift, static_cast<size_t>(verts - 1));
+            };
+
             // Now configure LOD transitions at the edges - this is pretty tedious,
             // and some very long and boring code, but it works great
 
             // South
             size_t row = 0;
-            size_t outerStep = static_cast<size_t>(1) << (lodDeltas[Terrain::South] + lodLevel);
-            for (size_t col = 0; col < verts - 1; col += outerStep)
+            size_t outerStep = clampedOuterStep(Terrain::South);
+            for (size_t col = 0; col + outerStep <= verts - 1; col += outerStep)
             {
                 indices->push_back(static_cast<IndexType>(verts * col + row));
                 indices->push_back(static_cast<IndexType>(verts * (col + outerStep) + row));
@@ -100,8 +111,8 @@ namespace
 
             // North
             row = verts - 1;
-            outerStep = size_t(1) << (lodDeltas[Terrain::North] + lodLevel);
-            for (size_t col = 0; col < verts - 1; col += outerStep)
+            outerStep = clampedOuterStep(Terrain::North);
+            for (size_t col = 0; col + outerStep <= verts - 1; col += outerStep)
             {
                 indices->push_back(static_cast<IndexType>(verts * (col + outerStep) + row));
                 indices->push_back(static_cast<IndexType>(verts * col + row));
@@ -124,8 +135,8 @@ namespace
 
             // West
             size_t col = 0;
-            outerStep = size_t(1) << (lodDeltas[Terrain::West] + lodLevel);
-            for (row = 0; row < verts - 1; row += outerStep)
+            outerStep = clampedOuterStep(Terrain::West);
+            for (row = 0; row + outerStep <= verts - 1; row += outerStep)
             {
                 indices->push_back(static_cast<IndexType>(verts * col + row + outerStep));
                 indices->push_back(static_cast<IndexType>(verts * col + row));
@@ -148,8 +159,8 @@ namespace
 
             // East
             col = verts - 1;
-            outerStep = size_t(1) << (lodDeltas[Terrain::East] + lodLevel);
-            for (row = 0; row < verts - 1; row += outerStep)
+            outerStep = clampedOuterStep(Terrain::East);
+            for (row = 0; row + outerStep <= verts - 1; row += outerStep)
             {
                 indices->push_back(static_cast<IndexType>(verts * col + row));
                 indices->push_back(static_cast<IndexType>(verts * col + row + outerStep));
@@ -192,12 +203,13 @@ namespace Terrain
         osg::ref_ptr<osg::Vec2Array> uvs(new osg::Vec2Array(osg::Array::BIND_PER_VERTEX));
         uvs->reserve(vertexCount);
 
+        const float denom = numVerts > 1 ? static_cast<float>(numVerts - 1) : 1.f;
         for (unsigned int col = 0; col < numVerts; ++col)
         {
             for (unsigned int row = 0; row < numVerts; ++row)
             {
-                const float u = col / static_cast<float>(numVerts - 1);
-                const float v = row / static_cast<float>(numVerts - 1);
+                const float u = col / denom;
+                const float v = row / denom;
                 uvs->push_back(osg::Vec2f(u, v));
             }
         }
@@ -221,7 +233,7 @@ namespace Terrain
 
         osg::ref_ptr<osg::DrawElements> buffer;
 
-        if (numVerts * numVerts <= (0xffffu))
+        if (static_cast<uint64_t>(numVerts) * numVerts <= 0xffffu)
             buffer = createIndexBuffer<osg::DrawElementsUShort>(flags, numVerts);
         else
             buffer = createIndexBuffer<osg::DrawElementsUInt>(flags, numVerts);

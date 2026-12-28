@@ -37,8 +37,8 @@ namespace MyGUIPlatform
             mInfo = mTarget->getInfo();
             mInfo.hOffset = mHOffset;
             mInfo.vOffset = mVOffset;
-            mInfo.pixScaleX = 1.f / mViewSize.width;
-            mInfo.pixScaleY = 1.f / mViewSize.height;
+            mInfo.pixScaleX = mViewSize.width > 0 ? 1.f / mViewSize.width : 0.f;
+            mInfo.pixScaleY = mViewSize.height > 0 ? 1.f / mViewSize.height : 0.f;
             return mInfo;
         }
 
@@ -76,6 +76,8 @@ namespace MyGUIPlatform
 
     float ScalingLayer::getScaleFactor(const MyGUI::IntSize& layerViewSize)
     {
+        if (layerViewSize.width <= 0 || layerViewSize.height <= 0)
+            return 0.f;
         MyGUI::IntSize viewSize = MyGUI::RenderManager::getInstance().getViewSize();
         float w = static_cast<float>(viewSize.width);
         float h = static_cast<float>(viewSize.height);
@@ -94,14 +96,18 @@ namespace MyGUIPlatform
     void ScalingLayer::renderToTarget(MyGUI::IRenderTarget* target, bool update)
     {
         MyGUI::IntSize globalViewSize = MyGUI::RenderManager::getInstance().getViewSize();
-        MyGUI::IntSize viewSize = globalViewSize;
         float scale = getScaleFactor(mViewSize);
+        if (scale <= 0.f || globalViewSize.width <= 0 || globalViewSize.height <= 0)
+            return;
+        MyGUI::IntSize viewSize = globalViewSize;
         viewSize.width = static_cast<int>(viewSize.width / scale);
         viewSize.height = static_cast<int>(viewSize.height / scale);
+        if (viewSize.width <= 0 || viewSize.height <= 0)
+            return;
 
-        float hoffset = (globalViewSize.width - mViewSize.width * getScaleFactor(mViewSize)) / 2.f
+        float hoffset = (globalViewSize.width - mViewSize.width * scale) / 2.f
             / static_cast<float>(globalViewSize.width);
-        float voffset = (globalViewSize.height - mViewSize.height * getScaleFactor(mViewSize)) / 2.f
+        float voffset = (globalViewSize.height - mViewSize.height * scale) / 2.f
             / static_cast<float>(globalViewSize.height);
 
         ProxyRenderTarget proxy(target, viewSize, hoffset, voffset);

@@ -283,7 +283,7 @@ namespace SceneUtil
         std::vector<LightSourceTransform> mLights;
 
         using LightSourceViewBoundCollection = std::vector<LightSourceViewBound>;
-        std::map<osg::observer_ptr<osg::Camera>, LightSourceViewBoundCollection> mLightsInViewSpace;
+        std::map<const osg::Camera*, LightSourceViewBoundCollection> mLightsInViewSpace;
 
         struct LightListStateKey
         {

@@ -94,13 +94,26 @@ namespace SceneUtil
         void releaseGLObjects(osg::State* state = nullptr) const override
         {
             osg::Drawable::releaseGLObjects(state);
-            const auto snap = mSnapshot;
+            const auto& snap = mSnapshot;
             if (!snap)
                 return;
-            if (snap->staticVbo)
-                snap->staticVbo->releaseGLObjects(state);
-            if (snap->ebo)
-                snap->ebo->releaseGLObjects(state);
+            if (state != nullptr)
+            {
+                if (snap->staticVbo)
+                    snap->staticVbo->releaseGLObjects(state);
+                if (snap->ebo)
+                    snap->ebo->releaseGLObjects(state);
+                return;
+            }
+            if (snap.use_count() > 2)
+                return;
+            const auto isUnsharedBuffer = [](const osg::BufferObject* bo) {
+                return bo && bo->referenceCount() <= static_cast<int>(1 + bo->getNumBufferData());
+            };
+            if (isUnsharedBuffer(snap->staticVbo.get()))
+                snap->staticVbo->releaseGLObjects(nullptr);
+            if (isUnsharedBuffer(snap->ebo.get()))
+                snap->ebo->releaseGLObjects(nullptr);
         }
 
         void drawImplementation(osg::RenderInfo& renderInfo) const override;

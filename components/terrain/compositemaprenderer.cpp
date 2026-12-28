@@ -21,6 +21,13 @@ namespace Terrain
 
     CompositeMapRenderer::~CompositeMapRenderer() = default;
 
+    void CompositeMapRenderer::releaseGLObjects(osg::State* state) const
+    {
+        osg::Drawable::releaseGLObjects(state);
+        if (mFBO)
+            mFBO->releaseGLObjects(state);
+    }
+
     void CompositeMapRenderer::drawImplementation(osg::RenderInfo& renderInfo) const
     {
         double dt = mTimer.time_s();
@@ -67,20 +74,20 @@ namespace Terrain
 
     void CompositeMapRenderer::compile(CompositeMap& compositeMap, osg::RenderInfo& renderInfo) const
     {
-        // if there are no more external references we can assume the texture is no longer required
-        if (compositeMap.mTexture->referenceCount() <= 1)
-        {
+        const auto abandonMap = [&]() {
             compositeMap.mCompiled = compositeMap.mDrawables.size();
+            compositeMap.mDrawables = std::vector<osg::ref_ptr<osg::Drawable>>();
+        };
+
+        // if there are no more external references we can assume the texture is no longer required
+        if (!compositeMap.mTexture || compositeMap.mTexture->referenceCount() <= 1)
+        {
+            abandonMap();
             return;
         }
 
         osg::State& state = *renderInfo.getState();
         osg::GLExtensions* ext = state.get<osg::GLExtensions>();
-
-        const auto abandonMap = [&]() {
-            compositeMap.mCompiled = compositeMap.mDrawables.size();
-            compositeMap.mDrawables = std::vector<osg::ref_ptr<osg::Drawable>>();
-        };
 
         if (!mFBO || !ext || !ext->isFrameBufferObjectSupported)
         {
@@ -88,16 +95,35 @@ namespace Terrain
             return;
         }
 
+        GLint prevDrawFbo = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevDrawFbo);
+
+        bool viewportChanged = false;
+        struct FboGuard
+        {
+            osg::FrameBufferObject* mFbo;
+            osg::GLExtensions* mExt;
+            osg::State& mState;
+            GLint mPrevDrawFbo;
+            bool& mViewportChanged;
+            ~FboGuard()
+            {
+                if (mViewportChanged)
+                    mState.haveAppliedAttribute(osg::StateAttribute::VIEWPORT);
+                if (mFbo)
+                    mFbo->setAttachment(osg::Camera::COLOR_BUFFER, osg::FrameBufferAttachment());
+                mExt->glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(mPrevDrawFbo));
+            }
+        } fboGuard{ mFBO.get(), ext, state, prevDrawFbo, viewportChanged };
+
         osg::FrameBufferAttachment attach(compositeMap.mTexture);
         mFBO->setAttachment(osg::Camera::COLOR_BUFFER, attach);
         mFBO->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
 
-        GLenum status = ext->glCheckFramebufferStatus(GL_FRAMEBUFFER_EXT);
+        GLenum status = ext->glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER_EXT);
 
         if (status != GL_FRAMEBUFFER_COMPLETE_EXT)
         {
-            GLuint fboId = state.getGraphicsContext() ? state.getGraphicsContext()->getDefaultFboId() : 0;
-            ext->glBindFramebuffer(GL_FRAMEBUFFER_EXT, fboId);
             OSG_ALWAYS << "Error attaching FBO" << std::endl;
             abandonMap();
             return;
@@ -110,6 +136,11 @@ namespace Terrain
         for (size_t i = compositeMap.mCompiled; i < compositeMap.mDrawables.size(); ++i)
         {
             osg::Drawable* drw = compositeMap.mDrawables[i];
+            if (!drw)
+            {
+                ++compositeMap.mCompiled;
+                continue;
+            }
             osg::StateSet* stateset = drw->getStateSet();
 
             if (stateset)
@@ -117,6 +148,7 @@ namespace Terrain
 
             renderInfo.getState()->apply();
 
+            viewportChanged = true;
             glViewport(0, 0, compositeMap.mTexture->getTextureWidth(), compositeMap.mTexture->getTextureHeight());
             drw->drawImplementation(renderInfo);
 
@@ -129,11 +161,6 @@ namespace Terrain
         }
         if (compositeMap.mCompiled == compositeMap.mDrawables.size())
             compositeMap.mDrawables = std::vector<osg::ref_ptr<osg::Drawable>>();
-
-        state.haveAppliedAttribute(osg::StateAttribute::VIEWPORT);
-
-        GLuint fboId = state.getGraphicsContext() ? state.getGraphicsContext()->getDefaultFboId() : 0;
-        ext->glBindFramebuffer(GL_FRAMEBUFFER_EXT, fboId);
     }
 
     void CompositeMapRenderer::setMinimumTimeAvailableForCompile(double time)

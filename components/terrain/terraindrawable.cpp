@@ -16,7 +16,9 @@ namespace Terrain
 
     TerrainDrawable::TerrainDrawable(const TerrainDrawable& copy, const osg::CopyOp& copyop)
         : osg::Geometry(copy, copyop)
+        , mWaterBoundingBox(copy.mWaterBoundingBox)
         , mPasses(copy.mPasses)
+        , mClusterCullingCallback(copy.mClusterCullingCallback)
         , mLightListCallback(copy.mLightListCallback)
     {
     }
@@ -66,9 +68,10 @@ namespace Terrain
         if (_cullingActive && cv->isCulled(getBoundingBox()))
             return;
 
-        bool shadowcam = cv->getCurrentCamera()->getName() == "ShadowCamera";
+        const osg::Camera* camera = cv->getCurrentCamera();
+        bool shadowcam = camera && camera->getName() == "ShadowCamera";
 
-        if (cv->getCullingMode() & osg::CullStack::CLUSTER_CULLING
+        if ((cv->getCullingMode() & osg::CullStack::CLUSTER_CULLING) && mClusterCullingCallback
             && clusterCull(mClusterCullingCallback, cv->getEyePoint(), shadowcam))
             return;
 

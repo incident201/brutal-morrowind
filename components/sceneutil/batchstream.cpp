@@ -308,6 +308,7 @@ namespace SceneUtil
         }
         if (!buffers.vertices.upload(*gl, GL_ARRAY_BUFFER_ARB, tag, slot.vertices.get(), slot.usedBytes, 256 * 1024))
         {
+            gl->glBindBuffer(GL_ARRAY_BUFFER_ARB, 0);
             if (!mUploadFailed.exchange(true))
                 Log(Debug::Warning) << "Disabling batch stream " << mIndex << " after vertex buffer allocation failure";
             return 0;

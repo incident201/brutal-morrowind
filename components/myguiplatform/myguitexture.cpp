@@ -31,8 +31,8 @@ namespace MyGUIPlatform
         , mFormat(MyGUI::PixelFormat::Unknow)
         , mUsage(MyGUI::TextureUsage::Default)
         , mNumElemBytes(0)
-        , mWidth(texture->getTextureWidth())
-        , mHeight(texture->getTextureHeight())
+        , mWidth(texture ? texture->getTextureWidth() : 0)
+        , mHeight(texture ? texture->getTextureHeight() : 0)
     {
     }
 

@@ -445,8 +445,15 @@ namespace Terrain
             for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
             {
                 ViewDataEntry& entry = vd->getEntry(i);
-                osg::BoundingBox bb = static_cast<TerrainDrawable*>(entry.mRenderingNode->asGroup()->getChild(0))
-                                          ->getWaterBoundingBox();
+                if (!entry.mRenderingNode)
+                    continue;
+                osg::Group* group = entry.mRenderingNode->asGroup();
+                if (!group || group->getNumChildren() == 0)
+                    continue;
+                auto* drawable = dynamic_cast<TerrainDrawable*>(group->getChild(0));
+                if (!drawable)
+                    continue;
+                osg::BoundingBox bb = drawable->getWaterBoundingBox();
                 if (!bb.valid())
                     continue;
                 osg::Vec3f ofs(

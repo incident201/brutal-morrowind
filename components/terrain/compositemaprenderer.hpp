@@ -36,6 +36,7 @@ namespace Terrain
         ~CompositeMapRenderer();
 
         void drawImplementation(osg::RenderInfo& renderInfo) const override;
+        void releaseGLObjects(osg::State* state = nullptr) const override;
 
         void compile(CompositeMap& compositeMap, osg::RenderInfo& renderInfo) const;
 

@@ -1,6 +1,7 @@
 #include "resourcesystem.hpp"
 
 #include <algorithm>
+#include <mutex>
 
 #include "animblendrulesmanager.hpp"
 #include "bgsmfilemanager.hpp"
@@ -36,7 +37,7 @@ namespace Resource
     ResourceSystem::~ResourceSystem()
     {
         // this has to be defined in the .cpp file as we can't delete incomplete types
-
+        std::unique_lock lock(mResourceManagersMutex);
         mResourceManagers.clear();
     }
 
@@ -72,9 +73,9 @@ namespace Resource
 
     void ResourceSystem::setExpiryDelay(double expiryDelay)
     {
-        for (std::vector<BaseResourceManager*>::iterator it = mResourceManagers.begin(); it != mResourceManagers.end();
-             ++it)
-            (*it)->setExpiryDelay(expiryDelay);
+        std::unique_lock lock(mResourceManagersMutex);
+        for (BaseResourceManager* manager : mResourceManagers)
+            manager->setExpiryDelay(expiryDelay);
 
         // NIF files aren't needed any more once the converted objects are cached in SceneManager / PhysicsShapeManager,
         // so no point in using an expiry delay
@@ -83,27 +84,28 @@ namespace Resource
 
     void ResourceSystem::updateCache(double referenceTime)
     {
-        for (std::vector<BaseResourceManager*>::iterator it = mResourceManagers.begin(); it != mResourceManagers.end();
-             ++it)
-            (*it)->updateCache(referenceTime);
+        std::shared_lock lock(mResourceManagersMutex);
+        for (BaseResourceManager* manager : mResourceManagers)
+            manager->updateCache(referenceTime);
     }
 
     void ResourceSystem::clearCache()
     {
-        for (std::vector<BaseResourceManager*>::iterator it = mResourceManagers.begin(); it != mResourceManagers.end();
-             ++it)
-            (*it)->clearCache();
+        std::shared_lock lock(mResourceManagersMutex);
+        for (BaseResourceManager* manager : mResourceManagers)
+            manager->clearCache();
     }
 
     void ResourceSystem::addResourceManager(BaseResourceManager* resourceMgr)
     {
+        std::unique_lock lock(mResourceManagersMutex);
         mResourceManagers.push_back(resourceMgr);
     }
 
     void ResourceSystem::removeResourceManager(BaseResourceManager* resourceMgr)
     {
-        std::vector<BaseResourceManager*>::iterator found
-            = std::find(mResourceManagers.begin(), mResourceManagers.end(), resourceMgr);
+        std::unique_lock lock(mResourceManagersMutex);
+        auto found = std::find(mResourceManagers.begin(), mResourceManagers.end(), resourceMgr);
         if (found != mResourceManagers.end())
             mResourceManagers.erase(found);
     }
@@ -115,16 +117,16 @@ namespace Resource
 
     void ResourceSystem::reportStats(unsigned int frameNumber, osg::Stats* stats) const
     {
-        for (std::vector<BaseResourceManager*>::const_iterator it = mResourceManagers.begin();
-             it != mResourceManagers.end(); ++it)
-            (*it)->reportStats(frameNumber, stats);
+        std::shared_lock lock(mResourceManagersMutex);
+        for (const BaseResourceManager* manager : mResourceManagers)
+            manager->reportStats(frameNumber, stats);
     }
 
     void ResourceSystem::releaseGLObjects(osg::State* state)
     {
-        for (std::vector<BaseResourceManager*>::const_iterator it = mResourceManagers.begin();
-             it != mResourceManagers.end(); ++it)
-            (*it)->releaseGLObjects(state);
+        std::shared_lock lock(mResourceManagersMutex);
+        for (BaseResourceManager* manager : mResourceManagers)
+            manager->releaseGLObjects(state);
     }
 
 }

@@ -97,15 +97,36 @@ namespace VFS
         return found->second->getStem();
     }
 
+    namespace
+    {
+        bool incrementPrefixUpperBound(std::string& prefix)
+        {
+            while (!prefix.empty())
+            {
+                const unsigned char last = static_cast<unsigned char>(prefix.back());
+                if (last < 0xFFu)
+                {
+                    prefix.back() = static_cast<char>(last + 1u);
+                    return true;
+                }
+                prefix.pop_back();
+            }
+            return false;
+        }
+    }
+
     RecursiveDirectoryRange Manager::getRecursiveDirectoryIterator(std::string_view path) const
     {
         if (path.empty())
             return { mIndex.begin(), mIndex.end() };
         std::string normalized = Path::normalizeFilename(path);
+        if (normalized.empty())
+            return { mIndex.begin(), mIndex.end() };
         const auto it = mIndex.lower_bound(normalized);
         if (it == mIndex.end() || !it->first.view().starts_with(normalized))
             return { it, it };
-        ++normalized.back();
+        if (!incrementPrefixUpperBound(normalized))
+            return { it, mIndex.end() };
         return { it, mIndex.lower_bound(normalized) };
     }
 
@@ -117,7 +138,8 @@ namespace VFS
         if (it == mIndex.end() || !it->first.view().starts_with(path.value()))
             return { it, it };
         std::string copy(path.value());
-        ++copy.back();
+        if (!incrementPrefixUpperBound(copy))
+            return { it, mIndex.end() };
         return { it, mIndex.lower_bound(copy) };
     }
 
