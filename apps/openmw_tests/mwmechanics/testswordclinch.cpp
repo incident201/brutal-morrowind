@@ -10,6 +10,7 @@
 #include <apps/openmw/mwrender/npcanimation.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
+#include <apps/openmw/mwworld/worldimp.hpp>
 
 #include <components/esm3/aisequence.hpp>
 #include <components/esm3/loadnpc.hpp>
@@ -21,8 +22,9 @@ namespace
     TEST(BrutalSwordClinch, OnlyAnEnemyOfThePlayerCanClaimThePair)
     {
         MWBase::Environment env;
-        MWWorld::ESMStore store;
-        env.setESMStore(store);
+        MWWorld::World world{ nullptr, -1, {}, {} };
+        env.setWorld(world);
+        env.setESMStore(world.getStore());
         MWClass::Npc::registerSelf();
         ESM::NPC npc;
         npc.blank();
