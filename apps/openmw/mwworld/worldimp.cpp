@@ -3969,12 +3969,12 @@ namespace MWWorld
 
     MWWorld::Ptr World::getPlayerPtr()
     {
-        return mPlayer->getPlayer();
+        return mPlayer ? mPlayer->getPlayer() : Ptr();
     }
 
     MWWorld::ConstPtr World::getPlayerConstPtr() const
     {
-        return mPlayer->getConstPlayer();
+        return mPlayer ? mPlayer->getConstPlayer() : ConstPtr();
     }
 
     void World::updateDialogueGlobals()

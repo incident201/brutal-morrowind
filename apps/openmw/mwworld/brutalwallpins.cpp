@@ -342,7 +342,7 @@ namespace MWWorld
                     }
                     dropped.getRefData().setReleasedEquipment(candidate.snapshot);
                     retryOnGround = candidate.allowGroundFallback && candidate.snapshot;
-                    initObjectInCell(dropped, *cell, !candidate.snapshot, false);
+                    dropped = initObjectInCell(dropped, *cell, !candidate.snapshot, false);
                     if (!dropped.getRefData().getBaseNode())
                         throw std::runtime_error("Released equipment scene preparation failed");
                     if (candidate.snapshot)

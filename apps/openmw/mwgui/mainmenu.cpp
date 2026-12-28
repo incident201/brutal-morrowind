@@ -37,6 +37,8 @@ namespace MWGui
         mVideo->setVFS(vfs);
 
         mVideo->playVideo("video\\menu_background.bik");
+        if (mVideo->getVideoWidth() <= 0 || mVideo->getVideoHeight() <= 0)
+            mFailed = true;
     }
 
     void MenuVideo::resize(int screenWidth, int screenHeight)
@@ -49,7 +51,7 @@ namespace MWGui
 
     void MenuVideo::update()
     {
-        if (!mVideo)
+        if (!mVideo || mFailed)
             return;
         const MWBase::WindowManager& windowManager = *MWBase::Environment::get().getWindowManager();
         if (windowManager.isWindowVisible())
@@ -63,6 +65,11 @@ namespace MWGui
             if (!mVideo->update())
             {
                 mVideo->playVideo("video\\menu_background.bik");
+                if (mVideo->getVideoWidth() <= 0 || mVideo->getVideoHeight() <= 0)
+                {
+                    mFailed = true;
+                    return;
+                }
                 mVideo->autoResize(Settings::gui().mStretchMenuBackground);
             }
             mVideo->commitFrame();

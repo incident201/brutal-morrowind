@@ -27,6 +27,7 @@ namespace MWGui
         MyGUI::ImageBox* mVideoBackground;
         VideoWidget* mVideo;
         bool mPaused = false;
+        bool mFailed = false;
 
     public:
         MenuVideo(const VFS::Manager* vfs);

@@ -244,13 +244,13 @@ namespace MWLua
             auto move = prepareMoveInto(GObject(source), GObject(dest));
             EXPECT_EQ(source.getCellRef().getCount(), 0);
             EXPECT_THROW(prepareMoveInto(GObject(source), GObject(dest)), std::runtime_error);
-            dest.getCellRef().setCount(0);
+            dest.getRefData().setDeletedByContentFile(true);
             move();
             EXPECT_EQ(source.getCellRef().getCount(false), -5);
             EXPECT_FALSE(source.getRefData().isEnabled());
             EXPECT_TRUE(world.getLocalScripts().isRunning(script.mId, source));
 
-            dest.getCellRef().setCount(1);
+            dest.getRefData().setDeletedByContentFile(false);
             source.getRefData().enable();
             source.getCellRef().setCount(3);
             move = prepareMoveInto(GObject(source), GObject(dest));
@@ -259,6 +259,63 @@ namespace MWLua
             EXPECT_EQ(source.getCellRef().getCount(false), 3);
             EXPECT_TRUE(source.getRefData().isEnabled());
             EXPECT_TRUE(world.getLocalScripts().isRunning(script.mId, source));
+        }
+
+        TEST(MWLuaMoveInto, SameFrameTeleportZeroCountDestinationStillReceivesItem)
+        {
+            MWBase::Environment env;
+            MWWorld::World world{ nullptr, -1, {}, {} };
+            auto& model = world.getWorldModel();
+            TestCompilerContext compiler;
+            MWScript::ScriptManager scripts{ world.getStore(), compiler, 0 };
+            env.setScriptManager(scripts);
+            env.setWorld(world);
+            env.setESMStore(world.getStore());
+            env.setWorldModel(model);
+            MWClass::Miscellaneous::registerSelf();
+            MWClass::Container::registerSelf();
+
+            ESM::Miscellaneous item;
+            item.blank();
+            item.mId = ESM::RefId::stringRefId("teleport_move_item");
+            world.getStore().insertStatic(item);
+            ESM::Container srcContainerRec;
+            srcContainerRec.blank();
+            srcContainerRec.mId = ESM::RefId::stringRefId("teleport_move_src");
+            world.getStore().insertStatic(srcContainerRec);
+            ESM::Container dstContainerRec;
+            dstContainerRec.blank();
+            dstContainerRec.mId = ESM::RefId::stringRefId("teleport_move_dst");
+            world.getStore().insertStatic(dstContainerRec);
+            world.getStore().setUp();
+
+            ESM::CellRef ref;
+            ref.blank();
+            ref.mRefID = srcContainerRec.mId;
+            MWWorld::LiveCellRef<ESM::Container> srcRef(ref, world.getStore().get<ESM::Container>().find(srcContainerRec.mId));
+            ref.mRefID = dstContainerRec.mId;
+            MWWorld::LiveCellRef<ESM::Container> dstRef(ref, world.getStore().get<ESM::Container>().find(dstContainerRec.mId));
+            ref.mRefID = item.mId;
+            ref.mCount = 2;
+            MWWorld::LiveCellRef<ESM::Miscellaneous> itemRef(ref, world.getStore().get<ESM::Miscellaneous>().find(item.mId));
+
+            const MWWorld::Ptr srcPtr(&srcRef);
+            const MWWorld::Ptr dstPtr(&dstRef);
+            model.registerPtr(srcPtr);
+            model.registerPtr(dstPtr);
+
+            auto& srcStore = srcPtr.getClass().getContainerStore(srcPtr);
+            const MWWorld::Ptr movedItem = *srcStore.add(MWWorld::Ptr(&itemRef), 2, false);
+            model.registerPtr(movedItem);
+
+            auto move = prepareMoveInto(GObject(movedItem), GObject(dstPtr));
+            // Simulate dst:teleport(...) queued after item:moveInto(dst) in the same frame.
+            dstPtr.getCellRef().setCount(0);
+            move();
+            dstPtr.getCellRef().setCount(1);
+
+            EXPECT_EQ(srcStore.count(item.mId), 0);
+            EXPECT_EQ(dstPtr.getClass().getContainerStore(dstPtr).count(item.mId), 2);
         }
 
         TEST(MWLuaMagicBindingsTest, activeSpellsAndEffectsPairsSurviveCoroutineCollection)

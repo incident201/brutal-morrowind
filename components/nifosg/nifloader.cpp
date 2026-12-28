@@ -244,19 +244,24 @@ namespace
             {
                 std::string key = it.first.as<std::string>();
 
-                if (key == "soft_effect" && NifOsg::Loader::getSoftEffectEnabled() && it.second.IsMap())
+                if (key == "soft_effect" && NifOsg::Loader::getSoftEffectEnabled()
+                    && (it.second.IsMap() || it.second.IsNull()))
                 {
                     SceneUtil::SoftEffectConfig config;
-                    config.mSize = it.second["size"].as<float>(config.mSize);
-                    config.mFalloff = it.second["falloff"].as<bool>(config.mFalloff);
-                    config.mFalloffDepth = it.second["falloffDepth"].as<float>(config.mFalloffDepth);
+                    if (it.second.IsMap())
+                    {
+                        config.mSize = it.second["size"].as<float>(config.mSize);
+                        config.mFalloff = it.second["falloff"].as<bool>(config.mFalloff);
+                        config.mFalloffDepth = it.second["falloffDepth"].as<float>(config.mFalloffDepth);
+                    }
 
                     SceneUtil::setupSoftEffect(*node, config);
                 }
-                else if (key == "distortion" && it.second.IsMap())
+                else if (key == "distortion" && (it.second.IsMap() || it.second.IsNull()))
                 {
                     SceneUtil::DistortionConfig config;
-                    config.mStrength = it.second["strength"].as<float>(config.mStrength);
+                    if (it.second.IsMap())
+                        config.mStrength = it.second["strength"].as<float>(config.mStrength);
 
                     SceneUtil::setupDistortion(*node, config);
                 }

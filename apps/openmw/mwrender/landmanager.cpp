@@ -32,10 +32,6 @@ namespace MWRender
         if (const auto cached = mCache->getRefFromObjectCacheOrNone(cellIndex))
             return *cached;
 
-        std::lock_guard<std::mutex> lock(mMissMutex);
-        if (const auto cached = mCache->getRefFromObjectCacheOrNone(cellIndex))
-            return *cached;
-
         std::shared_ptr<const ESMTerrain::LandObject> landObj = nullptr;
 
         if (ESM::isEsm4Ext(cellIndex.mWorldspace))

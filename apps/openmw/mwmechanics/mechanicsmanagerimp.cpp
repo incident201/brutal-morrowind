@@ -1402,8 +1402,8 @@ namespace MWMechanics
         else if (type == OT_Murder)
             fight = fightVictim = esmStore.get<ESM::GameSetting>().find("iFightKilling")->mValue.getInteger();
         else if (type == OT_Theft)
-            fight = fightVictim = static_cast<int>(
-                esmStore.get<ESM::GameSetting>().find("fFightStealing")->mValue.getFloat() * arg);
+            fight = fightVictim
+                = esmStore.get<ESM::GameSetting>().find("fFightStealing")->mValue.getInteger() * arg;
 
         bool reported = false;
 

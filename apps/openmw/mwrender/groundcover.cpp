@@ -334,10 +334,6 @@ namespace MWRender
         if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
             return static_cast<osg::Node*>(obj.get());
 
-        std::lock_guard<std::mutex> lock(mMissMutex);
-        if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
-            return static_cast<osg::Node*>(obj.get());
-
         InstanceMap instances;
         collectInstances(instances, size, center);
         osg::ref_ptr<osg::Node> node = createChunk(instances, center);

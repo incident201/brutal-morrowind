@@ -5,6 +5,7 @@
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/soundmanager.hpp"
+#include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/esmstore.hpp"
@@ -274,14 +275,13 @@ namespace MWLua
             if (text && Settings::gui().mSubtitles)
                 subtitle = std::string(*text);
             luaManager->addAction(
-                [obj = variant.object(), file = VFS::Path::Normalized(fileName), subtitle = std::move(subtitle),
-                    luaManager] {
+                [obj = variant.object(), file = VFS::Path::Normalized(fileName), subtitle = std::move(subtitle)] {
                     const MWWorld::Ptr ptr = obj.ptrOrEmpty();
                     if (ptr.isEmpty())
                         return;
                     MWBase::Environment::get().getSoundManager()->say(ptr, file);
                     if (subtitle)
-                        luaManager->addUIMessage(*subtitle);
+                        MWBase::Environment::get().getWindowManager()->messageBox(*subtitle);
                 },
                 "SayAction");
         };

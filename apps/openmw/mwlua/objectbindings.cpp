@@ -91,7 +91,9 @@ namespace MWLua
             // Undo the reservation even if the destination disappeared. Negative counts restock.
             source.getCellRef().setCount(rawCount);
             const MWWorld::Ptr target = destination.ptrOrEmpty();
-            if (target.isEmpty() || target.getBase()->isDeleted())
+            // Do not reject count == 0 here: object:teleport() temporarily sets count to 0
+            // before its queued TeleportAction runs later in the same frame.
+            if (target.isEmpty() || target.getRefData().isDeletedByContentFile())
                 return;
 
             auto& store = target.getClass().getContainerStore(target);

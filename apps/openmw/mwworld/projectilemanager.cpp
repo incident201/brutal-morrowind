@@ -1881,8 +1881,7 @@ namespace MWWorld
                 }
                 Ptr caster = impact.mCaster.ptrOrEmpty();
                 if (impact.mHadExplicitCaster
-                    && (caster.isEmpty() || !caster.isInCell() || caster.mRef->isDeleted()
-                        || !caster.getRefData().isEnabled()))
+                    && (caster.isEmpty() || !caster.isInCell() || caster.mRef->isDeleted()))
                     caster = Ptr();
                 if (caster.isEmpty())
                     caster = target;

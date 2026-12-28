@@ -44,11 +44,6 @@ namespace Terrain
         if (obj != nullptr)
             return static_cast<osg::Texture2D*>(obj.get());
 
-        std::lock_guard<std::mutex> lock(mMissMutex);
-        obj = mCache->getRefFromObjectCache(name);
-        if (obj != nullptr)
-            return static_cast<osg::Texture2D*>(obj.get());
-
         osg::ref_ptr<osg::Texture2D> texture(new osg::Texture2D(mSceneManager->getImageManager()->getImage(name)));
         texture->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
         texture->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);

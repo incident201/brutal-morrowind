@@ -517,6 +517,9 @@ namespace
                     break;
                 }
         }
+        std::error_code ec;
+        if (path.empty() || !std::filesystem::is_regular_file(path, ec))
+            return;
         try
         {
             auto marker = Recovery::protectionPath(path);

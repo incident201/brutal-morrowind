@@ -69,10 +69,6 @@ namespace Terrain
         if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(key))
             return static_cast<osg::Node*>(obj.get());
 
-        std::lock_guard<std::mutex> lock(mMissMutex);
-        if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(key))
-            return static_cast<osg::Node*>(obj.get());
-
         const TerrainDrawable* templateGeometry = nullptr;
         const TemplateKey templateKey{ .mCenter = center, .mLod = lod };
         const auto pair = mCache->lowerBound(templateKey);

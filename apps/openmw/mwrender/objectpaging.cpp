@@ -129,10 +129,6 @@ namespace MWRender
         if (const osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
             return static_cast<osg::Node*>(obj.get());
 
-        std::lock_guard<std::mutex> lock(mMissMutex);
-        if (const osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
-            return static_cast<osg::Node*>(obj.get());
-
         const unsigned char lod = static_cast<unsigned char>(lodFlags >> (4 * 4));
         osg::ref_ptr<osg::Node> node = createChunk(size, center, activeGrid, viewPoint, compile, lod);
         mCache->addEntryToObjectCache(id, node.get());

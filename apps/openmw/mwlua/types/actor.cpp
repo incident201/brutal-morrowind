@@ -2809,7 +2809,8 @@ namespace MWLua
                         attackerPtr = attacker->ptrOrEmpty();
                     const auto target = self.ptrOrEmpty();
                     if (target.isEmpty() || !target.isInCell() || !target.getClass().isActor()
-                        || !target.getRefData().isEnabled() || target.mRef->isDeleted())
+                        || !target.getRefData().isEnabled() || target.getRefData().isDeletedByContentFile()
+                        || (target.mRef->isDeleted() && !target.getRefData().getBaseNode()))
                         return;
                     auto& stats = target.getClass().getCreatureStats(target);
                     const bool aliveBefore = !stats.isDead();
