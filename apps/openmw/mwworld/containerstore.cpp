@@ -310,9 +310,17 @@ MWWorld::ContainerStoreIterator MWWorld::ContainerStore::unstack(const Ptr& ptr,
     newPtr.getRefData().setLuaScripts(nullptr);
     MWBase::Environment::get().getWorldModel()->registerPtr(newPtr);
 
-    const ESM::RefId& script = it->getClass().getScript(*it);
+    const ESM::RefId& script = newPtr.getClass().getScript(newPtr);
     if (!script.empty())
-        MWBase::Environment::get().getWorld()->getLocalScripts().add(script, *it);
+    {
+        const Ptr& contPtr = getPtr();
+        if (contPtr == MWBase::Environment::get().getWorld()->getPlayerPtr())
+            newPtr.mCell = nullptr;
+        else if (!contPtr.isEmpty())
+            newPtr.mCell = contPtr.getCell();
+        newPtr.mContainerStore = this;
+        MWBase::Environment::get().getWorld()->getLocalScripts().add(script, newPtr);
+    }
 
     remove(ptr, ptr.getCellRef().getCount() - count);
 
@@ -887,6 +895,27 @@ void MWWorld::ContainerStore::clearAllItemLuaScripts(bool unsetRefNums)
             if (unsetRefNums)
                 entry.mRef.unsetRefNum();
         }
+    };
+
+    clearList(mLists.mPotions);
+    clearList(mLists.mAppas);
+    clearList(mLists.mArmors);
+    clearList(mLists.mBooks);
+    clearList(mLists.mClothes);
+    clearList(mLists.mIngreds);
+    clearList(mLists.mLights);
+    clearList(mLists.mLockpicks);
+    clearList(mLists.mMiscItems);
+    clearList(mLists.mProbes);
+    clearList(mLists.mRepairs);
+    clearList(mLists.mWeapons);
+}
+
+void MWWorld::ContainerStore::clearAllItemLocalScripts(LocalScripts& localScripts)
+{
+    auto clearList = [&localScripts](auto& refList) {
+        for (auto& entry : refList.mList)
+            localScripts.remove(&entry.mRef);
     };
 
     clearList(mLists.mPotions);

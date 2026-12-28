@@ -364,12 +364,13 @@ namespace MWScript
 
         // execute script
         const auto& target = interpreterContext.getTarget();
-        if (!iter->second.mProgram.mInstructions.empty()
-            && iter->second.mInactive.find(target) == iter->second.mInactive.end())
+        CompiledScript& compiled = iter->second;
+        if (!compiled.mProgram.mInstructions.empty()
+            && compiled.mInactive.find(target) == compiled.mInactive.end())
         {
             try
             {
-                mInterpreter.run(iter->second.mProgram, interpreterContext);
+                mInterpreter.run(compiled.mProgram, interpreterContext);
                 return true;
             }
             catch (const MissingImplicitRefError& e)
@@ -380,7 +381,8 @@ namespace MWScript
             {
                 Log(Debug::Error) << "Execution of script " << name << " failed: " << e.what();
 
-                iter->second.mInactive.insert(target); // don't execute again.
+                if (auto current = mScripts.find(name); current != mScripts.end())
+                    current->second.mInactive.insert(target); // don't execute again.
             }
         }
         return false;

@@ -117,7 +117,7 @@ namespace MWWorld
             teleported.getClass()
                 .getCreatureStats(teleported)
                 .getActiveSpells()
-                .purgeEffect(actor, ESM::MagicEffect::WaterWalking);
+                .purgeEffect(teleported, ESM::MagicEffect::WaterWalking);
 
         MWBase::Environment::get().getLuaManager()->objectTeleported(teleported);
         return teleported;

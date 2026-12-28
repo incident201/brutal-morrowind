@@ -38,6 +38,7 @@ namespace MWClass
 namespace MWWorld
 {
     class ContainerStore;
+    class LocalScripts;
     class WorldModel;
 
     template <class PtrType>
@@ -424,6 +425,9 @@ namespace MWWorld
 
         /// Clear Lua scripts on every stored item (including zero-count tombstones), optionally unsetting RefNums.
         void clearAllItemLuaScripts(bool unsetRefNums = false);
+
+        /// Remove MWScript LocalScripts entries for every stored item (including zero-count tombstones).
+        void clearAllItemLocalScripts(LocalScripts& localScripts);
 
         /// Register stored items with WorldModel after copying or moving this container.
         void registerAllItems(WorldModel& model, bool copy);

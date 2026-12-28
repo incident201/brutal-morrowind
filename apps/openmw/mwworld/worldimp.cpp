@@ -811,15 +811,7 @@ namespace MWWorld
             || reference.getType() == ESM::Creature::sRecordId)
         {
             MWWorld::ContainerStore& container = reference.getClass().getContainerStore(reference);
-            for (MWWorld::ContainerStoreIterator it = container.begin(); it != container.end(); ++it)
-            {
-                const ESM::RefId& script = it->getClass().getScript(*it);
-                if (!script.empty())
-                {
-                    MWWorld::Ptr item = *it;
-                    mLocalScripts.remove(item);
-                }
-            }
+            container.clearAllItemLocalScripts(mLocalScripts);
         }
     }
 
