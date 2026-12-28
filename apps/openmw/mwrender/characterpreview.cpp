@@ -487,7 +487,7 @@ namespace MWRender
 
     void InventoryPreview::updatePtr(const MWWorld::Ptr& ptr)
     {
-        mCharacter = MWWorld::Ptr(ptr.getBase(), nullptr);
+        mCharacter = ptr.isEmpty() ? MWWorld::Ptr() : MWWorld::Ptr(ptr.getBase(), nullptr);
         if (mCharacter.isEmpty())
             mAnimation = nullptr;
     }
