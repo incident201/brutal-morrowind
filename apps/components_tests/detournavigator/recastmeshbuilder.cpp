@@ -23,6 +23,7 @@
 #include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 
 #include <DetourCommon.h>
 
@@ -31,6 +32,7 @@
 
 #include <array>
 #include <cmath>
+#include <new>
 
 namespace DetourNavigator
 {
@@ -237,6 +239,21 @@ namespace
             std::vector<int>({ 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 4, 5, 9, 4, 9, 8, 5, 6, 10, 5, 10,
                 9, 6, 7, 11, 6, 11, 10, 8, 9, 13, 8, 13, 12, 9, 10, 14, 9, 14, 13, 10, 11, 15, 10, 15, 14 }));
         EXPECT_EQ(recastMesh->getMesh().getAreaTypes(), std::vector<AreaType>(18, AreaType_ground));
+    }
+
+    TEST_F(DetourNavigatorRecastMeshBuilderTest, throwing_collector_releases_temporary_shape_references)
+    {
+        // Simulate a failed allocation while TriangleCollector appends to its vector.
+        struct ThrowingCollector final : JPH::TransformedShapeCollector
+        {
+            void AddHit(const JPH::TransformedShape&) override { throw std::bad_alloc(); }
+        } collector;
+
+        const JPH::TransformedShape object(JPH::RVec3::sZero(), JPH::Quat::sIdentity(),
+            new JPH::BoxShape(JPH::Vec3(1, 1, 2)), JPH::BodyID());
+        const auto initialRefs = object.mShape->GetRefCount();
+        EXPECT_THROW(object.CollectTransformedShapes(JPH::AABox::sBiggest(), collector), std::bad_alloc);
+        EXPECT_EQ(object.mShape->GetRefCount(), initialRefs);
     }
 
     TEST_F(DetourNavigatorRecastMeshBuilderTest, add_box_shape_should_produce_12_triangles)

@@ -15,6 +15,8 @@ function(openmw_fetch_jolt)
     set(USE_AVX512 OFF)
     set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF)
     set(CPP_RTTI_ENABLED ON)
+    # Release temporary shape references if an OpenMW collector throws.
+    set(CPP_EXCEPTIONS_ENABLED ON)
     set(DOUBLE_PRECISION ON)
     set(JPH_BUILD_SHARED_LIBS OFF)
     set(INTERPROCEDURAL_OPTIMIZATION OFF)
