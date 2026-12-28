@@ -1,5 +1,7 @@
 #include "movieaudiofactory.hpp"
 
+#include <atomic>
+
 #include <osg-ffmpeg-videoplayer/audiodecoder.hpp>
 #include <osg-ffmpeg-videoplayer/libavutildefines.hpp>
 #include <osg-ffmpeg-videoplayer/videostate.hpp>
@@ -73,8 +75,11 @@ namespace MWSound
 
         double getAudioClock() override
         {
-            return (double)getSampleOffset() / (double)mAudioContext->sample_rate
-                - MWBase::Environment::get().getSoundManager()->getTrackTimeDelay(mAudioTrack);
+            const double baseClock = (double)getSampleOffset() / (double)mAudioContext->sample_rate;
+            MWBase::SoundStream* track = mAudioTrack.load(std::memory_order_acquire);
+            if (!track)
+                return baseClock;
+            return baseClock - MWBase::Environment::get().getSoundManager()->getTrackTimeDelay(track);
         }
 
         void adjustAudioSettings(AVSampleFormat& sampleFormat, uint64_t& channelLayout, int& sampleRate) override
@@ -99,13 +104,12 @@ namespace MWSound
     public:
         ~MovieAudioDecoder()
         {
-            if (mAudioTrack)
-                MWBase::Environment::get().getSoundManager()->stopTrack(mAudioTrack);
-            mAudioTrack = nullptr;
+            if (MWBase::SoundStream* track = mAudioTrack.exchange(nullptr, std::memory_order_acq_rel))
+                MWBase::Environment::get().getSoundManager()->stopTrack(track);
             mDecoderBridge.reset();
         }
 
-        MWBase::SoundStream* mAudioTrack;
+        std::atomic<MWBase::SoundStream*> mAudioTrack;
         std::shared_ptr<MWSoundDecoderBridge> mDecoderBridge;
     };
 
@@ -170,7 +174,7 @@ namespace MWSound
             return decoder;
         }
 
-        decoder->mAudioTrack = sound;
+        decoder->mAudioTrack.store(sound, std::memory_order_release);
         return decoder;
     }
 

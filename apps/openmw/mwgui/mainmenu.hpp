@@ -3,7 +3,6 @@
 
 #include <memory>
 #include <optional>
-#include <thread>
 
 #include "savegamedialog.hpp"
 #include "windowbase.hpp"
@@ -27,15 +26,12 @@ namespace MWGui
     {
         MyGUI::ImageBox* mVideoBackground;
         VideoWidget* mVideo;
-        std::thread mThread;
-        bool mRunning;
-
-        void run();
+        bool mPaused = false;
 
     public:
         MenuVideo(const VFS::Manager* vfs);
         void resize(int w, int h);
-        void commitFrame();
+        void update();
         ~MenuVideo();
     };
 

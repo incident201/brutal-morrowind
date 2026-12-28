@@ -108,8 +108,9 @@ MovieAudioDecoder::~MovieAudioDecoder()
 
 void MovieAudioDecoder::setupFormat()
 {
-    if (mAudioResampler->mSwr)
+    if (mFormatSetup || mAudioResampler->mSwr)
         return; // already set up
+    mFormatSetup = true;
 
     AVSampleFormat inputSampleFormat = mAudioContext->sample_fmt;
 
@@ -182,7 +183,7 @@ int MovieAudioDecoder::synchronize_audio()
     int sample_skip = 0;
 
     // accumulate the clock difference
-    double diff = mVideoState->get_master_clock() - mVideoState->get_audio_clock();
+    double diff = mVideoState->get_master_clock() - this->getAudioClock();
     mAudioDiffAccum = diff + mAudioDiffAvgCoef * mAudioDiffAccum;
     if(mAudioDiffAvgCount < AUDIO_DIFF_AVG_NB)
         mAudioDiffAvgCount++;

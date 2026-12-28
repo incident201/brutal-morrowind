@@ -173,8 +173,11 @@ int PacketQueue::get(AVPacket *pkt, VideoState *is)
 
 void PacketQueue::flush()
 {
-    this->flushing = true;
-    this->cond.notify_one();
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        this->flushing = true;
+    }
+    this->cond.notify_all();
 }
 
 void PacketQueue::clear()
@@ -824,8 +827,10 @@ void VideoState::deinit()
 
     this->audioq.flush();
     this->videoq.flush();
-
-    mAudioDecoder.reset();
+    {
+        std::lock_guard<std::mutex> lock(this->pictq_mutex);
+        this->pictq_cond.notify_all();
+    }
 
     if (this->parse_thread)
     {
@@ -835,6 +840,8 @@ void VideoState::deinit()
     {
         this->video_thread.reset();
     }
+
+    mAudioDecoder.reset();
 
     if(this->audio_ctx)
         avcodec_free_context(&this->audio_ctx);

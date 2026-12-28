@@ -76,6 +76,7 @@ private:
     AutoAVPacket mPacket;
     AVFrame *mFrame;
     bool mGetNextPacket;
+    bool mFormatSetup = false;
 
     /* averaging filter for audio sync */
     double mAudioDiffAccum;

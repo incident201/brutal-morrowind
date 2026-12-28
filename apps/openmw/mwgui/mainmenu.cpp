@@ -5,7 +5,6 @@
 #include <MyGUI_RenderManager.h>
 #include <MyGUI_TextBox.h>
 
-#include <components/misc/frameratelimiter.hpp>
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
 #include <components/vfs/pathutil.hpp>
@@ -26,36 +25,7 @@
 
 namespace MWGui
 {
-    void MenuVideo::run()
-    {
-        Misc::FrameRateLimiter frameRateLimiter
-            = Misc::makeFrameRateLimiter(MWBase::Environment::get().getFrameRateLimit());
-        const MWBase::WindowManager& windowManager = *MWBase::Environment::get().getWindowManager();
-        bool paused = false;
-        while (mRunning)
-        {
-            if (windowManager.isWindowVisible())
-            {
-                if (paused)
-                {
-                    mVideo->resume();
-                    paused = false;
-                }
-                // If finished playing, start again
-                if (!mVideo->update())
-                    mVideo->playVideo("video\\menu_background.bik");
-            }
-            else if (!paused)
-            {
-                paused = true;
-                mVideo->pause();
-            }
-            frameRateLimiter.limit();
-        }
-    }
-
     MenuVideo::MenuVideo(const VFS::Manager* vfs)
-        : mRunning(true)
     {
         // Use black background to correct aspect ratio
         mVideoBackground = MyGUI::Gui::getInstance().createWidgetReal<MyGUI::ImageBox>(
@@ -67,7 +37,6 @@ namespace MWGui
         mVideo->setVFS(vfs);
 
         mVideo->playVideo("video\\menu_background.bik");
-        mThread = std::thread([this] { run(); });
     }
 
     void MenuVideo::resize(int screenWidth, int screenHeight)
@@ -78,16 +47,35 @@ namespace MWGui
         mVideo->setVisible(true);
     }
 
-    void MenuVideo::commitFrame()
+    void MenuVideo::update()
     {
-        if (mVideo)
+        if (!mVideo)
+            return;
+        const MWBase::WindowManager& windowManager = *MWBase::Environment::get().getWindowManager();
+        if (windowManager.isWindowVisible())
+        {
+            if (mPaused)
+            {
+                mVideo->resume();
+                mPaused = false;
+            }
+            // If finished playing, start again on the main thread
+            if (!mVideo->update())
+            {
+                mVideo->playVideo("video\\menu_background.bik");
+                mVideo->autoResize(Settings::gui().mStretchMenuBackground);
+            }
             mVideo->commitFrame();
+        }
+        else if (!mPaused)
+        {
+            mPaused = true;
+            mVideo->pause();
+        }
     }
 
     MenuVideo::~MenuVideo()
     {
-        mRunning = false;
-        mThread.join();
         try
         {
             MyGUI::Gui::getInstance().destroyWidget(mVideoBackground);
@@ -282,7 +270,7 @@ namespace MWGui
     void MainMenu::onFrame(float)
     {
         if (mVideo)
-            mVideo->commitFrame();
+            mVideo->update();
     }
 
     bool MainMenu::exit()
