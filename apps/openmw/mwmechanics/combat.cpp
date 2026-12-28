@@ -1362,6 +1362,11 @@ namespace MWMechanics
             const MWWorld::Ptr player = getPlayer();
             if (attacker != player && victim != player)
                 return false;
+            // The pair is protected from ordinary hits as soon as it is claimed. A blow against an NPC
+            // fighting someone else must stay a normal hit, with its reaction and crime report.
+            const MWWorld::Ptr& npc = attacker == player ? victim : attacker;
+            if (!npc.getClass().isNpc() || !npc.getClass().getCreatureStats(npc).getAiSequence().isInCombat(player))
+                return false;
             // Same threshold for both sides. NPCs do not rely on the guard-break flag here.
             if (strength < .8f || isBrutalWeakMeleeStrike(attacker))
                 return false;
@@ -1378,7 +1383,7 @@ namespace MWMechanics
             if (!mechanics->isBrutalChargedStrokeActive(victim))
                 return false;
             // requestSwordClinch checks weapons, distance, stamina and cooldown.
-            if (!mechanics->requestSwordClinch(player, attacker == player ? victim : attacker))
+            if (!mechanics->requestSwordClinch(player, npc))
                 return false;
             Log(Debug::Info) << "BRUTAL_CHARGED_CLINCH started by charged clash: attacker="
                              << attacker.getCellRef().getRefId() << " victim=" << victim.getCellRef().getRefId()

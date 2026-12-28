@@ -1116,7 +1116,7 @@ Two charged swings that meet head-on also start a clinch. When one lands, the
 struck fighter's own swing must already be moving, but still before its hit
 moment. A windup, a leap that has not landed or a shield braced ahead of the
 swing does not count. Both swings must have at least 80% strength. The fighters must face each other, and
-one of them must be the player. Exhausted and adrenaline strikes are excluded.
+one of them must be the player, with the NPC already in combat with them. Exhausted and adrenaline strikes are excluded.
 The weapon, distance, stamina and cooldown checks are the same as for a parry.
 The landing blow then deals no damage and the usual contest follows. If any
 check fails, the blow resolves normally. The entry is logged as
