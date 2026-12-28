@@ -47,14 +47,20 @@ namespace MWSound
 
         size_t getSampleOffset()
         {
+            if (!mAudioContext)
+                return 0;
 #if OPENMW_FFMPEG_5_OR_GREATER
-            const ssize_t clockDelay = (mFrameSize - mFramePos) / mOutputChannelLayout.nb_channels
+            const int channels = mOutputChannelLayout.nb_channels;
 #else
-            const ssize_t clockDelay = (mFrameSize - mFramePos)
-                / av_get_channel_layout_nb_channels(mOutputChannelLayout)
+            const int channels = av_get_channel_layout_nb_channels(mOutputChannelLayout);
 #endif
-                / av_get_bytes_per_sample(mOutputSampleFormat);
-            return static_cast<size_t>(static_cast<ssize_t>(mAudioClock * mAudioContext->sample_rate) - clockDelay);
+            const int bytesPerSample = av_get_bytes_per_sample(mOutputSampleFormat);
+            if (channels <= 0 || bytesPerSample <= 0)
+                return 0;
+            const ssize_t pending = mFrameSize >= mFramePos ? static_cast<ssize_t>(mFrameSize - mFramePos) : 0;
+            const ssize_t clockDelay = pending / channels / bytesPerSample;
+            const ssize_t samples = static_cast<ssize_t>(mAudioClock * mAudioContext->sample_rate) - clockDelay;
+            return samples > 0 ? static_cast<size_t>(samples) : 0;
         }
 
         std::string getStreamName()

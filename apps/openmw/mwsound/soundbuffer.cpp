@@ -153,6 +153,8 @@ namespace MWSound
         mBufferFileNameMap.clear();
         mBufferNameMap.clear();
         mUnusedBuffers.clear();
+        mSoundBuffers.clear();
+        mBufferCacheSize = 0;
     }
 
     SoundBuffer* SoundBufferPool::insertSound(VFS::Path::NormalizedView fileName)

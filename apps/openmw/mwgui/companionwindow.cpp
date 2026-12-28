@@ -116,6 +116,8 @@ namespace MWGui
 
     void CompanionWindow::onNameFilterChanged(MyGUI::EditBox* sender)
     {
+        if (!mSortModel)
+            return;
         mSortModel->setNameFilter(sender->getCaption());
         mItemView->update();
     }

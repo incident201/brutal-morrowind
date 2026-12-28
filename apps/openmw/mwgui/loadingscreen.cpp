@@ -1,9 +1,13 @@
 #include "loadingscreen.hpp"
 
 #include <array>
+#include <atomic>
 
 #include <osgViewer/Viewer>
 
+#include <osg/FrameBufferObject>
+#include <osg/GLExtensions>
+#include <osg/Multisample>
 #include <osg/Texture2D>
 
 #include <MyGUI_Gui.h>
@@ -30,6 +34,76 @@
 namespace MWGui
 {
 
+    class CopyFramebufferToTextureCallback : public osg::Camera::DrawCallback
+    {
+    public:
+        explicit CopyFramebufferToTextureCallback(osg::Texture2D* texture, bool armed = false)
+            : mOneshot(armed)
+            , mTexture(texture)
+        {
+        }
+
+        void operator()(osg::RenderInfo& renderInfo) const override
+        {
+            if (!mOneshot.exchange(false, std::memory_order_acq_rel))
+                return;
+
+            osg::State* state = renderInfo.getState();
+            const osg::Camera* camera = renderInfo.getCurrentCamera();
+            if (!state || !camera || !camera->getViewport())
+                return;
+
+            const osg::GLExtensions* ext = state->get<osg::GLExtensions>();
+            if (ext && ext->isFrameBufferObjectSupported)
+            {
+                GLint readFbo = 0;
+                GLint drawFbo = 0;
+                if (ext->glBlitFramebuffer)
+                {
+                    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &readFbo);
+                    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &drawFbo);
+                }
+                else
+                {
+                    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &readFbo);
+                    drawFbo = readFbo;
+                }
+                if (readFbo != 0)
+                {
+                    // GL_SAMPLE_BUFFERS / GL_SAMPLES query the currently bound DRAW FBO per GL spec.
+                    if (readFbo != drawFbo)
+                    {
+                        if (!ext->glBindFramebuffer)
+                            return;
+                        ext->glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(readFbo));
+                    }
+                    GLint sampleBuffers = 0;
+                    GLint samples = 0;
+                    glGetIntegerv(GL_SAMPLE_BUFFERS_ARB, &sampleBuffers);
+                    glGetIntegerv(GL_SAMPLES_ARB, &samples);
+                    if (readFbo != drawFbo)
+                        ext->glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(drawFbo));
+                    if (sampleBuffers > 0 || samples > 0)
+                        return;
+                }
+            }
+
+            const osg::Viewport* viewPort = camera->getViewport();
+            int w = static_cast<int>(viewPort->width());
+            int h = static_cast<int>(viewPort->height());
+            if (w <= 0 || h <= 0)
+                return;
+            mTexture->copyTexImage2D(*state, 0, 0, w, h);
+        }
+
+        void reset() { mOneshot.store(true, std::memory_order_release); }
+        void disarm() { mOneshot.store(false, std::memory_order_release); }
+
+    private:
+        mutable std::atomic<bool> mOneshot{ false };
+        osg::ref_ptr<osg::Texture2D> mTexture;
+    };
+
     LoadingScreen::LoadingScreen(Resource::ResourceSystem* resourceSystem, osgViewer::Viewer* viewer)
         : WindowBase("openmw_loading_screen.layout")
         , mResourceSystem(resourceSystem)
@@ -51,10 +125,30 @@ namespace MWGui
 
         mProgressBar->setScrollViewPage(1);
 
+        // Attach the disarmed initial-draw callback once during startup before any frame is
+        // submitted so DrawThreadPerContext never races with add/removeInitialDrawCallback().
+        if (mViewer && mViewer->getCamera())
+        {
+            mTexture = new osg::Texture2D;
+            mTexture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+            mTexture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+            mTexture->setInternalFormat(GL_RGB);
+            mTexture->setResizeNonPowerOfTwoHint(false);
+            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture, false);
+            mViewer->getCamera()->addInitialDrawCallback(mCopyFramebufferToTextureCallback);
+        }
+
         findSplashScreens();
     }
 
-    LoadingScreen::~LoadingScreen() {}
+    LoadingScreen::~LoadingScreen()
+    {
+        if (mViewer && mViewer->getCamera() && mCopyFramebufferToTextureCallback)
+            mViewer->getCamera()->removeInitialDrawCallback(mCopyFramebufferToTextureCallback);
+        if (mSceneImage)
+            mSceneImage->setRenderItemTexture(nullptr);
+        mGuiTexture.reset();
+    }
 
     void LoadingScreen::findSplashScreens()
     {
@@ -108,32 +202,6 @@ namespace MWGui
         else
             return mTargetFrameRate;
     }
-
-    class CopyFramebufferToTextureCallback : public osg::Camera::DrawCallback
-    {
-    public:
-        CopyFramebufferToTextureCallback(osg::Texture2D* texture)
-            : mOneshot(true)
-            , mTexture(texture)
-        {
-        }
-
-        void operator()(osg::RenderInfo& renderInfo) const override
-        {
-            const osg::Viewport* viewPort = renderInfo.getCurrentCamera()->getViewport();
-            int w = static_cast<int>(viewPort->width());
-            int h = static_cast<int>(viewPort->height());
-            mTexture->copyTexImage2D(*renderInfo.getState(), 0, 0, w, h);
-
-            mOneshot = false;
-        }
-
-        void reset() { mOneshot = true; }
-
-    private:
-        mutable bool mOneshot;
-        osg::ref_ptr<osg::Texture2D> mTexture;
-    };
 
     class DontComputeBoundCallback : public osg::Node::ComputeBoundingSphereCallback
     {
@@ -189,6 +257,11 @@ namespace MWGui
         }
         else
             mImportantLabel = false; // label was already shown on loading screen
+
+        // Only disarm the atomic oneshot here; mutating Camera::_initialDrawCallback
+        // while DrawThreadPerContext may still be drawing the previous frame is unsafe.
+        if (mCopyFramebufferToTextureCallback)
+            mCopyFramebufferToTextureCallback->disarm();
 
         mViewer->getSceneData()->setComputeBoundingSphereCallback(nullptr);
         mViewer->getSceneData()->dirtyBound();
@@ -297,14 +370,14 @@ namespace MWGui
             mGuiTexture = std::make_unique<MyGUIPlatform::OSGTexture>(mTexture);
         }
 
-        if (!mCopyFramebufferToTextureCallback)
+        if (!mCopyFramebufferToTextureCallback && mViewer && mViewer->getCamera())
         {
-            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture);
+            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture, false);
+            mViewer->getCamera()->addInitialDrawCallback(mCopyFramebufferToTextureCallback);
         }
 
-        mViewer->getCamera()->removeInitialDrawCallback(mCopyFramebufferToTextureCallback);
-        mViewer->getCamera()->addInitialDrawCallback(mCopyFramebufferToTextureCallback);
-        mCopyFramebufferToTextureCallback->reset();
+        if (mCopyFramebufferToTextureCallback)
+            mCopyFramebufferToTextureCallback->reset();
 
         mSplashImage->setBackgroundImage({});
         mSplashImage->setVisible(false);

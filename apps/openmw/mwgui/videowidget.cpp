@@ -22,7 +22,11 @@ namespace MWGui
         setNeedKeyFocus(true);
     }
 
-    VideoWidget::~VideoWidget() = default;
+    VideoWidget::~VideoWidget()
+    {
+        setRenderItemTexture(nullptr);
+        mTexture.reset();
+    }
 
     void VideoWidget::setVFS(const VFS::Manager* vfs)
     {
@@ -45,6 +49,9 @@ namespace MWGui
         }
 
         mPlayer->playVideo(std::move(videoStream), video);
+
+        setRenderItemTexture(nullptr);
+        mTexture.reset();
 
         osg::ref_ptr<osg::Texture2D> texture = mPlayer->getVideoTexture();
         if (!texture)
@@ -79,6 +86,8 @@ namespace MWGui
 
     void VideoWidget::stop()
     {
+        setRenderItemTexture(nullptr);
+        mTexture.reset();
         mPlayer->close();
     }
 

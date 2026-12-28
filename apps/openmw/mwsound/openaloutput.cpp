@@ -555,8 +555,14 @@ namespace MWSound
         }
 
         mFrameSize = static_cast<ALuint>(framesToBytes(1, chans, type));
-        mBufferSize = static_cast<ALuint>(sBufferLength * mSampleRate);
-        mBufferSize *= mFrameSize;
+        if (mSampleRate <= 0 || mFrameSize == 0)
+        {
+            Log(Debug::Error) << "Invalid stream audio parameters (sampleRate=" << mSampleRate
+                              << ", frameSize=" << mFrameSize << ")";
+            return false;
+        }
+        const ALuint framesPerBuffer = std::max<ALuint>(1, static_cast<ALuint>(sBufferLength * mSampleRate));
+        mBufferSize = framesPerBuffer * mFrameSize;
         mScratchBuffer.resize(mBufferSize);
 
         if (getLoudnessData)
@@ -584,6 +590,7 @@ namespace MWSound
 
     double OpenAL_SoundStream::getStreamDelay() const
     {
+        std::lock_guard<std::mutex> lock(mStateMutex);
         ALint state = AL_STOPPED;
         double d = 0.0;
         ALint offset;
@@ -776,7 +783,7 @@ namespace MWSound
         {
             reopened = alcReopenDeviceSOFT(mDevice, nullptr, mContextAttributes.data());
             if (reopened == AL_TRUE && !mDefaultDeviceThread)
-                mDefaultDeviceThread = std::make_unique<DefaultDeviceThread>(*this);
+                mDefaultDeviceThread = std::make_unique<DefaultDeviceThread>(*this, getDeviceName(mDevice));
         }
         if (reopened == AL_FALSE)
             Log(Debug::Error) << "Failed to reopen audio device";
@@ -841,8 +848,8 @@ namespace MWSound
                 alcGetIntegerv(mDevice, ALC_NUM_HRTF_SPECIFIERS_SOFT, 1, &numHrtf);
                 for (ALCint i = 0; i < numHrtf; ++i)
                 {
-                    const ALCchar* entry = alcGetStringiSOFT(mDevice, ALC_HRTF_SPECIFIER_SOFT, i);
-                    if (hrtfname == entry)
+                    const ALCchar* entry = alcGetStringiSOFT ? alcGetStringiSOFT(mDevice, ALC_HRTF_SPECIFIER_SOFT, i) : nullptr;
+                    if (entry && hrtfname == entry)
                     {
                         index = i;
                         break;

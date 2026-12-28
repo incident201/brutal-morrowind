@@ -198,6 +198,8 @@ bool MWDialogue::Filter::testPlayer(const ESM::DialInfo& info) const
     // check cell
     if (!info.mCell.empty())
     {
+        if (!player.isInCell())
+            return false;
         // supports partial matches, just like getPcCell
         std::string_view playerCell = MWBase::Environment::get().getWorld()->getCellName(player.getCell());
         if (!Misc::StringUtils::ciStartsWith(playerCell, info.mCell.getRefIdString()))
@@ -600,6 +602,8 @@ bool MWDialogue::Filter::getSelectStructBoolean(const SelectWrapper& select) con
 
         case ESM::DialogueCondition::Function_NotCell:
         {
+            if (!mActor.isInCell())
+                return true;
             std::string_view actorCell = MWBase::Environment::get().getWorld()->getCellName(mActor.getCell());
             return !Misc::StringUtils::ciStartsWith(actorCell, select.getCellName());
         }

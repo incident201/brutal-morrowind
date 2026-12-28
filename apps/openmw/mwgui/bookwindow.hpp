@@ -15,6 +15,7 @@ namespace MWGui
         BookWindow();
 
         void setPtr(const MWWorld::Ptr& book) override;
+        void clear() override { mBook = MWWorld::Ptr(); }
         void setInventoryAllowed(bool allowed);
 
         void onResChange(int, int) override { center(); }

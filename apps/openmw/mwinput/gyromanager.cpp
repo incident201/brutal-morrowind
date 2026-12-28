@@ -31,7 +31,7 @@ namespace MWInput
                 };
                 return 0.0f;
             }();
-            if (std::abs(value) <= threshold)
+            if (!std::isfinite(value) || std::abs(value) <= threshold)
                 return 0;
             return value;
         }
@@ -39,7 +39,7 @@ namespace MWInput
 
     void GyroManager::update(float dt, std::array<float, 3> values) const
     {
-        if (mGuiCursorEnabled)
+        if (mGuiCursorEnabled || !std::isfinite(dt))
             return;
 
         const float threshold = Settings::input().mGyroInputThreshold;

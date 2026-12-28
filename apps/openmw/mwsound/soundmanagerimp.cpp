@@ -1056,7 +1056,10 @@ namespace MWSound
         if (mWarmQueue == nullptr)
             return;
         MWBase::World* world = MWBase::Environment::get().getWorld();
-        const MWWorld::Cell* cell = world->getPlayerPtr().getCell()->getCell();
+        const MWWorld::ConstPtr player = world->getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
+            return;
+        const MWWorld::Cell* cell = player.getCell()->getCell();
         if (cell == mLastWarmedCell)
             return;
         mLastWarmedCell = cell;
@@ -1134,6 +1137,8 @@ namespace MWSound
     {
         MWBase::World* world = MWBase::Environment::get().getWorld();
         const MWWorld::ConstPtr player = world->getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
+            return;
         auto cell = player.getCell()->getCell();
 
         if (!cell->isExterior() && !cell->isQuasiExterior())
@@ -1150,6 +1155,8 @@ namespace MWSound
     {
         MWBase::World* world = MWBase::Environment::get().getWorld();
         const MWWorld::ConstPtr player = world->getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
+            return;
 
         const MWWorld::Cell* curcell = player.getCell()->getCell();
         const auto update = mWaterSoundUpdater.update(player, *world);
@@ -1618,6 +1625,8 @@ namespace MWSound
         mActiveSounds.clear();
         mUnderwaterSound = nullptr;
         mNearWaterSound = nullptr;
+        mCurrentRegionSound = nullptr;
+        mLastCell = nullptr;
 
         for (SaySoundMap::value_type& snd : mSaySoundsQueue)
             mOutput->finishStream(snd.second.mStream.get());

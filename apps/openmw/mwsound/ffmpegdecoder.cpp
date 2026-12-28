@@ -57,9 +57,12 @@ namespace MWSound
                 return AVERROR_EOF;
             if (count > std::numeric_limits<int>::max())
                 return AVERROR_BUG;
-            for (const auto& [offset, value] : self.mPatchedBytes)
-                if (offset >= pos && offset < pos + count)
-                    buf[offset - pos] = static_cast<uint8_t>(value);
+            if (pos >= 0)
+            {
+                for (const auto& [offset, value] : self.mPatchedBytes)
+                    if (offset >= pos && offset < pos + count)
+                        buf[offset - pos] = static_cast<uint8_t>(value);
+            }
             return static_cast<int>(count);
         }
         catch (std::exception&)
@@ -89,11 +92,17 @@ namespace MWSound
 
         if (whence == AVSEEK_SIZE)
         {
-            size_t prev = stream.tellg();
+            const std::streampos prev = stream.tellg();
+            if (prev == std::streampos(-1))
+                return -1;
             stream.seekg(0, std::ios_base::end);
-            size_t size = stream.tellg();
+            const std::streampos size = stream.tellg();
+            stream.clear();
             stream.seekg(prev, std::ios_base::beg);
-            return size - self.mStreamBase;
+            if (size == std::streampos(-1))
+                return -1;
+            const std::streamoff sizeOff = std::streamoff(size);
+            return sizeOff >= self.mStreamBase ? int64_t(sizeOff - self.mStreamBase) : -1;
         }
 
         if (whence == SEEK_SET)
@@ -105,7 +114,13 @@ namespace MWSound
         else
             return -1;
 
-        return std::streamoff(stream.tellg()) - self.mStreamBase;
+        if (!stream)
+            return -1;
+        const std::streampos pos = stream.tellg();
+        if (pos == std::streampos(-1))
+            return -1;
+        const std::streamoff posOff = std::streamoff(pos);
+        return posOff >= self.mStreamBase ? int64_t(posOff - self.mStreamBase) : -1;
     }
 
     /* Used by getAV*Data to search for more compressed data, and buffer it in the
@@ -420,12 +435,13 @@ namespace MWSound
         // header leaves parameters incomplete (mp3 gets sample rate and channel
         // count from the first decoded frame). Mislabelled files fail this
         // attempt and take the probed path below.
+        const std::string fnameStr(fname.value());
         bool opened = false;
         if (const AVInputFormat* fmt = guessFormat(fname))
         {
             // Lenient demuxers (mp3) can accept mislabelled data and produce a
             // stream with empty parameters; that counts as a failed attempt too.
-            opened = openContext(fname.value().data(), fmt, true, ioCtx, formatCtxPtr, stream)
+            opened = openContext(fnameStr.c_str(), fmt, true, ioCtx, formatCtxPtr, stream)
                 && hasCompleteAudioParameters(**stream);
             if (!opened)
             {
@@ -434,7 +450,7 @@ namespace MWSound
             }
         }
 
-        if (!opened && !openContext(fname.value().data(), nullptr, false, ioCtx, formatCtxPtr, stream))
+        if (!opened && !openContext(fnameStr.c_str(), nullptr, false, ioCtx, formatCtxPtr, stream))
             throw std::runtime_error("Failed to open input");
 
         // Opening is done, so the bytes it read are exactly the prefix the next open of this file needs.
@@ -503,6 +519,9 @@ namespace MWSound
         mIoCtx.reset();
         mDataStream.reset();
         mStreamBase = 0;
+        mFrameSize = 0;
+        mFramePos = 0;
+        mNextPts = 0.0;
         mPatchedBytes.clear();
     }
 
@@ -661,13 +680,23 @@ namespace MWSound
 
     size_t FFmpegDecoder::getSampleOffset()
     {
+        if (!mCodecCtx)
+            return 0;
 #if OPENMW_FFMPEG_5_OR_GREATER
-        std::size_t delay = (mFrameSize - mFramePos) / mOutputChannelLayout.nb_channels
+        const int channels = mOutputChannelLayout.nb_channels;
 #else
-        std::size_t delay = (mFrameSize - mFramePos) / av_get_channel_layout_nb_channels(mOutputChannelLayout)
+        const int channels = av_get_channel_layout_nb_channels(mOutputChannelLayout);
 #endif
-            / av_get_bytes_per_sample(mOutputSampleFormat);
-        return static_cast<std::size_t>(mNextPts * mCodecCtx->sample_rate) - delay;
+        const int bytesPerSample = av_get_bytes_per_sample(mOutputSampleFormat);
+        if (channels <= 0 || bytesPerSample <= 0)
+            return 0;
+        const std::size_t pending = mFrameSize >= mFramePos ? (mFrameSize - mFramePos) : 0;
+        const std::size_t delay = pending / static_cast<std::size_t>(channels) / static_cast<std::size_t>(bytesPerSample);
+        const double ptsSamplesD = mNextPts * mCodecCtx->sample_rate;
+        if (!std::isfinite(ptsSamplesD) || ptsSamplesD <= 0.0)
+            return 0;
+        const std::size_t ptsSamples = static_cast<std::size_t>(ptsSamplesD);
+        return ptsSamples > delay ? (ptsSamples - delay) : 0;
     }
 
     FFmpegDecoder::FFmpegDecoder(const VFS::Manager* vfs, HeadCache* headCache, bool recordHead)

@@ -243,6 +243,11 @@ namespace MWGui
         mPlayerGold->setCoord(8, mPlayerGold->getTop(), mPlayerGold->getTextSize().width, mPlayerGold->getHeight());
     }
 
+    void TravelWindow::onFrame(float dt)
+    {
+        checkReferenceAvailable();
+    }
+
     void TravelWindow::onReferenceUnavailable()
     {
         MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Travel);

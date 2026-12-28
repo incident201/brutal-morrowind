@@ -296,7 +296,8 @@ namespace MWGui
 
     void HUD::onFrame(float dt)
     {
-        LocalMapBase::onFrame(dt);
+        if (mActiveCell)
+            LocalMapBase::onFrame(dt);
         const int hudOffset = Settings::game().mBrutalEnabled && Settings::game().mBrutalAdrenalineHud ? 18 : 0;
         if (mBrutalHudOffset != hudOffset)
         {
@@ -628,7 +629,7 @@ namespace MWGui
         mSpellBox->clearUserStrings();
         mSpellBox->setUserData(MyGUI::Any::Null);
 
-        mActiveCell = nullptr;
+        clearLocalMap();
     }
 
     void HUD::customMarkerCreated(MyGUI::Widget* marker)

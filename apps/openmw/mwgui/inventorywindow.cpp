@@ -156,7 +156,11 @@ namespace MWGui
         adjustPanes();
     }
 
-    InventoryWindow::~InventoryWindow() = default;
+    InventoryWindow::~InventoryWindow()
+    {
+        if (mAvatarImage)
+            mAvatarImage->setRenderItemTexture(nullptr);
+    }
 
     void InventoryWindow::adjustPanes()
     {
@@ -209,6 +213,8 @@ namespace MWGui
         mTradeModel = nullptr;
         mSortModel = nullptr;
         mItemView->setModel(nullptr);
+        if (mPreview)
+            mPreview->updatePtr(MWWorld::Ptr());
     }
 
     void InventoryWindow::toggleMaximized()

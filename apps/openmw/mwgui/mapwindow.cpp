@@ -189,6 +189,62 @@ namespace MWGui
     LocalMapBase::~LocalMapBase()
     {
         mCustomMarkers.eventMarkersChanged -= MyGUI::newDelegate(this, &LocalMapBase::updateCustomMarkers);
+        for (auto& entry : mMaps)
+        {
+            if (entry.mMapWidget)
+                entry.mMapWidget->setRenderItemTexture(nullptr);
+            if (entry.mFogWidget)
+                entry.mFogWidget->setRenderItemTexture(nullptr);
+        }
+    }
+
+    void LocalMapBase::clearLocalMap()
+    {
+        mActiveCell = nullptr;
+        mNeedDoorMarkersUpdate = false;
+        for (auto& entry : mMaps)
+        {
+            if (entry.mMapWidget)
+            {
+                entry.mMapWidget->setVisible(false);
+                entry.mMapWidget->setRenderItemTexture(nullptr);
+            }
+            if (entry.mFogWidget)
+            {
+                entry.mFogWidget->setVisible(false);
+                entry.mFogWidget->setRenderItemTexture(nullptr);
+            }
+            entry.mMapTexture.reset();
+            entry.mFogTexture.reset();
+        }
+        std::set<MyGUI::Widget*> widgetsToDestroy;
+        for (MarkerWidget* w : mExteriorDoorMarkerWidgets)
+            if (w)
+                widgetsToDestroy.insert(w);
+        for (const auto& [_, doors] : mExteriorDoorsByCell)
+            for (MarkerWidget* w : doors)
+                if (w)
+                    widgetsToDestroy.insert(w);
+        for (MarkerWidget* w : mInteriorDoorMarkerWidgets)
+            if (w)
+                widgetsToDestroy.insert(w);
+        for (MarkerWidget* w : mDoorMarkersToRecycle)
+            if (w)
+                widgetsToDestroy.insert(w);
+        for (MyGUI::Widget* w : mMagicMarkerWidgets)
+            if (w)
+                widgetsToDestroy.insert(w);
+        for (MyGUI::Widget* w : mCustomMarkerWidgets)
+            if (w)
+                widgetsToDestroy.insert(w);
+        mExteriorDoorMarkerWidgets.clear();
+        mExteriorDoorsByCell.clear();
+        mInteriorDoorMarkerWidgets.clear();
+        mDoorMarkersToRecycle.clear();
+        mMagicMarkerWidgets.clear();
+        mCustomMarkerWidgets.clear();
+        for (MyGUI::Widget* w : widgetsToDestroy)
+            MyGUI::Gui::getInstance().destroyWidget(w);
     }
 
     MWGui::LocalMapBase::MapEntry& LocalMapBase::addMapEntry()
@@ -239,6 +295,7 @@ namespace MWGui
         {
             for (auto& entry : mMaps)
             {
+                entry.mFogWidget->setRenderItemTexture(nullptr);
                 entry.mFogWidget->setImageTexture({});
                 entry.mFogTexture.reset();
             }
@@ -257,6 +314,9 @@ namespace MWGui
 
     MyGUI::IntPoint LocalMapBase::getMarkerPosition(float worldX, float worldY, MarkerUserData& markerPos) const
     {
+        if (!mActiveCell)
+            return {};
+
         osg::Vec2i cellIndex;
         // normalized cell coordinates
         float nX, nY;
@@ -326,7 +386,7 @@ namespace MWGui
 
     std::vector<MarkerWidget*>& LocalMapBase::currentDoorMarkersWidgets()
     {
-        return mActiveCell->isExterior() ? mExteriorDoorMarkerWidgets : mInteriorDoorMarkerWidgets;
+        return (mActiveCell && mActiveCell->isExterior()) ? mExteriorDoorMarkerWidgets : mInteriorDoorMarkerWidgets;
     }
 
     void LocalMapBase::updateCustomMarkers()
@@ -583,6 +643,9 @@ namespace MWGui
 
     void LocalMapBase::onFrame(float dt)
     {
+        if (!mActiveCell)
+            return;
+
         if (mNeedDoorMarkersUpdate)
         {
             updateDoorMarkers();
@@ -609,6 +672,9 @@ namespace MWGui
 
     void LocalMapBase::updateRequiredMaps()
     {
+        if (!mActiveCell)
+            return;
+
         bool needRedraw = false;
         for (MapEntry& entry : mMaps)
         {
@@ -653,6 +719,9 @@ namespace MWGui
 
     void LocalMapBase::updateDoorMarkers()
     {
+        if (!mActiveCell)
+            return;
+
         std::vector<MWBase::World::DoorMarker> doors;
         MWBase::World* world = MWBase::Environment::get().getWorld();
         MWWorld::WorldModel* worldModel = MWBase::Environment::get().getWorldModel();
@@ -719,6 +788,9 @@ namespace MWGui
         for (MyGUI::Widget* widget : mMagicMarkerWidgets)
             MyGUI::Gui::getInstance().destroyWidget(widget);
         mMagicMarkerWidgets.clear();
+
+        if (!mActiveCell)
+            return;
 
         addDetectionMarkers(MWBase::World::Detect_Creature);
         addDetectionMarkers(MWBase::World::Detect_Key);
@@ -898,6 +970,9 @@ namespace MWGui
 
     void MapWindow::onMapDoubleClicked(MyGUI::Widget* /*sender*/)
     {
+        if (!mActiveCell)
+            return;
+
         MyGUI::IntPoint clickedPos = MyGUI::InputManager::getInstance().getMousePosition();
 
         MyGUI::IntPoint widgetPos = clickedPos - mEventBoxLocal->getAbsolutePosition();
@@ -1002,7 +1077,7 @@ namespace MWGui
         resizeGlobalMap();
 
         float x = mCurPos.x(), y = mCurPos.y();
-        if (!mActiveCell->isExterior())
+        if (!mActiveCell || !mActiveCell->isExterior())
         {
             auto pos = MWBase::Environment::get().getWorld()->getPlayer().getLastKnownExteriorPosition();
             x = pos.x();
@@ -1059,7 +1134,13 @@ namespace MWGui
         resizeGlobalMap();
     }
 
-    MapWindow::~MapWindow() = default;
+    MapWindow::~MapWindow()
+    {
+        if (mGlobalMapImage)
+            mGlobalMapImage->setRenderItemTexture(nullptr);
+        if (mGlobalMapOverlay)
+            mGlobalMapOverlay->setRenderItemTexture(nullptr);
+    }
 
     void MapWindow::setCellName(const std::string& cellName)
     {
@@ -1338,7 +1419,7 @@ namespace MWGui
         mMarkers.clear();
 
         mGlobalMapRender->clear();
-        mActiveCell = nullptr;
+        clearLocalMap();
 
         for (auto& widgetPair : mGlobalMapMarkers)
             MyGUI::Gui::getInstance().destroyWidget(widgetPair.first.widget);

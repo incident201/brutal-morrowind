@@ -30,9 +30,13 @@ namespace MWSound
         if (!mQueue.size())
             return;
 
+        if (mSamplesPerSec <= 0.f || mSampleRate <= 0)
+            return;
         int samplesPerSegment = static_cast<int>(mSampleRate / mSamplesPerSec);
-        std::size_t numSamples = bytesToFrames(mQueue.size(), mChannelConfig, mSampleType);
         std::size_t advance = framesToBytes(1, mChannelConfig, mSampleType);
+        if (samplesPerSegment <= 0 || advance == 0)
+            return;
+        std::size_t numSamples = bytesToFrames(mQueue.size(), mChannelConfig, mSampleType);
 
         std::size_t segment = 0;
         std::size_t sample = 0;
@@ -74,10 +78,13 @@ namespace MWSound
 
     float Sound_Loudness::getLoudnessAtTime(float sec) const
     {
-        if (mSamplesPerSec <= 0.0f || mSamples.empty() || sec < 0.0f)
+        if (mSamplesPerSec <= 0.0f || mSamples.empty() || !std::isfinite(sec) || sec < 0.0f)
             return 0.0f;
 
-        size_t index = std::min(static_cast<size_t>(sec * mSamplesPerSec), mSamples.size() - 1);
+        const float scaled = sec * mSamplesPerSec;
+        const size_t index = scaled >= static_cast<float>(mSamples.size() - 1)
+            ? (mSamples.size() - 1)
+            : static_cast<size_t>(scaled);
         return mSamples[index];
     }
 

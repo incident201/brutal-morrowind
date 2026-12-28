@@ -223,9 +223,11 @@ void MWState::Character::deleteSlot(const Slot* slot)
         throw std::logic_error("slot not found");
     }
 
-    std::filesystem::remove(slot->mPath);
-    // Explicit deletion owns both generations of this slot. Never scan or erase other saves.
     std::error_code ec;
+    std::filesystem::remove(slot->mPath, ec);
+    if (ec)
+        throw std::filesystem::filesystem_error("Failed to remove save slot", slot->mPath, ec);
+    // Explicit deletion owns both generations of this slot. Never scan or erase other saves.
     std::filesystem::remove(ESM::SaveRecovery::backupPath(slot->mPath), ec);
     std::filesystem::remove(ESM::SaveRecovery::protectionPath(slot->mPath), ec);
     removeEmptyRecoveryDirs(mPath);

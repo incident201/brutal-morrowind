@@ -121,7 +121,11 @@ namespace MWGui
         updateSpellPowers();
     }
 
-    RaceDialog::~RaceDialog() = default;
+    RaceDialog::~RaceDialog()
+    {
+        if (mPreviewImage)
+            mPreviewImage->setRenderItemTexture(nullptr);
+    }
 
     void RaceDialog::setNextButtonShow(bool shown)
     {

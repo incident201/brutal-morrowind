@@ -66,6 +66,13 @@ namespace MWGui
         mControllerButtons.mB = "#{Interface:Cancel}";
     }
 
+    SaveGameDialog::~SaveGameDialog()
+    {
+        if (mScreenshot)
+            mScreenshot->setRenderItemTexture(nullptr);
+        mScreenshotTexture.reset();
+    }
+
     void SaveGameDialog::onSlotActivated(MyGUI::ListBox* sender, size_t pos)
     {
         onSlotSelected(sender, pos);
@@ -417,6 +424,8 @@ namespace MWGui
             mCurrentSlot = nullptr;
             mCellName->setCaption({});
             mInfoText->setCaption({});
+            mScreenshot->setRenderItemTexture(nullptr);
+            mScreenshotTexture.reset();
             mScreenshot->setImageTexture({});
             return;
         }
@@ -476,8 +485,8 @@ namespace MWGui
         mInfoText->setCaptionWithReplacing(text.str());
 
         // Reset the image for the case we're unable to recover a screenshot
-        mScreenshotTexture.reset();
         mScreenshot->setRenderItemTexture(nullptr);
+        mScreenshotTexture.reset();
         // The widget is Y-down, the screenshot is Y-up, so this UV is inverted
         mScreenshot->getSubWidgetMain()->_setUVSet(MyGUI::FloatRect(0.f, 1.f, 1.f, 0.f));
 

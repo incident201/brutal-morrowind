@@ -980,6 +980,10 @@ namespace MWGui
 
         const GuiMode mode = mGuiModes.back();
         size_t winCount = mGuiModeStates[mode].mWindows.size();
+        if (winCount == 0)
+            return;
+        if (mActiveControllerWindows[mode] >= winCount)
+            mActiveControllerWindows[mode] = winCount - 1;
 
         for (size_t i = 0; i < winCount; i++)
         {
@@ -987,8 +991,7 @@ namespace MWGui
             if (i != mActiveControllerWindows[mode])
                 mGuiModeStates[mode].mWindows[i]->setActiveControllerWindow(false);
         }
-        if (winCount > 0)
-            mGuiModeStates[mode].mWindows[mActiveControllerWindows[mode]]->setActiveControllerWindow(true);
+        mGuiModeStates[mode].mWindows[mActiveControllerWindows[mode]]->setActiveControllerWindow(true);
     }
 
     void WindowManager::setActiveControllerWindow(GuiMode mode, size_t activeIndex)
@@ -1047,7 +1050,7 @@ namespace MWGui
         // Make sure message boxes are always in front
         // This is an awful workaround for a series of awfully interwoven issues that couldn't be worked around
         // in a better way because of an impressive number of even more awfully interwoven issues.
-        if (mMessageBoxManager && mMessageBoxManager->isInteractiveMessageBox()
+        if (mMessageBoxManager && mMessageBoxManager->isInteractiveMessageBox() && !mCurrentModals.empty()
             && mCurrentModals.back() != mMessageBoxManager->getInteractiveMessageBox())
         {
             std::vector<WindowModal*>::iterator found = std::find(

@@ -18,6 +18,7 @@ namespace MWGui
     {
     public:
         SaveGameDialog();
+        ~SaveGameDialog() override;
 
         void onOpen() override;
         void onClose() override;

@@ -508,24 +508,25 @@ namespace
 
     void protectSlot(const MWState::Character* character, const std::filesystem::path& path)
     {
-        if (!character)
-            return;
-        for (const auto& slot : *character)
-            if (slot.mPath == path)
-            {
-                slot.mProtected = true;
-                try
+        if (character)
+        {
+            for (const auto& slot : *character)
+                if (slot.mPath == path)
                 {
-                    auto marker = Recovery::protectionPath(path);
-                    std::filesystem::create_directories(marker.parent_path());
-                    MWState::writeFileAtomically(marker, "Recovered save. Keep the original.\n");
+                    slot.mProtected = true;
+                    break;
                 }
-                catch (const std::exception& e)
-                {
-                    Log(Debug::Warning) << "Could not persist save protection: " << e.what();
-                }
-                return;
-            }
+        }
+        try
+        {
+            auto marker = Recovery::protectionPath(path);
+            std::filesystem::create_directories(marker.parent_path());
+            MWState::writeFileAtomically(marker, "Recovered save. Keep the original.\n");
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Could not persist save protection: " << e.what();
+        }
     }
 
     bool backUpSlot(const MWState::Slot& slot)
@@ -1117,10 +1118,19 @@ void MWState::StateManager::deleteGame(const MWState::Character* character, cons
     mCharacterManager.deleteSlot(slot, character);
     if (mLastSavegame == savePath)
     {
+        mLastSavegame.clear();
         if (character != nullptr)
-            mLastSavegame = character->begin()->mPath;
-        else
-            mLastSavegame.clear();
+        {
+            for (auto it = mCharacterManager.begin(); it != mCharacterManager.end(); ++it)
+            {
+                if (&(*it) == character)
+                {
+                    if (it->begin() != it->end())
+                        mLastSavegame = it->begin()->mPath;
+                    break;
+                }
+            }
+        }
     }
 }
 

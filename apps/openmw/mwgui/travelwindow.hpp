@@ -19,6 +19,9 @@ namespace MWGui
 
         void setPtr(const MWWorld::Ptr& actor) override;
 
+        void onFrame(float dt) override;
+        void clear() override { resetReference(); }
+
         std::string_view getWindowIdForLua() const override { return "Travel"; }
 
     protected:

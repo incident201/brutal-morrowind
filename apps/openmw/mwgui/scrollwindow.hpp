@@ -18,6 +18,7 @@ namespace MWGui
         ScrollWindow();
 
         void setPtr(const MWWorld::Ptr& scroll) override;
+        void clear() override { mScroll = MWWorld::Ptr(); }
         void setInventoryAllowed(bool allowed);
 
         void onClose() override;

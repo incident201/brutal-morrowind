@@ -550,6 +550,7 @@ namespace MWGui
             return;
         // Reset history
         mHistoryContents.clear();
+        resetReference();
     }
 
     void DialogueWindow::redrawTopicsList()

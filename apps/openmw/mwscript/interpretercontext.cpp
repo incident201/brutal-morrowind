@@ -511,7 +511,7 @@ namespace MWScript
         {
             mReference = updated;
             if (mLocals == &base.getRefData().getLocals())
-                mLocals = &mReference.getRefData().getLocals();
+                mLocals = mReference.isEmpty() ? nullptr : &mReference.getRefData().getLocals();
         }
     }
 }

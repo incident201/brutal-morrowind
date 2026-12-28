@@ -73,7 +73,14 @@ namespace MWDialogue
     void DialogueManager::clear()
     {
         mKnownTopics.clear();
+        mChangedFactionReaction.clear();
         mTopicFlags.clear();
+        mActor = MWWorld::Ptr();
+        mLastTopic = ESM::RefId();
+        mChoices.clear();
+        mChoice = -1;
+        mIsInChoice = false;
+        mGoodbye = false;
         mTalkedTo = false;
         mOriginalDisposition = 0;
         mCurrentDisposition = 0;

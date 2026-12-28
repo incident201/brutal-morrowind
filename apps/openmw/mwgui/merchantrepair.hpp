@@ -15,6 +15,11 @@ namespace MWGui
         void onOpen() override;
 
         void setPtr(const MWWorld::Ptr& actor) override;
+        void clear() override
+        {
+            mActor = MWWorld::Ptr();
+            mButtons.clear();
+        }
 
         std::string_view getWindowIdForLua() const override { return "MerchantRepair"; }
 
