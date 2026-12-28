@@ -169,8 +169,25 @@ namespace MWLua
         api["isLoopingAnimation"] = [](const LObject& object, std::string_view groupname) {
             return getConstAnimationOrThrow(object)->isLoopingAnimation(groupname);
         };
-        api["cancel"] = [](const SelfObject& object, std::string_view groupname) {
-            return getMutableAnimationOrThrow(object)->disable(groupname);
+        api["cancel"] = [context](const SelfObject& object, std::string_view groupname) {
+            auto* animation = getMutableAnimationOrThrow(object);
+            if (context.mLuaManager->isRunningUpdate())
+            {
+                MWRender::Animation::ScopedDeferActiveGroupResetOnly defer(*animation);
+                animation->disable(groupname);
+                if (animation->hasDeferredActiveGroupReset())
+                {
+                    context.mLuaManager->addAction(
+                        [object = Object(object)] {
+                            if (const MWWorld::Ptr ptr = object.ptrOrEmpty(); !ptr.isEmpty())
+                                if (auto* anim = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+                                    anim->flushDeferredActiveGroupReset();
+                        },
+                        "FlushDeferredActiveGroupReset");
+                }
+                return;
+            }
+            animation->disable(groupname);
         };
         api["setLoopingEnabled"] = [](const SelfObject& object, std::string_view groupname, bool enabled) {
             return getMutableAnimationOrThrow(object)->setLoopingEnabled(groupname, enabled);
@@ -261,8 +278,27 @@ namespace MWLua
                 }, "CancelPlayerAttackForKick");
             }
 
-            animation->play(lowerGroup, priority, blendMask, autoDisable, speed, start, stop, startPoint, loops,
-                forceLoop || animation->isLoopingAnimation(lowerGroup));
+            if (context.mLuaManager->isRunningUpdate())
+            {
+                MWRender::Animation::ScopedDeferActiveGroupResetOnly defer(*animation);
+                animation->play(lowerGroup, priority, blendMask, autoDisable, speed, start, stop, startPoint, loops,
+                    forceLoop || animation->isLoopingAnimation(lowerGroup));
+                if (animation->hasDeferredActiveGroupReset())
+                {
+                    context.mLuaManager->addAction(
+                        [object = Object(object)] {
+                            if (const MWWorld::Ptr ptr = object.ptrOrEmpty(); !ptr.isEmpty())
+                                if (auto* anim = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+                                    anim->flushDeferredActiveGroupReset();
+                        },
+                        "FlushDeferredActiveGroupReset");
+                }
+            }
+            else
+            {
+                animation->play(lowerGroup, priority, blendMask, autoDisable, speed, start, stop, startPoint, loops,
+                    forceLoop || animation->isLoopingAnimation(lowerGroup));
+            }
         };
 
         api["hasGroup"] = [](const LObject& object, std::string_view groupname) -> bool {

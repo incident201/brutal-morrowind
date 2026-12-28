@@ -1125,6 +1125,7 @@ namespace MWRender
         }
 
         updateNpcBase();
+        updateCullSnapshot();
     }
 
     bool NpcAnimation::useFullBodyFirstPerson() const
@@ -1220,6 +1221,7 @@ namespace MWRender
             MWMechanics::getActiveWeapon(mPtr, &weaponTypeId);
             showCarriedLeft(updateCarriedLeftVisible(weaponTypeId));
         }
+        updateCullSnapshot();
     }
 
     std::optional<osg::Matrixf> NpcAnimation::getLeftWeaponGrip() const
@@ -1460,7 +1462,7 @@ namespace MWRender
         {
             osg::ref_ptr<NpcAnimation> owner;
             if (mOwner.lock(owner) && ((mBodyAwareness
-                    && (owner->isBodyAwarenessHiddenForClinch() || owner->isPlayingGroundFinisher()))
+                    && (owner->isBodyAwarenessHiddenForClinch() || owner->getCullSnapshot().mPlayingGroundFinisher))
                     || (owner->hasPlayerShadowBody() && (visitor->getTraversalMask() & Mask_PlayerShadow))))
                 return;
             if (auto* cull = dynamic_cast<osgUtil::CullVisitor*>(visitor))
@@ -1572,9 +1574,10 @@ namespace MWRender
                 return;
             osg::ref_ptr<NpcAnimation> actor;
             const bool hasActor = mActor.lock(actor);
-            if (!mHeldState && hasActor && actor->isFirstPersonIdleHandsHidden())
+            const NpcAnimation::CullSnapshot snapshot = hasActor ? actor->getCullSnapshot() : NpcAnimation::CullSnapshot{};
+            if (!mHeldState && hasActor && snapshot.mFirstPersonIdleHandsHidden)
                 return;
-            const bool swimArms = hasActor && actor->isPlayingSwimArms();
+            const bool swimArms = hasActor && snapshot.mPlayingSwimArms;
             if (const osg::Camera* cam = cv->getCurrentCamera(); cam && cam->getName() == "RefractionCamera")
             {
                 if (mHeldState || !swimArms)
@@ -1587,19 +1590,9 @@ namespace MWRender
             float fov, aspect, zNear, zFar;
             const bool perspective = cv->getProjectionMatrix()->getPerspective(fov, aspect, zNear, zFar);
             float targetFov = swimArms ? fov : mFov;
-            if (perspective && hasActor && !swimArms)
+            if (perspective && hasActor && !swimArms && snapshot.mExecutionFovBlend > 0.f)
             {
-                const std::string_view execution = actor->isPlayingGroundFinisher() ? "brutal_ground_finisher"
-                    : actor->isPlaying("brutal_impale_sword")                       ? "brutal_impale_sword"
-                                                                                    : "brutal_backstab_out";
-                if (actor->isPlaying(execution))
-                {
-                    // Match the viewmodel projection to the actual contact, easing in and out of the player's FOV.
-                    const float time = actor->getCurrentTime(execution);
-                    const float end = actor->getTextKeyTime(std::string(execution) + ": stop");
-                    const float progress = std::clamp(std::min(time, end - time) / .22f, 0.f, 1.f);
-                    targetFov = std::lerp(mFov, fov, progress * progress * (3.f - 2.f * progress));
-                }
+                targetFov = std::lerp(mFov, fov, snapshot.mExecutionFovBlend);
             }
             if (const auto* vp = cv->getViewport();
                 perspective && vp && vp->width() > 0 && vp->height() > 0 && std::abs(fov - targetFov) > 0.001)
@@ -1723,6 +1716,28 @@ namespace MWRender
         return true;
     }
 
+    void NpcAnimation::updateCullSnapshot()
+    {
+        CullSnapshot snap;
+        snap.mFirstPersonIdleHandsHidden = isFirstPersonIdleHandsHidden();
+        snap.mPlayingSwimArms = isPlayingSwimArms();
+        snap.mPlayingGroundFinisher = isPlayingGroundFinisher();
+        if (!snap.mPlayingSwimArms)
+        {
+            const std::string_view execution = snap.mPlayingGroundFinisher ? "brutal_ground_finisher"
+                : isPlaying("brutal_impale_sword")                         ? "brutal_impale_sword"
+                                                                           : "brutal_backstab_out";
+            if (isPlaying(execution))
+            {
+                const float time = getCurrentTime(execution);
+                const float end = getTextKeyTime(std::string(execution) + ": stop");
+                const float progress = std::clamp(std::min(time, end - time) / .22f, 0.f, 1.f);
+                snap.mExecutionFovBlend = progress * progress * (3.f - 2.f * progress);
+            }
+        }
+        mCullSnapshot = snap;
+    }
+
     void NpcAnimation::setRenderBin()
     {
         if (mViewMode == VM_FirstPerson && !useFullBodyFirstPerson() && !isPlaying("brutal_backstab_out")
@@ -1751,6 +1766,7 @@ namespace MWRender
 
         if (!mBodyAwareness)
             MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(mPtr);
+        updateCullSnapshot();
     }
 
     int NpcAnimation::getSlot(const osg::NodePath& path) const
@@ -3907,6 +3923,7 @@ namespace MWRender
                 }
             Log(Debug::Warning) << "Equipment change retained the previous closed cut surfaces";
         }
+        updateCullSnapshot();
     }
 
     static osg::Matrixf computeBowMountAdjust(osg::Node& bowRoot, bool npc)
@@ -6628,6 +6645,7 @@ namespace MWRender
 
         updateRagdollGarmentCoverage(timepassed);
         updateRagdollGarmentAudit(timepassed);
+        updateCullSnapshot();
 
         return ret;
     }
@@ -8352,6 +8370,7 @@ namespace MWRender
         updateQuiver();
         if (mPlayerShadowAnimation)
             mPlayerShadowAnimation->showWeapons(mShowWeapons);
+        updateCullSnapshot();
     }
 
     bool NpcAnimation::updateCarriedLeftVisible(ESM::RefId weaptype) const
@@ -8438,6 +8457,7 @@ namespace MWRender
         updateHolsteredShield(mShowCarriedLeft);
         if (mPlayerShadowAnimation)
             mPlayerShadowAnimation->showCarriedLeft(mShowCarriedLeft);
+        updateCullSnapshot();
     }
 
     struct NpcAnimation::ArcherPose final : osg::NodeCallback

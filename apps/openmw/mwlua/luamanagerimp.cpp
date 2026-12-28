@@ -868,6 +868,17 @@ namespace MWLua
 
     void LuaManager::update()
     {
+        struct RunningUpdateScope
+        {
+            bool& mFlag;
+            explicit RunningUpdateScope(bool& flag)
+                : mFlag(flag)
+            {
+                mFlag = true;
+            }
+            ~RunningUpdateScope() { mFlag = false; }
+        } runningUpdateScope(mRunningUpdate);
+
         if (mPlayer.isEmpty())
             return; // The game is not started yet.
 

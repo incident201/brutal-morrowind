@@ -876,9 +876,8 @@ namespace MWRender
         updateNavMesh();
         updateRecastMesh();
 
-        if (mUpdateProjectionMatrix)
+        if (mUpdateProjectionMatrix.exchange(false, std::memory_order_acq_rel))
         {
-            mUpdateProjectionMatrix = false;
             updateProjectionMatrix();
         }
         mCamera->update(dt, paused);
@@ -2382,8 +2381,9 @@ namespace MWRender
 
         if (width != 0 && height != 0)
         {
-            double offsetX = (mProjectionOffset.x() / width) * 2.0;
-            double offsetY = (mProjectionOffset.y() / height) * 2.0;
+            const osg::Vec2f projectionOffset = getProjectionOffset();
+            double offsetX = (projectionOffset.x() / width) * 2.0;
+            double offsetY = (projectionOffset.y() / height) * 2.0;
 
             const osg::Matrix translation = osg::Matrix::translate(offsetX, offsetY, 0.0);
 

@@ -654,7 +654,9 @@ namespace MWRender
                 const auto bone = mLinks.begin()->first->bones(mAnchor);
                 if (!bone || !points || !normals || normals->size() < points->size())
                     return false;
-                const auto inverse = osg::Matrixd::inverse(*bone);
+                osg::Matrixd inverse;
+                if (!inverse.invert(*bone))
+                    return false;
                 std::vector<std::uint64_t> revs;
                 if (frame != CutSurface::sQuery)
                     revs.reserve(mLinks.size());
@@ -1107,7 +1109,10 @@ namespace MWRender
                         .025f * cut.length, (animal ? .88f : .35f) * cut.length);
             }
             cut.frame.distance = cut.distance;
-            cut.frame.normalInParent = osg::Matrixd::transform3x3(cut.normal, osg::Matrixd::inverse(cut.parentWorld));
+            osg::Matrixd parentInv;
+            if (!parentInv.invert(cut.parentWorld))
+                return false;
+            cut.frame.normalInParent = osg::Matrixd::transform3x3(cut.normal, parentInv);
             // Round-trip the joint frame before choosing the contour. A
             // vertex exactly on its edge must classify the same after a
             // later cut, an equipment swap or loading the saved frame.
@@ -1237,7 +1242,12 @@ namespace MWRender
         const float maxRadius = 40.f * safeScale;
         cuts = std::move(requestedCuts);
         anchors.push_back(std::move(pelvisBone));
-        inverse.push_back(osg::Matrixd::inverse(*pelvis));
+        osg::Matrixd pelvisInv;
+        if (!pelvisInv.invert(*pelvis))
+            return false;
+        inverse.push_back(pelvisInv);
+        std::vector<osg::Matrixd> cutParentInverses;
+        cutParentInverses.reserve(cuts.size());
         for (auto& cut : cuts)
         {
             cut.caps = { new osg::Group, new osg::Group };
@@ -1248,10 +1258,15 @@ namespace MWRender
             const unsigned region = static_cast<unsigned>(anchors.size());
             if (!cut.bit || (mask & cut.bit) || (parent && (parent <= region || parent > cuts.size())))
                 return false;
+            osg::Matrixd parentInv;
+            osg::Matrixd childInv;
+            if (!parentInv.invert(cut.parentWorld) || !childInv.invert(cut.childWorld))
+                return false;
             cut.parentBit = parent ? cuts[parent - 1].bit : 0u;
             mask |= cut.bit;
             anchors.push_back(cut.child);
-            inverse.push_back(osg::Matrixd::inverse(cut.childWorld));
+            inverse.push_back(childInv);
+            cutParentInverses.push_back(parentInv);
         }
         islandMask &= mask;
         for (const auto& name : anchors)
@@ -1288,9 +1303,12 @@ namespace MWRender
             // single bone can stretch it across another moving joint.
             source->skinnedRims = islandMask;
             source->traversal.resize(regions.size(), ~0u);
-            for (const auto& cut : cuts)
-                source->cuts.push_back({ cut.bit, boneRegion(cut.parent), cut.parent, cut.child, osg::Matrixd::inverse(cut.parentWorld),
-                    osg::Matrixd::inverse(cut.childWorld), cut.center, cut.normal });
+            for (std::size_t ci = 0; ci < cuts.size(); ++ci)
+            {
+                const auto& cut = cuts[ci];
+                source->cuts.push_back({ cut.bit, boneRegion(cut.parent), cut.parent, cut.child, cutParentInverses[ci],
+                    inverse[ci + 1], cut.center, cut.normal });
+            }
             source->rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
             auto* geometry = snapshot.geometry.get();
             const bool alphaDecor = snapshot.alphaDecor
@@ -1737,7 +1755,9 @@ namespace MWRender
                     resultTriangles += surface->vertices.size() / 3;
                     articulatedSurfaces += bool(source->rig);
                     const auto* local = static_cast<const osg::Vec3Array*>(surface->getVertexArray());
-                    const auto world = osg::Matrixd::inverse(inverse[region]);
+                    osg::Matrixd world;
+                    if (!world.invert(inverse[region]))
+                        return false;
                     for (std::size_t i = 0; i < local->size(); ++i)
                         reconstructionError = std::max(reconstructionError,
                             ((*local)[i] * world - surface->vertices[i].vertex.p).length());
@@ -2045,7 +2065,7 @@ namespace MWRender
                 }
                 std::vector<osg::Vec3f> exterior;
                 std::vector<std::vector<osg::Vec3f>> emittedRings;
-                const auto toLocal = osg::Matrixd::inverse(side ? cut.childWorld : cut.parentWorld);
+                const osg::Matrixd& toLocal = side ? inverse[ci + 1] : cutParentInverses[ci];
                 const auto addCap = [&](const std::vector<Vertex>& cap) {
                     cut.caps[side]->setName("Brutal " + cut.name + (side ? " Fragment Cap" : " Stump Cap"));
                     cut.caps[side]->setCullingActive(false);
@@ -2196,7 +2216,9 @@ namespace MWRender
                 auto& rim = rims[region];
                 if (!rim)
                     rim = new CutRim;
-                const auto toPose = osg::Matrixd::inverse(inverse[region]);
+                osg::Matrixd toPose;
+                if (!toPose.invert(inverse[region]))
+                    return false;
                 const float phase = .618034f * std::countr_zero(cut.bit) + .37f * cut.distance;
                 const float rimReach = cut.surfaceRadii[side] + std::clamp(.39f * cut.surfaceRadii[side], .58f, 3.1f) + .1f;
                 const osg::BoundingBoxf rimBounds(
@@ -2257,8 +2279,12 @@ namespace MWRender
             const auto& fitted = it != assembly.end() ? it->second : *pose;
             if (!assemblyOrigin && !assembly.empty())
                 assemblyOrigin = pose->getTrans();
-            toAssembly.push_back(osg::Matrixd::inverse(*pose) * fitted);
-            inverseBones.push_back(osg::Matrixf::inverse(fitted));
+            osg::Matrixd poseInv;
+            osg::Matrixf fittedInv;
+            if (!poseInv.invert(*pose) || !fittedInv.invert(fitted))
+                return {};
+            toAssembly.push_back(poseInv * fitted);
+            inverseBones.push_back(fittedInv);
         }
         const auto ownerOf = [&](std::string_view name) {
             const auto& bind = rig.mBind;

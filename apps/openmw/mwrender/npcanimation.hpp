@@ -781,8 +781,23 @@ namespace MWRender
         bool isBodyAwarenessHiddenForClinch() const { return mBodyAwarenessHiddenForClinch; }
         bool isSwimBodyLegsActive() const { return mSwimBodyLegsActive; }
         float getSwimBodyTrailBlend() const { return mSwimBodyTrailBlend; }
+        struct CullSnapshot
+        {
+            bool mFirstPersonIdleHandsHidden = false;
+            bool mPlayingSwimArms = false;
+            bool mPlayingGroundFinisher = false;
+            float mExecutionFovBlend = 0.f;
+        };
+
         bool isPlayingSwimArms() const;
         bool isFirstPersonIdleHandsHidden() const;
+        const CullSnapshot& getCullSnapshot() const { return mCullSnapshot; }
+        void updateCullSnapshot();
+
+    private:
+        CullSnapshot mCullSnapshot;
+
+    public:
         bool hasPlayerShadowBody() const { return mPlayerShadowAnimation.valid(); }
         void updatePlayerShadow();
         void applyPlayerShadowPose();

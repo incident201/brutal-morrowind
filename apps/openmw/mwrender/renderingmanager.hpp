@@ -14,6 +14,9 @@
 #include <osgUtil/IncrementalCompileOperation>
 
 #include <array>
+#include <atomic>
+#include <bit>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <optional>
@@ -366,10 +369,18 @@ namespace MWRender
 
         void setProjectionOffset(const osg::Vec2f& offset)
         {
-            mProjectionOffset = offset;
-            mUpdateProjectionMatrix = true;
+            const std::uint64_t packed = (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(offset.x())) << 32)
+                | static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(offset.y()));
+            mProjectionOffsetPacked.store(packed, std::memory_order_relaxed);
+            mUpdateProjectionMatrix.store(true, std::memory_order_release);
         }
-        osg::Vec2f getProjectionOffset() const { return mProjectionOffset; }
+        osg::Vec2f getProjectionOffset() const
+        {
+            const std::uint64_t packed = mProjectionOffsetPacked.load(std::memory_order_relaxed);
+            return osg::Vec2f(
+                std::bit_cast<float>(static_cast<std::uint32_t>(packed >> 32)),
+                std::bit_cast<float>(static_cast<std::uint32_t>(packed & 0xffffffffu)));
+        }
 
         void fillRenderTelemetry(MWPhysics::PhysicsTelemetry& out) const;
 
@@ -464,9 +475,9 @@ namespace MWRender
         float mFieldOfViewOverride;
         float mFieldOfView;
         float mFirstPersonFieldOfView;
-        bool mUpdateProjectionMatrix = false;
+        std::atomic<bool> mUpdateProjectionMatrix{ false };
         bool mNight = false;
-        osg::Vec2f mProjectionOffset;
+        std::atomic<std::uint64_t> mProjectionOffsetPacked{ 0 };
         const MWWorld::GroundcoverStore& mGroundCoverStore;
         std::map<std::string, std::string> mAppliedShadowDefines;
 

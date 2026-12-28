@@ -241,6 +241,7 @@ namespace MWLua
         LuaUi::ResourceManager* uiResourceManager() { return &mUiResourceManager; }
 
         bool isProcessingInputEvents() const { return mProcessingInputEvents; }
+        bool isRunningUpdate() const { return mRunningUpdate; }
 
         void reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const;
         std::string formatResourceUsageStats() const override;
@@ -263,6 +264,7 @@ namespace MWLua
         bool mInitialized = false;
         bool mGlobalScriptsStarted = false;
         bool mProcessingInputEvents = false;
+        bool mRunningUpdate = false;
         bool mApplyingDelayedActions = false;
         bool mNewGameStarted = false;
         bool mReloadAllScriptsRequested = false;

@@ -3600,6 +3600,23 @@ namespace MWRender
 
     std::string_view Animation::getActiveGroup(BoneGroup boneGroup) const
     {
+        if (mDeferredActiveGroupReset)
+        {
+            if (mRagdollPose)
+                return "";
+            AnimStateMap::const_iterator active = mStates.end();
+            for (AnimStateMap::const_iterator state = mStates.begin(); state != mStates.end(); ++state)
+            {
+                if (!state->second.blendMaskContains(boneGroup))
+                    continue;
+                if (state->second.mSource && state->second.mSource->mBodySyncOnly)
+                    continue;
+                if (active == mStates.end()
+                    || active->second.mPriority[boneGroup] < state->second.mPriority[boneGroup])
+                    active = state;
+            }
+            return active == mStates.end() ? "" : std::string_view(active->first);
+        }
         if (auto timePtr = mAnimationTimePtr[boneGroup]->getTimePtr())
             for (auto& state : mStates)
                 if (state.second.mTime == timePtr)
@@ -4279,6 +4296,7 @@ namespace MWRender
 
     osg::Vec3f Animation::runAnimation(float duration)
     {
+        flushDeferredActiveGroupReset();
         if (!mStuckProjectiles.empty())
         {
             mStuckProjectileCheck += duration;
@@ -4326,9 +4344,11 @@ namespace MWRender
     void loadBonesFromFile(
         osg::ref_ptr<osg::Node>& baseNode, VFS::Path::NormalizedView model, Resource::ResourceSystem* resourceSystem)
     {
-        const osg::Node* node = resourceSystem->getSceneManager()->getTemplate(model).get();
+        osg::ref_ptr<const osg::Node> node = resourceSystem->getSceneManager()->getTemplate(model);
+        if (!node)
+            return;
         osg::ref_ptr<osg::Node> sheathSkeleton(
-            const_cast<osg::Node*>(node)); // const-trickery required because there is no const version of NodeVisitor
+            const_cast<osg::Node*>(node.get())); // const-trickery required because there is no const version of NodeVisitor
 
         GetExtendedBonesVisitor getBonesVisitor;
         sheathSkeleton->accept(getBonesVisitor);

@@ -638,6 +638,36 @@ namespace MWRender
          */
         void disable(std::string_view groupname);
 
+        /// Defer resetActiveGroups() without flushing on scope exit (e.g. from Lua worker thread
+        /// while OSG Cull/Draw is running); caller queues flushDeferredActiveGroupReset() on main thread.
+        class ScopedDeferActiveGroupResetOnly
+        {
+        public:
+            explicit ScopedDeferActiveGroupResetOnly(Animation& anim)
+                : mAnim(anim)
+                , mPrev(anim.mDeferActiveGroupReset)
+            {
+                mAnim.mDeferActiveGroupReset = true;
+            }
+            ~ScopedDeferActiveGroupResetOnly()
+            {
+                mAnim.mDeferActiveGroupReset = mPrev;
+            }
+            ScopedDeferActiveGroupResetOnly(const ScopedDeferActiveGroupResetOnly&) = delete;
+            ScopedDeferActiveGroupResetOnly& operator=(const ScopedDeferActiveGroupResetOnly&) = delete;
+
+        private:
+            Animation& mAnim;
+            bool mPrev;
+        };
+
+        bool hasDeferredActiveGroupReset() const { return mDeferredActiveGroupReset; }
+        void flushDeferredActiveGroupReset()
+        {
+            if (mDeferredActiveGroupReset && !mDeferActiveGroupReset)
+                resetActiveGroups();
+        }
+
         /// Defer resetActiveGroups() across remove/play sequences so blend history is not
         /// overwritten by an underlying idle pose between disabling and re-playing a group.
         class ScopedDeferActiveGroupReset
