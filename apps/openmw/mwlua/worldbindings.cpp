@@ -221,6 +221,7 @@ namespace MWLua
             sol::optional<GObject> actor;
             std::string attachment;
             std::string woundKind;
+            std::uint64_t clinchId = 0;
             int woundPart=-1;
             int bloodType=-1;
             if (options)
@@ -231,6 +232,8 @@ namespace MWLua
                 actor = options->get<sol::optional<GObject>>("actor");
                 attachment = options->get<sol::optional<std::string>>("attachment").value_or("");
                 woundKind = options->get<sol::optional<std::string>>("woundKind").value_or("");
+                if (kind == "sparks" && woundKind == "weapon_clinch")
+                    clinchId = options->get<std::uint64_t>("clinchId");
                 woundPart = options->get<sol::optional<int>>("woundPart").value_or(-1);
                 bloodType = options->get<sol::optional<int>>("bloodType").value_or(-1);
             }
@@ -248,9 +251,20 @@ namespace MWLua
                 && Settings::game().mNpcBloodDecals;
             if (!particles && !marks) return false;
             context.mLuaManager->addAction([kind=std::move(kind), position=osg::Vec3f(position),
-                direction=osg::Vec3f(direction), intensity, power, contactExact, actor, attachment, woundKind, woundPart, bloodType, shieldPlacement, context]() mutable {
+                direction=osg::Vec3f(direction), intensity, power, contactExact, actor, attachment, woundKind, clinchId,
+                woundPart, bloodType, shieldPlacement, context]() mutable {
                 auto world = MWBase::Environment::get().getWorld();
                 osg::Vec3f actualPosition = position;
+                if (kind == "sparks" && woundKind == "weapon_clinch")
+                {
+                    // The Lua event and this action may cross frames. Never use a stale point after an exit.
+                    const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+                        world->getAnimation(world->getPlayerPtr()));
+                    const auto contact = animation ? animation->getSwordClinchContact(clinchId) : std::nullopt;
+                    if (!contact)
+                        return;
+                    actualPosition = *contact;
+                }
                 osg::Vec3f decalDirection = direction;
                 int effectiveBloodType = bloodType;
                 if (kind == "blood" && effectiveBloodType < 0 && actor)

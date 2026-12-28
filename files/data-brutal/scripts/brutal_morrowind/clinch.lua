@@ -113,17 +113,17 @@ local function clinchSparks(dt)
     if s.phase~='align' and s.phase~='contest' then return end
     if sparkClinch~=s.id then
         sparkClinch,sparkMetal=s.id,metalBlades(s.opponent)
-        sparkDelay=.1+.15*math.random()
+        sparkDelay=0 -- The first burst waits for an actual blade contact.
     end
     if not sparkMetal then return end
     sparkDelay=sparkDelay-dt
     if sparkDelay>0 then return end
-    local contact=types.Actor._getSwordClinchContact(self)
+    local contact=types.Actor._getSwordClinchContact(self,s.id)
     if not contact then return end
     sparkDelay=.1+.15*math.random()
     core.sendGlobalEvent('BrutalImpact',{actor=self,kind='sparks',position=contact,
         direction=util.vector3(math.random()-.5,math.random()-.5,1):normalize(),
-        woundKind='weapon_clinch',contactExact=true,intensity=.25+.25*math.random()})
+        woundKind='weapon_clinch',clinchId=s.id,contactExact=true,intensity=.25+.25*math.random()})
 end
 return {
     interfaceName='BrutalClinch',

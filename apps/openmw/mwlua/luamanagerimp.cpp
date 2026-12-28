@@ -1458,7 +1458,12 @@ namespace MWLua
                     data["brutalStrokeId"] = attacker.getClass().getCreatureStats(attacker).mBrutalMeleeStrokeId;
                 data["brutalNativeImpactSound"] = brutalNativeImpactSound;
                 data["brutalBlocked"] = brutalBlocked;
-                if (brutalBlocked && guard && !guard->mWeapon.empty())
+                const bool clinch = brutalBlocked && !attacker.isEmpty() && !victim.isEmpty()
+                    && victim.getClass().isActor()
+                    && victim.getClass().getCreatureStats(victim).mBrutalClinchOpponent.ptrOrEmpty() == attacker;
+                if (clinch)
+                    data["brutalClinch"] = true;
+                else if (brutalBlocked && guard && !guard->mWeapon.empty())
                 {
                     data["brutalGuardWeapon"] = guard->mWeapon.serializeText();
                     data["brutalGuardPoint"] = guard->mPoint;

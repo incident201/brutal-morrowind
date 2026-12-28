@@ -71,7 +71,7 @@ eventHandlers = {
             contactExact = data.contactExact == true,
             actor = data.kind == 'blood' and data.woundKind ~= 'projectile' and actor
                 or not data.contactExact and data.kind == 'sparks' and data.attachment == 'shield' and actor or nil,
-            woundKind = data.woundKind,
+            woundKind = data.woundKind, clinchId = data.clinchId,
             woundPart = data.woundPart,
             bloodType = bloodType,
             attachment = not data.contactExact and data.kind == 'sparks' and data.attachment == 'shield' and 'shield' or nil,

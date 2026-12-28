@@ -71,17 +71,20 @@ namespace
 
 namespace MWMechanics
 {
-    bool isBelowWoundedThreshold(const MWWorld::Ptr& actor)
+    namespace
     {
-        if (actor.isEmpty() || !actor.getClass().isActor())
-            return false;
-        const CreatureStats& stats = actor.getClass().getCreatureStats(actor);
-        if (stats.isDead())
-            return false;
-        const float health = stats.getHealth().getCurrent();
-        const float maximum = stats.getHealth().getModified();
-        return maximum > 0.f && health > 0.f
-            && health < Settings::game().mBrutalNpcWoundedHealthFraction * maximum;
+        bool isBelowWoundedThreshold(const MWWorld::Ptr& actor)
+        {
+            if (actor.isEmpty() || !actor.getClass().isActor())
+                return false;
+            const CreatureStats& stats = actor.getClass().getCreatureStats(actor);
+            if (stats.isDead())
+                return false;
+            const float health = stats.getHealth().getCurrent();
+            const float maximum = stats.getHealth().getModified();
+            return maximum > 0.f && health > 0.f
+                && health < Settings::game().mBrutalNpcWoundedHealthFraction * maximum;
+        }
     }
 
     bool isBrutalWoundedNpc(const MWWorld::Ptr& actor)
@@ -1356,16 +1359,13 @@ namespace MWMechanics
     namespace
     {
         // Two charged swings meeting head-on start the existing sword clinch.
-        bool tryChargedClash(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float strength,
-            const osg::Vec3f& hitPosition, WeaponGuardContact& guard)
+        bool tryChargedClash(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float strength)
         {
             const MWWorld::Ptr player = getPlayer();
             if (attacker != player && victim != player)
                 return false;
-            // The pair is protected from ordinary hits as soon as it is claimed. A blow against an NPC
-            // fighting someone else must stay a normal hit, with its reaction and crime report.
             const MWWorld::Ptr& npc = attacker == player ? victim : attacker;
-            if (!npc.getClass().isNpc() || !npc.getClass().getCreatureStats(npc).getAiSequence().isInCombat(player))
+            if (!npc.getClass().isNpc())
                 return false;
             // Same threshold for both sides. NPCs do not rely on the guard-break flag here.
             if (strength < .8f || isBrutalWeakMeleeStrike(attacker))
@@ -1402,12 +1402,7 @@ namespace MWMechanics
             Log(Debug::Info) << "BRUTAL_CHARGED_CLINCH started by charged clash: attacker="
                              << attacker.getCellRef().getRefId() << " victim=" << victim.getCellRef().getRefId()
                              << " attackerStrength=" << strength;
-            // Report the victim's blade as the contact, like a weapon parry: the impact effects
-            // then show blade sparks instead of looking for a shield.
-            const auto& inventory = victim.getClass().getInventoryStore(victim);
-            const auto blade = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-            if (blade != inventory.end() && blade->getType() == ESM::Weapon::sRecordId)
-                guard = { blade->getCellRef().getRefId(), hitPosition, {} };
+            // The sweep found a body, not the crossing of the blades. The paired pose supplies that contact.
             const auto sounds = MWBase::Environment::get().getSoundManager();
             if (!sounds->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f))
                 sounds->playSound3D(victim, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
@@ -1420,10 +1415,12 @@ namespace MWMechanics
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered, const MeleeSweepHitInfo* sweepInfo)
     {
-        if (!brutalPowered && tryChargedClash(attacker, blocker, attackStrength, hitPosition, guard))
+        auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
+        // Every hit has its own receipt, including early exits for a clinch or a vanilla block.
+        blockerStats.mBrutalPerfectShieldBlock = false;
+        if (!brutalPowered && tryChargedClash(attacker, blocker, attackStrength))
             return true;
 
-        auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
         const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
         const bool specialGuard = blockerAnim && blockerAnim->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
         const bool adaptiveNpc = (usesNpcMelee(blocker) || specialGuard) && blocker != getPlayer()
@@ -1476,8 +1473,6 @@ namespace MWMechanics
         }
         if (!blocker.getClass().hasInventoryStore(blocker))
             return false;
-
-        blockerStats.mBrutalPerfectShieldBlock = false;
 
         if (blockerStats.getDrawState() == DrawState::Spell
             || blockerStats.getKnockedDown() // Used for both knockout or knockdown

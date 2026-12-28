@@ -1702,24 +1702,18 @@ namespace MWLua
             return result;
         };
         // Where the two rendered blades cross now, or nil while they are apart.
-        actor["_getSwordClinchContact"] = [](const SelfObject& self) -> sol::optional<osg::Vec3f> {
+        actor["_getSwordClinchContact"] = [](const SelfObject& self, std::uint64_t id) -> sol::optional<osg::Vec3f> {
             const MWWorld::Ptr ptr = self.ptrOrEmpty();
             if (ptr.isEmpty() || ptr != MWMechanics::getPlayer())
                 return sol::nullopt;
-            const auto& stats = ptr.getClass().getCreatureStats(ptr);
-            if (!stats.mBrutalClinchActive || stats.mBrutalClinchPhase < 1 || stats.mBrutalClinchPhase > 2)
-                return sol::nullopt;
             const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
                 MWBase::Environment::get().getWorld()->getAnimation(ptr));
-            // Blade axes meet inside the steel. The allowance covers wide blades and
-            // a fit shortened to keep the shoulders out of view.
-            constexpr float maximumGap = 6.f;
-            if (!animation)
-                return sol::nullopt;
-            const auto& geometry = animation->getSwordClinchGeometryForAudit();
-            if (!geometry.active || !(geometry.finalGap <= maximumGap))
-                return sol::nullopt;
-            return (geometry.playerContact + geometry.opponentContact) * .5f;
+            if (animation)
+            {
+                if (const auto point = animation->getSwordClinchContact(id))
+                    return *point;
+            }
+            return sol::nullopt;
         };
         actor["_getSwordClinchGeometryForAudit"] = [lua = context.mLua](const SelfObject& self) {
             if (self.ptr() != MWMechanics::getPlayer())

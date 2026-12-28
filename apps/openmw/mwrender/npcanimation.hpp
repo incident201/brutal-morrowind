@@ -629,6 +629,15 @@ namespace MWRender
             osg::Vec3f playerHilt, playerAxis, opponentHilt, opponentAxis;
             osg::Vec3f playerRange, opponentRange, playerContact, opponentContact;
             float playerParameter = 0.f, opponentParameter = 0.f;
+
+            std::optional<osg::Vec3f> contact() const
+            {
+                // The blade axes can be a few units apart while their edges touch.
+                constexpr float maximumGap = 6.f;
+                if (!active || !(finalGap <= maximumGap))
+                    return std::nullopt;
+                return (playerContact + opponentContact) * .5f;
+            }
         };
         SwordClinchGeometry mSwordClinchGeometry;
         void restoreTransientPose() override;
@@ -658,6 +667,7 @@ namespace MWRender
         /// With the Dark Messiah bow, keep a nocked arrow between the right fingers and the bow's arrow rest.
         void fitNockedArrow();
         bool canFitSwordClinchPose(NpcAnimation& opponent);
+        std::optional<osg::Vec3f> getSwordClinchContact(std::uint64_t id) const;
         const SwordClinchGeometry& getSwordClinchGeometryForAudit() const { return mSwordClinchGeometry; }
         bool getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const;
 

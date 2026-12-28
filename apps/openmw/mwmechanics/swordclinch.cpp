@@ -211,6 +211,10 @@ namespace MWMechanics
         auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
         const auto& opponentStats = opponent.getClass().getCreatureStats(opponent);
+        // All entries, including an unpredicted adrenaline counter, claim the pair before Npc::onHit.
+        // Leave the normal assault reaction intact if the NPC is fighting someone else.
+        if (!opponentStats.getAiSequence().isInCombat(player))
+            return false;
         if (now < playerStats.mBrutalClinchCooldownUntil || now < opponentStats.mBrutalClinchCooldownUntil)
             return false;
         if (Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat && !world->getGodModeState()

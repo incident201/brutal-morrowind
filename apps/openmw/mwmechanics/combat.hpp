@@ -177,9 +177,6 @@ namespace MWMechanics
         bool finisherResisted = false, bool counterAlreadyChecked = false);
     bool canInterceptProjectileWithShield(const MWWorld::Ptr& blocker);
 
-    /// A living actor under the configured wounded health fraction, whatever the wounded-NPC option says.
-    bool isBelowWoundedThreshold(const MWWorld::Ptr& actor);
-
     /// Brutal physical missiles: falling arcs, contact hits, sticking and glancing.
     bool physicalProjectiles();
     bool isMissileItem(const MWWorld::Ptr& item);
