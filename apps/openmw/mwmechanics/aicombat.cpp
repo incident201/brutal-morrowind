@@ -4724,6 +4724,21 @@ namespace MWMechanics
         mFleeDest = ESM::Pathgrid::Point(0, 0, 0);
     }
 
+    float projectileLeadTime(float speed, float perpendicularSpeed, float radialSpeed, float distance, float projection)
+    {
+        const float forwardSquared = speed * speed - perpendicularSpeed * perpendicularSpeed;
+        if (!(forwardSquared > 0.f))
+            return 0.f;
+        const float closingSpeed = std::sqrt(forwardSquared) - radialSpeed;
+        if (!(closingSpeed > 1e-3f))
+            return 0.f;
+
+        // Roundoff can put the projection just beyond the target distance.
+        const float offset = std::sqrt(std::max(0.f, distance * distance - projection * projection));
+        const float time = offset / closingSpeed;
+        return std::isfinite(time) ? time : 0.f;
+    }
+
     bool AiCombatStorage::isFleeing() const
     {
         return mFleeState != FleeState_None;
@@ -4837,24 +4852,10 @@ namespace
         float velPerp = vTargetMoveDir * vPerpToDir;
         float velDir = vTargetMoveDir * vDirToTargetNormalized;
 
-        // time to collision between target and projectile
-        float tCollision;
-
-        float projVelDirSquared = projSpeed * projSpeed - velPerp * velPerp;
-        if (projVelDirSquared > 0)
-        {
-            osg::Vec3f vTargetMoveDirNormalized = vTargetMoveDir;
-            vTargetMoveDirNormalized.normalize();
-
-            float projDistDiff = vDirToTarget * vTargetMoveDirNormalized; // dot product
-            projDistDiff = std::sqrt(std::max(0.f, distToTarget * distToTarget - projDistDiff * projDistDiff));
-
-            const float denom = std::sqrt(projVelDirSquared) - velDir;
-            const float maxLead = projSpeed > 1e-3f ? std::min(4.f * distToTarget / projSpeed, 10.f) : 0.f;
-            tCollision = denom > 1e-3f ? std::min(projDistDiff / denom, maxLead) : 0.f;
-        }
-        else
-            tCollision = 0; // speed of projectile is not enough to reach moving target
+        osg::Vec3f vTargetMoveDirNormalized = vTargetMoveDir;
+        vTargetMoveDirNormalized.normalize();
+        const float tCollision = MWMechanics::projectileLeadTime(
+            projSpeed, velPerp, velDir, distToTarget, vDirToTarget * vTargetMoveDirNormalized);
 
         osg::Vec3f aim = vDirToTarget + vTargetMoveDir * tCollision;
         if (missile && MWMechanics::physicalProjectiles() && projSpeed > 0.f)

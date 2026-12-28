@@ -31,6 +31,7 @@
 #include <apps/openmw/mwbase/environment.hpp>
 #include <apps/openmw/mwclass/npc.hpp>
 #include <apps/openmw/mwmechanics/activespells.hpp>
+#include <apps/openmw/mwmechanics/aicombat.hpp>
 #include <apps/openmw/mwmechanics/aicombataction.hpp>
 #include <apps/openmw/mwmechanics/brutalstamina.hpp>
 #include <apps/openmw/mwmechanics/combat.hpp>
@@ -238,6 +239,27 @@ namespace
         EXPECT_FLOAT_EQ(consumeBurstFraction(state, .5f, 0.f, false), 0.f);
         EXPECT_NEAR(consumeBurstFraction(state, .5f, 0.f, true), .2f * burstRestoreRate(1.f), 1e-6f);
         EXPECT_TRUE(state.mInstantRestores.empty());
+    }
+
+    TEST(ProjectileLead, PreservesReachableShotsBeyondFormerLimits)
+    {
+        using MWMechanics::projectileLeadTime;
+        // A 60-unit transverse speed leaves 80 units/s along the shot line.
+        EXPECT_FLOAT_EQ(projectileLeadTime(100.f, 60.f, 0.f, 1600.f, 0.f), 20.f);
+        // A retreating target can require more than four direct flight times.
+        const float projection = 100.f * 75.f / std::hypot(75.f, 60.f);
+        const float offset = 100.f * 60.f / std::hypot(75.f, 60.f);
+        EXPECT_NEAR(projectileLeadTime(100.f, 60.f, 75.f, 100.f, projection), offset / 5.f, 1e-5f);
+    }
+
+    TEST(ProjectileLead, RejectsUnreachableAndDegenerateShots)
+    {
+        using MWMechanics::projectileLeadTime;
+        EXPECT_EQ(projectileLeadTime(100.f, 101.f, 0.f, 100.f, 0.f), 0.f);
+        EXPECT_EQ(projectileLeadTime(100.f, 60.f, 80.f, 100.f, 0.f), 0.f);
+        EXPECT_EQ(projectileLeadTime(100.f, 60.f, 79.9999f, 100.f, 0.f), 0.f);
+        EXPECT_EQ(projectileLeadTime(100.f, 0.f, 0.f, 100.f, 100.0001f), 0.f);
+        EXPECT_EQ(projectileLeadTime(100.f, 0.f, 0.f, std::numeric_limits<float>::infinity(), 0.f), 0.f);
     }
 
     TEST(BrutalProjectileSave, CounterSurvivesLossOfHomingAndFileRemapping)

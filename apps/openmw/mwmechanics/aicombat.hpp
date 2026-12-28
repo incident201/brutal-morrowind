@@ -28,6 +28,8 @@ namespace MWMechanics
 {
     class Action;
 
+    float projectileLeadTime(float speed, float perpendicularSpeed, float radialSpeed, float distance, float projection);
+
     bool aimsMissileAt(const MWWorld::Ptr& shooter, const MWWorld::Ptr& defender);
 
     /// \brief This class holds the variables AiCombat needs which are deleted if the package becomes inactive.
