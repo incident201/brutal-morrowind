@@ -37,15 +37,14 @@ namespace MWGui
     class CopyFramebufferToTextureCallback : public osg::Camera::DrawCallback
     {
     public:
-        explicit CopyFramebufferToTextureCallback(osg::Texture2D* texture, bool armed = false)
-            : mOneshot(armed)
-            , mTexture(texture)
+        explicit CopyFramebufferToTextureCallback(osg::Texture2D* texture)
+            : mTexture(texture)
         {
         }
 
         void operator()(osg::RenderInfo& renderInfo) const override
         {
-            if (!mOneshot.exchange(false, std::memory_order_acq_rel))
+            if (!mEnabled.load(std::memory_order_acquire))
                 return;
 
             osg::State* state = renderInfo.getState();
@@ -96,11 +95,12 @@ namespace MWGui
             mTexture->copyTexImage2D(*state, 0, 0, w, h);
         }
 
-        void reset() { mOneshot.store(true, std::memory_order_release); }
-        void disarm() { mOneshot.store(false, std::memory_order_release); }
+        // Match OpenMW's continuous capture after the first in-game loading screen.
+        // Keeping the callback installed avoids changing the camera's callback list during draw.
+        void enable() { mEnabled.store(true, std::memory_order_release); }
 
     private:
-        mutable std::atomic<bool> mOneshot{ false };
+        std::atomic<bool> mEnabled{ false };
         osg::ref_ptr<osg::Texture2D> mTexture;
     };
 
@@ -134,7 +134,7 @@ namespace MWGui
             mTexture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
             mTexture->setInternalFormat(GL_RGB);
             mTexture->setResizeNonPowerOfTwoHint(false);
-            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture, false);
+            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture);
             mViewer->getCamera()->addInitialDrawCallback(mCopyFramebufferToTextureCallback);
         }
 
@@ -258,11 +258,6 @@ namespace MWGui
         else
             mImportantLabel = false; // label was already shown on loading screen
 
-        // Only disarm the atomic oneshot here; mutating Camera::_initialDrawCallback
-        // while DrawThreadPerContext may still be drawing the previous frame is unsafe.
-        if (mCopyFramebufferToTextureCallback)
-            mCopyFramebufferToTextureCallback->disarm();
-
         mViewer->getSceneData()->setComputeBoundingSphereCallback(nullptr);
         mViewer->getSceneData()->dirtyBound();
 
@@ -372,12 +367,12 @@ namespace MWGui
 
         if (!mCopyFramebufferToTextureCallback && mViewer && mViewer->getCamera())
         {
-            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture, false);
+            mCopyFramebufferToTextureCallback = new CopyFramebufferToTextureCallback(mTexture);
             mViewer->getCamera()->addInitialDrawCallback(mCopyFramebufferToTextureCallback);
         }
 
         if (mCopyFramebufferToTextureCallback)
-            mCopyFramebufferToTextureCallback->reset();
+            mCopyFramebufferToTextureCallback->enable();
 
         mSplashImage->setBackgroundImage({});
         mSplashImage->setVisible(false);
