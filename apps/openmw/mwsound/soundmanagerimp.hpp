@@ -277,6 +277,8 @@ namespace MWSound
         void stopSound(const MWWorld::CellStore* cell) override;
         ///< Stop all sounds for the given cell.
 
+        void setSoundPaused3D(const MWWorld::ConstPtr& reference, const ESM::RefId& soundId, bool paused) override;
+
         void fadeOutSound3D(const MWWorld::ConstPtr& reference, const ESM::RefId& soundId, float duration) override;
         ///< Fade out given sound (that is already playing) of given object
         ///< @param reference Reference to object, whose sound is faded out

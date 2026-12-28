@@ -61,30 +61,24 @@ namespace MWMechanics
             return *right;
         }
 
-        const ESM::RefId& clinchGrind()
+        void applyClinchGrind(const MWWorld::Ptr& player, ClinchGrind::Action action)
         {
-            static const ESM::RefId id = ESM::RefId::stringRefId("Brutal Sword Parry");
-            return id;
-        }
-
-        // Dark Messiah's Sword_Versus_Sword: one long grind over the whole contest.
-        // Resuming from a menu continues it at the contest's current time.
-        void startClinchGrind(const MWWorld::Ptr& player, float age)
-        {
-            if (!Settings::game().mBrutalCombatSounds)
+            using Action = ClinchGrind::Action;
+            if (action == Action::None || player.isEmpty())
                 return;
+            static const ESM::RefId id = ESM::RefId::stringRefId("Brutal Sword Parry");
             const auto sounds = MWBase::Environment::get().getSoundManager();
-            if (!sounds->playSound3D(player, clinchGrind(), 1.f, 1.f, MWSound::Type::Sfx, MWSound::PlayMode::Normal, age)
-                && age <= 0.f)
-                sounds->playSound3D(player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
-        }
-
-        // The recordings outlast the contest. A short fade avoids a click.
-        void stopClinchGrind(const MWWorld::Ptr& player, bool& grinding)
-        {
-            if (grinding && !player.isEmpty())
-                MWBase::Environment::get().getSoundManager()->fadeOutSound3D(player, clinchGrind(), .1f);
-            grinding = false;
+            if (action == Action::Start)
+            {
+                if (Settings::game().mBrutalCombatSounds && !sounds->playSound3D(player, id, 1.f, 1.f))
+                    sounds->playSound3D(player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
+            }
+            else if (action == Action::Fade)
+                sounds->fadeOutSound3D(player, id, .1f);
+            else if (action == Action::Stop || !Settings::game().mBrutalCombatSounds)
+                sounds->stopSound3D(player, id);
+            else
+                sounds->setSoundPaused3D(player, id, action == Action::Pause);
         }
 
         constexpr int terrainMask
@@ -425,7 +419,7 @@ namespace MWMechanics
             return;
         if (emitEvents)
             resolveSwordClinch("cancel", reason);
-        stopClinchGrind(mSwordClinch->player, mSwordClinch->grinding);
+        applyClinchGrind(mSwordClinch->player, mSwordClinch->grind.stop());
         const auto session = *mSwordClinch;
         mSwordClinch.reset();
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
@@ -480,13 +474,12 @@ namespace MWMechanics
             finishSwordClinch(reason);
             return;
         }
+        auto& session = *mSwordClinch;
         if (paused || MWBase::Environment::get().getWindowManager()->isGuiMode())
         {
-            // Menus hold the contest, but do not pause sound effects.
-            stopClinchGrind(mSwordClinch->player, mSwordClinch->grinding);
+            applyClinchGrind(session.player, session.grind.update(true, session.age, session.duration));
             return;
         }
-        auto& session = *mSwordClinch;
         auto world = MWBase::Environment::get().getWorld();
         auto& playerController = mIndex.at(session.player.mRef)->getCharacterController();
         auto& opponentController = mIndex.at(session.opponent.mRef)->getCharacterController();
@@ -559,15 +552,10 @@ namespace MWMechanics
 
         // A timed parry can be ineligible or lose its pending claim before
         // this update. The versus grind belongs to the committed pair only.
-        // The deadline frame only resolves the contest; a grind started there would fade at once.
-        if (session.phase <= 2 && !session.grinding && session.age < session.duration)
-        {
-            session.grinding = true;
-            startClinchGrind(session.player, session.age);
-        }
+        if (session.phase <= 2)
+            applyClinchGrind(session.player, session.grind.update(false, session.age, session.duration));
 
         const auto endContest = [&](bool won) {
-            stopClinchGrind(session.player, session.grinding);
             session.phase = won ? 3 : 4;
             session.age = 0.f;
             for (const MWWorld::Ptr& actor : { session.player, session.opponent })

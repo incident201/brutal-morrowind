@@ -1451,6 +1451,20 @@ namespace MWSound
         return state == AL_PLAYING || state == AL_PAUSED;
     }
 
+    void OpenALOutput::setSoundPaused(Sound* sound, bool paused)
+    {
+        if (!sound->mHandle)
+            return;
+        const ALuint source = GET_PTRID(sound->mHandle);
+        ALint state = AL_STOPPED;
+        alGetSourcei(source, AL_SOURCE_STATE, &state);
+        if (paused && state == AL_PLAYING)
+            alSourcePause(source);
+        else if (!paused && state == AL_PAUSED)
+            alSourcePlay(source);
+        getALError();
+    }
+
     void OpenALOutput::updateSound(Sound* sound)
     {
         if (!sound->mHandle)
@@ -1732,7 +1746,7 @@ namespace MWSound
         std::vector<ALuint> sources;
         for (Sound* sound : mActiveSounds)
         {
-            if ((types & sound->getPlayType()))
+            if ((types & sound->getPlayType()) && !sound->isPaused())
                 sources.push_back(GET_PTRID(sound->mHandle));
         }
         for (Stream* sound : mActiveStreams)

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "actor.hpp"
+#include "clinchgrind.hpp"
 
 namespace ESM
 {
@@ -231,7 +232,7 @@ namespace MWMechanics
             float age = 0.f, duration = 1.4333333f, distance = 81.07684f, settledTime = 0.f, entryGrace = 0.f;
             bool resolved = false, waitingRelease = false;
             bool opponentDisarmed = false; // The win itself removed the opponent's weapon.
-            bool grinding = false; // The versus grind was started and not yet stopped.
+            ClinchGrind grind;
         };
         std::optional<SwordClinch> mSwordClinch;
         uint64_t mNextSwordClinchId = 0;

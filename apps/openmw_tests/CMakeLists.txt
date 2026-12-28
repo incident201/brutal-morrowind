@@ -22,6 +22,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     mwmechanics/testactiontiming.cpp
     mwmechanics/testbrutalreviewfixes.cpp
+    mwmechanics/testclinchgrind.cpp
     mwmechanics/testwristcontact.cpp
 
     mwrender/testbrutalblood.cpp
