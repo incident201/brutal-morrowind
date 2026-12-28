@@ -77,6 +77,9 @@ namespace
         player.mBrutalSlidePhase = 2;
         checkBoth(false);
         player.mBrutalSlidePhase = 0;
+        player.mBrutalSlideAttack = true;
+        checkBoth(false);
+        player.mBrutalSlideAttack = false;
         player.mPowerStrike.token = "armed";
         player.mBrutalOffhandStrike = true;
         checkBoth(false);

@@ -1151,7 +1151,8 @@ Disabling the setting leaves the timed parry route available. The combatants
 must face each other and both swings must reach 80% strength. A windup, a leap
 before landing or a shield braced ahead of the swing does not count. Exhaustion,
 an armed or spent adrenaline charge on the current strike, the weak opening
-cut of a one-handed rush and slides all exclude a charged clash.
+cut of a one-handed rush and slides all exclude a charged clash. This includes
+a slash started during a slide and released after standing up.
 
 The weapon, distance, stamina and cooldown checks match a parry. If any check
 fails, the blow resolves normally. Otherwise, the blow deals no damage and

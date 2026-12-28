@@ -1366,7 +1366,8 @@ namespace MWMechanics
         if (attacker.mBrutalPoweredStrokeId != 0 && attacker.mBrutalPoweredStrokeId == attacker.mBrutalMeleeStrokeId)
             return false;
         const auto& player = playerAttacking ? attacker : victim;
-        return player.mBrutalSlidePhase == 0
+        // A slash begun during a slide can be released after the player has stood up.
+        return player.mBrutalSlidePhase == 0 && !player.mBrutalSlideAttack
             && isCharged(strength, attacker.mBrutalComboMultiplier, playerAttacking && attacker.mBrutalFastStrike);
     }
 
