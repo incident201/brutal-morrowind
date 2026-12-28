@@ -95,8 +95,14 @@ return function(modulePath, spec)
             start()
         elseif wasRunning and not running and loaded then
             cleanupOnPause()
-        elseif running and not wasRunning and loaded and realHandlers and type(realHandlers.onActive) == 'function' then
-            realHandlers.onActive()
+        elseif running and not wasRunning and loaded and realHandlers then
+            if loadPending and type(realHandlers.onLoad) == 'function' then
+                realHandlers.onLoad(savedData)
+            end
+            loadPending = false
+            if type(realHandlers.onActive) == 'function' then
+                realHandlers.onActive()
+            end
         end
     end
 
@@ -116,16 +122,18 @@ return function(modulePath, spec)
             update()
         end,
         onLoad = function(data)
-            local wasLoaded = loaded
             savedData = data
-            loadPending = not wasLoaded
+            loadPending = true
             update()
-            if wasLoaded and running and loaded and realHandlers and type(realHandlers.onLoad) == 'function' then
-                realHandlers.onLoad(data)
+            if loadPending and running and loaded then
+                if realHandlers and type(realHandlers.onLoad) == 'function' then
+                    realHandlers.onLoad(data)
+                end
+                loadPending = false
             end
         end,
         onSave = function()
-            if loaded and realHandlers and type(realHandlers.onSave) == 'function' then
+            if loaded and not loadPending and realHandlers and type(realHandlers.onSave) == 'function' then
                 return realHandlers.onSave()
             end
             return savedData

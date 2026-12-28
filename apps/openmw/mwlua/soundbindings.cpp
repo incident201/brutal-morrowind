@@ -268,14 +268,34 @@ namespace MWLua
 
         api["say"] = [luaManager = context.mLuaManager](
                          std::string_view fileName, const sol::object& object, sol::optional<std::string_view> text) {
-            MWWorld::Ptr ptr = getMutablePtrOrThrow(ObjectVariant(object));
-            MWBase::Environment::get().getSoundManager()->say(ptr, VFS::Path::Normalized(fileName));
+            ObjectVariant variant(object);
+            getMutablePtrOrThrow(variant);
+            std::optional<std::string> subtitle;
             if (text && Settings::gui().mSubtitles)
-                luaManager->addUIMessage(*text);
+                subtitle = std::string(*text);
+            luaManager->addAction(
+                [obj = variant.object(), file = VFS::Path::Normalized(fileName), subtitle = std::move(subtitle),
+                    luaManager] {
+                    const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                    if (ptr.isEmpty())
+                        return;
+                    MWBase::Environment::get().getSoundManager()->say(ptr, file);
+                    if (subtitle)
+                        luaManager->addUIMessage(*subtitle);
+                },
+                "SayAction");
         };
-        api["stopSay"] = [](const sol::object& object) {
-            MWWorld::Ptr ptr = getMutablePtrOrThrow(ObjectVariant(object));
-            MWBase::Environment::get().getSoundManager()->stopSay(ptr);
+        api["stopSay"] = [luaManager = context.mLuaManager](const sol::object& object) {
+            ObjectVariant variant(object);
+            getMutablePtrOrThrow(variant);
+            luaManager->addAction(
+                [obj = variant.object()] {
+                    const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                    if (ptr.isEmpty())
+                        return;
+                    MWBase::Environment::get().getSoundManager()->stopSay(ptr);
+                },
+                "StopSayAction");
         };
         api["isSayActive"] = [](const sol::object& object) {
             const MWWorld::Ptr& ptr = getPtrOrThrow(ObjectVariant(object));

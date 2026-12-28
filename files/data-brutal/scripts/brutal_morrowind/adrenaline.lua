@@ -891,7 +891,7 @@ return {
         end,
         onLoad=function(data)
             pendingKick,lastKickId=nil,nil
-            pendingThrow=data and type(data.throwId)=='number' and data.throwId or nil
+            pendingThrow=data and type(data.throwId)=='number' and data.throwId==data.throwId and data.throwId or nil
             loadingThrow=pendingThrow~=nil
             superKicks,rejectedKicks=0,0
             clearReservation(true)

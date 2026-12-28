@@ -42,7 +42,10 @@ namespace MWLua
         {
             manager.addAction(
                 [obj = Object(*this)] {
-                    LocalScripts* scripts = obj.ptr().getRefData().getLuaScripts();
+                    const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                    if (ptr.isEmpty())
+                        return;
+                    LocalScripts* scripts = ptr.getRefData().getLuaScripts();
                     if (scripts)
                         scripts->applyStatsCache();
                 },

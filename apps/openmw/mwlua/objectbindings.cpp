@@ -373,19 +373,20 @@ namespace MWLua
                 if (enable && object.ptr().mRef->isDeleted())
                     throw std::runtime_error("Object is removed");
                 context.mLuaManager->addAction([object, enable] {
-                    if (object.ptr().mRef->isDeleted())
+                    const MWWorld::Ptr ptr = object.ptrOrEmpty();
+                    if (ptr.isEmpty() || ptr.mRef->isDeleted())
                         return;
-                    if (object.ptr().isInCell())
+                    if (ptr.isInCell())
                     {
                         if (enable)
-                            MWBase::Environment::get().getWorld()->enable(object.ptr());
+                            MWBase::Environment::get().getWorld()->enable(ptr);
                         else
-                            MWBase::Environment::get().getWorld()->disable(object.ptr());
+                            MWBase::Environment::get().getWorld()->disable(ptr);
                     }
                     else
                     {
                         if (enable)
-                            object.ptr().getRefData().enable();
+                            ptr.getRefData().enable();
                         else
                             throw std::runtime_error("Objects in containers can't be disabled");
                     }
@@ -399,8 +400,12 @@ namespace MWLua
             if constexpr (std::is_same_v<ObjectT, GObject>)
             { // Only for global scripts
                 objectT["setScale"] = [context](const GObject& object, float scale) {
-                    context.mLuaManager->addAction(
-                        [object, scale] { MWBase::Environment::get().getWorld()->scaleObject(object.ptr(), scale); });
+                    context.mLuaManager->addAction([object, scale] {
+                        const MWWorld::Ptr ptr = object.ptrOrEmpty();
+                        if (ptr.isEmpty())
+                            return;
+                        MWBase::Environment::get().getWorld()->scaleObject(ptr, scale);
+                    });
                 };
                 objectT["addScript"] = [context](const GObject& object, std::string_view path, sol::object initData) {
                     const LuaUtil::ScriptsConfiguration& cfg = context.mLua->getConfiguration();
@@ -475,7 +480,11 @@ namespace MWLua
                     std::optional<DelayedRemovalFn> delayed
                         = removeFn(object.ptr(), count.value_or(object.ptr().getCellRef().getCount()));
                     if (delayed.has_value())
-                        context.mLuaManager->addAction([fn = *delayed, object] { fn(object.ptr()); });
+                        context.mLuaManager->addAction([fn = *delayed, object] {
+                            const MWWorld::Ptr ptr = object.ptrOrEmpty();
+                            if (!ptr.isEmpty())
+                                fn(ptr);
+                        });
                 };
                 objectT["split"] = [removeFn, context](const GObject& object, int count) -> GObject {
                     // Doesn't matter which cell to use because the new instance will be in disabled state.
@@ -487,7 +496,11 @@ namespace MWLua
 
                     std::optional<DelayedRemovalFn> delayedRemovalFn = removeFn(ptr, count);
                     if (delayedRemovalFn.has_value())
-                        context.mLuaManager->addAction([fn = *delayedRemovalFn, object] { fn(object.ptr()); });
+                        context.mLuaManager->addAction([fn = *delayedRemovalFn, object] {
+                            const MWWorld::Ptr p = object.ptrOrEmpty();
+                            if (!p.isEmpty())
+                                fn(p);
+                        });
 
                     return GObject(splitted);
                 };
@@ -503,11 +516,20 @@ namespace MWLua
 
                     std::optional<DelayedRemovalFn> delayedRemovalFn = removeFn(ptr, count);
                     context.mLuaManager->addAction([item = object, count, cont = GObject(destPtr), delayedRemovalFn] {
-                        const MWWorld::Ptr& oldPtr = item.ptr();
+                        const MWWorld::Ptr oldPtr = item.ptrOrEmpty();
+                        if (oldPtr.isEmpty())
+                            return;
+                        const MWWorld::Ptr contPtr = cont.ptrOrEmpty();
+                        if (contPtr.isEmpty())
+                        {
+                            if (delayedRemovalFn.has_value())
+                                (*delayedRemovalFn)(oldPtr);
+                            return;
+                        }
                         auto& refData = oldPtr.getCellRef();
                         refData.setCount(count); // temporarily undo removal to run ContainerStore::add
                         oldPtr.getRefData().enable();
-                        cont.ptr().getClass().getContainerStore(cont.ptr()).add(oldPtr, count, false);
+                        contPtr.getClass().getContainerStore(contPtr).add(oldPtr, count, false);
                         refData.setCount(0);
                         if (delayedRemovalFn.has_value())
                             (*delayedRemovalFn)(oldPtr);
@@ -537,7 +559,9 @@ namespace MWLua
                         DelayedRemovalFn delayedRemovalFn = *removeFn(ptr, count);
                         context.mLuaManager->addAction(
                             [object, cell, pos, rot, count, delayedRemovalFn, placeOnGround] {
-                                MWWorld::Ptr oldPtr = object.ptr();
+                                MWWorld::Ptr oldPtr = object.ptrOrEmpty();
+                                if (oldPtr.isEmpty())
+                                    return;
                                 oldPtr.getCellRef().setCount(count);
                                 MWWorld::Ptr newPtr = oldPtr.getClass().moveToCell(oldPtr, *cell);
                                 oldPtr.getCellRef().setCount(0);
@@ -555,8 +579,11 @@ namespace MWLua
                         ptr.getCellRef().setCount(0);
                         context.mLuaManager->addAction(
                             [object, cell, pos, rot, count, placeOnGround] {
-                                object.ptr().getCellRef().setCount(count);
-                                teleportNotPlayer(object.ptr(), cell, pos, rot, placeOnGround);
+                                MWWorld::Ptr p = object.ptrOrEmpty();
+                                if (p.isEmpty())
+                                    return;
+                                p.getCellRef().setCount(count);
+                                teleportNotPlayer(p, cell, pos, rot, placeOnGround);
                             },
                             "TeleportAction");
                     }

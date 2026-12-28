@@ -133,6 +133,10 @@ namespace MWLua
                 collisionType = options->get<sol::optional<int>>("collisionType").value_or(collisionType);
                 radius = options->get<sol::optional<float>>("radius").value_or(0);
             }
+            if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z())
+                || !std::isfinite(to.x()) || !std::isfinite(to.y()) || !std::isfinite(to.z())
+                || !std::isfinite(radius))
+                return LuaRayResult(MWPhysics::RayCastingResult{});
             const MWPhysics::RayCastingInterface* rayCasting = MWBase::Environment::get().getWorld()->getRayCasting();
             if (radius <= 0)
             {

@@ -223,17 +223,27 @@ return {
                     -- across the neck and prevent reconstruction on seamless bodies.
                     local limbPose = entry.limbs and type(entry.limbSavedPose)=='string'
                         and entry.limbSavedPose:match('^LSP[123]')
+                    local waitingForAssembly = false
                     if not state and entry.fromSave and limbPose=='LSP3' and type(entry.limbAssembly)=='string'
                         and entry.limbAssembly:match('^RGB[123]') then
                         -- Fit the original connected skeleton before restoring its
                         -- separate pieces. The current death animation can have
                         -- different shoulder and neck pivots and joint limits.
-                        world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.limbAssembly,true)
+                        if not world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.limbAssembly,true) then
+                            entry.retry = 0.05
+                            waitingForAssembly = true
+                        end
                     elseif not state and entry.fromSave and entry.decapitate and entry.ragdollPose
                         and (not entry.limbs or (entry.headCutPoseData and not limbPose)) then
-                        world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs)
+                        if not world.startNpcRagdoll(actor,util.vector3(0,0,0),entry.ragdollPose,true,entry.limbs) then
+                            entry.retry = 0.05
+                            waitingForAssembly = true
+                        end
                     end
-                    if (entry.bisect and bisect) or (entry.limbs and severLimbs) or (entry.decapitate and decapitate) then
+                    if waitingForAssembly then
+                        -- Wait for main-thread node-map / creature-rig preparation so the
+                        -- connected assembly pose runs before decapitation or limb cuts.
+                    elseif (entry.bisect and bisect) or (entry.limbs and severLimbs) or (entry.decapitate and decapitate) then
                         local limbsPending = entry.limbs and severLimbs and not (state and state.limbsMask==entry.limbs)
                         local decapPending = entry.decapitate and decapitate and not (state and state.headDetached)
                         local waistPending = entry.bisect and bisect and not (state and state.torsoDetached)
@@ -295,6 +305,8 @@ return {
                             world.restoreNpcWallPin(actor, entry.wallPin.data, entry.wallPin.weapon, surf)
                         end
                         pending[key]=nil
+                    elseif fresh then
+                        entry.retry = 0.05
                     end
                     end
                 end

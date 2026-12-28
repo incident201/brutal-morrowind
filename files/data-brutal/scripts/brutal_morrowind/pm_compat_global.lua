@@ -40,6 +40,11 @@ return function(modulePath, spec)
         running = want
         if running and not loaded then
             start()
+        elseif running and not wasRunning and loaded then
+            if loadPending and realHandlers and type(realHandlers.onLoad) == 'function' then
+                realHandlers.onLoad(savedData)
+            end
+            loadPending = false
         elseif wasRunning and not running and loaded then
             if spec.clearShieldOnPause and realEvents and type(realEvents.PM_SyncVisualShieldMesh) == 'function' then
                 pcall(realEvents.PM_SyncVisualShieldMesh, { enable = false })
@@ -62,16 +67,18 @@ return function(modulePath, spec)
         end,
         onPlayerAdded = update,
         onLoad = function(data)
-            local wasLoaded = loaded
             savedData = data
-            loadPending = not wasLoaded
+            loadPending = true
             update()
-            if wasLoaded and running and loaded and realHandlers and type(realHandlers.onLoad) == 'function' then
-                realHandlers.onLoad(data)
+            if loadPending and running and loaded then
+                if realHandlers and type(realHandlers.onLoad) == 'function' then
+                    realHandlers.onLoad(data)
+                end
+                loadPending = false
             end
         end,
         onSave = function()
-            if loaded and realHandlers and type(realHandlers.onSave) == 'function' then
+            if loaded and not loadPending and realHandlers and type(realHandlers.onSave) == 'function' then
                 return realHandlers.onSave()
             end
             return savedData

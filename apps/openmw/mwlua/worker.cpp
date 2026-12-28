@@ -93,7 +93,7 @@ namespace MWLua
 
     void Worker::join()
     {
-        if (mThread)
+        if (mThread && mThread->joinable())
         {
             {
                 std::lock_guard<std::mutex> lk(mMutex);
@@ -136,6 +136,11 @@ namespace MWLua
                     Log(Debug::Error) << "Failed to run Lua GC step: " << e.what();
                     cycleFinished = true;
                 }
+                catch (...)
+                {
+                    Log(Debug::Error) << "Failed to run Lua GC step: unknown exception";
+                    cycleFinished = true;
+                }
                 lk.lock();
                 mGcInProgress = false;
                 if (cycleFinished)
@@ -157,6 +162,10 @@ namespace MWLua
             catch (const std::exception& e)
             {
                 Log(Debug::Error) << "Failed to update LuaManager: " << e.what();
+            }
+            catch (...)
+            {
+                Log(Debug::Error) << "Failed to update LuaManager: unknown exception";
             }
 
             if (Settings::lua().mGcStepsPerFrame > 0)

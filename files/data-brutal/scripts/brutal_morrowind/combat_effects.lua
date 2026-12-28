@@ -741,6 +741,8 @@ return {
             headDone, torsoDone, limbsDone = decapSelected, torsoSelected, confirmedLimbMask~=0
             cutState = data and validCutState(data.cutState) and data.cutState or nil
             cutStateWait, confirmWait, lethalCutWait = 0, 0, 0
+            pendingLethalBlood = nil
+            deadIdleWait, wasDeadIdle = 0, false
         end,
         onActive = function()
             confirmCuts()

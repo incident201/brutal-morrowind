@@ -561,7 +561,9 @@ namespace MWLua
                     throw std::runtime_error("Ability or disease can not be casted: " + spellId.toDebugString());
             }
             context.mLuaManager->addAction([obj = Object(ptr), spellId]() {
-                const MWWorld::Ptr& objPtr = obj.ptr();
+                const MWWorld::Ptr objPtr = obj.ptrOrEmpty();
+                if (objPtr.isEmpty() || !objPtr.getClass().isActor())
+                    return;
                 auto& stats = objPtr.getClass().getCreatureStats(objPtr);
 
                 // We need to deselect any enchant items before we can select a spell otherwise the item will be
@@ -598,7 +600,9 @@ namespace MWLua
             if (!o.ptr().getClass().isActor())
                 throw std::runtime_error("Actor expected");
             context.mLuaManager->addAction([obj = Object(o.ptr())]() {
-                const MWWorld::Ptr& ptr = obj.ptr();
+                const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                if (ptr.isEmpty() || !ptr.getClass().isActor())
+                    return;
                 auto& stats = ptr.getClass().getCreatureStats(ptr);
                 MWWorld::ContainerStore& inventory = ptr.getClass().getContainerStore(ptr);
                 inventory.setSelectedEnchantItem(inventory.end());
@@ -814,7 +818,9 @@ namespace MWLua
                     context.mLuaManager->addAction([enemy = spells.mActor.object()]() {
                         // If player is attempting to cast a harmful spell on or is healing a living target, show
                         // the target's HP bar.
-                        MWBase::Environment::get().getWindowManager()->setEnemy(enemy.ptr());
+                        const MWWorld::Ptr enemyPtr = enemy.ptrOrEmpty();
+                        if (!enemyPtr.isEmpty())
+                            MWBase::Environment::get().getWindowManager()->setEnemy(enemyPtr);
                     });
                 }
 
@@ -908,10 +914,13 @@ namespace MWLua
 
             MWMechanics::EffectKey key = getEffectKey(idStr, argStr);
 
-            context.mLuaManager->addAction([key, effects]() {
+            const Object targetObj = effects.mActor.object();
+            context.mLuaManager->addAction([key, targetObj]() {
                 // Note that, although this is member method of ActorActiveEffects and we are removing an effect (not a
                 // spell), we still need to use the active spells store to purge this effect from active spells.
-                const auto& ptr = effects.mActor.ptr();
+                const MWWorld::Ptr ptr = targetObj.ptrOrEmpty();
+                if (ptr.isEmpty() || !ptr.getClass().isActor())
+                    return;
 
                 auto& activeSpells = ptr.getClass().getCreatureStats(ptr).getActiveSpells();
                 activeSpells.purgeEffect(ptr, key.mId, key.mArg);

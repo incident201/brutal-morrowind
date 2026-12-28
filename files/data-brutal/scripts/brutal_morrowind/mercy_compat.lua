@@ -491,6 +491,7 @@ local engineHandlers = {
         mercyChecked = false
         mercy = nil
         ngardeStopped = false
+        fallbackProbeScheduled = false
         stopFallbackTick()
         lastSuppress = nil
         lastManaged = nil

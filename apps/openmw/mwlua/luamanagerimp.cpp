@@ -924,9 +924,9 @@ namespace MWLua
 
         mLua.protectedCall([&](LuaUtil::LuaView& lua) {
             // Run queued callbacks
-            for (CallbackWithData& c : mQueuedCallbacks)
+            auto callbacks = std::exchange(mQueuedCallbacks, {});
+            for (CallbackWithData& c : callbacks)
                 c.mCallback.tryCall(c.mArg);
-            mQueuedCallbacks.clear();
 
             // Run engine handlers
             mEngineEvents.callEngineHandlers();

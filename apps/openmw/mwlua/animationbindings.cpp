@@ -270,10 +270,10 @@ namespace MWLua
             return anim->hasAnimation(groupname);
         };
 
-        // Note: This checks the nodemap, and does not read the scene graph itself, and so should be thread safe.
+        // Note: This checks the already-built nodemap under lock without traversing the scene graph.
         api["hasBone"] = [](const LObject& object, std::string_view bonename) -> bool {
             const MWRender::Animation* anim = getConstAnimationOrThrow(object);
-            return anim->getNode(bonename) != nullptr;
+            return anim->hasNodeReadOnly(bonename);
         };
 
         api["addGlow"] = [context](const SelfObject& object, const sol::table& options) {

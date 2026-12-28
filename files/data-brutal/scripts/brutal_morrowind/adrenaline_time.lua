@@ -121,6 +121,7 @@ return {
             if lease then return {previous = lease.previous, owned = lease.owned} end
         end,
         onLoad = function(data)
+            lease = nil
             if data and world._isLoadingSave and not world._isLoadingSave()
                 and finite(data.previous) and data.previous > 0 and finite(data.owned)
                 and same(core.getSimulationTimeScale(), data.owned) then

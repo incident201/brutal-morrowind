@@ -1428,10 +1428,8 @@ namespace MWLua
                 MWBase::Environment::get().getWorld()->getAnimation(self.ptr()));
             if (!actorAnim)
                 return sol::nullopt;
-            osg::Vec3f bootWorld, hipWorld;
-            float kickTime = 0.f, elevRad = 0.f;
-            if (actorAnim->sampleProceduralKickBoot(bootWorld, hipWorld, kickTime, elevRad))
-                return bootWorld;
+            if (const auto bootWorld = actorAnim->getCachedProceduralKickBoot())
+                return *bootWorld;
             const auto* body = MWBase::Environment::get().getWorld()->isFirstPerson()
                 ? actorAnim->getBodyAwarenessAnimation() : actorAnim;
             if (!body)
@@ -1441,10 +1439,10 @@ namespace MWLua
                 return sol::nullopt;
             // Both authored kicks plant the left foot. Sample the boot on
             // the displayed skeleton, including race and equipment scaling.
-            const auto foot = body->getBoneWorldMatrix("Bip01 R Foot");
+            const auto foot = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Foot");
             if (!foot)
                 return sol::nullopt;
-            if (const auto toe = body->getBoneWorldMatrix("Bip01 R Toe0"))
+            if (const auto toe = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Toe0"))
                 return osg::Vec3f((foot->getTrans() + toe->getTrans()) * .5f);
             return osg::Vec3f(foot->getTrans());
         };
@@ -1886,12 +1884,24 @@ namespace MWLua
             result["groundPoint"] = stats.mBrutalSlideGroundPoint;
             return result;
         };
-        const auto cutMask = [](const Object& object) -> unsigned {
+        const auto cutMask = [context](const Object& object) -> unsigned {
             const MWWorld::Ptr ptr = object.ptrOrEmpty();
             if (ptr.isEmpty() || !ptr.getClass().isActor())
                 return 0;
+            if (ptr.getType() == ESM::REC_CREA
+                && MWPhysics::tryFindCachedCreatureRig(ptr).mStatus == MWPhysics::CachedCreatureRigStatus::Uncached)
+            {
+                context.mLuaManager->addAction(
+                    [object] {
+                        const auto p = object.ptrOrEmpty();
+                        if (!p.isEmpty() && p.getType() == ESM::REC_CREA)
+                            MWPhysics::findCreatureRig(p);
+                    },
+                    "WarmCreatureRigForDismember");
+                return 0;
+            }
             const auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr);
-            return MWPhysics::classifyDismemberment(ptr, animation, MWPhysics::CutUse::New, false).mask();
+            return MWPhysics::classifyDismemberment(ptr, animation, MWPhysics::CutUse::New, false, true).mask();
         };
         actor["getBrutalCutMask"] = cutMask;
         actor["canBrutalDismember"] = [cutMask](const Object& object) { return cutMask(object) != 0; };
@@ -1981,7 +1991,7 @@ namespace MWLua
             {
                 for (const auto& [name, value] : animation->getDeathCameraClearanceForAudit(eye))
                     state[name] = value;
-                if (const auto head = animation->getBoneWorldMatrix("Bip01 Head"))
+                if (const auto head = animation->tryGetBoneWorldMatrixReadOnly("Bip01 Head"))
                 {
                     osg::Vec3f position, scale;
                     osg::Quat orientation, stretch;
@@ -1989,7 +1999,7 @@ namespace MWLua
                     state["forwardInHead"] = orientation.inverse() * forward;
                     state["rightInHead"] = orientation.inverse() * right;
                 }
-                if (const auto neck = animation->getBoneWorldMatrix("Bip01 Neck"))
+                if (const auto neck = animation->tryGetBoneWorldMatrixReadOnly("Bip01 Neck"))
                 {
                     osg::Vec3f towardNeck = osg::Vec3f(neck->getTrans()) - eye;
                     if (towardNeck.normalize() > .001f)
@@ -2019,7 +2029,7 @@ namespace MWLua
             state["legsYawRadians"] = animation->getLegsYawRadians();
             state["upperBodyYawRadians"] = animation->getUpperBodyYawRadians();
             state["hasRootRotationController"] = animation->hasRootRotationControllerForAudit();
-            if (const auto root = animation->getBoneWorldMatrix("Bip01"))
+            if (const auto root = animation->tryGetBoneWorldMatrixReadOnly("Bip01"))
                 state["rootForward"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *root);
             for (const auto& [field, bone] : std::array<std::pair<const char*, const char*>, 18>{ {
                 { "head", "Bip01 Head" }, { "neck", "Bip01 Neck" }, { "pelvis", "Bip01 Pelvis" },
@@ -2031,14 +2041,14 @@ namespace MWLua
                 { "leftShoulder", "Bip01 L UpperArm" }, { "rightShoulder", "Bip01 R UpperArm" },
                 { "leftElbow", "Bip01 L Forearm" }, { "rightElbow", "Bip01 R Forearm" },
                 { "leftHand", "Bip01 L Hand" }, { "rightHand", "Bip01 R Hand" } } })
-                if (const auto matrix = animation->getBoneWorldMatrix(bone))
+                if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly(bone))
                     state[field] = osg::Vec3f(matrix->getTrans());
-            if (const auto weapon = animation->getBoneWorldMatrix("Weapon Bone"))
+            if (const auto weapon = animation->tryGetBoneWorldMatrixReadOnly("Weapon Bone"))
             {
                 state["weaponOrigin"] = osg::Vec3f(weapon->getTrans());
                 state["weaponAxis"] = osg::Matrixf::transform3x3(osg::Y_AXIS, *weapon);
             }
-            if (const auto head = animation->getBoneWorldMatrix("Bip01 Head"))
+            if (const auto head = animation->tryGetBoneWorldMatrixReadOnly("Bip01 Head"))
             {
                 // Read actual rendered bone orientation, not the latest physics target.
                 state["headRight"] = osg::Matrixf::transform3x3(osg::Vec3f(1,0,0), *head);
@@ -2062,7 +2072,7 @@ namespace MWLua
             }
             if (const auto* npc = dynamic_cast<const MWRender::NpcAnimation*>(animation))
                 if (const auto* body = npc->getBodyAwarenessAnimation())
-                    if (const auto matrix = body->getBoneWorldMatrix("Bip01 Head"))
+                    if (const auto matrix = body->tryGetBoneWorldMatrixReadOnly("Bip01 Head"))
                         state["bodyHead"] = osg::Vec3f(matrix->getTrans());
             return state;
         };
@@ -2117,7 +2127,7 @@ namespace MWLua
             state["present"] = body != nullptr;
             if (!animation)
                 return state;
-            state["armsMask"] = animation->getObjectRoot()->getNodeMask();
+            state["armsMask"] = animation->getObjectRoot() ? animation->getObjectRoot()->getNodeMask() : 0u;
             state["idleHandsHidden"] = animation->isFirstPersonIdleHandsHidden();
             state["heldGripHidden"] = animation->isHeldGripHidden();
             state["heldGripOpacity"] = animation->getHeldGripOpacity();
@@ -2157,7 +2167,7 @@ namespace MWLua
                          std::pair{ "leftForearm", "Bip01 L Forearm" },
                          std::pair{ "rightUpperArm", "Bip01 R UpperArm" },
                          std::pair{ "leftUpperArm", "Bip01 L UpperArm" } })
-                    if (const auto matrix = animation->getBoneWorldMatrix(bone))
+                    if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly(bone))
                     {
                         sol::table pose(lua->unsafeState(), sol::create);
                         pose["position"] = osg::Vec3f(matrix->getTrans());
@@ -2173,7 +2183,7 @@ namespace MWLua
                         {
                             const std::string suffix = std::to_string(finger)
                                 + (joint ? std::to_string(joint) : "");
-                            if (const auto matrix = animation->getBoneWorldMatrix(prefix + suffix))
+                            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly(prefix + suffix))
                             {
                                 sol::table pose(lua->unsafeState(), sol::create);
                                 pose["position"] = osg::Vec3f(matrix->getTrans());
@@ -2237,13 +2247,13 @@ namespace MWLua
             state["swimBodyLegsActive"] = animation->isSwimBodyLegsActive();
             state["swimBodyTrailBlend"] = animation->getSwimBodyTrailBlend();
             state["primaryCarriedLeftShown"] = animation->getCarriedLeftShown();
-            if (const auto matrix = animation->getBoneWorldMatrix("Camera"))
+            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly("Camera"))
                 state["primaryCameraPosition"] = osg::Vec3f(matrix->getTrans());
-            if (const auto matrix = animation->getBoneWorldMatrix("Brutal Camera Pivot"))
+            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly("Brutal Camera Pivot"))
                 state["primaryPivotPosition"] = osg::Vec3f(matrix->getTrans());
-            if (const auto matrix = animation->getBoneWorldMatrix("Brutal Camera Carrier"))
+            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly("Brutal Camera Carrier"))
                 state["primaryCarrierPosition"] = osg::Vec3f(matrix->getTrans());
-            if (const auto matrix = animation->getBoneWorldMatrix("Shield Bone"))
+            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly("Shield Bone"))
             {
                 state["primaryShieldPosition"] = osg::Vec3f(matrix->getTrans());
                 state["primaryShieldX"] = osg::Vec3f((*matrix)(0, 0), (*matrix)(0, 1), (*matrix)(0, 2));
@@ -2251,7 +2261,7 @@ namespace MWLua
                 state["primaryShieldZ"] = osg::Vec3f((*matrix)(2, 0), (*matrix)(2, 1), (*matrix)(2, 2));
                 state["primaryShieldScale"] = osg::Vec3f(matrix->getScale());
             }
-            if (const auto matrix = animation->getBoneWorldMatrix("Weapon Bone"))
+            if (const auto matrix = animation->tryGetBoneWorldMatrixReadOnly("Weapon Bone"))
                 state["primaryWeaponPosition"] = osg::Vec3f(matrix->getTrans());
             const auto primaryGroup = animation->getActiveGroup(MWRender::BoneGroup_LowerBody);
             state["primaryLowerGroup"] = std::string(primaryGroup);
@@ -2271,17 +2281,17 @@ namespace MWLua
                 completion = 0.f;
                 body->getInfo(bodyGroup, &completion);
                 state["bodyCompletion"] = completion;
-                if (const auto foot = body->getBoneWorldMatrix("Bip01 L Foot"))
+                if (const auto foot = body->tryGetBoneWorldMatrixReadOnly("Bip01 L Foot"))
                     state["leftFoot"] = osg::Vec3f(foot->getTrans());
-                if (const auto foot = body->getBoneWorldMatrix("Bip01 R Foot"))
+                if (const auto foot = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Foot"))
                     state["rightFoot"] = osg::Vec3f(foot->getTrans());
-                if (const auto knee = body->getBoneWorldMatrix("Bip01 L Calf"))
+                if (const auto knee = body->tryGetBoneWorldMatrixReadOnly("Bip01 L Calf"))
                     state["leftKnee"] = osg::Vec3f(knee->getTrans());
-                if (const auto knee = body->getBoneWorldMatrix("Bip01 R Calf"))
+                if (const auto knee = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Calf"))
                     state["rightKnee"] = osg::Vec3f(knee->getTrans());
-                if (const auto pelvis = body->getBoneWorldMatrix("Bip01 Pelvis"))
+                if (const auto pelvis = body->tryGetBoneWorldMatrixReadOnly("Bip01 Pelvis"))
                     state["bodyPelvisPosition"] = osg::Vec3f(pelvis->getTrans());
-                if (const auto spine = body->getBoneWorldMatrix("Bip01 Spine2"))
+                if (const auto spine = body->tryGetBoneWorldMatrixReadOnly("Bip01 Spine2"))
                     state["bodySpinePosition"] = osg::Vec3f(spine->getTrans());
                 if (const auto neck = animation->getBodyNeckPositionForAudit())
                     state["bodyNeckPosition"] = *neck;
@@ -2290,19 +2300,19 @@ namespace MWLua
                 for (const auto& [key, bone] : { std::pair{ "leftHip", "Bip01 L Thigh" },
                          std::pair{ "rightHip", "Bip01 R Thigh" }, std::pair{ "leftKnee", "Bip01 L Calf" },
                          std::pair{ "rightKnee", "Bip01 R Calf" } })
-                    if (const auto matrix = body->getBoneWorldMatrix(bone))
+                    if (const auto matrix = body->tryGetBoneWorldMatrixReadOnly(bone))
                         state[key] = osg::Vec3f(matrix->getTrans());
                 osg::Vec3f normal = self.ptr().getClass().getCreatureStats(self.ptr()).mBrutalSlideGroundNormal;
                 if (normal.length2() < .9f)
                     normal = animation->getBodyGroundUp();
                 for (const auto& [key, value] : body->getFootGeometryForAudit(normal))
                     state[key] = value;
-                if (const auto pelvis = body->getBoneWorldMatrix("Bip01 Pelvis"))
+                if (const auto pelvis = body->tryGetBoneWorldMatrixReadOnly("Bip01 Pelvis"))
                 {
                     state["bodyPelvisX"] = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *pelvis);
                     state["bodyPelvisY"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *pelvis);
                 }
-                if (const auto spine = body->getBoneWorldMatrix("Bip01 Spine2"))
+                if (const auto spine = body->tryGetBoneWorldMatrixReadOnly("Bip01 Spine2"))
                 {
                     state["bodySpineX"] = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), *spine);
                     state["bodySpineY"] = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), *spine);
@@ -2798,7 +2808,9 @@ namespace MWLua
                     if (attacker)
                         attackerPtr = attacker->ptrOrEmpty();
                     const auto target = self.ptrOrEmpty();
-                    if (target.isEmpty()) return;
+                    if (target.isEmpty() || !target.isInCell() || !target.getClass().isActor()
+                        || !target.getRefData().isEnabled() || target.mRef->isDeleted())
+                        return;
                     auto& stats = target.getClass().getCreatureStats(target);
                     const bool aliveBefore = !stats.isDead();
                     if ((ordinaryKick || brutalSuperKick) && aliveBefore && target.getClass().isNpc()
@@ -3082,6 +3094,12 @@ namespace MWLua
                         if (complete) world->applyNpcKick(target, *lethalVelocity, attackerPtr, true);
                     }
                     if (attackId != 0)
+                    {
+                        // Warm the creature rig on the main thread before BrutalHitApplied so
+                        // read-only Lua dismemberment checks (types.Actor.canBrutalDismember)
+                        // succeed even on first-encounter kills or with mRagdollEnhancement off.
+                        if (target.getType() == ESM::REC_CREA && (stats.isDead() || cutWrists || healthDamage > 0.f))
+                            MWPhysics::findCreatureRig(target);
                         lua->protectedCall([&](LuaUtil::LuaView& view) {
                             sol::table receipt = view.newTable();
                             receipt["attackId"] = attackId;
@@ -3104,6 +3122,7 @@ namespace MWLua
                                 receipt["attack"] = receiptAttack->toTable(view);
                             manager->sendLocalEvent(target, "BrutalHitApplied", receipt);
                         });
+                    }
                 },
                 "HitAction");
         };
@@ -3111,7 +3130,10 @@ namespace MWLua
         actor["_voiceHit"] = [context](const SelfObject& self) {
             context.mLuaManager->addAction(
                 [self = Object(self)] {
-                    MWBase::Environment::get().getDialogueManager()->say(self.ptr(), ESM::RefId::stringRefId("hit"));
+                    const MWWorld::Ptr ptr = self.ptrOrEmpty();
+                    if (ptr.isEmpty())
+                        return;
+                    MWBase::Environment::get().getDialogueManager()->say(ptr, ESM::RefId::stringRefId("hit"));
                 },
                 "VoiceHitAction");
         };
@@ -3121,7 +3143,9 @@ namespace MWLua
                 throw std::runtime_error("Can only be used in global scripts or in local scripts on self.");
             context.mLuaManager->addAction(
                 [obj = Object(object), value] {
-                    const MWWorld::Ptr ptr = obj.ptr();
+                    const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                    if (ptr.isEmpty() || !ptr.getClass().isActor())
+                        return;
                     ptr.getClass().getCreatureStats(ptr).setKnockedDown(value);
                 },
                 "SetKnockedDownAction");
@@ -3143,7 +3167,9 @@ namespace MWLua
                 throw std::runtime_error("Can only be used in global scripts or in local scripts on self.");
             context.mLuaManager->addAction(
                 [obj = Object(object), value] {
-                    const MWWorld::Ptr ptr = obj.ptr();
+                    const MWWorld::Ptr ptr = obj.ptrOrEmpty();
+                    if (ptr.isEmpty() || !ptr.getClass().isActor())
+                        return;
                     ptr.getClass().getCreatureStats(ptr).setHitRecovery(value);
                 },
                 "SetHitRecoveryAction");

@@ -639,9 +639,73 @@ namespace MWLua
                   if (pose.size() > MWPhysics::Ragdoll::MaxPoseBytes)
                       throw std::runtime_error("Ragdoll pose exceeds bounded save size");
                   const bool restore = fromSave.value_or(false) || !pose.empty();
-                  const auto initial = object.ptrOrEmpty();
-                  if (initial.isEmpty() || !MWBase::Environment::get().getWorld()->canStartNpcRagdoll(initial))
+                  if (!Settings::game().mBrutalRagdoll)
                       return false;
+                  const auto initial = object.ptrOrEmpty();
+                  if (initial.isEmpty() || !initial.isInCell() || !initial.getRefData().isEnabled()
+                      || !initial.getRefData().getBaseNode() || !initial.getClass().isActor())
+                      return false;
+                  const bool isNpc = initial.getType() == ESM::REC_NPC_;
+                  MWPhysics::CachedCreatureRigResult cachedRig;
+                  if (!isNpc)
+                  {
+                      cachedRig = MWPhysics::tryFindCachedCreatureRig(initial);
+                      if (cachedRig.mStatus == MWPhysics::CachedCreatureRigStatus::Unsupported)
+                          return false;
+                  }
+                  if (!initial.getClass().getCreatureStats(initial).isDead())
+                      return false;
+                  auto initialWorld = MWBase::Environment::get().getWorld();
+                  const auto* initialAnimation = initialWorld->getAnimation(initial);
+                  if (!initialAnimation || initialAnimation->isRagdollPose())
+                      return false;
+                  if (initial == initialWorld->getPlayerPtr())
+                  {
+                      const auto* playerAnimation = dynamic_cast<const MWRender::NpcAnimation*>(initialAnimation);
+                      if (!playerAnimation || !playerAnimation->hasPlayerDeathView())
+                          return false;
+                  }
+                  // Read-only bone & rig check on the Lua worker thread: never mutate Animation::mNodeMap
+                  // or build creature rigs concurrently with renderingTraversals(). If either is not yet
+                  // initialized, schedule main-thread preparation and return false so callers (such as
+                  // ragdoll_global.lua's save-restore retry loop) wait until readiness is confirmed.
+                  const bool needsNodeMap = !initialAnimation->hasNodeMap();
+                  const bool needsCreatureRig = !isNpc && cachedRig.mStatus == MWPhysics::CachedCreatureRigStatus::Uncached;
+                  if (needsNodeMap || needsCreatureRig)
+                  {
+                      context.mLuaManager->addAction(
+                          [object, isNpc] {
+                              const auto ptr = object.ptrOrEmpty();
+                              if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+                                  return;
+                              if (auto* animation = MWBase::Environment::get().getWorld()->getAnimation(ptr))
+                              {
+                                  if (isNpc)
+                                      animation->getBoneWorldMatrix("Bip01 Pelvis");
+                                  else if (const auto* rig = MWPhysics::findCreatureRig(ptr))
+                                  {
+                                      if (!rig->mParts.empty())
+                                          animation->getBoneWorldMatrix(rig->mParts.front().mBone);
+                                  }
+                              }
+                          },
+                          "PrepareNpcRagdoll");
+                      return false;
+                  }
+                  if (isNpc)
+                  {
+                      for (const auto& name : MWPhysics::Ragdoll::getRequiredBones())
+                          if (!initialAnimation->tryGetBoneWorldMatrixReadOnly(name))
+                              return false;
+                  }
+                  else
+                  {
+                      if (cachedRig.mStatus != MWPhysics::CachedCreatureRigStatus::Ready || !cachedRig.mRig)
+                          return false;
+                      for (const auto& part : cachedRig.mRig->mParts)
+                          if (!initialAnimation->tryGetBoneWorldMatrixReadOnly(part.mBone))
+                              return false;
+                  }
                   const unsigned reconnect = restore ? reconnectLimbs.value_or(0) : 0;
                   if (reconnect > 15)
                       throw std::runtime_error("Invalid limb reconnect mask");
@@ -880,7 +944,7 @@ namespace MWLua
         };
         // Query the NIF chain separately from the simulation. A mesh can be
         // weighted to additional bones between (or beyond) two rigid bodies.
-        api["_getCreatureRigForAudit"] = [lua = context.mLua](const GObject& object, sol::table names) -> sol::object {
+        api["_getCreatureRigForAudit"] = [context, lua = context.mLua](const GObject& object, sol::table names) -> sol::object {
             const auto ptr = object.ptrOrEmpty();
             if (ptr.isEmpty() || ptr.getType() != ESM::REC_CREA)
                 return sol::nil;
@@ -888,9 +952,20 @@ namespace MWLua
             if (!animation)
                 return sol::nil;
             sol::table result(lua->unsafeState(), sol::create);
-            const auto* rig = MWPhysics::findCreatureRig(ptr);
+            const auto cachedRig = MWPhysics::tryFindCachedCreatureRig(ptr);
+            if (cachedRig.mStatus == MWPhysics::CachedCreatureRigStatus::Uncached)
+            {
+                context.mLuaManager->addAction(
+                    [object] {
+                        const auto p = object.ptrOrEmpty();
+                        if (!p.isEmpty())
+                            MWPhysics::findCreatureRig(p);
+                    },
+                    "WarmCreatureRigForAudit");
+            }
+            const auto* rig = cachedRig.mRig;
             const auto addBone = [&](const std::string& name, std::size_t index) {
-                const auto matrix = animation->getBoneWorldMatrix(name);
+                const auto matrix = animation->tryGetBoneWorldMatrixReadOnly(name);
                 if (!matrix)
                     return;
                 sol::table bone(lua->unsafeState(), sol::create);
@@ -1142,9 +1217,9 @@ namespace MWLua
                 && type != ESM::REC_LOCK && type != ESM::REC_PROB && type != ESM::REC_REPA)
                 throw std::runtime_error("Dynamic prop: expected a loose inventory item or movable furnishing");
             context.mLuaManager->addAction([object, impulse, mass, contactOrigin] {
-                const auto ptr = object.ptrOrEmpty();
-                if (!ptr.isEmpty())
-                    MWBase::Environment::get().getWorld()->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
+                const auto target = object.ptrOrEmpty();
+                if (!target.isEmpty())
+                    MWBase::Environment::get().getWorld()->applyObjectImpulse(target, impulse, mass, contactOrigin);
             }, "ApplyObjectImpulse");
         };
         api["canHoldObject"] = [](const GObject& object) {
@@ -1521,8 +1596,10 @@ namespace MWLua
                 return;
             context.mLuaManager->addAction(
                 [object, actor] {
-                    const MWWorld::Ptr& objPtr = object.ptr();
-                    const MWWorld::Ptr& actorPtr = actor.ptr();
+                    const MWWorld::Ptr objPtr = object.ptrOrEmpty();
+                    const MWWorld::Ptr actorPtr = actor.ptrOrEmpty();
+                    if (objPtr.isEmpty() || actorPtr.isEmpty())
+                        return;
                     objPtr.getClass().activate(objPtr, actorPtr)->execute(actorPtr);
                 },
                 "_runStandardActivationAction");
@@ -1530,8 +1607,10 @@ namespace MWLua
         api["_runStandardUseAction"] = [context](const GObject& object, const GObject& actor, bool force) {
             context.mLuaManager->addAction(
                 [object, actor, force] {
-                    const MWWorld::Ptr& actorPtr = actor.ptr();
-                    const MWWorld::Ptr& objectPtr = object.ptr();
+                    const MWWorld::Ptr actorPtr = actor.ptrOrEmpty();
+                    const MWWorld::Ptr objectPtr = object.ptrOrEmpty();
+                    if (actorPtr.isEmpty() || objectPtr.isEmpty())
+                        return;
                     if (actorPtr == MWBase::Environment::get().getWorld()->getPlayerPtr())
                         MWBase::Environment::get().getWindowManager()->useItem(objectPtr, force);
                     else
