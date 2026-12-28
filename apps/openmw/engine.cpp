@@ -1193,12 +1193,14 @@ void OMW::Engine::prepareEngine()
     mEnvironment.setESMStore(mWorld->getStore());
 
     const MWWorld::Store<ESM::GameSetting>* gmst = &mWorld->getStore().get<ESM::GameSetting>();
-    mL10nManager->setGmstLoader([gmst, misses = std::set<std::string, Misc::StringUtils::CiComp>()](
-                                    std::string_view gmstName) mutable -> const std::string* {
+    mL10nManager->setGmstLoader([gmst, misses = std::make_shared<std::set<std::string, Misc::StringUtils::CiComp>>(),
+                                    missesMutex = std::make_shared<std::mutex>()](
+                                    std::string_view gmstName) -> const std::string* {
         const ESM::GameSetting* res = gmst->search(gmstName);
         if (res && res->mValue.getType() == ESM::VT_String)
             return &res->mValue.getString();
-        if (misses.emplace(gmstName).second)
+        std::lock_guard<std::mutex> lock(*missesMutex);
+        if (misses->emplace(gmstName).second)
             Log(Debug::Error) << "GMST " << gmstName << " not found";
         return nullptr;
     });

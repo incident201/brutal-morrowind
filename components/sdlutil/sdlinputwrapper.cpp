@@ -272,14 +272,29 @@ namespace SDLUtil
                 // so we ignore window moved events (improves window movement performance)
                 break;
             case SDL_WINDOWEVENT_SIZE_CHANGED:
+            {
                 int w, h;
                 SDL_GL_GetDrawableSize(mSDLWindow, &w, &h);
                 int x, y;
                 SDL_GetWindowPosition(mSDLWindow, &x, &y);
 
-                // Happens when you Alt-Tab out of game
-                if (w == 0 && h == 0)
+                // Happens when you Alt-Tab out of game or collapse a window axis to 0
+                if (w <= 0 || h <= 0)
                     return;
+
+                const bool wasThreaded = mViewer->areThreadsRunning();
+                if (wasThreaded)
+                    mViewer->stopThreading();
+                struct ThreadResumeGuard
+                {
+                    osgViewer::Viewer* mViewer;
+                    bool mActive;
+                    ~ThreadResumeGuard()
+                    {
+                        if (mActive)
+                            mViewer->startThreading();
+                    }
+                } resumeGuard{ mViewer, wasThreaded };
 
                 mViewer->getCamera()->getGraphicsContext()->resized(x, y, w, h);
 
@@ -291,6 +306,7 @@ namespace SDLUtil
                 _setWindowScale();
 
                 break;
+            }
 
             case SDL_WINDOWEVENT_RESIZED:
                 // This should also fire SIZE_CHANGED, so no need to handle

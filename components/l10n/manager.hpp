@@ -2,6 +2,7 @@
 #define COMPONENTS_L10N_MANAGER_H
 
 #include <memory>
+#include <mutex>
 
 #include <components/l10n/messagebundles.hpp>
 
@@ -21,10 +22,22 @@ namespace L10n
         {
         }
 
-        void dropCache() { mCache.clear(); }
+        void dropCache()
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mCache.clear();
+        }
         void setPreferredLocales(const std::vector<std::string>& locales, bool gmstHasPriority = true);
-        const std::vector<icu::Locale>& getPreferredLocales() const { return mPreferredLocales; }
-        void setGmstLoader(GmstLoader fn) { mGmstLoader = std::move(fn); }
+        std::vector<icu::Locale> getPreferredLocales() const
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            return mPreferredLocales;
+        }
+        void setGmstLoader(GmstLoader fn)
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mGmstLoader = std::move(fn);
+        }
 
         std::shared_ptr<const MessageBundles> getContext(
             std::string_view contextName, const std::string& fallbackLocale = "en");
@@ -39,6 +52,7 @@ namespace L10n
         void updateContext(std::string_view name, MessageBundles& ctx);
 
         const VFS::Manager* mVFS;
+        mutable std::mutex mMutex;
         std::vector<icu::Locale> mPreferredLocales;
         std::map<std::tuple<std::string, std::string>, std::shared_ptr<MessageBundles>, std::less<>> mCache;
         GmstLoader mGmstLoader;

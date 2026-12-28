@@ -11,6 +11,7 @@ namespace L10n
 
     void Manager::setPreferredLocales(const std::vector<std::string>& langs, bool gmstHasPriority)
     {
+        std::lock_guard<std::mutex> lock(mMutex);
         mPreferredLocales.clear();
         if (gmstHasPriority)
             mPreferredLocales.push_back(icu::Locale("gmst"));
@@ -91,6 +92,7 @@ namespace L10n
     std::shared_ptr<const MessageBundles> Manager::getContext(
         std::string_view contextName, const std::string& fallbackLocaleName)
     {
+        std::lock_guard<std::mutex> lock(mMutex);
         std::tuple<std::string_view, std::string_view> key(contextName, fallbackLocaleName);
         auto it = mCache.find(key);
         if (it != mCache.end())
