@@ -210,6 +210,8 @@ namespace MWGui
     void InventoryWindow::clear()
     {
         mPtr = MWWorld::Ptr();
+        mSelectedItem = -1;
+        mUpdateNextFrame = false;
         mTradeModel = nullptr;
         mSortModel = nullptr;
         mItemView->setModel(nullptr);

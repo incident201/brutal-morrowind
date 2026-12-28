@@ -311,6 +311,41 @@ namespace MWGui
             mItemView->setActiveControllerWindow(true);
     }
 
+    void AlchemyWindow::onClose()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        WindowBase::onClose();
+    }
+
+    void AlchemyWindow::clear()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        mAlchemy->clear();
+        mModel = nullptr;
+        mSortModel = nullptr;
+        mItemView->setModel(nullptr);
+        for (const auto& widget : mApparatus)
+        {
+            widget->setItem(MWWorld::Ptr());
+            widget->clearUserStrings();
+            widget->setUserData(MWWorld::Ptr());
+        }
+        for (const auto& widget : mIngredients)
+        {
+            widget->setItem(MWWorld::Ptr());
+            widget->clearUserStrings();
+            widget->setUserData(MWWorld::Ptr());
+        }
+    }
+
     void AlchemyWindow::onIngredientSelected(MyGUI::Widget* sender)
     {
         size_t i = std::distance(mIngredients.begin(), std::find(mIngredients.begin(), mIngredients.end(), sender));
@@ -371,6 +406,11 @@ namespace MWGui
                     title = "#{sApparatus}";
             }
 
+            if (mItemSelectionDialog)
+            {
+                mItemSelectionDialog->setVisible(false);
+                mItemSelectionDialog.reset();
+            }
             mItemSelectionDialog = std::make_unique<ItemSelectionDialog>(title);
             mItemSelectionDialog->eventItemSelected += MyGUI::newDelegate(this, &AlchemyWindow::onItemSelected);
             mItemSelectionDialog->eventDialogCanceled += MyGUI::newDelegate(this, &AlchemyWindow::onItemCancel);

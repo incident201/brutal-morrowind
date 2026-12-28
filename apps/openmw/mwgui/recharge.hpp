@@ -23,6 +23,8 @@ namespace MWGui
         Recharge();
 
         void onOpen() override;
+        void onClose() override;
+        void clear() override;
 
         void setPtr(const MWWorld::Ptr& gem) override;
 

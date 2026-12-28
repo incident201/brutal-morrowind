@@ -36,6 +36,7 @@ namespace MWGui
 
     void MessageBoxManager::clear()
     {
+        eventButtonPressed.clear();
         if (mInterMessageBoxe)
         {
             mInterMessageBoxe->setVisible(false);
@@ -50,6 +51,7 @@ namespace MWGui
 
     void MessageBoxManager::resetInteractiveMessageBox()
     {
+        eventButtonPressed.clear();
         if (mInterMessageBoxe)
         {
             mInterMessageBoxe->setVisible(false);
@@ -133,6 +135,7 @@ namespace MWGui
         if (mInterMessageBoxe != nullptr)
         {
             Log(Debug::Warning) << "Warning: replacing an interactive message box that was not answered yet";
+            eventButtonPressed.clear();
             mInterMessageBoxe->setVisible(false);
         }
 

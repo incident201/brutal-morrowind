@@ -20,6 +20,7 @@ namespace MWGui
         virtual ~EnchantingDialog() = default;
 
         void onOpen() override;
+        void onClose() override;
 
         void onFrame(float dt) override { checkReferenceAvailable(); }
         void clear() override { resetReference(); }

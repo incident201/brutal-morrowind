@@ -58,6 +58,29 @@ namespace MWGui
         mBox->resetScrollbars();
     }
 
+    void Recharge::onClose()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        WindowBase::onClose();
+    }
+
+    void Recharge::clear()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        mGemIcon->setItem(MWWorld::Ptr());
+        mGemIcon->clearUserStrings();
+        mGemIcon->setUserData(MWWorld::Ptr());
+        mBox->setModel(nullptr);
+    }
+
     void Recharge::setPtr(const MWWorld::Ptr& item)
     {
         if (item.isEmpty() || !item.getClass().isItem(item))
@@ -106,6 +129,11 @@ namespace MWGui
 
     void Recharge::onSelectItem(MyGUI::Widget* /*sender*/)
     {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
         mItemSelectionDialog = std::make_unique<ItemSelectionDialog>("#{sSoulGemsWithSouls}");
         mItemSelectionDialog->eventItemSelected += MyGUI::newDelegate(this, &Recharge::onItemSelected);
         mItemSelectionDialog->eventDialogCanceled += MyGUI::newDelegate(this, &Recharge::onItemCancel);

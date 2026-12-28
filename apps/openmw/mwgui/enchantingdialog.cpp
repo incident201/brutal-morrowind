@@ -189,8 +189,23 @@ namespace MWGui
         resetReference();
     }
 
+    void EnchantingDialog::onClose()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        WindowBase::onClose();
+    }
+
     void EnchantingDialog::resetReference()
     {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
         ReferenceInterface::resetReference();
         setItem(MWWorld::Ptr());
         setSoulGem(MWWorld::Ptr());
@@ -207,6 +222,11 @@ namespace MWGui
     {
         if (mEnchanting.getOldItem().isEmpty())
         {
+            if (mItemSelectionDialog)
+            {
+                mItemSelectionDialog->setVisible(false);
+                mItemSelectionDialog.reset();
+            }
             mItemSelectionDialog = std::make_unique<ItemSelectionDialog>("#{sEnchantItems}");
             mItemSelectionDialog->eventItemSelected += MyGUI::newDelegate(this, &EnchantingDialog::onItemSelected);
             mItemSelectionDialog->eventDialogCanceled += MyGUI::newDelegate(this, &EnchantingDialog::onItemCancel);
@@ -261,6 +281,11 @@ namespace MWGui
     {
         if (mEnchanting.getGem().isEmpty())
         {
+            if (mItemSelectionDialog)
+            {
+                mItemSelectionDialog->setVisible(false);
+                mItemSelectionDialog.reset();
+            }
             mItemSelectionDialog = std::make_unique<ItemSelectionDialog>("#{sSoulGemsWithSouls}");
             mItemSelectionDialog->eventItemSelected += MyGUI::newDelegate(this, &EnchantingDialog::onSoulSelected);
             mItemSelectionDialog->eventDialogCanceled += MyGUI::newDelegate(this, &EnchantingDialog::onSoulCancel);

@@ -50,6 +50,8 @@ namespace MWGui
     void ItemChargeView::setModel(ItemModel* model)
     {
         mModel.reset(model);
+        if (!mModel)
+            update();
     }
 
     void ItemChargeView::setDisplayMode(ItemChargeView::DisplayMode type)
@@ -62,7 +64,16 @@ namespace MWGui
     {
         if (!mModel.get())
         {
-            layoutWidgets();
+            for (const Line& line : mLines)
+            {
+                MyGUI::Gui::getInstance().destroyWidget(line.mText);
+                MyGUI::Gui::getInstance().destroyWidget(line.mIcon);
+                MyGUI::Gui::getInstance().destroyWidget(line.mCharge);
+            }
+            mLines.clear();
+            mControllerFocus = 0;
+            if (mScrollView)
+                layoutWidgets();
             return;
         }
 

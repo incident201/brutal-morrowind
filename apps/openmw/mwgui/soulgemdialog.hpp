@@ -17,6 +17,7 @@ namespace MWGui
         }
 
         void show(const MWWorld::Ptr& soulgem);
+        void clear() { mSoulgem = MWWorld::Ptr(); }
 
         void onButtonPressed(int button);
 

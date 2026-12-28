@@ -2102,10 +2102,14 @@ namespace MWGui
             mLocalMapRender->clear();
 
         mMessageBoxManager->clear();
+        if (mSoulgemDialog)
+            mSoulgemDialog->clear();
 
         mToolTips->clear();
 
         mSelectedSpell = ESM::RefId();
+        mSelectedEnchantItem = MWWorld::Ptr();
+        mSelectedWeapon = MWWorld::Ptr();
         mCustomMarkers.clear();
 
         mForceHidden = GW_None;

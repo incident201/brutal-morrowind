@@ -1,5 +1,7 @@
 #include "soulgemdialog.hpp"
 
+#include <utility>
+
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
 
@@ -20,13 +22,16 @@ namespace MWGui
 
     void SoulgemDialog::onButtonPressed(int button)
     {
+        const MWWorld::Ptr soulgem = std::exchange(mSoulgem, MWWorld::Ptr());
+        if (soulgem.isEmpty())
+            return;
         if (button == 0)
         {
-            MWBase::Environment::get().getWindowManager()->pushGuiMode(GM_Recharge, mSoulgem);
+            MWBase::Environment::get().getWindowManager()->pushGuiMode(GM_Recharge, soulgem);
         }
         else
         {
-            MWBase::Environment::get().getWindowManager()->pushGuiMode(GM_Enchanting, mSoulgem);
+            MWBase::Environment::get().getWindowManager()->pushGuiMode(GM_Enchanting, soulgem);
         }
     }
 

@@ -58,6 +58,30 @@ namespace MWGui
         mRepairBox->resetScrollbars();
     }
 
+    void Repair::onClose()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        WindowBase::onClose();
+    }
+
+    void Repair::clear()
+    {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
+        mRepair.setTool(MWWorld::Ptr());
+        mToolIcon->setItem(MWWorld::Ptr());
+        mToolIcon->clearUserStrings();
+        mToolIcon->setUserData(MWWorld::Ptr());
+        mRepairBox->setModel(nullptr);
+    }
+
     void Repair::setPtr(const MWWorld::Ptr& item)
     {
         if (item.isEmpty() || !item.getClass().isItem(item))
@@ -112,6 +136,11 @@ namespace MWGui
 
     void Repair::onSelectItem(MyGUI::Widget* /*sender*/)
     {
+        if (mItemSelectionDialog)
+        {
+            mItemSelectionDialog->setVisible(false);
+            mItemSelectionDialog.reset();
+        }
         mItemSelectionDialog = std::make_unique<ItemSelectionDialog>("#{sRepair}");
         mItemSelectionDialog->eventItemSelected += MyGUI::newDelegate(this, &Repair::onItemSelected);
         mItemSelectionDialog->eventDialogCanceled += MyGUI::newDelegate(this, &Repair::onItemCancel);
