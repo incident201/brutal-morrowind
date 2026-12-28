@@ -353,6 +353,8 @@ namespace MWRender
         auto& audit = mSwordClinchGeometry;
         audit.active = audit.fitted = audit.clamped = false;
         audit.weight = 0.f;
+        // Unknown until this frame's fit completes; an early return must not report a contact.
+        audit.finalGap = std::numeric_limits<float>::infinity();
         if (mPtr != MWMechanics::getPlayer() || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
             || mBodyAwareness || isRagdollPose() || !visitor.getFrameStamp())
         {

@@ -1132,7 +1132,8 @@ the current contest time afterwards.
 While the blades are held, metal weapons throw a small burst of sparks every 0.1
 to 0.25 seconds. Each burst starts midway between the closest points of the two
 rendered blades, measured after the pose correction of the latest frame, and
-none appears while the blades are apart. The bursts reuse the parry clash at a
+none appears while the blades are apart. Spears and halberds throw none, because
+they meet the other blade on the wooden haft. The bursts reuse the parry clash at a
 lower intensity and follow the spark effects option. Every clinch origin shares
 them.
 

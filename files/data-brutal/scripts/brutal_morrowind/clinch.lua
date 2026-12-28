@@ -94,10 +94,14 @@ local function heldWeapon(actor)
     local item=types.Actor.getEquipment(actor,types.Actor.EQUIPMENT_SLOT.CarriedRight)
     return item and types.Weapon.objectIsInstance(item) and item or nil
 end
+-- A spear or halberd meets the other blade on its haft. Its name only describes the head.
+local function meetsOnHaft(weapon)
+    return types.Weapon.record(weapon).type==types.Weapon.TYPE.SpearTwoWide
+end
 local function metalBlades(opponent)
     local own=heldWeapon(self)
     local other=opponent and opponent:isValid() and heldWeapon(opponent)
-    if not own or not other then return false end
+    if not own or not other or meetsOnHaft(own) or meetsOnHaft(other) then return false end
     -- Neither blade may be nonmetal; one recognised metal name is enough.
     return materialUtil.isMetalWeaponClash(own,other.recordId)
         or materialUtil.isMetalWeaponClash(other,own.recordId)

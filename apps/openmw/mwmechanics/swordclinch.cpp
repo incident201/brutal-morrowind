@@ -309,10 +309,10 @@ namespace MWMechanics
             if (stats.getDrawState() != DrawState::Weapon)
                 return invalid("weapon_sheathed");
             // Winning can knock the weapon away; the paired exit still plays to its end.
-            if (actor == session.opponent && session.opponentDisarmed)
-                continue;
-            if (clinchSword(actor, actor == session.player)
-                != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
+            const bool disarmed = actor == session.opponent && session.opponentDisarmed;
+            if (!disarmed
+                && clinchSword(actor, actor == session.player)
+                    != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
                 return invalid("equipment_changed");
             if (geometry && (!world->isOnGround(actor) || world->isSwimming(actor) || world->isFlying(actor)))
                 return invalid("ground_changed");

@@ -1408,8 +1408,9 @@ namespace MWMechanics
             const auto blade = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (blade != inventory.end() && blade->getType() == ESM::Weapon::sRecordId)
                 guard = { blade->getCellRef().getRefId(), hitPosition, {} };
-            MWBase::Environment::get().getSoundManager()->playSound3D(
-                victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f);
+            const auto sounds = MWBase::Environment::get().getSoundManager();
+            if (!sounds->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f))
+                sounds->playSound3D(victim, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
             ++victimStats.mBrutalLastBlockSerial; // The sweep ends here, like on any other blocked blow.
             return true;
         }
