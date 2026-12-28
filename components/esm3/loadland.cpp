@@ -1,6 +1,7 @@
 #include "loadland.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -319,7 +320,7 @@ namespace ESM
             {
                 data.mMinHeight = std::numeric_limits<float>::max();
                 data.mMaxHeight = -std::numeric_limits<float>::max();
-                float rowOffset = vhgt.mHeightOffset;
+                float rowOffset = std::isfinite(vhgt.mHeightOffset) ? vhgt.mHeightOffset : 0.f;
                 for (unsigned y = 0; y < LandRecordData::sLandSize; y++)
                 {
                     rowOffset += vhgt.mHeightData[y * LandRecordData::sLandSize];

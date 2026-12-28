@@ -165,16 +165,30 @@ namespace DetourNavigator
                 visitor(*this, value.maxEdgeError);
                 if constexpr (mode == Serialization::Mode::Read)
                 {
+                    if (value.nverts < 0 || value.npolys < 0 || value.maxpolys < 0 || value.nvp < 0
+                        || value.npolys > value.maxpolys)
+                        throw std::runtime_error("Invalid rcPolyMesh dimensions");
+                    const std::size_t nverts = static_cast<std::size_t>(value.nverts);
+                    const std::size_t maxpolys = static_cast<std::size_t>(value.maxpolys);
+                    const std::size_t nvp = static_cast<std::size_t>(value.nvp);
+                    if constexpr (requires { visitor.remainingBytes(); visitor.throwNotEnoughData(); })
+                    {
+                        const std::size_t rem = visitor.remainingBytes();
+                        if (nverts > rem / (3 * sizeof(unsigned short))
+                            || (nvp > 0 && maxpolys > rem / (2 * nvp * sizeof(unsigned short)))
+                            || maxpolys > rem / (sizeof(unsigned short) * 2 + sizeof(unsigned char)))
+                            visitor.throwNotEnoughData();
+                    }
                     if (value.verts == nullptr)
-                        permRecastAlloc(value.verts, getVertsLength(value));
+                        permRecastAlloc(value.verts, nverts * 3);
                     if (value.polys == nullptr)
-                        permRecastAlloc(value.polys, getPolysLength(value));
+                        permRecastAlloc(value.polys, maxpolys * 2 * nvp);
                     if (value.regs == nullptr)
-                        permRecastAlloc(value.regs, getRegsLength(value));
+                        permRecastAlloc(value.regs, maxpolys);
                     if (value.flags == nullptr)
-                        permRecastAlloc(value.flags, getFlagsLength(value));
+                        permRecastAlloc(value.flags, maxpolys);
                     if (value.areas == nullptr)
-                        permRecastAlloc(value.areas, getAreasLength(value));
+                        permRecastAlloc(value.areas, maxpolys);
                 }
                 visitor(*this, value.verts, getVertsLength(value));
                 visitor(*this, value.polys, getPolysLength(value));
@@ -189,18 +203,42 @@ namespace DetourNavigator
             {
                 visitor(*this, value.nmeshes);
                 if constexpr (mode == Serialization::Mode::Read)
+                {
+                    if (value.nmeshes < 0)
+                        throw std::runtime_error("Invalid rcPolyMeshDetail nmeshes");
+                    const std::size_t nmeshes = static_cast<std::size_t>(value.nmeshes);
+                    if constexpr (requires { visitor.remainingBytes(); visitor.throwNotEnoughData(); })
+                        if (nmeshes > visitor.remainingBytes() / (4 * sizeof(unsigned int)))
+                            visitor.throwNotEnoughData();
                     if (value.meshes == nullptr)
-                        permRecastAlloc(value.meshes, getMeshesLength(value));
+                        permRecastAlloc(value.meshes, nmeshes * 4);
+                }
                 visitor(*this, value.meshes, getMeshesLength(value));
                 visitor(*this, value.nverts);
                 if constexpr (mode == Serialization::Mode::Read)
+                {
+                    if (value.nverts < 0)
+                        throw std::runtime_error("Invalid rcPolyMeshDetail nverts");
+                    const std::size_t nverts = static_cast<std::size_t>(value.nverts);
+                    if constexpr (requires { visitor.remainingBytes(); visitor.throwNotEnoughData(); })
+                        if (nverts > visitor.remainingBytes() / (3 * sizeof(float)))
+                            visitor.throwNotEnoughData();
                     if (value.verts == nullptr)
-                        permRecastAlloc(value.verts, getVertsLength(value));
+                        permRecastAlloc(value.verts, nverts * 3);
+                }
                 visitor(*this, value.verts, getVertsLength(value));
                 visitor(*this, value.ntris);
                 if constexpr (mode == Serialization::Mode::Read)
+                {
+                    if (value.ntris < 0)
+                        throw std::runtime_error("Invalid rcPolyMeshDetail ntris");
+                    const std::size_t ntris = static_cast<std::size_t>(value.ntris);
+                    if constexpr (requires { visitor.remainingBytes(); visitor.throwNotEnoughData(); })
+                        if (ntris > visitor.remainingBytes() / (4 * sizeof(unsigned char)))
+                            visitor.throwNotEnoughData();
                     if (value.tris == nullptr)
-                        permRecastAlloc(value.tris, getTrisLength(value));
+                        permRecastAlloc(value.tris, ntris * 4);
+                }
                 visitor(*this, value.tris, getTrisLength(value));
             }
 

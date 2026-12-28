@@ -2,8 +2,11 @@
 #include <components/detournavigator/debug.hpp>
 #include <components/detournavigator/recastmesh.hpp>
 #include <components/detournavigator/settingsutils.hpp>
+#include <components/detournavigator/stats.hpp>
 #include <components/detournavigator/tilecachedrecastmeshmanager.hpp>
+#include <atomic>
 #include <memory>
+#include <thread>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
@@ -692,5 +695,173 @@ namespace
         for (int x = -1; x < 1; ++x)
             for (int y = -1; y < 1; ++y)
                 EXPECT_NE(manager.getMesh(mWorldspace, TilePosition(x, y)), nullptr) << x << " " << y;
+    }
+
+    TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest, heightfield_surface_owner_keeps_heights_alive_for_get_mesh)
+    {
+        TileCachedRecastMeshManager manager(mSettings);
+        manager.setWorldspace(mWorldspace, nullptr);
+        const osg::Vec2i cellPosition(1, 2);
+        const int cellSize = 32;
+        auto heights = std::make_shared<std::array<float, 25>>(std::array<float, 25>{
+            1000, 1100, 1200, 1300, 1400,
+            1100, 1200, 1300, 1400, 1600,
+            1200, 1300, 1400, 1500, 1500,
+            1400, 1500, 1600, 1700, 1800,
+            1600, 1700, 1800, 1900, 2000,
+        });
+        const std::weak_ptr<std::array<float, 25>> weakOwner = heights;
+        {
+            const HeightfieldSurface surface{
+                .mHeights = heights->data(),
+                .mSize = 5,
+                .mMinHeight = 1000,
+                .mMaxHeight = 2000,
+                .mOwner = heights,
+            };
+            manager.addHeightfield(cellPosition, cellSize, surface, nullptr);
+        }
+        heights.reset();
+        ASSERT_FALSE(weakOwner.expired());
+
+        const auto mesh = manager.getMesh(mWorldspace, TilePosition(0, 0));
+        ASSERT_NE(mesh, nullptr);
+        ASSERT_EQ(mesh->getHeightfields().size(), 1u);
+        const auto& hf = mesh->getHeightfields().front();
+        EXPECT_EQ(hf.mOriginalSize, 5u);
+        EXPECT_FLOAT_EQ(hf.mMinHeight, 1000.f);
+        EXPECT_FLOAT_EQ(hf.mMaxHeight, 2000.f);
+        ASSERT_FALSE(hf.mHeights.empty());
+        for (const float h : hf.mHeights)
+        {
+            EXPECT_GE(h, 1000.f);
+            EXPECT_LE(h, 2000.f);
+        }
+
+        manager.removeHeightfield(cellPosition, nullptr);
+        EXPECT_TRUE(weakOwner.expired());
+    }
+
+    TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest,
+        get_mesh_does_not_cache_stale_tile_after_worldspace_or_range_change)
+    {
+        TileCachedRecastMeshManager manager(mSettings);
+        const JPH::ShapeRefC boxShape = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const CollisionShape shape(mInstance, *boxShape, mObjectTransform);
+        const TilePosition tile(0, 0);
+        const TilesPositionsRange inRange{
+            .mBegin = TilePosition(0, 0),
+            .mEnd = TilePosition(1, 1),
+        };
+        const TilesPositionsRange outOfRange{
+            .mBegin = TilePosition(10, 10),
+            .mEnd = TilePosition(11, 11),
+        };
+
+        // Direct checks after out-of-range and worldspace switch.
+        manager.setWorldspace(mWorldspace, nullptr);
+        manager.setRange(inRange, nullptr);
+        ASSERT_TRUE(manager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType_ground, nullptr));
+        manager.setRange(outOfRange, nullptr);
+        EXPECT_EQ(manager.getMesh(mWorldspace, tile), nullptr);
+        EXPECT_EQ(manager.getCachedMesh(mWorldspace, tile), nullptr);
+        EXPECT_EQ(manager.getStats().mTiles, 0u);
+
+        manager.setRange(inRange, nullptr);
+        manager.setWorldspace(mOtherWorldspace, nullptr);
+        EXPECT_EQ(manager.getMesh(mWorldspace, tile), nullptr);
+        EXPECT_EQ(manager.getCachedMesh(mOtherWorldspace, tile), nullptr);
+        EXPECT_EQ(manager.getStats().mTiles, 0u);
+
+        // Concurrent getMesh() vs setWorldspace() / setRange(): cache must never retain stale tiles.
+        for (int iter = 0; iter < 64; ++iter)
+        {
+            TileCachedRecastMeshManager iterManager(mSettings);
+            iterManager.setWorldspace(mWorldspace, nullptr);
+            iterManager.setRange(inRange, nullptr);
+            ASSERT_TRUE(
+                iterManager.addObject(ObjectId(&boxShape), shape, osg::Matrixd::identity(), AreaType_ground, nullptr));
+
+            std::atomic<bool> start{ false };
+            std::thread worker([&] {
+                while (!start.load(std::memory_order_acquire))
+                {
+                }
+                (void)iterManager.getMesh(mWorldspace, tile);
+            });
+            start.store(true, std::memory_order_release);
+            if ((iter & 1) == 0)
+                iterManager.setWorldspace(mOtherWorldspace, nullptr);
+            else
+                iterManager.setRange(outOfRange, nullptr);
+            worker.join();
+
+            EXPECT_EQ(iterManager.getStats().mTiles, 0u) << "iter=" << iter;
+            EXPECT_EQ(iterManager.getCachedMesh(mWorldspace, tile), nullptr);
+            EXPECT_EQ(iterManager.getCachedMesh(mOtherWorldspace, tile), nullptr);
+        }
+    }
+
+    TEST_F(DetourNavigatorTileCachedRecastMeshManagerTest,
+        add_changed_tile_bumps_revision_and_stale_get_mesh_does_not_overwrite_invalidated_tile)
+    {
+        TileCachedRecastMeshManager manager(mSettings);
+        manager.setWorldspace(mWorldspace, nullptr);
+        const TilePosition tile(0, 0);
+        const TilePosition unrelatedTile(10, 10);
+        const JPH::ShapeRefC boxShape1 = new JPH::BoxShape(JPH::Vec3(20, 20, 100));
+        const JPH::ShapeRefC boxShape2 = new JPH::BoxShape(JPH::Vec3(30, 30, 100));
+        const CollisionShape shape1(mInstance, *boxShape1, mObjectTransform);
+        const CollisionShape shape2(mInstance, *boxShape2, mObjectTransform);
+
+        ASSERT_TRUE(manager.addObject(ObjectId(&boxShape1), shape1, osg::Matrixd::identity(), AreaType_ground, nullptr));
+        manager.takeChangedTiles(nullptr);
+
+        // addChangedTile() must bump mRevision and work safely even while an UpdateGuard holds mMutex.
+        const std::size_t revBefore = manager.getRevision();
+        manager.addChangedTile(tile);
+        EXPECT_GT(manager.getRevision(), revBefore);
+        {
+            const auto guard = manager.makeUpdateGuard();
+            const std::size_t revGuarded = manager.getRevision();
+            manager.addChangedTile(unrelatedTile);
+            EXPECT_GT(manager.getRevision(), revGuarded);
+        }
+        const auto changed = manager.takeChangedTiles(nullptr);
+        EXPECT_TRUE(changed.contains(tile));
+        EXPECT_TRUE(changed.contains(unrelatedTile));
+
+        // Invalidating an unrelated tile must not prevent caching an unaffected tile.
+        manager.addChangedTile(unrelatedTile);
+        ASSERT_NE(manager.getMesh(mWorldspace, tile), nullptr);
+        EXPECT_NE(manager.getCachedMesh(mWorldspace, tile), nullptr);
+
+        // Concurrent getMesh() vs same-generation tile invalidation must never leave a stale cached mesh.
+        for (int iter = 0; iter < 64; ++iter)
+        {
+            TileCachedRecastMeshManager iterManager(mSettings);
+            iterManager.setWorldspace(mWorldspace, nullptr);
+            ASSERT_TRUE(
+                iterManager.addObject(ObjectId(&boxShape1), shape1, osg::Matrixd::identity(), AreaType_ground, nullptr));
+            iterManager.takeChangedTiles(nullptr);
+
+            std::atomic<bool> start{ false };
+            std::thread worker([&] {
+                while (!start.load(std::memory_order_acquire))
+                {
+                }
+                (void)iterManager.getMesh(mWorldspace, tile);
+            });
+            start.store(true, std::memory_order_release);
+            ASSERT_TRUE(
+                iterManager.addObject(ObjectId(&boxShape2), shape2, osg::Matrixd::identity(), AreaType_ground, nullptr));
+            const std::size_t postUpdateRevision = iterManager.getRevision();
+            iterManager.takeChangedTiles(nullptr);
+            worker.join();
+
+            const auto finalMesh = iterManager.getMesh(mWorldspace, tile);
+            ASSERT_NE(finalMesh, nullptr) << "iter=" << iter;
+            EXPECT_GE(finalMesh->getVersion().mRevision, postUpdateRevision) << "iter=" << iter;
+        }
     }
 }

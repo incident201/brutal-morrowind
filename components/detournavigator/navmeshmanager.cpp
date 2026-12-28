@@ -201,7 +201,7 @@ namespace DetourNavigator
         mPlayerTile = playerTile;
         mRecastMeshManager.setRange(makeRange(mSettings, mWorldspace, mCellGridBounds, mMaxRadius, playerTile), guard);
         const auto changedTiles = mRecastMeshManager.takeChangedTiles(guard);
-        const TilesPositionsRange range = mRecastMeshManager.getLimitedObjectsRange();
+        const TilesPositionsRange range = mRecastMeshManager.getLimitedObjectsRange(guard);
         for (const auto& [agentBounds, cached] : mCache)
             update(agentBounds, playerTile, range, cached, changedTiles);
     }

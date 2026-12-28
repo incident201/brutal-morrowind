@@ -108,9 +108,10 @@ namespace NavMeshTool
                     ->composing(),
                 "fallback values");
 
+            const unsigned int hardwareThreads = std::thread::hardware_concurrency();
+            const std::size_t defaultThreads = hardwareThreads > 1 ? static_cast<std::size_t>(hardwareThreads - 1) : 1;
             addOption("threads",
-                bpo::value<std::size_t>()->default_value(
-                    std::max<std::size_t>(std::thread::hardware_concurrency() - 1, 1)),
+                bpo::value<std::size_t>()->default_value(defaultThreads),
                 "number of threads for parallel processing");
 
             addOption("process-interior-cells", bpo::value<bool>()->implicit_value(true)->default_value(false),

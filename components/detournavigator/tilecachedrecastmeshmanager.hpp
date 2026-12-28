@@ -22,6 +22,7 @@
 #include <osg/Matrixd>
 #include <osg/Vec2i>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -47,7 +48,7 @@ namespace DetourNavigator
 
         void setRange(const TilesPositionsRange& range, const UpdateGuard* guard);
 
-        TilesPositionsRange getLimitedObjectsRange() const;
+        TilesPositionsRange getLimitedObjectsRange(const UpdateGuard* guard = nullptr) const;
 
         void setWorldspace(ESM::RefId worldspace, const UpdateGuard* guard);
 
@@ -73,7 +74,7 @@ namespace DetourNavigator
 
         std::shared_ptr<RecastMesh> getNewMesh(ESM::RefId worldspace, const TilePosition& tilePosition) const;
 
-        std::size_t getRevision() const { return mRevision; }
+        std::size_t getRevision() const { return mRevision.load(std::memory_order_acquire); }
 
         void reportNavMeshChange(const TilePosition& tilePosition, Version recastMeshVersion, Version navMeshVersion);
 
@@ -140,12 +141,14 @@ namespace DetourNavigator
         std::map<osg::Vec2i, HeightfieldData>::const_iterator mInfiniteHeightfield = mHeightfields.end();
         boost::geometry::index::rtree<HeightfieldIndexValue, boost::geometry::index::linear<4>> mHeightfieldIndex;
         std::vector<TilePosition> mChangedTiles;
+        std::map<TilePosition, std::size_t> mTileRevisions;
         std::vector<TilePosition> mReportedTiles;
         std::vector<TilePosition> mReportedTilesBuffer;
         std::map<TilePosition, CachedTile> mCache;
         std::size_t mGeneration = 0;
-        std::size_t mRevision = 0;
+        std::atomic<std::size_t> mRevision{ 0 };
         mutable std::mutex mMutex;
+        mutable std::mutex mChangedTilesMutex;
         UpdateGuard mUpdateGuard{ mMutex };
 
         inline static IndexPoint makeIndexPoint(const TilePosition& tilePosition);
@@ -163,7 +166,12 @@ namespace DetourNavigator
         inline static auto makeIndexQuery(const TilePosition& tilePosition)
             -> decltype(boost::geometry::index::intersects(IndexBox()));
 
-        inline std::shared_ptr<RecastMesh> makeMesh(const TilePosition& tilePosition) const;
+        inline std::shared_ptr<RecastMesh> makeMesh(
+            const TilePosition& tilePosition, std::size_t* tileRevision = nullptr) const;
+
+        inline std::size_t getTileRevision(const TilePosition& tilePosition) const;
+
+        inline void markTileChanged(const TilePosition& tilePosition);
 
         inline void addChangedTiles(const std::optional<TilesPositionsRange>& range);
     };

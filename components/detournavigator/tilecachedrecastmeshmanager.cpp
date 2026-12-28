@@ -91,7 +91,7 @@ namespace DetourNavigator
                 for (auto it = mObjectIndex.qbegin(query); it != mObjectIndex.qend(); ++it)
                 {
                     getTilesPositions(getIntersection(strip, it->second->mRange), [&](const TilePosition& v) {
-                        addChangedTile(v);
+                        markTileChanged(v);
                         changed = true;
                     });
                 }
@@ -129,13 +129,14 @@ namespace DetourNavigator
         }
 
         if (changed)
-            ++mRevision;
+            mRevision.fetch_add(1, std::memory_order_acq_rel);
 
         mRange = range;
     }
 
-    TilesPositionsRange TileCachedRecastMeshManager::getLimitedObjectsRange() const
+    TilesPositionsRange TileCachedRecastMeshManager::getLimitedObjectsRange(const UpdateGuard* guard) const
     {
+        const MaybeLockGuard lock(mMutex, guard);
         std::optional<TilesPositionsRange> result;
         if (!mWaterIndex.empty())
             result = getIndexRange(mWaterIndex);
@@ -167,7 +168,7 @@ namespace DetourNavigator
             return;
         mWorldspace = worldspace;
         ++mGeneration;
-        ++mRevision;
+        mRevision.fetch_add(1, std::memory_order_acq_rel);
         mObjectIndex.clear();
         mObjects.clear();
         mWaterIndex.clear();
@@ -176,7 +177,11 @@ namespace DetourNavigator
         mHeightfieldIndex.clear();
         mHeightfields.clear();
         mInfiniteHeightfield = mHeightfields.end();
-        mChangedTiles.clear();
+        {
+            const std::lock_guard changedLock(mChangedTilesMutex);
+            mChangedTiles.clear();
+            mTileRevisions.clear();
+        }
         mReportedTiles.clear();
         mCache.clear();
     }
@@ -190,7 +195,7 @@ namespace DetourNavigator
             const auto it = mObjects.find(id);
             if (it != mObjects.end())
                 return false;
-            const std::size_t revision = mRevision + 1;
+            const std::size_t revision = mRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
             ObjectData* const dataPtr = mObjects
                                             .emplace_hint(it, id,
                                                 std::unique_ptr<ObjectData>(new ObjectData{
@@ -206,9 +211,8 @@ namespace DetourNavigator
                                             ->second.get();
             assert(range.mBegin != range.mEnd);
             mObjectIndex.insert(makeObjectIndexValue(range, dataPtr));
-            mRevision = revision;
+            getTilesPositions(getIntersection(range, mRange), [&](const TilePosition& v) { markTileChanged(v); });
         }
-        getTilesPositions(getIntersection(range, mRange), [&](const TilePosition& v) { addChangedTile(v); });
         return true;
     }
 
@@ -229,7 +233,7 @@ namespace DetourNavigator
 
             const std::size_t lastChangeRevision = it->second->mLastNavMeshReportedChange.has_value()
                 ? it->second->mLastNavMeshReportedChange->mRevision
-                : mRevision;
+                : mRevision.load(std::memory_order_acquire);
             const JPH::Shape& shape = it->second->mObject.getShape();
             // The bounds of an oscillating object often stay inside a previous
             // envelope. A collision switch can remove geometry inside it too.
@@ -246,21 +250,22 @@ namespace DetourNavigator
                 mObjectIndex.insert(makeObjectIndexValue(newRange, it->second.get()));
                 it->second->mRange = newRange;
             }
-            ++mRevision;
-            it->second->mRevision = mRevision;
-        }
+            it->second->mRevision = mRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-        if (newRange == oldRange)
-        {
-            getTilesPositions(getIntersection(newRange, mRange), [&](const TilePosition& v) { addChangedTile(v); });
-        }
-        else
-        {
-            getTilesPositions(getIntersection(newRange, mRange), [&](const TilePosition& v) { addChangedTile(v); });
-            getTilesPositions(getIntersection(oldRange, mRange), [&](const TilePosition& v) {
-                if (!isInTilesPositionsRange(newRange, v))
-                    addChangedTile(v);
-            });
+            if (newRange == oldRange)
+            {
+                getTilesPositions(
+                    getIntersection(newRange, mRange), [&](const TilePosition& v) { markTileChanged(v); });
+            }
+            else
+            {
+                getTilesPositions(
+                    getIntersection(newRange, mRange), [&](const TilePosition& v) { markTileChanged(v); });
+                getTilesPositions(getIntersection(oldRange, mRange), [&](const TilePosition& v) {
+                    if (!isInTilesPositionsRange(newRange, v))
+                        markTileChanged(v);
+                });
+            }
         }
         return true;
     }
@@ -276,9 +281,9 @@ namespace DetourNavigator
             range = it->second->mRange;
             mObjectIndex.remove(makeObjectIndexValue(range, it->second.get()));
             mObjects.erase(it);
-            ++mRevision;
+            mRevision.fetch_add(1, std::memory_order_acq_rel);
+            getTilesPositions(getIntersection(range, mRange), [&](const TilePosition& v) { markTileChanged(v); });
         }
-        getTilesPositions(getIntersection(range, mRange), [&](const TilePosition& v) { addChangedTile(v); });
     }
 
     void TileCachedRecastMeshManager::addWater(
@@ -293,7 +298,7 @@ namespace DetourNavigator
             auto it = mWater.find(cellPosition);
             if (it != mWater.end())
                 return;
-            const std::size_t revision = mRevision + 1;
+            const std::size_t revision = mRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
             it = mWater.emplace_hint(it, cellPosition,
                 WaterData{
                     .mWater = Water{ .mCellSize = cellSize, .mLevel = level },
@@ -304,9 +309,8 @@ namespace DetourNavigator
                 mWaterIndex.insert(makeWaterIndexValue(*range, it));
             else
                 mInfiniteWater = it;
-            mRevision = revision;
+            addChangedTiles(range);
         }
-        addChangedTiles(range);
     }
 
     void TileCachedRecastMeshManager::removeWater(const osg::Vec2i& cellPosition, const UpdateGuard* guard)
@@ -323,9 +327,9 @@ namespace DetourNavigator
             else
                 mInfiniteWater = mWater.end();
             mWater.erase(it);
-            ++mRevision;
+            mRevision.fetch_add(1, std::memory_order_acq_rel);
+            addChangedTiles(range);
         }
-        addChangedTiles(range);
     }
 
     void TileCachedRecastMeshManager::addHeightfield(
@@ -340,7 +344,7 @@ namespace DetourNavigator
             auto it = mHeightfields.find(cellPosition);
             if (it != mHeightfields.end())
                 return;
-            const std::size_t revision = mRevision + 1;
+            const std::size_t revision = mRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
             it = mHeightfields.emplace_hint(it, cellPosition,
                 HeightfieldData{
                     .mCellSize = cellSize,
@@ -352,9 +356,8 @@ namespace DetourNavigator
                 mHeightfieldIndex.insert(makeHeightfieldIndexValue(*range, it));
             else
                 mInfiniteHeightfield = it;
-            mRevision = revision;
+            addChangedTiles(range);
         }
-        addChangedTiles(range);
     }
 
     void TileCachedRecastMeshManager::removeHeightfield(const osg::Vec2i& cellPosition, const UpdateGuard* guard)
@@ -371,9 +374,9 @@ namespace DetourNavigator
             else
                 mInfiniteHeightfield = mHeightfields.end();
             mHeightfields.erase(it);
-            ++mRevision;
+            mRevision.fetch_add(1, std::memory_order_acq_rel);
+            addChangedTiles(range);
         }
-        addChangedTiles(range);
     }
 
     std::shared_ptr<RecastMesh> TileCachedRecastMeshManager::getMesh(
@@ -389,15 +392,24 @@ namespace DetourNavigator
             if (it != mCache.end() && it->second.mRecastMesh->getVersion() == it->second.mVersion)
                 return it->second.mRecastMesh;
         }
-        auto result = makeMesh(tilePosition);
+        std::size_t tileRevision = 0;
+        auto result = makeMesh(tilePosition, &tileRevision);
         if (result != nullptr)
         {
             const std::lock_guard lock(mMutex);
-            mCache.insert_or_assign(tilePosition,
-                CachedTile{
-                    .mVersion = result->getVersion(),
-                    .mRecastMesh = result,
-                });
+            if (mWorldspace != worldspace || !isInTilesPositionsRange(mRange, tilePosition)
+                || result->getVersion().mGeneration != mGeneration)
+                return nullptr;
+            const bool tileUpToDate = getTileRevision(tilePosition) == tileRevision;
+            const auto it = mCache.find(tilePosition);
+            if (tileUpToDate && (it == mCache.end() || it->second.mVersion.mRevision <= result->getVersion().mRevision))
+            {
+                mCache.insert_or_assign(tilePosition,
+                    CachedTile{
+                        .mVersion = result->getVersion(),
+                        .mRecastMesh = result,
+                    });
+            }
         }
         return result;
     }
@@ -447,7 +459,10 @@ namespace DetourNavigator
 
     void TileCachedRecastMeshManager::addChangedTile(const TilePosition& tilePosition)
     {
+        const std::lock_guard lock(mChangedTilesMutex);
         mChangedTiles.push_back(tilePosition);
+        ++mTileRevisions[tilePosition];
+        mRevision.fetch_add(1, std::memory_order_acq_rel);
     }
 
     std::map<osg::Vec2i, ChangeType> TileCachedRecastMeshManager::takeChangedTiles(const UpdateGuard* guard)
@@ -455,12 +470,17 @@ namespace DetourNavigator
         std::map<osg::Vec2i, ChangeType> result;
         {
             const MaybeLockGuard lock(mMutex, guard);
-            std::sort(mChangedTiles.begin(), mChangedTiles.end());
-            mChangedTiles.erase(std::unique(mChangedTiles.begin(), mChangedTiles.end()), mChangedTiles.end());
+            std::vector<TilePosition> changedTiles;
+            {
+                const std::lock_guard changedLock(mChangedTilesMutex);
+                changedTiles.swap(mChangedTiles);
+            }
+            std::sort(changedTiles.begin(), changedTiles.end());
+            changedTiles.erase(std::unique(changedTiles.begin(), changedTiles.end()), changedTiles.end());
             mReportedTilesBuffer.clear();
-            mReportedTilesBuffer.reserve(mReportedTiles.size() + mChangedTiles.size());
+            mReportedTilesBuffer.reserve(mReportedTiles.size() + changedTiles.size());
             auto reported = mReportedTiles.cbegin();
-            for (const TilePosition& tilePosition : mChangedTiles)
+            for (const TilePosition& tilePosition : changedTiles)
             {
                 while (reported != mReportedTiles.cend() && *reported < tilePosition)
                 {
@@ -491,7 +511,6 @@ namespace DetourNavigator
             }
             mReportedTilesBuffer.insert(mReportedTilesBuffer.end(), reported, mReportedTiles.cend());
             mReportedTiles.swap(mReportedTilesBuffer);
-            mChangedTiles.clear();
         }
         return result;
     }
@@ -544,7 +563,8 @@ namespace DetourNavigator
         return boost::geometry::index::intersects(IndexBox(point, point));
     }
 
-    std::shared_ptr<RecastMesh> TileCachedRecastMeshManager::makeMesh(const TilePosition& tilePosition) const
+    std::shared_ptr<RecastMesh> TileCachedRecastMeshManager::makeMesh(
+        const TilePosition& tilePosition, std::size_t* tileRevision) const
     {
         RecastMeshBuilder builder(makeRealTileBoundsWithBorder(mSettings, tilePosition));
         using Object = std::tuple<std::shared_ptr<const Resource::PhysicsShape>, ObjectTransform,
@@ -583,7 +603,15 @@ namespace DetourNavigator
                         AddHeightfield{ mInfiniteHeightfield->first, mInfiniteHeightfield->second.mCellSize, builder },
                         mInfiniteHeightfield->second.mShape);
                 version.mGeneration = mGeneration;
-                version.mRevision = mRevision;
+                {
+                    const std::lock_guard changedLock(mChangedTilesMutex);
+                    version.mRevision = mRevision.load(std::memory_order_acquire);
+                    if (tileRevision != nullptr)
+                    {
+                        const auto it = mTileRevisions.find(tilePosition);
+                        *tileRevision = it == mTileRevisions.end() ? 0 : it->second;
+                    }
+                }
             }
         }
         if (!hasInput)
@@ -593,9 +621,23 @@ namespace DetourNavigator
         return std::move(builder).create(version);
     }
 
+    std::size_t TileCachedRecastMeshManager::getTileRevision(const TilePosition& tilePosition) const
+    {
+        const std::lock_guard lock(mChangedTilesMutex);
+        const auto it = mTileRevisions.find(tilePosition);
+        return it == mTileRevisions.end() ? 0 : it->second;
+    }
+
+    void TileCachedRecastMeshManager::markTileChanged(const TilePosition& tilePosition)
+    {
+        const std::lock_guard lock(mChangedTilesMutex);
+        mChangedTiles.push_back(tilePosition);
+        ++mTileRevisions[tilePosition];
+    }
+
     void TileCachedRecastMeshManager::addChangedTiles(const std::optional<TilesPositionsRange>& range)
     {
         if (range.has_value())
-            getTilesPositions(*range, [&](const TilePosition& v) { addChangedTile(v); });
+            getTilesPositions(*range, [&](const TilePosition& v) { markTileChanged(v); });
     }
 }

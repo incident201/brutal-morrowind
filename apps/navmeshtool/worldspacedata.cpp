@@ -214,7 +214,7 @@ namespace NavMeshTool
         }
 
         std::tuple<HeightfieldShape, float, float> makeHeightfieldShape(const std::optional<ESM::Land>& land,
-            const osg::Vec2i& cellPosition, std::vector<std::vector<float>>& heightfields,
+            const osg::Vec2i& cellPosition, std::vector<std::shared_ptr<std::vector<float>>>& heightfields,
             std::vector<std::unique_ptr<ESM::Land::LandData>>& landDatas)
         {
             if (!land.has_value() || osg::Vec2i(land->mX, land->mY) != cellPosition
@@ -224,12 +224,15 @@ namespace NavMeshTool
 
             ESM::Land::LandData& landData = *landDatas.emplace_back(std::make_unique<ESM::Land::LandData>());
             land->loadData(ESM::Land::DATA_VHGT, landData);
-            heightfields.push_back(std::vector<float>(std::begin(landData.mHeights), std::end(landData.mHeights)));
+            auto owner = std::make_shared<std::vector<float>>(
+                std::begin(landData.mHeights), std::end(landData.mHeights));
+            heightfields.push_back(owner);
             HeightfieldSurface surface;
-            surface.mHeights = heightfields.back().data();
+            surface.mHeights = owner->data();
             surface.mMinHeight = landData.mMinHeight;
             surface.mMaxHeight = landData.mMaxHeight;
             surface.mSize = static_cast<std::size_t>(ESM::Land::LAND_SIZE);
+            surface.mOwner = std::move(owner);
             return { surface, landData.mMinHeight, landData.mMaxHeight };
         }
 

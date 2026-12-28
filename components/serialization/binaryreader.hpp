@@ -32,6 +32,9 @@ namespace Serialization
 
         BinaryReader(const BinaryReader&) = delete;
 
+        std::size_t remainingBytes() const noexcept { return static_cast<std::size_t>(mEnd - mPos); }
+        [[noreturn]] void throwNotEnoughData() const { throw NotEnoughData(); }
+
         template <class Format, class T>
         void operator()(Format&& format, T& value)
         {
@@ -39,7 +42,7 @@ namespace Serialization
                 (*this)(std::forward<Format>(format), static_cast<std::underlying_type_t<T>&>(value));
             else if constexpr (std::is_arithmetic_v<T>)
             {
-                if (mEnd - mPos < static_cast<std::ptrdiff_t>(sizeof(T)))
+                if (remainingBytes() < sizeof(T))
                     throw NotEnoughData();
                 std::memcpy(&value, mPos, sizeof(T));
                 mPos += sizeof(T);
@@ -60,13 +63,16 @@ namespace Serialization
                 (*this)(std::forward<Format>(format), reinterpret_cast<std::underlying_type_t<T>*>(data), count);
             else if constexpr (std::is_arithmetic_v<T>)
             {
-                const std::size_t size = sizeof(T) * count;
-                if (mEnd - mPos < static_cast<std::ptrdiff_t>(size))
+                if (count > remainingBytes() / sizeof(T))
                     throw NotEnoughData();
-                std::memcpy(data, mPos, size);
-                mPos += size;
-                if constexpr (!Misc::IS_LITTLE_ENDIAN)
-                    std::for_each(data, data + count, [&](T& v) { v = Misc::fromLittleEndian(v); });
+                const std::size_t size = sizeof(T) * count;
+                if (size > 0)
+                {
+                    std::memcpy(data, mPos, size);
+                    mPos += size;
+                    if constexpr (!Misc::IS_LITTLE_ENDIAN)
+                        std::for_each(data, data + count, [&](T& v) { v = Misc::fromLittleEndian(v); });
+                }
             }
             else
             {

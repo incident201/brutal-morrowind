@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace Serialization
 {
+
     enum class Mode
     {
         Read,
@@ -64,6 +66,16 @@ namespace Serialization
                 static_assert(mode == Mode::Read);
                 std::uint64_t size = 0;
                 visitor(self(), size);
+                using ElemT = typename std::decay_t<T>::value_type;
+                constexpr std::size_t minElemBytes
+                    = (std::is_arithmetic_v<ElemT> || std::is_enum_v<ElemT>) ? sizeof(ElemT) : 1;
+                if constexpr (requires { visitor.remainingBytes(); visitor.throwNotEnoughData(); })
+                {
+                    if (size > visitor.remainingBytes() / minElemBytes)
+                        visitor.throwNotEnoughData();
+                }
+                if (size > value.max_size())
+                    throw std::length_error("Serialized container size exceeds max_size");
                 value.resize(static_cast<std::size_t>(size));
             }
             self()(std::forward<Visitor>(visitor), value.data(), value.size());

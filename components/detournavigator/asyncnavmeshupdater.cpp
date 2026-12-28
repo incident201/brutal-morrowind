@@ -688,6 +688,14 @@ namespace DetourNavigator
             = cachedNavMeshData ? &cachedNavMeshData.get() : preparedNavMeshData.get();
         assert(preparedNavMeshDataPtr != nullptr);
 
+        // Copy generated DB payload before moving cachedNavMeshData into updateTile():
+        // updateTile() may drop cachedNavMeshData on ignored/failed paths, releasing it back
+        // to the cache free list where another worker could evict it before the copy runs.
+        std::unique_ptr<PreparedNavMeshData> dbNavMeshData;
+        if (job.mChangeType != ChangeType::update && mDbWorker != nullptr
+            && mSettings.get().mWriteToNavMeshDb && generatedNavMeshData)
+            dbNavMeshData = std::make_unique<PreparedNavMeshData>(*preparedNavMeshDataPtr);
+
         const UpdateNavMeshStatus status
             = navMeshCacheItem.lock()->updateTile(job.mChangedTile, std::move(cachedNavMeshData),
                 makeNavMeshTileData(*preparedNavMeshDataPtr, offMeshConnections, job.mAgentBounds, job.mChangedTile,
@@ -695,9 +703,8 @@ namespace DetourNavigator
 
         const JobStatus result = handleUpdateNavMeshStatus(status, job, navMeshCacheItem, *job.mRecastMesh);
 
-        if (result == JobStatus::Done && job.mChangeType != ChangeType::update && mDbWorker != nullptr
-            && mSettings.get().mWriteToNavMeshDb && generatedNavMeshData)
-            job.mGeneratedNavMeshData = std::make_unique<PreparedNavMeshData>(*preparedNavMeshDataPtr);
+        if (result == JobStatus::Done && dbNavMeshData != nullptr)
+            job.mGeneratedNavMeshData = std::move(dbNavMeshData);
 
         return result;
     }

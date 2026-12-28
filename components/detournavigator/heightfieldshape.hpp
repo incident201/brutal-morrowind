@@ -7,6 +7,7 @@
 #include <osg/Vec3>
 
 #include <cstddef>
+#include <memory>
 #include <variant>
 
 namespace DetourNavigator
@@ -22,6 +23,7 @@ namespace DetourNavigator
         std::size_t mSize;
         float mMinHeight;
         float mMaxHeight;
+        std::shared_ptr<const void> mOwner{};
     };
 
     using HeightfieldShape = std::variant<HeightfieldPlane, HeightfieldSurface>;

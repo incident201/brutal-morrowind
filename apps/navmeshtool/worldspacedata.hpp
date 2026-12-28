@@ -72,10 +72,10 @@ namespace NavMeshTool
     struct TilesData
     {
         const RecastSettings mSettings;
-        TileCachedRecastMeshManager mTileCachedRecastMeshManager;
         std::vector<PhysicsObject> mObjects;
         std::vector<std::unique_ptr<ESM::Land::LandData>> mLandData;
-        std::vector<std::vector<float>> mHeightfields;
+        std::vector<std::shared_ptr<std::vector<float>>> mHeightfields;
+        TileCachedRecastMeshManager mTileCachedRecastMeshManager;
 
         explicit TilesData(const RecastSettings& settings)
             : mSettings(settings)
