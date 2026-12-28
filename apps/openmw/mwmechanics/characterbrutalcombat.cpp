@@ -53,6 +53,7 @@
 #include "combat.hpp"
 #include "creaturestats.hpp"
 #include "movement.hpp"
+#include "swordclinch.hpp"
 #include "weapontype.hpp"
 
 namespace MWMechanics::CharacterBrutal
@@ -1310,7 +1311,7 @@ namespace MWMechanics
         // windup a braced shield still owns the contact.
         return mActiveStroke.mActive && mActiveStroke.mUseSweep && !mActiveStroke.mFinalized
             && !mActiveStroke.mStopSweeping && !mActiveStroke.mHitKeySeen && !mActiveStroke.mPrimaryHitDone
-            && !mActiveStroke.mFast && mActiveStroke.mStrength >= .8f && mActiveStroke.mComboMultiplier >= 1.f
+            && Clinch::isCharged(mActiveStroke.mStrength, mActiveStroke.mComboMultiplier, mActiveStroke.mFast)
             && hasActiveStrokeSwingStarted()
             && !mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing;
     }

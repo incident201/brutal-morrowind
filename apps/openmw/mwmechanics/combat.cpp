@@ -1,5 +1,6 @@
 
 #include "combat.hpp"
+#include "swordclinch.hpp"
 #include "weapontype.hpp"
 #include "wristcontact.hpp"
 
@@ -1356,6 +1357,19 @@ namespace MWMechanics
         return brutalGuardBreakingAttack(attacker, strength);
     }
 
+    bool Clinch::canClash(const CreatureStats& attacker, const CreatureStats& victim, bool playerAttacking, float strength)
+    {
+        // Paired animations clear an armed charge, including one preserved by an offhand strike.
+        if (!attacker.mPowerStrike.token.empty() || !victim.mPowerStrike.token.empty())
+            return false;
+        // A powered follow-through retains the stroke ID but loses the primary hit's power flag.
+        if (attacker.mBrutalPoweredStrokeId != 0 && attacker.mBrutalPoweredStrokeId == attacker.mBrutalMeleeStrokeId)
+            return false;
+        const auto& player = playerAttacking ? attacker : victim;
+        return player.mBrutalSlidePhase == 0
+            && isCharged(strength, attacker.mBrutalComboMultiplier, playerAttacking && attacker.mBrutalFastStrike);
+    }
+
     namespace
     {
         // Two charged swings meeting head-on start the existing sword clinch.
@@ -1367,29 +1381,14 @@ namespace MWMechanics
             const MWWorld::Ptr& npc = attacker == player ? victim : attacker;
             if (!npc.getClass().isNpc())
                 return false;
-            // Same threshold for both sides. NPCs do not rely on the guard-break flag here.
-            if (strength < .8f || isBrutalWeakMeleeStrike(attacker))
-                return false;
             const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
             auto& victimStats = victim.getClass().getCreatureStats(victim);
+            if (!Clinch::canClash(attackerStats, victimStats, attacker == player, strength)
+                || isBrutalWeakMeleeStrike(attacker))
+                return false;
             // The victim's swing has not landed: its exhaustion snapshot still describes the
             // previous strike, and a ready adrenaline charge is only consumed on contact.
             if (brutalCombatStaminaEnabled() && isBrutalMeleeExhausted(victim))
-                return false;
-            // The paired animation would discard a ready charge. An offhand strike leaves one armed.
-            if (!attackerStats.mPowerStrike.token.empty() || !victimStats.mPowerStrike.token.empty())
-                return false;
-            // Follow-throughs of an adrenaline strike arrive without its power flag.
-            if (attackerStats.mBrutalPoweredStrokeId != 0
-                && attackerStats.mBrutalPoweredStrokeId == attackerStats.mBrutalMeleeStrokeId)
-                return false;
-            // The one-handed rush opens with a weak cut at nominal full strength.
-            if (attackerStats.mBrutalComboMultiplier < 1.f)
-                return false;
-            if (attacker == player && attackerStats.mBrutalFastStrike)
-                return false;
-            // Entering the pair would cut the slide's camera and body pose without a blend.
-            if (player.getClass().getCreatureStats(player).mBrutalSlidePhase != 0)
                 return false;
             if (!isInFrontalGuard(attacker, victim) || !isInFrontalGuard(victim, attacker))
                 return false;

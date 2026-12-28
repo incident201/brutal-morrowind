@@ -31,6 +31,7 @@
 #include "creaturestats.hpp"
 #include "damagesourcetype.hpp"
 #include "movement.hpp"
+#include "swordclinch.hpp"
 #include "weapontype.hpp"
 
 namespace MWMechanics
@@ -144,16 +145,6 @@ namespace MWMechanics
             return std::clamp(maxDmg * 0.45f, 10.f, 28.f);
         }
 
-        // Final chance, on the same advantage bands as the click scaling.
-        float clinchDisarmChance(float diff, bool wounded)
-        {
-            if (diff > 20.f)
-                return 0.f;
-            if (wounded)
-                return .30f;
-            return diff > -10.f ? .10f : .20f;
-        }
-
         // A shield stays equipped but unused while both hands hold the weapon.
         bool carriesShield(const MWWorld::Ptr& actor, const MWWorld::Ptr& weapon)
         {
@@ -175,7 +166,7 @@ namespace MWMechanics
             const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
             const bool wounded = isBrutalWoundedNpc(opponent);
             const bool shield = carriesShield(opponent, opponentWeapon);
-            const float chance = shield ? 0.f : clinchDisarmChance(diff, wounded);
+            const float chance = Clinch::disarmChance(diff, wounded, shield);
             const bool rolled = chance > 0.f;
             const float roll = rolled ? Misc::Rng::rollProbability(world->getPrng()) : 0.f;
             const bool success = rolled && roll < chance;
@@ -195,6 +186,15 @@ namespace MWMechanics
         return it != mIndex.end() && it->second->getCharacterController().isBrutalChargedStrokeActive();
     }
 
+    bool Clinch::canEngage(const MWWorld::Ptr& player, const CreatureStats& playerStats,
+        const CreatureStats& opponentStats, double now)
+    {
+        // Every entry claims the pair before Npc::onHit, including an unpredicted adrenaline counter.
+        // Leave the assault reaction intact if the NPC is fighting someone else.
+        return now >= playerStats.mBrutalClinchCooldownUntil && now >= opponentStats.mBrutalClinchCooldownUntil
+            && opponentStats.getAiSequence().isInCombat(player);
+    }
+
     bool Actors::requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent)
     {
         if (player != getPlayer() || opponent == player || opponent.isEmpty() || mSwordClinch || mPlayerGrab)
@@ -205,11 +205,7 @@ namespace MWMechanics
         auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
         const auto& opponentStats = opponent.getClass().getCreatureStats(opponent);
-        // All entries, including an unpredicted adrenaline counter, claim the pair before Npc::onHit.
-        // Leave the normal assault reaction intact if the NPC is fighting someone else.
-        if (!opponentStats.getAiSequence().isInCombat(player))
-            return false;
-        if (now < playerStats.mBrutalClinchCooldownUntil || now < opponentStats.mBrutalClinchCooldownUntil)
+        if (!Clinch::canEngage(player, playerStats, opponentStats, now))
             return false;
         if (Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat && !world->getGodModeState()
             && playerStats.mBrutalClinchMinStamina > 0.f)
