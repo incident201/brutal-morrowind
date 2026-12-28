@@ -1431,11 +1431,10 @@ namespace MWPhysics
         }
         const osg::Vec3f effectiveKick = fromSave ? osg::Vec3f() : kick;
         const auto effectiveContact = fromSave ? std::nullopt : contact;
-        const auto sample = mRagdollAnimation.find(ptr.mRef);
-        const Ragdoll::BoneMotion noMotion;
-        const auto& motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-            ? sample->second.motion : noMotion;
         const auto* rig = findCreatureRig(ptr);
+        const auto sample = mRagdollAnimation.find(ptr.mRef);
+        const auto motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+            ? sample->second.motion(rig) : Ragdoll::BoneMotion{};
         const auto* animation = rig ? nullptr : MWBase::Environment::get().getWorld()->getAnimation(ptr);
         Ragdoll::UnsupportedExtremityBones unsupportedBones;
         const auto surfaceVertices = animation
@@ -2032,9 +2031,8 @@ namespace MWPhysics
         animation->beginRagdollPose();
         try {
             const auto sample = mRagdollAnimation.find(ptr.mRef);
-            const Ragdoll::BoneMotion noMotion;
-            const auto& motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-                ? sample->second.motion : noMotion;
+            const auto motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+                ? sample->second.motion(rig) : Ragdoll::BoneMotion{};
             // beginRagdollPose restores the unadjusted pelvis. Put it back
             // at the hand before sampling the hand/foot hulls and the eye.
             if (playerThrow)
@@ -2926,6 +2924,27 @@ namespace MWPhysics
         return ragIt->second->applyCorpseImpulseAtPoint(hitPosition, localDeltaV, carryDeltaV, true, heldMask);
     }
 
+    void RagdollAnimationSample::commitPose(const osg::Vec3f& rootPosition, const CreatureRig* rig)
+    {
+        if (mRig != rig)
+            bones.clear();
+        mRig = rig;
+        bones.swap(previousBones);
+        mRootDelta = rootPosition - mRootPosition;
+        mRootPosition = rootPosition;
+        // A passive actor may skip frames after this pair was captured.
+        mPoseInterval = elapsed;
+        elapsed = 0.f;
+    }
+
+    Ragdoll::BoneMotion RagdollAnimationSample::motion(const CreatureRig* rig) const
+    {
+        if (previousBones.empty() || bones.empty() || mRig != rig)
+            return {};
+        return rig ? Ragdoll::sampleCreatureAnimationMotion(*rig, previousBones, bones, mRootDelta, mPoseInterval)
+                   : Ragdoll::sampleAnimationMotion(previousBones, bones, mRootDelta, mPoseInterval);
+    }
+
     void PhysicsSystem::sampleNpcRagdollAnimation(float duration)
     {
         if (!Settings::game().mRagdollEnhancement)
@@ -3030,7 +3049,8 @@ namespace MWPhysics
                     chain[--count]->computeLocalToWorldMatrix(matrix, nullptr);
                 return osg::Matrixf(matrix);
             };
-            auto& bones = sample.scratchBones;
+            // Overwrite the older pose, then rotate the pair only on success.
+            auto& bones = sample.previousBones;
             // NPCs always overwrite the same required bones. Creature rigs can change.
             if (rig)
                 bones.clear();
@@ -3054,15 +3074,7 @@ namespace MWPhysics
                 }
             }
             if (missingBone) { mRagdollAnimation.erase(ref); continue; }
-            sample.motion = sample.bones.empty() ? Ragdoll::BoneMotion{}
-                : (rig
-                    ? Ragdoll::sampleCreatureAnimationMotion(*rig, sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion))
-                    : Ragdoll::sampleAnimationMotion(sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion)));
-            sample.bones.swap(bones);
-            sample.renderedRootPosition = renderedRootPosition;
-            sample.elapsed = 0.f;
+            sample.commitPose(renderedRootPosition, rig);
         }
     }
 
@@ -3275,8 +3287,18 @@ namespace MWPhysics
                 // In water there is nothing to come to rest on: the actor swims again.
                 // An exhausted (knocked out) actor stays down until its fatigue recovers.
                 else if (!stats.mBrutalGroundFinisherVictim
-                    && push.age>=2.f && (push.settled>=.35f || (mWaterEnabled && z<mWaterHeight))
-                    && stats.getFatigue().getCurrent()>=0.f && stats.getFatigue().getBase()>0.f) recover.emplace_back(ptr);
+                    && push.age >= 2.f && (push.settled >= .35f || (mWaterEnabled && z < mWaterHeight))
+                    && stats.getFatigue().getCurrent() >= 0.f && stats.getFatigue().getBase() > 0.f)
+                {
+                    // Give wounded NPCs a little more time on the ground for a
+                    // follow-up. Swimming, player and creature recovery are unchanged.
+                    const auto& health = stats.getHealth();
+                    const bool wounded = Settings::game().mBrutalGroundFinisher && ptr.getClass().isNpc()
+                        && ptr != MWMechanics::getPlayer() && !(mWaterEnabled && z < mWaterHeight)
+                        && health.getCurrent() * 100.f < health.getModified() * Settings::game().mBrutalGroundFinisherHealth.get();
+                    if (!wounded || push.age >= 2.75f)
+                        recover.emplace_back(ptr);
+                }
             }
             // Actor origin and articulated pose are independent: a settled pelvis
             // can still have a moving arm, while a fully sleeping corpse needs neither.
@@ -4293,7 +4315,7 @@ namespace MWPhysics
         return hits.mHit.mFraction;
     }
 
-    bool PhysicsSystem::overlapsScenery(const Object& support, const MWWorld::Ptr& item) const
+    std::optional<float> PhysicsSystem::sceneryCargoLift(const Object& support, const MWWorld::Ptr& item) const
     {
         // Inventory items can be drawn without any collision body. Check
         // their prospective hull before either side of the stack moves.
@@ -4307,21 +4329,35 @@ namespace MWPhysics
         else
         {
             if (!node)
-                return true;
+                return std::nullopt;
             const auto vertices = collectObjectVertices(node);
             if (vertices.size() < 4 || vertices.size() > 262144)
-                return true;
+                return std::nullopt;
             const auto hull = inventoryHull(*mTaskScheduler, item, vertices);
             if (!hull)
-                return true;
+                return std::nullopt;
             cargo = inventoryPose(item, hull);
         }
         const auto shape = support.sceneryShape();
         const auto transform = support.getCollisionObject()->GetWorldTransform()
             * JPH::Mat44::sTranslation(shape->GetCenterOfMass());
-        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
         cargo.CollideShape(shape, JPH::Vec3::sReplicate(1.f), transform, {}, transform.GetTranslation(), hits);
-        return hits.HadHit() && hits.mHit.mPenetrationDepth > .85f;
+        // The support is shape 1. Lift along world Z, never along a sloping
+        // normal into adjacent plates. Thin utensils are often authored a
+        // couple of units below the surface, even deeper than their thickness.
+        const float limit = std::clamp(.45f * cargo.GetWorldSpaceBounds().GetSize().GetZ(), 3.f, 6.f);
+        float lift = 0.f;
+        for (const auto& hit : hits.mHits)
+        {
+            if (hit.mPenetrationDepth <= .85f)
+                continue;
+            const float up = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
+            if (up <= .55f || hit.mPenetrationDepth > up * limit)
+                return std::nullopt;
+            lift = std::max(lift, hit.mPenetrationDepth / up + .05f);
+        }
+        return lift;
     }
 
     void PhysicsSystem::initScenery(Object& object)
@@ -4384,7 +4420,23 @@ namespace MWPhysics
             || type == ESM::REC_ARMO || type == ESM::REC_WEAP || type == ESM::REC_LOCK
             || type == ESM::REC_PROB || type == ESM::REC_REPA);
         if (type == ESM::REC_LIGH)
+        {
             validType = (ptr.get<ESM::Light>()->mBase->mData.mFlags & ESM::Light::Carry) != 0;
+            if (!validType && Settings::game().mBrutalEnabled && Settings::game().mBrutalDynamicProps
+                && ptr.getClass().getScript(ptr).empty())
+            {
+                // Carry controls taking a light into inventory. Loose candle
+                // stands still have a physical base, unlike wall fixtures,
+                // suspended lanterns, fires and meshless point lights.
+                const auto model = ptr.getClass().getModel(ptr);
+                std::string_view path = model.empty() ? std::string_view{} : model.value();
+                if (path.starts_with("meshes/"))
+                    path.remove_prefix(7);
+                validType = path.starts_with("l/light_com_candle_") || path.starts_with("l/light_de_candle_")
+                    || path.starts_with("l/light_6th_candle_") || path.starts_with("l/light_com_lamp_")
+                    || path.starts_with("l/light_de_lamp_") || path == "l/light_redware_lamp.nif";
+            }
+        }
         if (!validType)
             return false;
         const float weight = ptr.getClass().getWeight(ptr);
@@ -4630,8 +4682,12 @@ namespace MWPhysics
             return false;
         const auto vertices = collectObjectVertices(baseNode);
         std::shared_ptr<Object> object;
+        PickupBody pickupBody = PickupBody::Missing;
         if (auto found = mObjects.find(ptr.mRef); found != mObjects.end())
+        {
             object = found->second;
+            pickupBody = object->isDynamic() ? PickupBody::Dynamic : PickupBody::Static;
+        }
         else
         {
             auto shape = std::make_shared<Resource::PhysicsShape>();
@@ -4654,6 +4710,7 @@ namespace MWPhysics
         osg::Vec3f initLin, initAng;
         mTaskScheduler->holdObject(object, vertices, mass, owner, &initLin, &initAng);
         mHeldObject = ptr;
+        mHeldPickupBody = pickupBody;
         mHeldFragment = 0;
         mHeldMass = mass;
         mHeldPickupCoastDist = 0.f;
@@ -5309,20 +5366,20 @@ namespace MWPhysics
         }
         if (leaveInPlace)
         {
-            if (mHeldFragment != 0)
+            const bool beforeLift = !mHeldFragment && !mHeldPickupContacted;
+            if (beforeLift && mHeldPickupBody != PickupBody::Dynamic)
             {
-                const auto [com, rot] = getHeldBodyPose();
-                osg::Vec3f floorNormal;
-                const bool grounded = mTaskScheduler->sweepHeldPose(
-                                          com, com - osg::Vec3f(0.f, 0.f, 2.f), rot, &floorNormal)
-                        < 1.f
-                    && floorNormal.z() > 0.5f;
-                const bool released = mTaskScheduler->releaseHeldObject(
-                    nullptr, osg::Vec3f(), osg::Vec3f(), false, false, 0.f, true, !grounded);
+                // A cancelled reach must restore authored collision, even on a
+                // slanted shelf where the temporary item hull misses the floor.
+                mTaskScheduler->discardHeldState();
+                if (mHeldPickupBody == PickupBody::Missing)
+                    mObjects.erase(mHeldObject.mRef);
+                else if (const auto found = mObjects.find(mHeldObject.mRef); found != mObjects.end())
+                    found->second->makeStatic();
                 resetHeldTracking();
-                return released;
+                return true;
             }
-            float leaveMass = mHeldMass;
+            float leaveMass = mHeldFragment ? 0.f : mHeldMass;
             if (mHeldGrip.scenery)
             {
                 const auto* object = getObject(mHeldObject);
@@ -5330,24 +5387,63 @@ namespace MWPhysics
                 if (load.mass > 0.f)
                     leaveMass = load.mass;
             }
-            const osg::Vec3f coastLinear = mHeldPickupContacted ? osg::Vec3f() : mHeldPickupLinearVel;
-            const osg::Vec3f coastAngular = mHeldPickupContacted ? osg::Vec3f() : mHeldPickupAngularVel;
-            osg::Vec3f floorNormal;
-            bool grounded = false;
-            if (mHeldPickupContacted)
+            const osg::Vec3f coastLinear = beforeLift ? mHeldPickupLinearVel : osg::Vec3f();
+            const osg::Vec3f coastAngular = beforeLift ? mHeldPickupAngularVel : osg::Vec3f();
+            if (beforeLift)
+                teleportHeldObject(mHeldPickupTransform.getTrans(), mHeldPickupTransform.getRotate());
+            // A loose stationary prop can support the released item without obstructing the hand during a grab.
+            // Ignore active (moving/falling/sliding) props so the released body is not frozen in mid-air.
+            class GroundedSupportFilter final : public JPH::ObjectLayerFilter
             {
-                const auto [com, rot] = getHeldBodyPose();
-                grounded = mTaskScheduler->sweepHeldPose(com, com - osg::Vec3f(0.f, 0.f, 2.f), rot, &floorNormal) < 1.f
-                    && floorNormal.z() > 0.5f;
-            }
-            else
+            public:
+                bool ShouldCollide(JPH::ObjectLayer layer) const override
+                {
+                    return layer == ObjectLayers::PROP || layer == ObjectLayers::FURNITURE
+                        || layer == ObjectLayers::WORLD || layer == ObjectLayers::RIGID_SURFACE
+                        || layer == ObjectLayers::DOOR || layer == ObjectLayers::HEIGHTMAP
+                        || layer == ObjectLayers::CAMERA_ONLY;
+                }
+            };
+            class StationaryPropBodyFilter final : public JPH::BodyFilter
             {
-                const osg::Vec3f pos = mHeldPickupTransform.getTrans();
-                const osg::Quat rot = mHeldPickupTransform.getRotate();
-                grounded = sweepHeldObject(pos, pos - osg::Vec3f(0.f, 0.f, 2.f), rot, &floorNormal) < 1.f
-                    && floorNormal.z() > 0.5f;
-                teleportHeldObject(pos, rot);
+            public:
+                bool ShouldCollideLocked(const JPH::Body& body) const override
+                {
+                    return body.GetObjectLayer() != ObjectLayers::PROP || !body.IsActive();
+                }
+            };
+            const auto [com, rot] = getHeldBodyPose();
+            const JPH::RMat44 pose = JPH::RMat44::sRotationTranslation(
+                Misc::Convert::toJolt(rot).Normalized(), Misc::Convert::toJolt<JPH::RVec3>(com));
+            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+            JPH::ShapeCastSettings castSettings;
+            castSettings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+            const MaskedBroadPhaseLayerFilter bpObstacles(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD);
+            const GroundedSupportFilter layerFilter;
+            const StationaryPropBodyFilter bodyFilter;
+            const auto sweepBody = [&](const JPH::Body* part, const JPH::RMat44& transform) {
+                if (!part || !part->IsInBroadPhase())
+                    return;
+                const JPH::RShapeCast cast(
+                    part->GetShape(), JPH::Vec3::sReplicate(1.f), transform, JPH::Vec3(0.f, 0.f, -2.f));
+                mTaskScheduler->world().GetNarrowPhaseQuery().CastShape(
+                    cast, castSettings, pose.GetTranslation(), hits, bpObstacles, layerFilter, bodyFilter);
+            };
+            if (mHeldFragment != 0)
+            {
+                if (const auto rag = mRagdolls.find(mHeldObject.mRef); rag != mRagdolls.end())
+                    for (const auto* part : rag->second->detachedBodies(mHeldFragment))
+                        if (part)
+                            sweepBody(part, part->GetCenterOfMassTransform());
             }
+            else if (const auto* object = getObject(mHeldObject))
+            {
+                sweepBody(object->getCollisionObject(), pose);
+            }
+            const osg::Vec3f floorNormal = hits.HadHit()
+                ? Misc::Convert::toOsg(-hits.mHit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()))
+                : osg::Vec3f();
+            const bool grounded = hits.HadHit() && hits.mHit.mFraction < 1.f && floorNormal.z() > 0.5f;
             const bool keepActive = !grounded || coastLinear.length2() > 1.f || coastAngular.length2() > 0.04f;
             const bool released = mTaskScheduler->releaseHeldObject(nullptr,
                 keepActive ? coastLinear : osg::Vec3f(), keepActive ? coastAngular : osg::Vec3f(),
@@ -5413,7 +5509,9 @@ namespace MWPhysics
             ang = {};
             thrown = true;
             spear = { true, grip.sharpWeapon, grip.pinWeapon, grip.weaponWeight, grip.weaponTipY,
-                grip.weaponLength, grip.weaponBladeLength, grip.weaponEdge, grip.weaponAxis, grip.weaponFlat };
+                grip.weaponLength, grip.weaponBladeLength, grip.weaponEdge, grip.weaponAxis, grip.weaponFlat,
+                grip.weaponHandle - grip.weaponAxis * (grip.weaponAxis * grip.weaponHandle),
+                !aimHit.mHitObject.isEmpty() && aimHit.mHitObject.getClass().isActor() ? aim : osg::Vec3f() };
         }
         else
         {
@@ -5425,23 +5523,25 @@ namespace MWPhysics
             osg::Vec3f launchDir = aimPoint - curCenter;
             if ((aimPoint - eyePos).length() < 35.f || launchDir.normalize() < 1e-3f)
                 launchDir = aim;
+            const float effort = holderActor ? propStrengthScale(holder) : 1.f;
             if (grip.scenery)
             {
                 // A fixed effort imparts less speed to a bulky loaded container.
                 const float bulk = grip.half.length() / 55.f;
-                const float speed = std::clamp(throwSpeed / std::sqrt(1.f + mass / 3.f + bulk * bulk), 145.f, 505.f);
-                vel = launchDir * (speed * (adrenaline ? 1.35f : 1.f)) + osg::Vec3f(0, 0, 65.f);
+                const float speed = std::clamp(throwSpeed * effort / std::sqrt(1.f + mass / 10.f + .35f * bulk * bulk),
+                    145.f, 920.f);
+                vel = launchDir * (speed * (adrenaline ? 1.35f : 1.f)) + osg::Vec3f(0, 0, 100.f);
             }
             else if (adrenaline)
             {
                 const float massFactor = std::clamp(1.18f - std::log10(std::max(1.f, mass)) * .12f, .88f, 1.15f);
-                const float speed = std::clamp(throwSpeed * 1.45f * massFactor, 1250.f, 1750.f);
+                const float speed = std::clamp(throwSpeed * effort * 1.45f * massFactor, 1250.f, 1750.f);
                 vel = launchDir * speed + osg::Vec3f(0, 0, 18.f);
             }
             else
             {
                 const float massFactor = std::clamp(1.15f - std::log10(std::max(1.f, mass)) * .25f, .68f, 1.12f);
-                const float speed = std::clamp(throwSpeed * massFactor, 650.f, 1300.f);
+                const float speed = std::clamp(throwSpeed * effort * massFactor, 650.f, 1300.f);
                 vel = launchDir * speed + osg::Vec3f(0, 0, 55.f);
             }
             // Galilean velocity composition: add the holder's real world velocity
@@ -5513,20 +5613,29 @@ namespace MWPhysics
         mTaskScheduler->setPinnedWeaponPose(*found->second, origin, rotation);
     }
 
+    void PhysicsSystem::excludeMissileFromActor(const MWWorld::Ptr& missile, const MWWorld::Ptr& victim)
+    {
+        const auto* object = getObject(missile);
+        if (!object || victim.isEmpty())
+            return;
+        const auto* body = object->getCollisionObject();
+        if (!body)
+            return;
+        if (const auto* actor = getActor(victim))
+            if (const auto* capsule = actor->getCollisionObject())
+                mTaskScheduler->excludeBodyCollision(*body, *capsule);
+        if (const auto rag = mRagdolls.find(victim.mRef); rag != mRagdolls.end())
+            for (const auto* part : rag->second->getCollisionBodies())
+                if (part)
+                    mTaskScheduler->excludeBodyCollision(*body, *part);
+    }
+
     void PhysicsSystem::excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim)
     {
-        if (weapon.isEmpty() || victim.isEmpty())
-            return;
-        const auto objIt = mObjects.find(weapon.mRef);
-        const auto ragIt = mRagdolls.find(victim.mRef);
-        if (objIt == mObjects.end() || ragIt == mRagdolls.end())
-            return;
-        const auto* weaponBody = objIt->second->getCollisionObject();
-        if (!weaponBody)
-            return;
-        for (const auto* partBody : ragIt->second->getCollisionBodies())
-            if (partBody)
-                mTaskScheduler->excludeBodyCollision(*weaponBody, *partBody, 0.5f);
+        const auto* object = getObject(weapon);
+        const auto rag = mRagdolls.find(victim.mRef);
+        if (object && object->getCollisionObject() && rag != mRagdolls.end())
+            rag->second->excludeWallPinWeapon(*object->getCollisionObject());
     }
 
     bool PhysicsSystem::isDynamicObject(const MWWorld::ConstPtr& ptr) const
@@ -5583,9 +5692,11 @@ namespace MWPhysics
             {
                 if (res.mHitObject.getClass().isActor())
                     return false;
-                // Skip small pickable clutter (cups, forks, loose weapons); allow all statics,
-                // crates/containers, barrels, furniture, doors, activators, and terrain.
-                if (res.mHitObject.getClass().isItem(res.mHitObject) && canHoldObject(res.mHitObject))
+                // Skip small pickable clutter (cups, forks, loose weapons, movable candles/lamps);
+                // allow all statics, crates/containers, barrels, furniture, doors, activators, and terrain.
+                if ((res.mHitObject.getClass().isItem(res.mHitObject)
+                        || res.mHitObject.getType() == ESM::REC_LIGH)
+                    && canHoldObject(res.mHitObject))
                     return false;
             }
             const float dist = std::max(0.f, (res.mHitPos - origin) * probeDir);
@@ -5759,6 +5870,7 @@ namespace MWPhysics
         mHeldFragment = 0;
         mHeldMass = 0.f;
         mHeldGrip = {};
+        mHeldPickupBody = PickupBody::Missing;
         mHeldPickupTransform.makeIdentity();
         mHeldPickupLinearVel = {};
         mHeldPickupAngularVel = {};
@@ -5911,6 +6023,8 @@ namespace MWPhysics
             hit.weaponTipY = entry.weaponTipY;
             hit.weaponLength = entry.weaponLength;
             hit.weaponBladeLength = entry.weaponBladeLength;
+            hit.shaftOffset = entry.shaftOffset;
+            hit.pinAim = entry.pinAim;
             hit.weaponEdge = entry.weaponEdge;
             hit.weaponAxis = entry.weaponAxis;
             hit.weaponFlat = entry.weaponFlat;
@@ -6145,6 +6259,7 @@ namespace MWPhysics
               && !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).inPairedAnimation())
         , mBrutalRushing(isPlayer && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalRushing)
         , mHasMovementInput(actor.getPtr().getClass().getMovementSettings(actor.getPtr()).mSpeedFactor > 0.f)
+        , mFurniturePushScale(isPlayer ? propStrengthScale(actor.getPtr()) : 1.f)
         , mBrutalSliding(mKineticMovement && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSliding)
         , mBrutalSlideLow(isPlayer && actor.getPtr().getClass().getCreatureStats(actor.getPtr()).mBrutalSlideLow)
         , mBrutalSlideFrictionBlend(mBrutalSliding ? 1.f

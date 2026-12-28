@@ -23,6 +23,7 @@
 #include <apps/openmw/mwphysics/joltlisteners.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <apps/openmw/mwphysics/object.hpp>
+#include <apps/openmw/mwphysics/physicssystem.hpp>
 #include <apps/openmw/mwphysics/ragdollenhancement.hpp>
 #include <apps/openmw/mwphysics/stepper.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
@@ -67,6 +68,22 @@ namespace
         EXPECT_GT(propWaterDensity("iron_shield.nif", "wooden shield"), 1.f);
         EXPECT_GT(propWaterDensity("glass_bottle.nif", "wood"), 1.f);
         EXPECT_GT(propWaterDensity("iron_arrow.nif", ""), propWaterDensity("", ""));
+    }
+
+    TEST(SurfaceMaterial, WoodenArchitectureUsesTheContactTextureBeforeTheModel)
+    {
+        using MWWorld::SurfaceMaterial;
+        using MWWorld::classifySurface;
+        for (const auto* model : { "ex_imp_dock_01.nif", "ex_de_docks_128.nif", "in_prison_ship.nif",
+                 "in_de_shack_01.nif", "ex_pier_01.nif", "ex_gg_fence_01.nif", "in_cavern_beam10.nif",
+                 "in_t_council_beams.nif", "in_nord_rafter_01.nif", "in_nord_rafterboards_01.nif" })
+            EXPECT_EQ(classifySurface({}, model, SurfaceMaterial::Stone), SurfaceMaterial::Wood) << model;
+        EXPECT_EQ(classifySurface("tx_wood_wornfloor_01.dds", "in_stone.nif", SurfaceMaterial::Stone),
+            SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_Natural_Cave_Beam01.dds", {}, SurfaceMaterial::Stone), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_iron.dds", "ex_de_shack_door.nif", SurfaceMaterial::Wood), SurfaceMaterial::Metal);
+        EXPECT_EQ(classifySurface("tx_stone.dds", "ex_imp_dock_01.nif", SurfaceMaterial::Wood), SurfaceMaterial::Stone);
+        EXPECT_EQ(classifySurface({}, "misc_shackles00.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
     }
 
     TEST(SurfaceMaterial, TokenBoundaryClassificationAvoidsFalseSubstrings)
@@ -1087,6 +1104,50 @@ namespace
         mScheduler.bodies().SetObjectLayer(limb->GetID(), ObjectLayers::RAGDOLL);
         EXPECT_EQ(hit(Layers::WORLD), item->GetID());
         EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), limb->GetID());
+    }
+
+    TEST_F(JoltWorld, LoosePropsSupportInPlaceReleaseWithoutBlockingTheGrip)
+    {
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("test_note");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(6, 4, .5f));
+        auto note = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+        mScheduler.holdObject(note, {}, .1f, nullptr);
+        const auto center = mScheduler.getHeldCenter();
+        const auto below = center - osg::Vec3f(0, 0, 2);
+        add(new JPH::BoxShape(Vec3(12, 12, 2)), RVec3(0, 0, -3.5f), ObjectLayers::PROP);
+        osg::Vec3f normal;
+        EXPECT_EQ(mScheduler.sweepHeldPose(center, below, osg::Quat()), 1.f);
+        const float supportedFraction = mScheduler.sweepHeldPose(center, below, osg::Quat(), &normal, true);
+        EXPECT_LT(supportedFraction, 1.f);
+        EXPECT_GT(normal.z(), .5f);
+        const bool keepActiveWhenSupported = !(supportedFraction < 1.f && normal.z() > .5f);
+        EXPECT_FALSE(keepActiveWhenSupported);
+        EXPECT_TRUE(mScheduler.releaseHeldObject(
+            nullptr, {}, {}, false, false, .1f, true, keepActiveWhenSupported));
+        EXPECT_FALSE(note->getCollisionObject()->IsActive());
+
+        // Re-hold away from support: the derived keepActive flag keeps the body awake on release.
+        mScheduler.holdObject(note, {}, .1f, nullptr);
+        const osg::Vec3f airyCenter = center + osg::Vec3f(40, 0, 20);
+        mScheduler.setHeldPose(airyCenter, osg::Quat(), note.get());
+        osg::Vec3f airNormal;
+        const float airFraction = mScheduler.sweepHeldPose(
+            airyCenter, airyCenter - osg::Vec3f(0, 0, 2), osg::Quat(), &airNormal, true);
+        EXPECT_EQ(airFraction, 1.f);
+        const bool keepActiveInAir = !(airFraction < 1.f && airNormal.z() > .5f);
+        EXPECT_TRUE(keepActiveInAir);
+        EXPECT_TRUE(mScheduler.releaseHeldObject(
+            nullptr, {}, {}, false, false, .1f, true, keepActiveInAir));
+        EXPECT_TRUE(note->getCollisionObject()->IsActive());
     }
 
     TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)
@@ -2170,6 +2231,54 @@ namespace
         EXPECT_EQ(saved, restored);
         bones.begin()->second = osg::Matrixf::scale(0.f, 1.f, 1.f);
         EXPECT_TRUE(Ragdoll::encodeNpcAssembly(bones, frame).empty());
+    }
+
+    TEST(LimbPose, RagdollInheritsTheLastCompletePoseInterval)
+    {
+        RagdollAnimationSample sample;
+        Ragdoll::BoneMatrices rest;
+        for (const auto& name : Ragdoll::getRequiredBones())
+            rest.try_emplace(name);
+        sample.previousBones = rest;
+        sample.commitPose({}, nullptr);
+        EXPECT_TRUE(sample.motion(nullptr).empty());
+
+        sample.previousBones = rest;
+        sample.elapsed = .02f;
+        sample.commitPose({ 10, 0, 0 }, nullptr);
+        auto turned = rest;
+        turned.at("Bip01 Head").makeRotate(.4f, osg::Vec3f(0, 0, 1));
+        sample.previousBones = turned;
+        sample.elapsed = .11f;
+        sample.commitPose({ 13, 0, 0 }, nullptr);
+        // A skipped passive update and delayed death must not stretch the interval.
+        sample.elapsed = .04f;
+        sample.deadAge = .15f;
+        EXPECT_EQ(sample.motion(nullptr), Ragdoll::sampleAnimationMotion(rest, turned, { 3, 0, 0 }, .11f));
+
+        sample.bones.clear(); // Resurrection
+        sample.previousBones = rest;
+        sample.commitPose({}, nullptr);
+        EXPECT_TRUE(sample.motion(nullptr).empty());
+    }
+
+    TEST(LimbPose, RagdollDoesNotMixCreatureRigsWithMatchingBoneNames)
+    {
+        CreatureRig first;
+        first.mParts.resize(1);
+        first.mParts.front().mBone = "root";
+        const CreatureRig replacement = first;
+        RagdollAnimationSample sample;
+        sample.previousBones["root"].makeIdentity();
+        sample.commitPose({}, &first);
+        sample.previousBones["root"].makeTranslate(2.f, 0.f, 0.f);
+        sample.elapsed = .1f;
+        sample.commitPose({}, &first);
+        EXPECT_FLOAT_EQ(sample.motion(&first).at("root").first.x(), 20.f);
+        EXPECT_TRUE(sample.motion(&replacement).empty());
+        sample.previousBones["root"].makeIdentity();
+        sample.commitPose({}, &replacement);
+        EXPECT_TRUE(sample.motion(&replacement).empty());
     }
 
     TEST(LimbPose, SkullCentreFollowsTheHeadWhenItTurnsRelativeToTheNeck)

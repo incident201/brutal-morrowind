@@ -2879,7 +2879,19 @@ namespace MWMechanics
                 || !getAttackingOrSpell()))
         {
             const bool fullyCharged = mBrutalChargedHold || calculateWindUp() >= 1.f;
-            if (!getAttackingOrSpell() && fullyCharged && startGroundFinisher())
+            // The finisher supplies its own windup. A deliberate hold can start it
+            // even if the ordinary swing (especially the staff) takes longer.
+            // Require real time in this windup so a hold carried over from a
+            // guard, kick, draw, or previous swing cannot fire a frame-1 finisher.
+            const std::string attackPrefix = mCurrentWeapon + ": " + getAttackAnimationType();
+            const float windUpStart = mAnimation ? mAnimation->getTextKeyTime(attackPrefix + " start") : -1.f;
+            const float windUpElapsed = windUpStart >= 0.f
+                ? mAnimation->getCurrentTime(mCurrentWeapon) - windUpStart : -1.f;
+            const float chargeThreshold = brutalChargeThreshold();
+            const bool deliberateHold = previousUseHeld >= chargeThreshold
+                && windUpElapsed >= chargeThreshold * 0.5f;
+            if (!getAttackingOrSpell() && mPtr == getPlayer()
+                && (fullyCharged || deliberateHold) && startGroundFinisher())
                 return false;
             if (!getAttackingOrSpell() && fullyCharged && startAdrenalineFinisher())
                 return false;

@@ -10,8 +10,15 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 
+namespace MWWorld
+{
+    class Ptr;
+}
+
 namespace MWPhysics
 {
+    float propStrengthScale(const MWWorld::Ptr& actor);
+
     enum class Furnishing : unsigned char
     {
         Fixed,

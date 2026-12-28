@@ -334,23 +334,66 @@ namespace MWPhysics
             const int deep = 1 - wide;
             float rear = 0.f, front = 0.f;
             float rearDepthSum = 0.f, frontDepthSum = 0.f;
+            // Clips a convex polygon against v[axis] >= value (keepAbove) or <= value.
+            const auto clipPolygon = [](std::vector<Point>& poly, int axis, float value, bool keepAbove) {
+                if (poly.empty())
+                    return;
+                std::vector<Point> out;
+                out.reserve(poly.size() + 1);
+                const auto inside = [&](const Point& p) {
+                    return keepAbove ? p[axis] >= value : p[axis] <= value;
+                };
+                Point prev = poly.back();
+                bool prevIn = inside(prev);
+                for (const Point& cur : poly)
+                {
+                    const bool curIn = inside(cur);
+                    if (curIn != prevIn)
+                    {
+                        const float denom = cur[axis] - prev[axis];
+                        if (std::abs(denom) > 1e-6f)
+                        {
+                            const float t = std::clamp((value - prev[axis]) / denom, 0.f, 1.f);
+                            out.push_back(prev + (cur - prev) * t);
+                        }
+                    }
+                    if (curIn)
+                        out.push_back(cur);
+                    prev = cur;
+                    prevIn = curIn;
+                }
+                poly.swap(out);
+            };
+            std::vector<Point> poly;
+            poly.reserve(6);
             for (const auto& t : mesh)
             {
                 if (std::max({ t.a.z(), t.b.z(), t.c.z() }) <= bounds.zMin())
                     continue;
-                const Point n = (t.b - t.a) ^ (t.c - t.a);
-                const float triDepth = (t.a[deep] + t.b[deep] + t.c[deep]) / 3.f;
-                const float center = triDepth - bodyBounds.center()[deep];
-                const float area = .5f * std::abs(n[deep]);
-                if (center > bodySize[deep] * .22f)
+                poly = { t.a, t.b, t.c };
+                if (std::min({ t.a.z(), t.b.z(), t.c.z() }) < bounds.zMin())
+                    clipPolygon(poly, 2, bounds.zMin(), true);
+                if (poly.size() < 3)
+                    continue;
+                for (std::size_t i = 1; i + 1 < poly.size(); ++i)
                 {
-                    rear += area;
-                    rearDepthSum += triDepth * area;
-                }
-                if (center < -bodySize[deep] * .22f)
-                {
-                    front += area;
-                    frontDepthSum += triDepth * area;
+                    const Point& a = poly[0];
+                    const Point& b = poly[i];
+                    const Point& c = poly[i + 1];
+                    const Point n = (b - a) ^ (c - a);
+                    const float triDepth = (a[deep] + b[deep] + c[deep]) / 3.f;
+                    const float center = triDepth - bodyBounds.center()[deep];
+                    const float area = .5f * std::abs(n[deep]);
+                    if (center > bodySize[deep] * .22f)
+                    {
+                        rear += area;
+                        rearDepthSum += triDepth * area;
+                    }
+                    if (center < -bodySize[deep] * .22f)
+                    {
+                        front += area;
+                        frontDepthSum += triDepth * area;
+                    }
                 }
             }
             auto panel = [&](int axis, float sign, float thickness) {
@@ -365,10 +408,14 @@ namespace MWPhysics
             if (std::max(front, rear) > bodySize[wide] * bodySize.z() * .42f)
             {
                 const bool frontBack = front > rear;
-                const float wallDepth = frontBack ? (frontDepthSum / front) : (rearDepthSum / rear);
+                constexpr float backThick = 3.5f;
+                const float loDepth = bodyBounds._min[deep] + backThick * .5f;
+                const float hiDepth = bodyBounds._max[deep] - backThick * .5f;
+                const float rawDepth = frontBack ? (frontDepthSum / front) : (rearDepthSum / rear);
+                const float wallDepth = std::clamp(
+                    rawDepth, std::min(loDepth, hiDepth), std::max(loDepth, hiDepth));
                 auto center = bodyBounds.center();
                 auto half = bodySize * .5f;
-                constexpr float backThick = 3.5f;
                 center[deep] = wallDepth;
                 half[deep] = backThick * .5f;
                 parts.box(center, half);
@@ -426,18 +473,109 @@ namespace MWPhysics
                     if (plane.z > top->z + 8.f && plane.area > .10f && !slab(parts, plane, 3.f))
                         return {};
             }
-            // Do not fill the space between the seat and the chair back.
+            // Build the armrests separately from the back. A single convex
+            // hull over all three fills the seat (including Ghorak Manor's
+            // bottle), even when the item rests exactly on the cushion.
             else if (bounds.zMax() - top->z > 7.f)
             {
-                std::vector<Point> back;
+                Bounds upper;
+                const float highCutoff = top->z + (bounds.zMax() - top->z) * .72f;
                 for (const auto& t : mesh)
                     for (const auto& v : { t.a, t.b, t.c })
-                        if (v.z() > top->z + 4.f)
+                        if (v.z() > highCutoff)
+                            upper.expandBy(v);
+                if (!upper.valid())
+                    for (const auto& t : mesh)
+                        for (const auto& v : { t.a, t.b, t.c })
+                            if (v.z() > (top->z + bounds.zMax()) * .5f)
+                                upper.expandBy(v);
+                if (upper.valid())
+                {
+                    const auto clipPoly = [](std::vector<Point>& poly, int axis, float value, bool keepAbove) {
+                        if (poly.empty())
+                            return;
+                        std::vector<Point> out;
+                        out.reserve(poly.size() + 1);
+                        const auto inside = [&](const Point& p) {
+                            return keepAbove ? p[axis] >= value : p[axis] <= value;
+                        };
+                        Point prev = poly.back();
+                        bool prevIn = inside(prev);
+                        for (const Point& cur : poly)
                         {
-                            back.push_back(v);
-                            back.emplace_back(v.x(), v.y(), top->z);
+                            const bool curIn = inside(cur);
+                            if (curIn != prevIn)
+                            {
+                                const float denom = cur[axis] - prev[axis];
+                                if (std::abs(denom) > 1e-6f)
+                                {
+                                    const float t = std::clamp((value - prev[axis]) / denom, 0.f, 1.f);
+                                    out.push_back(prev + (cur - prev) * t);
+                                }
+                            }
+                            if (curIn)
+                                out.push_back(cur);
+                            prev = cur;
+                            prevIn = curIn;
                         }
-                parts.convex(back);
+                        poly.swap(out);
+                    };
+                    const auto span = upper._max - upper._min;
+                    const int depth = span.x() / size.x() < span.y() / size.y() ? 0 : 1;
+                    const int width = 1 - depth;
+                    const float zCut = top->z + 4.f;
+                    const float loCut = upper._min[depth] - .12f * size[depth];
+                    const float hiCut = upper._max[depth] + .12f * size[depth];
+                    const float centerW = bounds.center()[width];
+                    const float sideCut = .25f * size[width];
+                    std::array<std::vector<Point>, 3> rails;
+                    const auto addPoly = [&](std::vector<Point>& rail, const std::vector<Point>& poly) {
+                        for (const Point& v : poly)
+                        {
+                            rail.push_back(v);
+                            rail.emplace_back(v.x(), v.y(), top->z);
+                        }
+                    };
+                    std::vector<Point> poly, strip, sub;
+                    for (const auto& t : mesh)
+                    {
+                        if (std::max({ t.a.z(), t.b.z(), t.c.z() }) <= zCut)
+                            continue;
+                        poly = { t.a, t.b, t.c };
+                        if (std::min({ t.a.z(), t.b.z(), t.c.z() }) < zCut)
+                            clipPoly(poly, 2, zCut, true);
+                        if (poly.empty())
+                            continue;
+                        if (type != Furnishing::Chair)
+                        {
+                            addPoly(rails[0], poly);
+                            continue;
+                        }
+                        strip = poly;
+                        clipPoly(strip, depth, loCut, true);
+                        clipPoly(strip, depth, hiCut, false);
+                        addPoly(rails[0], strip);
+                        for (int side = 0; side < 2; ++side)
+                        {
+                            strip = poly;
+                            clipPoly(strip, depth, side == 0 ? loCut : hiCut, side == 1);
+                            if (strip.empty())
+                                continue;
+                            sub = strip;
+                            clipPoly(sub, width, centerW + sideCut, true);
+                            addPoly(rails[1], sub);
+                            sub = strip;
+                            clipPoly(sub, width, centerW - sideCut, false);
+                            addPoly(rails[2], sub);
+                            sub = strip;
+                            clipPoly(sub, width, centerW - sideCut, true);
+                            clipPoly(sub, width, centerW + sideCut, false);
+                            addPoly(rails[0], sub);
+                        }
+                    }
+                    for (const auto& rail : rails)
+                        parts.convex(rail);
+                }
             }
             return parts.finish();
         }

@@ -103,6 +103,19 @@ I.Combat.addOnHitHandler(function(attack)
             and attack.brutalRagdollVelocity then
             authoredVelocity = attack.brutalRagdollVelocity
             hitAge = 0
+        elseif attack.sourceType == 'ranged' and attack.brutalFlightDirection
+            and attack.brutalFlightDirection:length() > 1e-3 then
+            -- The native contact supplies a segment, not a unit vector. Retain
+            -- its pitch so downhill and upward shots launch in the right direction.
+            local flight = attack.brutalFlightDirection:normalize()
+            local ammo = attack.ammo and types.Weapon.records[attack.ammo]
+            local strength = math.max(0, math.min(1, attack.strength or 0))
+            local speed = 75 + 50 * strength
+            if ammo and ammo.type == W.Arrow then speed = 85 + 65 * strength end
+            if ammo and ammo.type == W.Bolt then speed = 170 end
+            if attack.brutalPowered and not attack.brutalPoweredResisted then speed = 420 end
+            authoredVelocity = flight * speed
+            hitAge = 0
         elseif attack.brutalPowered and attack.brutalImpactDirection then
             -- The event snapshots the imported player's one-handed slash direction.
             -- Start the lethal pose in that direction, without an earlier forward/up shove.

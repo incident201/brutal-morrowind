@@ -1,10 +1,10 @@
 local settings=require('scripts.brutal_morrowind.settings')
--- Dark Messiah gait selection for the player. Alt and overencumbrance select
+-- Dark Messiah gait selection for the player. The walk action and overencumbrance select
 -- walking. The engine owns the speeds and applies sprint fatigue and recovery.
 local self = require('openmw.self')
 local types = require('openmw.types')
 local input = require('openmw.input')
-require('scripts.brutal_morrowind.input_bindings')
+local bindings = require('scripts.brutal_morrowind.input_bindings')
 local I = require('openmw.interfaces')
 local C = require('scripts.brutal_morrowind.config')
 local exhaustionFx = require('scripts.brutal_morrowind.exhaustion_fx')
@@ -12,10 +12,10 @@ local okDebug, debugMod = pcall(require, 'openmw.debug')
 
 local setGait = types.Actor.setKineticGait
 local WALK, RUN, SPRINT = 1, 2, 3
-local gait, sprinting, shiftWasDown = nil, false, false
+local gait, sprinting, sprintWasDown = nil, false, false
 local sprintExhausted = false
 local vanillaExhausted = false
-local scripted -- when set, {shift=, alt=} replaces the keyboard state
+local scripted -- when set, {shift=, alt=} replaces the sprint and walk actions
 
 local function isGodMode()
     return okDebug and debugMod and type(debugMod.isGodMode) == 'function' and debugMod.isGodMode() == true
@@ -53,7 +53,7 @@ local function updateVanillaExhaustion()
     return vanillaExhausted
 end
 
-local function isExhausted()
+local function isExhausted(fraction)
     if not settings.get('enabled') or not settings.get('staminaEnabled') or isGodMode() then
         sprintExhausted = false
         return false
@@ -63,7 +63,7 @@ local function isExhausted()
         return true
     end
     if settings.get('staminaSprint') then
-        local frac = fatigueFraction()
+        local frac = fraction or fatigueFraction()
         if frac <= 0 then
             sprintExhausted = true
         elseif frac >= exhaustionReserve then
@@ -105,18 +105,18 @@ local function update()
     if not setGait then return end
     if not settings.get('movementEnabled') then
         if gait~=nil then setGait(self,0) end
-        gait,sprinting,shiftWasDown=nil,false,false
+        gait,sprinting,sprintWasDown=nil,false,false
         return
     end
-    local shift, alt = false, false
+    local sprint, walk = false, false
     if scripted then
-        shift, alt = scripted.shift == true, scripted.alt == true
+        sprint, walk = scripted.shift == true, scripted.alt == true
     elseif not I.UI.getMode() then
-        shift, alt = input.getBooleanActionValue('BrutalSprint'), input.isAltPressed()
+        sprint, walk = input.getBooleanActionValue(bindings.SPRINT), input.getBooleanActionValue(bindings.WALK)
     end
     if types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
         or (I.BrutalClinch and I.BrutalClinch.isActive()) then
-        shift,alt=false,false
+        sprint,walk=false,false
     end
     local fraction = fatigueFraction()
     local staminaEnabled = sprintUsesStamina() and not isGodMode()
@@ -125,13 +125,13 @@ local function update()
     -- Unified exhaustion rule (same as kick, slide, and shield bash):
     -- sprint can start whenever not exhausted and fatigue > 0; draining to 0
     -- triggers exhaustion until fatigue recovers to the 20% reserve.
-    if not shift or overloaded or (staminaEnabled and fraction <= 0) or types.Actor.isSwimming(self) then
+    if not sprint or overloaded or (staminaEnabled and fraction <= 0) or types.Actor.isSwimming(self) then
         sprinting = false
-    elseif not shiftWasDown and (not staminaEnabled or (not exhausted and fraction > 0)) then
+    elseif not sprintWasDown and (not staminaEnabled or (not exhausted and fraction > 0)) then
         sprinting = true
     end
-    shiftWasDown = shift
-    local wanted = sprinting and SPRINT or ((alt or overloaded) and WALK or RUN)
+    sprintWasDown = sprint
+    local wanted = sprinting and SPRINT or ((walk or overloaded) and WALK or RUN)
     if wanted ~= gait then
         gait = wanted
         setGait(self, gait)
@@ -162,15 +162,19 @@ return {
         onUpdate = update,
         onFrame = function()
             if settings.get('enabled') and settings.get('staminaEnabled') then
-                exhaustionFx.draw(isExhausted())
+                local fraction
+                if (settings.get('staminaCombat') or settings.get('staminaSprint')) and not isGodMode() then
+                    fraction = fatigueFraction()
+                end
+                exhaustionFx.draw(isExhausted(fraction), fraction)
             else
                 exhaustionFx.destroy()
             end
         end,
         -- The engine does not save the gait; choose it again on the next update.
         onLoad = function()
-            gait, sprinting, shiftWasDown, sprintExhausted, vanillaExhausted = nil, false, false, false, false
-            exhaustionFx.destroy()
+            gait, sprinting, sprintWasDown, sprintExhausted, vanillaExhausted = nil, false, false, false, false
+            exhaustionFx.destroy(true)
         end,
     },
 }

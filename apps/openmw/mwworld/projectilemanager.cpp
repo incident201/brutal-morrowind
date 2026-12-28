@@ -257,7 +257,8 @@ namespace
     constexpr int sProjectileCover
         = MWPhysics::CollisionMask_Default | MWPhysics::Layers::DYNAMIC_WORLD;
 
-    std::optional<osg::Vec3f> finisherHead(const MWWorld::Ptr& target)
+    std::optional<osg::Vec3f> finisherAim(
+        const MWWorld::Ptr& target, bool thrown, const MWPhysics::PhysicsSystem& physics)
     {
         auto world = MWBase::Environment::get().getWorld();
         if (target.isEmpty() || !target.isInCell() || target.getCellRef().getCount() <= 0
@@ -267,6 +268,11 @@ namespace
         const auto* animation = world->getAnimation(target);
         if (animation == nullptr)
             return std::nullopt;
+        // Bows and crossbows track the body, including creatures with non-Biped rigs.
+        // Keep the existing thrown-weapon headshot finisher.
+        if (!thrown)
+            return target.getClass().isNpc() ? MWMechanics::getMeleeTorsoPosition(target)
+                                             : physics.getCollisionObjectPosition(target);
         const auto head = animation->getBoneWorldMatrix("Bip01 Head");
         if (!head)
             return std::nullopt;
@@ -280,12 +286,12 @@ namespace
     struct FinisherTarget
     {
         MWWorld::Ptr mActor;
-        osg::Vec3f mHead;
+        osg::Vec3f mPoint;
         float mContactDistance;
     };
 
     std::optional<FinisherTarget> findFinisherTarget(const MWWorld::Ptr& player, const osg::Vec3f& muzzle,
-        const MWRender::Camera& camera, const MWPhysics::PhysicsSystem& physics)
+        const MWRender::Camera& camera, const MWPhysics::PhysicsSystem& physics, bool thrown)
     {
         if (camera.getMode() != MWRender::Camera::Mode::FirstPerson
             && camera.getMode() != MWRender::Camera::Mode::ThirdPerson)
@@ -306,13 +312,49 @@ namespace
         {
             if (actor == player)
                 continue;
-            const auto point = finisherHead(actor);
+            const auto point = finisherAim(actor, thrown, physics);
             if (!point)
                 continue;
             const osg::Vec4f clip = osg::Vec4f(*point, 1.f) * projection;
             if (clip.w() <= 0.f)
                 continue;
-            const osg::Vec2f offset(clip.x() * aspect, clip.y());
+            osg::Vec2f offset(clip.x() * aspect, clip.y());
+            if (!thrown)
+            {
+                // At close range the head and legs can be far outside the small
+                // lock radius around the chest. Score the nearest point of the
+                // projected body axis, then guide to the torso.
+                const osg::Vec3f center = physics.getCollisionObjectPosition(actor);
+                const float halfHeight = physics.getHalfExtents(actor).z();
+                osg::Vec4f low = osg::Vec4f(center - osg::Z_AXIS * halfHeight, 1.f) * projection;
+                osg::Vec4f high = osg::Vec4f(center + osg::Z_AXIS * halfHeight, 1.f) * projection;
+                constexpr float nearEps = 1e-3f;
+                if (low.w() >= nearEps || high.w() >= nearEps)
+                {
+                    if (low.w() < nearEps)
+                    {
+                        const float alpha = (nearEps - low.w()) / (high.w() - low.w());
+                        low = low + (high - low) * alpha;
+                    }
+                    else if (high.w() < nearEps)
+                    {
+                        const float alpha = (nearEps - high.w()) / (low.w() - high.w());
+                        high = high + (low - high) * alpha;
+                    }
+                    const osg::Vec2f a = osg::Vec2f(low.x() * aspect, low.y()) / low.w();
+                    const osg::Vec2f b = osg::Vec2f(high.x() * aspect, high.y()) / high.w();
+                    const osg::Vec2f axis = b - a;
+                    const float axisLen2 = axis.length2();
+                    if (std::isfinite(a.x()) && std::isfinite(a.y()) && std::isfinite(b.x()) && std::isfinite(b.y())
+                        && std::isfinite(axisLen2))
+                    {
+                        const float t = std::clamp(-(a * axis) / std::max(1e-8f, axisLen2), 0.f, 1.f);
+                        const osg::Vec2f closest = (a + axis * t) * clip.w();
+                        if (std::isfinite(closest.length2()) && closest.length2() < offset.length2())
+                            offset = closest;
+                    }
+                }
+            }
             const float score = (offset / (2.f * clip.w())).length2();
             if (score > bestOffset || (score == bestOffset && clip.w() >= bestDepth))
                 continue;
@@ -563,7 +605,7 @@ namespace MWWorld
         {
             const auto& stats = actor.getClass().getCreatureStats(actor);
             if (!stats.isDead() && !stats.mPowerStrike.token.empty() && stats.mPowerStrike.weapon.ptrOrEmpty() == bow)
-                selected = findFinisherTarget(actor, pos, *mRendering->getCamera(), *mPhysics);
+                selected = findFinisherTarget(actor, pos, *mRendering->getCamera(), *mPhysics, state.mThrown);
         }
         if (!immediateTarget.isEmpty() && (!selected || selected->mActor != immediateTarget))
             return false;
@@ -572,7 +614,7 @@ namespace MWWorld
             // Give close shots enough travel for the existing time-scale controller to engage
             // before collision, even when the ordinary bow speed crosses the gap in one frame.
             const float guidedSpeed = std::min(speed, std::max(1.f, selected->mContactDistance) / .22f);
-            osg::Vec3f direction = selected->mHead - pos;
+            osg::Vec3f direction = selected->mPoint - pos;
             const float distance = direction.normalize();
             state.mVelocity = direction * guidedSpeed;
             state.mFinisherAttackId = MWMechanics::nextCombatAttackId();
@@ -581,16 +623,20 @@ namespace MWWorld
         }
 
         bool converged = false;
+        const bool bolt = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt;
         if (!selected && speed > 0.f && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && Settings::game().mBrutalDynamicProps && MWMechanics::physicalProjectiles()
+            && (bolt || Settings::game().mBrutalDynamicProps) && MWMechanics::physicalProjectiles()
             && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
-            // The first-person arrow leaves the bow well to the side of
-            // the camera. Aim its initial velocity at the visible contact
-            // under the reticle. Gravity and intervening cover still apply.
+            // The first-person crossbow rail is to the right of the sight.
+            // Converge once on the exact visible point under the reticle,
+            // never a capsule or a tracked target. Gravity and cover still apply.
             const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, Settings::game().mActorsProcessingRange, true);
-            if (aim.mHit && mPhysics->canHoldObject(aim.mHitObject) && aim.mHitObject != mPhysics->getHeldObject())
+            if (aim.mHit && !aim.mHitObject.isEmpty()
+                && ((bolt && aim.mHitObject.getClass().isActor())
+                    || (Settings::game().mBrutalDynamicProps && mPhysics->canHoldObject(aim.mHitObject)
+                        && aim.mHitObject != mPhysics->getHeldObject())))
             {
                 auto direction = aim.mHitPointWorld - pos;
                 // At point-blank range the reticle can lie beside or behind the launch point.
@@ -932,6 +978,9 @@ namespace MWWorld
         const std::pair<osg::Vec3f, osg::Vec3f>* flightPath = nullptr;
         auto world = MWBase::Environment::get().getWorld();
         const bool physical = MWMechanics::physicalProjectiles();
+        const auto* type = projectile.getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
         const bool actorHit = !target.isEmpty() && target.getClass().isActor();
         osg::Vec3f flight = velocity;
         MWRender::Animation* animation = nullptr;
@@ -983,7 +1032,9 @@ namespace MWWorld
         if (!deadActorHit)
         {
             if (finisherHit && target.getClass().isNpc()
-                && (!contact || contact->mPart != ESM::PRT_Head))
+                && (shieldHit
+                    || (type && type->mWeaponClass == ESM::WeaponType::Thrown
+                        && (!contact || contact->mPart != ESM::PRT_Head))))
                 finisherHit = false;
             // A guided shot keeps its launch receipt even if it reaches a different body part.
             const std::uint64_t attackId = finisherId != 0 ? finisherId
@@ -1079,9 +1130,6 @@ namespace MWWorld
         // An enchanted missile spends its enchantment and itself on whatever it strikes.
         const bool enchanted = !projectile.getClass().getEnchantment(projectile).empty();
         // Thrown weapons (stars, darts, knives) do not snap.
-        const auto* type = projectile.getType() == ESM::Weapon::sRecordId
-            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
-            : nullptr;
         const bool lowEnergy = kineticEnergyScale < 0.10f;
         const bool breakable = type && type->mWeaponClass == ESM::WeaponType::Ammo && !lowEnergy;
         const auto brokeOnCrowdedSurface = [&](MWRender::ProjectileAttachment attachment,
@@ -1122,24 +1170,42 @@ namespace MWWorld
                 metalShield ? "Brutal Arrow Metal" : "Brutal Arrow Wood",
                 metalShield ? "metal" : "wood");
         };
-        const auto dropMissed = [&](const osg::Vec3f& where) {
+        const auto dropLoose = [&](const osg::Vec3f& where, bool missed) {
+            const auto outcomeName = missed ? "missed" : "dropped";
+            const auto material = missed ? "" : "flesh";
             if (enchanted)
             {
-                report("spent", "", {}, where);
+                report("spent", material, {}, where);
                 return;
             }
-            const MWWorld::Ptr placed = placeMissile(id, where, flight, 0.f);
+            float dropDepth = 0.f;
+            if (missed)
+            {
+                std::vector<MWWorld::ConstPtr> ignore;
+                if (validTarget)
+                    ignore.push_back(liveTarget);
+                const auto wall = mPhysics->castRay(where, where + flight * 5.f, ignore, {},
+                    MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP,
+                    MWPhysics::Layers::PROJECTILE);
+                dropDepth = wall.mHit ? std::max(0.f, (wall.mHitPos - where) * flight - 0.5f) : 5.f;
+            }
+            const MWWorld::Ptr placed = placeMissile(id, where, flight, dropDepth);
             if (!placed.isEmpty())
             {
                 const float mass = std::clamp(placed.getClass().getWeight(placed), 0.1f, 5.f);
-                const float passSpeed = std::clamp(velocity.length() * 0.35f, 120.f, 450.f);
+                // Let a visual miss continue through the broad capsule. An actual
+                // flesh hit that cannot embed loses momentum and falls forward.
+                const osg::Vec3f drift = missed ? flight * std::clamp(velocity.length() * .35f, 120.f, 450.f)
+                    : flight * 24.f - osg::Z_AXIS * 42.f;
                 try
                 {
-                    world->applyObjectImpulse(placed, flight * passSpeed * mass, mass);
+                    world->applyObjectImpulse(placed, drift * mass, mass);
+                    if (validTarget && actorHit)
+                        mPhysics->excludeMissileFromActor(placed, liveTarget);
                 }
                 catch (const std::exception& e)
                 {
-                    Log(Debug::Verbose) << "Missed missile could not drop dynamically: " << e.what();
+                    Log(Debug::Verbose) << "Loose missile could not drop dynamically: " << e.what();
                     const auto ground = mPhysics->castRay(where, where - osg::Vec3f(0.f, 0.f, 4096.f), {}, {},
                         MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP, MWPhysics::Layers::PROJECTILE);
                     world->deleteObject(placed);
@@ -1151,11 +1217,11 @@ namespace MWWorld
                             level.set(0.f, 1.f, 0.f);
                         grounded = placeMissile(id, ground.mHitPos + osg::Vec3f(0.f, 0.f, 1.f), level, 0.f);
                     }
-                    report("missed", "", grounded, where);
+                    report(outcomeName, material, grounded, where);
                     return;
                 }
             }
-            report("missed", "", placed, where);
+            report(outcomeName, material, placed, where);
         };
 
         if (hitType == ProjectileHitType::Projectile)
@@ -1168,7 +1234,7 @@ namespace MWWorld
             if (shieldHit)
                 glanceShield(hitPosition, hitNormal);
             else
-                dropMissed(hitPosition);
+                dropLoose(hitPosition, true);
             return;
         }
 
@@ -1180,7 +1246,7 @@ namespace MWWorld
                     if (shieldHit)
                         glanceShield(hitPosition, hitNormal);
                     else
-                        dropMissed(hitPosition);
+                        dropLoose(hitPosition, true);
                     return;
                 case MWMechanics::ProjectileOutcome::Body:
                 case MWMechanics::ProjectileOutcome::NoActor:
@@ -1200,7 +1266,8 @@ namespace MWWorld
                     const ESM::RefId item = enchanted ? ESM::RefId() : id;
                     if (validTarget && animation != nullptr && contact && !lowEnergy)
                     {
-                        const auto attachment = animation->attachStuckProjectile(model, *contact, flight, item);
+                        const auto attachment = animation->attachStuckProjectile(
+                            model, *contact, flight, item, nullptr, -1.f, finisherHit ? finisherId : 0);
                         if (attachment == MWRender::ProjectileAttachment::Attached)
                         {
                             if (!item.empty())
@@ -1226,8 +1293,11 @@ namespace MWWorld
                         if (brokeOnCrowdedSurface(attachment, contact->mPosition, "flesh"))
                             return;
                     }
-                    // A graze or a thrown weapon that cannot embed drops to the ground.
-                    glance(hitPosition, -flight, 0.1f, false, {}, "flesh");
+                    // Fall from the visible hit, not the capsule in front of it.
+                    const osg::Vec3f& point = contact ? contact->mPosition : hitPosition;
+                    if (!lowEnergy)
+                        playMissileSound(point, "Brutal Arrow Flesh");
+                    dropLoose(point, false);
                     return;
                 }
                 case MWMechanics::ProjectileOutcome::Shield:
@@ -1542,16 +1612,16 @@ namespace MWWorld
         auto& finisher = *state.mFinisher;
         const auto target = finisher.mTarget.ptrOrEmpty();
         const auto player = state.getCaster();
-        const auto head = finisherHead(target);
+        const auto point = finisherAim(target, state.mThrown, *mPhysics);
         finisher.mTimeLeft -= duration;
-        if (!head || player.isEmpty() || player.getClass().getCreatureStats(player).isDead()
+        if (!point || player.isEmpty() || player.getClass().getCreatureStats(player).isDead()
             || finisher.mTimeLeft <= 0.f || !MWMechanics::physicalProjectiles())
         {
             state.mFinisher.reset();
             return false;
         }
         const osg::Vec3f position(state.mNode->getPosition());
-        osg::Vec3f direction = *head - position;
+        osg::Vec3f direction = *point - position;
         const float distance = direction.normalize();
         if (distance <= 1e-4f)
         {
@@ -1572,7 +1642,7 @@ namespace MWWorld
         }
         state.mVelocity = direction * finisher.mSpeed;
 
-        // Probe once the head is close enough for the actor's collision bounds to enter the last stretch.
+        // Probe once the target is close enough for the actor's collision bounds to enter the last stretch.
         const float leadDistance = finisher.mSpeed * BrutalInternal::sSlowMotionLead;
         const float counterRange = std::max(leadDistance + 360.f, 450.f);
         if (!finisher.mCounterChecked && distance <= counterRange && player == MWMechanics::getPlayer()
@@ -1590,7 +1660,7 @@ namespace MWWorld
                 if (MWMechanics::tryCounterBrutalAdrenalineRanged(player, target, position, direction))
                 {
                     // Strong target raised a shield or dodged aside: break homing so the missile
-                    // continues straight instead of tracking their head through the evade.
+                    // continues straight instead of tracking them through the evade.
                     state.mFinisher.reset();
                     return false;
                 }
@@ -1599,7 +1669,7 @@ namespace MWWorld
         if (!finisher.mSlowMotionRequested && !state.mFinisherResisted && distance <= leadDistance + 128.f)
         {
             const auto hit = mPhysics->castRay(
-                position, *head, { player }, {}, sProjectileCover, MWPhysics::Layers::PROJECTILE);
+                position, *point, { player }, {}, sProjectileCover, MWPhysics::Layers::PROJECTILE);
             if (hit.mHit && hit.mHitObject == target
                 && (hit.mHitPos - position).length2() <= leadDistance * leadDistance)
             {
@@ -1757,10 +1827,10 @@ namespace MWWorld
                 && ((projectileState.mFinisher && projectileState.mFinisher->mTarget.ptrOrEmpty() == target)
                     || (projectileState.mFinisherResisted
                         && projectileState.mResistedTarget.ptrOrEmpty() == target));
-            bool finisherHit = false;
-            if (isFinisherTarget)
+            bool finisherHit = isFinisherTarget;
+            if (isFinisherTarget && projectileState.mThrown)
             {
-                const auto head = finisherHead(target);
+                const auto head = finisherAim(target, true, *mPhysics);
                 const float headHeight = std::clamp(mPhysics->getHalfExtents(target).z() * .25f, 8.f, 32.f);
                 finisherHit = head && (target.getClass().isNpc() || std::abs(hitPosition.z() - head->z()) <= headHeight);
             }

@@ -48,6 +48,7 @@ namespace MWInput
         void loadControllerDefaults(bool force = false);
 
         void setDragDrop(bool dragDrop);
+        void setBrutalBlockMouseButton(Uint8 button) { mBrutalBlockMouseButton = button; }
 
         void update(float dt);
 
@@ -93,7 +94,8 @@ namespace MWInput
         std::filesystem::path mUserFile;
 
         bool mDragDrop;
-        bool mSwallowedRightMouse = false;
+        Uint8 mBrutalBlockMouseButton = 0; // SDL buttons are one-based. Zero means no mouse binding.
+        Uint8 mSwallowedMouseButton = 0;
         std::array<bool, SDL_CONTROLLER_AXIS_MAX> mActiveControllerAxes{};
         std::array<bool, SDL_CONTROLLER_BUTTON_MAX> mActiveControllerButtons{};
         GamepadChordState mGamepadChordState;

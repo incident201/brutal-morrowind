@@ -159,6 +159,10 @@ namespace MWLua
             MWBase::Environment::get().getSoundManager()->playSound(VFS::Path::Normalized(fileName), args.mVolume,
                 args.mPitch, MWSound::Type::Sfx, playMode, args.mTimeOffset);
         };
+        api["setSoundFileVolume"] = [](std::string_view fileName, float volume, sol::optional<float> pitch) {
+            return MWBase::Environment::get().getSoundManager()->setSoundFileVolume(
+                VFS::Path::Normalized(fileName), volume, pitch ? std::optional<float>(*pitch) : std::nullopt);
+        };
 
         api["stopSound"] = [](std::string_view soundId) {
             ESM::RefId sound = ESM::RefId::deserializeText(soundId);

@@ -40,6 +40,7 @@ I.Settings.registerGroup({
 })
 
 local interfaceL10n = core.l10n('interface')
+local headerColor = util.color.commaString(core.getGMST('FontColor_color_header'))
 
 local bindingSection = storage.playerSection('OMWInputBindings')
 
@@ -79,6 +80,9 @@ local function bindingLabel(recording, binding)
     elseif not binding or not binding.button then
         return interfaceL10n('None')
     elseif binding.device == 'keyboard' then
+        if binding.alternateButton then
+            return input.getKeyName(binding.button) .. ' / ' .. input.getKeyName(binding.alternateButton)
+        end
         return input.getKeyName(binding.button)
     elseif binding.device == 'mouse' then
         return string.format('Mouse %s', mouseButtonNames[binding.button] or 'Unknown')
@@ -105,18 +109,21 @@ I.Settings.registerRenderer('inputBinding', function(id, set, arg)
 
     local l10n = core.l10n(info.l10n)
 
+    local isCompact = arg.compact == true
     local name = {
-        template = I.MWUI.templates.textNormal,
-        props = {
-            text = l10n(info.name),
-        },
+        template = isCompact and I.MWUI.templates.textParagraph or I.MWUI.templates.textNormal,
+        external = isCompact and { grow = 1 } or nil,
+        props = isCompact
+            and { text = l10n(info.name), textColor = headerColor, size = util.vector2(185, 0) }
+            or { text = l10n(info.name) },
     }
 
     local description = {
-        template = I.MWUI.templates.textNormal,
-        props = {
-            text = l10n(info.description),
-        },
+        template = isCompact and I.MWUI.templates.textParagraph or I.MWUI.templates.textNormal,
+        external = isCompact and { stretch = 1 } or nil,
+        props = isCompact
+            and { text = l10n(info.description), size = util.vector2(0, 0), relativeSize = util.vector2(1, 0), alpha = 0.85 }
+            or { text = l10n(info.description) },
     }
 
     local binding = bindingSection:get(id)
@@ -135,13 +142,15 @@ I.Settings.registerRenderer('inputBinding', function(id, set, arg)
 
     local row = {
         type = ui.TYPE.Flex,
+        external = isCompact and { stretch = 1 } or nil,
         props = {
             horizontal = true,
+            autoSizeWidth = not isCompact,
             arrange = ui.ALIGNMENT.Center,
         },
         content = ui.content {
             name,
-            { props = { size = util.vector2(10, 0) } },
+            isCompact and { template = I.MWUI.templates.interval } or { props = { size = util.vector2(10, 0) } },
             buttonScript{
                 text = label,
                 callback = recorder,
@@ -151,6 +160,8 @@ I.Settings.registerRenderer('inputBinding', function(id, set, arg)
     }
     local column = {
         type = ui.TYPE.Flex,
+        props = isCompact and { autoSizeWidth = false } or nil,
+        external = isCompact and { stretch = 1 } or nil,
         content = ui.content {
             row,
             description,
@@ -162,13 +173,16 @@ end)
 
 local function bindButton(device, button)
     if recording == nil then return end
-    local binding = {
-        device = device,
-        button = button,
-        type = recording.arg.type,
-        key = recording.arg.key,
-    }
-    bindingSection:set(recording.id, binding)
+    -- The recorder cleared the previous binding when it started. Escape leaves it empty.
+    if device then
+        local binding = { device = device, button = button, type = recording.arg.type, key = recording.arg.key }
+        -- An action may treat two keys as one modifier. Re-selecting either restores the pair.
+        local pair = recording.arg.keyPair
+        if device == 'keyboard' and pair and (button == pair[1] or button == pair[2]) then
+            binding.button, binding.alternateButton = pair[1], pair[2]
+        end
+        bindingSection:set(recording.id, binding)
+    end
     local refresh = recording.refresh
     recording = nil
     refresh()

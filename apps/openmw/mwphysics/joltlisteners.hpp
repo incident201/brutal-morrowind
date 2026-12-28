@@ -42,6 +42,7 @@ namespace MWPhysics
             float closingSpeed;
             float depth;
             bool fallingImpact;
+            float propNudge;
         };
 
         float mSpeculativeContactDistance = 0.f;
@@ -355,6 +356,7 @@ namespace MWPhysics
                     settings.mIsSensor |= (underfoot && deep)
                         || link.GetPointVelocity(point).Dot(towardsActor) <= 0.f;
             }
+            float propNudge = 0.f;
             if ((a.GetObjectLayer() == ObjectLayers::ACTOR && Layers::group(b.GetObjectLayer()) == Layers::PROP)
                 || (b.GetObjectLayer() == ObjectLayers::ACTOR && Layers::group(a.GetObjectLayer()) == Layers::PROP))
             {
@@ -362,15 +364,30 @@ namespace MWPhysics
                 const auto& prop = &actor == &a ? b : a;
                 const auto towardsProp = &actor == &a ? manifold.mWorldSpaceNormal : -manifold.mWorldSpaceNormal;
                 const auto point = manifold.GetWorldSpaceContactPointOn1(0);
-                // Prevent an infinite-mass kinematic actor capsule from bulldozing heavy
-                // non-liftable furniture (bookcases, desks, cabinets, heavy tables >= 65 kg)
-                // sideways when ramming into it (even along upper shelves above actor COM+24);
-                // MovementSolver still keeps furniture solid.
-                if (towardsProp.GetZ() <= 0.35f && prop.GetObjectLayer() == ObjectLayers::FURNITURE
-                    && prop.IsDynamic() && prop.GetMotionProperties()->GetInverseMass() <= 1.f / 65.f
-                    && !isFlyingBody(prop.GetID()))
+                // A kinematic walker has infinite mass. The movement sweep
+                // blocks on heavy furniture and requests a force-limited motor.
+                // Light furniture stays solid unless deeply overlapped so slides
+                // can still push sleeping crates; loose clutter yields and gets
+                // a small horizontal nudge after the step. Keep real thrown,
+                // incoming, underfoot, and overhead impacts.
+                const bool lateralContact = towardsProp.GetZ() >= -0.35f && towardsProp.GetZ() <= 0.35f;
+                const bool deepOverlap = manifold.mPenetrationDepth > mSpeculativeContactDistance;
+                const bool incoming = prop.GetLinearVelocity().Dot(towardsProp) < -1.f && !deepOverlap;
+                const bool isProp = prop.GetObjectLayer() == ObjectLayers::PROP;
+                const bool isFurniture = prop.GetObjectLayer() == ObjectLayers::FURNITURE;
+                const bool heavyFurniture = isFurniture && prop.IsDynamic()
+                    && prop.GetMotionProperties()->GetInverseMass() <= 1.f / 65.f;
+                if (lateralContact && !incoming && prop.IsDynamic() && !isFlyingBody(prop.GetID())
+                    && (isProp || heavyFurniture || (isFurniture && deepOverlap)))
                 {
                     settings.mIsSensor = true;
+                    if (isProp)
+                    {
+                        auto lateral = towardsProp;
+                        lateral.SetZ(0.f);
+                        lateral = lateral.NormalizedOr(JPH::Vec3::sZero());
+                        propNudge = std::clamp(actor.GetLinearVelocity().Dot(lateral) * .25f, 0.f, 110.f);
+                    }
                 }
                 // Keep props from sticking flat on top of an actor's bounding box crown.
                 else if (towardsProp.GetZ() > 0.35f || point.GetZ() > actor.GetCenterOfMassPosition().GetZ() + 24.f)
@@ -419,7 +436,7 @@ namespace MWPhysics
             auto& queue = mQueues[shardIndex];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
-                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling });
+                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, propNudge });
         }
     };
 

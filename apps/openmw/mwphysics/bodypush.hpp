@@ -5,6 +5,7 @@
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -39,8 +40,14 @@ namespace MWPhysics
             if (!lock.SucceededAndIsInBroadPhase())
                 return;
             auto& body = lock.GetBody();
-            if (!body.IsDynamic() || body.GetObjectLayer() != ObjectLayers::RAGDOLL)
+            const bool furniture = body.GetObjectLayer() == ObjectLayers::FURNITURE;
+            if (!body.IsDynamic() || (!furniture && body.GetObjectLayer() != ObjectLayers::RAGDOLL))
                 return;
+
+            // Walking against a crate can slide it along the floor, but the
+            // capsule's full sprint speed is not a target for loose furniture.
+            if (furniture)
+                speed = std::min(speed, 120.f);
 
             // A glancing sweep can have a tiny closing velocity even when
             // a neighbour is merely turning. Do not wake an entire sleeping
@@ -63,6 +70,8 @@ namespace MWPhysics
                     return;
                 force = mass * closing / slideStep;
             }
+            if (force <= 0.f || !std::isfinite(force))
+                return;
             const JPH::Vec3 refAxis
                 = std::abs(direction.GetZ()) < .9f ? JPH::Vec3::sAxisZ() : JPH::Vec3::sAxisX();
             const JPH::Vec3 axisY = refAxis.Cross(direction).Normalized();

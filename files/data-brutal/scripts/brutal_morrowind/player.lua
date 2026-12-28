@@ -187,10 +187,6 @@ end
 
 local function isKickableItem(item)
     if not item or not item:isValid() or not item.enabled then return false end
-    if types.Light.objectIsInstance(item) then
-        local rec = types.Light.record(item)
-        return rec ~= nil and rec.isCarriable
-    end
     if type(types.Actor.canHoldObject) == 'function' then
         return types.Actor.canHoldObject(item)
     end
@@ -795,7 +791,8 @@ local function updateBlock()
             or kind==types.Weapon.TYPE.MarksmanThrown
     end
     -- For ranged weapons this requests aim/draw cancellation, even when melee guards are disabled.
-    local held = not not request and not types.NPC.isWerewolf(self) and not I.UI.getMode() and not pairedAction() and not carrying() and input.isMouseButtonPressed(C.blockButton)
+    local held = not not request and not types.NPC.isWerewolf(self) and not I.UI.getMode()
+        and not pairedAction() and not carrying() and input.getBooleanActionValue(bindings.BLOCK)
     -- Send changes only; the native controller decides whether the shield can rise.
     if held ~= blockHeld then
         blockHeld = held

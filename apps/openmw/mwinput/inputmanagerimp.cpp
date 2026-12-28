@@ -91,6 +91,11 @@ namespace MWInput
         mBindingsManager->setDragDrop(dragDrop);
     }
 
+    void InputManager::setBrutalBlockMouseButton(Uint8 button)
+    {
+        mBindingsManager->setBrutalBlockMouseButton(button);
+    }
+
     void InputManager::setGamepadGuiCursorEnabled(bool enabled)
     {
         mControllerManager->setGamepadGuiCursorEnabled(enabled);

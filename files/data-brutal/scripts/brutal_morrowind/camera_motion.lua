@@ -69,7 +69,6 @@ local function addSpearHeadMotion(set, clips)
         add(group,'weight forward','large follow stop',drive,ZERO)
     end
 end
-local okImpulse, nativeImpulse = pcall(require, 'scripts.brutal_morrowind.native_impulse')
 local function addSpearRushHeadMotion(sets, clips)
     local rush={}
     local function add(name, from, to, a, b, shape)
@@ -107,26 +106,41 @@ if data and data.sets and data.sets.brutal_fp_spear then
     addSpearHeadMotion(data.sets.brutal_fp_spear.weapononehand, data.clips)
     addSpearRushHeadMotion(data.sets.brutal_fp_spear, data.clips)
 end
-if okImpulse and nativeImpulse and nativeImpulse.available and I.AnimationController then
-    -- Carry real sprint momentum into the spear rush lunge so starting the
-    -- attack never feels like slamming on the brakes.
-    I.AnimationController.addTextKeyHandler('brutal_rush', function(_, key)
-        if key ~= 'start' and key ~= 'swing' then return end
-        if not settings.get('enabled') or not settings.get('movementEnabled')
-            or settings.get('firstPersonAnimations') ~= 'darkMessiah' then return end
-        if I.UI.getMode() or types.Actor.isDead(self) or types.NPC.isWerewolf(self)
-            or not types.Actor.isOnGround(self) or types.Actor.isSwimming(self)
-            or types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
-            or (I.BrutalClinch and I.BrutalClinch.isActive()) then return end
-        local weapon = types.Actor.getEquipment(self, types.Actor.EQUIPMENT_SLOT.CarriedRight)
-        if not weapon or not types.Weapon.objectIsInstance(weapon)
-            or types.Weapon.record(weapon).type ~= types.Weapon.TYPE.SpearTwoWide then return end
-        local forward = self.rotation * util.vector3(0, 1, 0)
-        forward = util.vector3(forward.x, forward.y, 0)
-        if forward:length() < 1e-3 then return end
-        forward = forward:normalize()
-        nativeImpulse.apply(self, forward * (key == 'start' and 220 or 360))
-    end)
+-- The imported staff head clips end before their recovery. Build one
+-- continuous arc per cut, scaled to the actual start/stop keys. The two
+-- thrusts pull back before driving forward. All four finish at rest so
+-- both a queued continuation and an early exit share the same camera.
+local function addStaffHeadMotion(set, clips)
+    local curves={
+        fasta={{0, ZERO}, {.74, {.5,-3.6,2}}, {1, ZERO}},
+        fastb={{0, ZERO}, {.62, {-2.6,1.3,-1.2}}, {.86, {3.4,-1.2,-2.1}}, {1, ZERO}},
+        fastc={{0, ZERO}, {.63, {-.4,-.8,-1}}, {.84, {.5,4,.9}}, {1, ZERO}},
+        fastd={{0, ZERO}, {.55, {-3.4,-1.4,2.4}}, {.73, {4.3,1.8,2.7}}, {1, ZERO}},
+    }
+    for _,part in ipairs(set) do
+        local group=part.start:match('^(fast[abcd]) start$')
+        local keys=curves[group]
+        if keys and part.stop==group..' stop' then
+            local frames={}
+            local j=1
+            for i=0,60 do
+                local t=i/60
+                while keys[j+1][1]<t do j=j+1 end
+                local a,b=keys[j],keys[j+1]
+                local u=(t-a[1])/(b[1]-a[1])
+                local w=u*u*(3-2*u)
+                local frame={0,0,0,0,0,0}
+                for k=1,3 do frame[k]=math.rad(a[2][k]+(b[2][k]-a[2][k])*w) end
+                frames[#frames+1]=frame
+            end
+            part.clip='staff_'..group
+            part.duration=1
+            clips[part.clip]={fps=60,loop=false,frames=frames}
+        end
+    end
+end
+if data and data.sets and data.sets.brutal_fp_staff then
+    addStaffHeadMotion(data.sets.brutal_fp_staff.weapononehand or {},data.clips)
 end
 
 -- Two-handed swords, battle axes and warhammers: a subtle over-the-back draw
@@ -361,14 +375,14 @@ local function folder()
     end
     return 'brutal_fp'
 end
-local function groupSample(group,parts,t)
+local function groupSample(group,parts,t,focus)
     for _,part in ipairs(parts) do
         local s=animation.getTextKeyTime(self,group..': '..part.start)
         local e=animation.getTextKeyTime(self,group..': '..part.stop)
         if s and e and e>s and t>=s and t<=e then
             local clip=data.clips[part.clip]
             if clip then
-                return sample(clip,math.min((t-s)/(e-s)*part.duration,length(clip)),actionBuf)
+                return sample(clip,math.min((t-s)/(e-s)*part.duration,length(clip)),actionBuf),focus,part
             end
         end
     end
@@ -424,13 +438,13 @@ local function actionSample()
     if backstabTime then
         local daggerSet=sets.brutal_fp_dagger or {}
         local parts=daggerSet[BACKSTAB_OUT]
-        if parts then return groupSample(BACKSTAB_OUT,parts,backstabTime),'backstab' end
+        if parts then return groupSample(BACKSTAB_OUT,parts,backstabTime,'backstab') end
     end
     local daggerThrowTime=times[DAGGER_THROW]
     if daggerThrowTime then
         local daggerSet=sets.brutal_fp_dagger or {}
         local parts=daggerSet[DAGGER_THROW]
-        if parts then return groupSample(DAGGER_THROW,parts,daggerThrowTime),'dagger_throw' end
+        if parts then return groupSample(DAGGER_THROW,parts,daggerThrowTime,'dagger_throw') end
     end
     local impaleTime=times[IMPALE_SWORD]
     local groundTime=times[GROUND_FINISHER]
@@ -438,13 +452,13 @@ local function actionSample()
     local set,base=sets[family] or {},sets.brutal_fp or {}
     if impaleTime then
         local parts=set[IMPALE_SWORD] or base[IMPALE_SWORD]
-        if parts then return groupSample(IMPALE_SWORD,parts,impaleTime),'impale' end
+        if parts then return groupSample(IMPALE_SWORD,parts,impaleTime,'impale') end
     end
     if groundTime then
         -- The finisher starts from an armed hold. Sample its own active phase
         -- even while a charged attack is blending out underneath it.
         local parts=set[GROUND_FINISHER] or base[GROUND_FINISHER]
-        local motion=parts and groupSample(GROUND_FINISHER,parts,groundTime)
+        local motion,_,part=groupSample(GROUND_FINISHER,parts or {},groundTime)
         if motion then
             -- The body layer carries the rig down. Frame the sword's close
             -- grip without exposing the upper ends of the first-person sleeves.
@@ -461,7 +475,7 @@ local function actionSample()
             actionBuf[4]=motion[4]*.45
             actionBuf[5]=motion[5]*.45+6*weight
             actionBuf[6]=motion[6]*.45-10*weight
-            return actionBuf,'ground'
+            return actionBuf,'ground',part
         end
     end
     local ordered=orderedActionSets[family] or orderedActionSets.brutal_fp
@@ -470,8 +484,8 @@ local function actionSample()
             local entry=ordered[i]
             local t=times[entry.group]
             if t then
-                local motion=groupSample(entry.group,entry.parts,t)
-                if motion then return motion,false end
+                local motion,_,part=groupSample(entry.group,entry.parts,t)
+                if motion then return motion,false,part end
             end
         end
     end
@@ -481,12 +495,15 @@ end
 local current={0,0,0,0,0,0}
 local applied={0,0,0,0,0,0}
 local actionWeight,focusedAction=0,false
+local lastPart,joinTime=nil,0
+local joinFrom={0,0,0,0,0,0}
 local pulseState=nil
 local transientActive=false
 local function resetTransientState()
     for k in pairs(weights) do weights[k]=nil end
     for k in pairs(phases) do phases[k]=nil end
     landing,landingTime,airborne,actionWeight,focusedAction,pulseState=nil,0,0,0,false,nil
+    lastPart,joinTime=nil,0
     zeroPose(lastActionBuf)
     zeroPose(current)
     transientActive=false
@@ -500,6 +517,28 @@ local function joinStroke(previous,action,dt)
     local step=math.rad(165)*dt
     if distance<=step then return action end
     return mix(previous,action,step/distance,joinBuf)
+end
+-- Crossfade a cut between independently authored clips, including
+-- segments of the same arm group. Leave continuous multi-part gestures
+-- on their own clock, even when a short accent lasts less than the fade.
+local JOIN_MIN_ANGLE_SQ = math.rad(3)^2
+local JOIN_MIN_OFFSET_SQ = 1.5^2
+local function joinClip(action,part,dt)
+    local duration=.16
+    if part~=lastPart then
+        local x,y,z=action[1]-lastActionBuf[1],action[2]-lastActionBuf[2],action[3]-lastActionBuf[3]
+        local dx,dy,dz=action[4]-lastActionBuf[4],action[5]-lastActionBuf[5],action[6]-lastActionBuf[6]
+        if x*x+y*y+z*z>JOIN_MIN_ANGLE_SQ or dx*dx+dy*dy+dz*dz>JOIN_MIN_OFFSET_SQ then
+            copyPose(joinFrom,lastActionBuf)
+            joinTime=duration
+        elseif joinTime>0 then
+            copyPose(joinFrom,lastActionBuf)
+        end
+    end
+    if joinTime<=0 then return action end
+    joinTime=math.max(0,joinTime-dt)
+    local u=joinTime/duration
+    return mix(action,joinFrom,u*u*(3-2*u),joinBuf)
 end
 local function applyPose(out)
     local dp,dy,dr=out[1]-applied[1],out[2]-applied[2],out[3]-applied[3]
@@ -555,10 +594,16 @@ return {
             transientActive=true
             dt=math.min(dt,.1)
             local out=settings.get('cameraMotionMovement') and movementSample(dt) or zeroPose(moveOut)
-            local action,focus=actionSample()
-            if action and actionWeight>0 and (focus=='attack' or focusedAction=='attack') then
+            local action,focus,part=actionSample()
+            if not action or actionWeight<=0 then
+                joinTime=0
+            elseif focus=='attack' or focusedAction=='attack' then
+                joinTime=0
                 action=joinStroke(lastActionBuf,action,dt)
+            else
+                action=joinClip(action,part,dt)
             end
+            lastPart=part
             -- Actions replace the movement clip, with DM's .2 s transitions either way.
             if action then copyPose(lastActionBuf,action);focusedAction=focus;actionWeight=math.min(1,actionWeight+dt/FADE)
             else actionWeight=math.max(0,actionWeight-dt/FADE) end

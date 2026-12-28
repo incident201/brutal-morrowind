@@ -346,6 +346,11 @@ namespace MWBase
         virtual std::string getNpcCutState(const MWWorld::Ptr& ptr) const = 0;
         virtual bool restoreNpcCutState(const MWWorld::Ptr& ptr, std::string_view state) = 0;
         virtual std::string getNpcRagdollPoseData(const MWWorld::Ptr& ptr) const = 0;
+        virtual bool tryPinRangedKill(const MWWorld::Ptr& victim, const ESM::RefId& ammo, std::uint64_t attackId,
+            const osg::Vec3f& point, const osg::Vec3f& flight, bool headHit)
+        {
+            return false;
+        }
         virtual std::string getNpcWallPinData(
             const MWWorld::Ptr& ptr, MWWorld::Ptr& outWeapon, MWWorld::Ptr& outSurface) const
         {

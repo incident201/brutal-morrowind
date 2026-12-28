@@ -80,6 +80,7 @@ namespace MWPhysics
     class Object;
     class Actor;
     class Ragdoll;
+    struct CreatureRig;
     struct PendingEquipmentHull;
     struct WalkingFeet;
     struct SceneryShape;
@@ -99,6 +100,27 @@ namespace MWPhysics
         osg::Vec3f mNormal;
     };
 
+    // Keep the last two complete rendered poses. Only an actor entering
+    // ragdoll needs the per-bone linear and angular velocities.
+    struct RagdollAnimationSample
+    {
+        using BoneMotion = std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>>;
+        std::map<std::string, osg::Matrixf, std::less<>> bones;
+        std::map<std::string, osg::Matrixf, std::less<>> previousBones;
+        float deadAge = 0.f;
+        float elapsed = 0.f;
+        float passiveDelay = 0.f;
+
+        void commitPose(const osg::Vec3f& rootPosition, const CreatureRig* rig);
+        BoneMotion motion(const CreatureRig* rig) const;
+
+    private:
+        const CreatureRig* mRig = nullptr; // Identity in the model cache.
+        osg::Vec3f mRootPosition;
+        osg::Vec3f mRootDelta;
+        float mPoseInterval = 0.f;
+    };
+
     struct ActorFrameData
     {
         ActorFrameData(Actor& actor, bool inert, bool waterCollision, float slowFall, float waterlevel, bool isPlayer);
@@ -112,6 +134,7 @@ namespace MWPhysics
         const bool mKineticMovement;
         const bool mBrutalRushing;
         const bool mHasMovementInput;
+        const float mFurniturePushScale;
         const bool mBrutalSliding;
         const bool mBrutalSlideLow;
         const float mBrutalSlideFrictionBlend; // Active glide, then the phase-3 exit only.
@@ -252,6 +275,8 @@ namespace MWPhysics
         osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
         osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
         osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
+        osg::Vec3f shaftOffset{};
+        osg::Vec3f pinAim{};
     };
 
     struct DynamicObjectImpact
@@ -361,7 +386,7 @@ namespace MWPhysics
         };
 
         float getSceneryMass(const MWWorld::ConstPtr& ptr) const;
-        bool overlapsScenery(const Object& support, const MWWorld::Ptr& item) const;
+        std::optional<float> sceneryCargoLift(const Object& support, const MWWorld::Ptr& item) const;
         bool collectSceneryStack(
             const MWWorld::Ptr& ptr, std::vector<SceneryActivation>& supports, bool lifting = false);
         void activateSceneryStack(const std::vector<SceneryActivation>& supports);
@@ -392,6 +417,7 @@ namespace MWPhysics
         void setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear, const osg::Vec3f& angular);
         bool setDynamicObjectKinematicForPin(const MWWorld::Ptr& ptr);
         void setPinnedWeaponPose(const MWWorld::Ptr& ptr, const osg::Vec3f& origin, const osg::Quat& rotation);
+        void excludeMissileFromActor(const MWWorld::Ptr& missile, const MWWorld::Ptr& victim);
         void excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim);
         bool isDynamicObject(const MWWorld::ConstPtr& ptr) const;
         std::optional<osg::Matrixd> getObjectTransform(const MWWorld::ConstPtr& ptr) const;
@@ -685,16 +711,6 @@ namespace MWPhysics
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<Ragdoll>> mRagdolls;
 
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<WalkingFeet>> mWalkingFeet;
-        struct RagdollAnimationSample
-        {
-            std::map<std::string, osg::Matrixf, std::less<>> bones;
-            std::map<std::string, osg::Matrixf, std::less<>> scratchBones;
-            std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>> motion;
-            osg::Vec3f renderedRootPosition;
-            float deadAge = 0.f;
-            float elapsed = 0.f;
-            float passiveDelay = 0.f;
-        };
         unsigned mPassiveSampleSlot = 0;
         std::unordered_map<const MWWorld::LiveCellRefBase*, RagdollAnimationSample> mRagdollAnimation;
 
@@ -728,6 +744,8 @@ namespace MWPhysics
         unsigned mHeldFragment = 0;
         float mHeldMass = 0.f;
         HeldObjectGrip mHeldGrip;
+        enum class PickupBody { Missing, Static, Dynamic };
+        PickupBody mHeldPickupBody = PickupBody::Missing;
         osg::Matrixf mHeldPickupTransform;
         osg::Vec3f mHeldPickupLinearVel, mHeldPickupAngularVel;
         float mHeldPickupCoastDist = 0.f;

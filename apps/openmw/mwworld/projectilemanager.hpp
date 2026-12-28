@@ -82,6 +82,12 @@ namespace MWWorld
             bool finisherHit = false, float kineticEnergyScale = 1.f,
             bool finisherResisted = false, bool counterAlreadyChecked = false);
 
+        std::pair<float, float> missileYBounds(VFS::Path::NormalizedView model) const;
+
+        /// Place a missile as a world item with its tip \a depth past \a tip along \a direction.
+        MWWorld::Ptr placeMissile(const ESM::RefId& id, const osg::Vec3f& tip, const osg::Vec3f& direction,
+            float depth);
+
         void update(float dt);
 
         void processHits();
@@ -179,12 +185,8 @@ namespace MWWorld
         mutable std::map<std::string, std::pair<float, float>, std::less<>> mMissileYBoundsCache;
         std::optional<MWPhysics::ProjectileShield> collectActorProjectileShield(const Ptr& actor) const;
         std::vector<MWPhysics::ProjectileShield> collectProjectileShields(const osg::Vec3f& nearby, float radius) const;
-        std::pair<float, float> missileYBounds(VFS::Path::NormalizedView model) const;
         float missileTip(VFS::Path::NormalizedView model, bool backward) const;
 
-        /// Place a missile as a world item with its tip \a depth past \a tip along \a direction.
-        MWWorld::Ptr placeMissile(const ESM::RefId& id, const osg::Vec3f& tip, const osg::Vec3f& direction,
-            float depth);
         /// Throw a missile off what it struck, or snap it when \a breakable and unlucky.
         /// Returns the loose missile, or an empty Ptr when it snapped.
         MWWorld::Ptr deflectMissile(const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition,

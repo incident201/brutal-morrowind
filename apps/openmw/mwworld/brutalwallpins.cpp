@@ -54,6 +54,7 @@
 
 #include "../mwrender/actoranimation.hpp"
 #include "../mwrender/animation.hpp"
+#include "../mwrender/projectilemodel.hpp"
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/weaponactoranimation.hpp"
 
@@ -63,6 +64,7 @@
 #include "datetimemanager.hpp"
 #include "inventorystore.hpp"
 #include "manualref.hpp"
+#include "projectilemanager.hpp"
 #include "surfacematerial.hpp"
 
 namespace MWWorld
@@ -610,7 +612,7 @@ namespace MWWorld
                         ? std::clamp(hit.weaponLength * .18f, 6.f, 14.f)
                         : std::clamp(hit.weaponLength * .14f, 5.f, 11.f);
                     const SafePtr safeItem(hit.item);
-                    const osg::Vec3f origin = point + flight * depth - flight * hit.weaponTipY;
+                    const osg::Vec3f origin = point + flight * (depth - hit.weaponTipY) - stuckRot * hit.shaftOffset;
                     syncDynamicObject(hit.item, origin, stuckRot, origin, stuckRot, true);
                     const Ptr movedItem = safeItem.ptrOrEmpty();
                     if (!movedItem.isEmpty() && movedItem.isInCell() && !movedItem.mRef->isDeleted())
@@ -755,7 +757,13 @@ namespace MWWorld
                         std::vector<ConstPtr> ignore{ victim, item };
                         if (!hit.attacker.isEmpty())
                             ignore.push_back(hit.attacker);
-                        const auto probe = mPhysics->probeWallPinSurface(hit.hitPos, flight, maxRange, ignore);
+                        // The hand is off the camera axis. The weapon converges on the
+                        // crosshair at the victim. Extrapolating that convergence past a
+                        // close target can push it sideways off a narrow wall or pillar.
+                        // Continue down the sight line for an aimed throw, keeping the
+                        // actual incoming direction for glancing or off-target throws.
+                        const auto& direction = hit.pinAim * flight > .9f ? hit.pinAim : flight;
+                        const auto probe = mPhysics->probeWallPinSurface(hit.hitPos, direction, maxRange, ignore);
                         if (probe.found)
                             wallPinStarted = tryStartWeaponWallPin(hit, item, victim, res, flight, speed, probe);
                     }
@@ -794,9 +802,8 @@ namespace MWWorld
                                     if (count > 1)
                                     {
                                         item.getCellRef().setCount(count - 1);
-                                        const osg::Vec3f deflect = (-flight) * std::clamp(speed * .22f, 90.f, 260.f)
-                                            + osg::Vec3f(0.f, 0.f, 35.f);
-                                        mPhysics->setDynamicObjectVelocity(item, deflect, osg::Vec3f(5.f, -3.f, 2.f));
+                                        mPhysics->setDynamicObjectVelocity(item, flight * 24.f - osg::Z_AXIS * 42.f,
+                                            osg::Vec3f(5.f, -3.f, 2.f));
                                     }
                                     else
                                         deleteObject(item);
@@ -879,9 +886,99 @@ namespace MWWorld
             // clearly protrudes out the back while the hilt sits close to the front surface.
             const float partRadius = std::max(4.f, partClearance - 1.5f);
             const float excess = std::max(8.f, weaponBladeLength - partRadius * 2.f);
-            const float tipAhead = partRadius + std::clamp(excess * 0.65f, 6.f, 26.f);
+            const float tipAhead = std::min(weaponBladeLength * .5f,
+                partRadius + std::clamp(excess * 0.65f, 6.f, 26.f));
             return pinDir * (tipAhead - weaponTipY);
         }
+    }
+
+    bool World::tryPinRangedKill(const Ptr& victim, const ESM::RefId& ammo, std::uint64_t attackId,
+        const osg::Vec3f& point, const osg::Vec3f& flight, bool headHit)
+    {
+        if (!mPhysics || !mProjectileManager
+            || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab)
+            || !mPhysics->canPinVictim(victim)
+            || !victim.getClass().getCreatureStats(victim).isDead() || ammo.empty() || !attackId)
+            return false;
+        const auto* record = mStore.get<ESM::Weapon>().search(ammo);
+        if (!record || !record->mEnchant.empty()
+            || (record->mData.mType != ESM::WeaponType::Arrow && record->mData.mType != ESM::WeaponType::Bolt))
+            return false;
+        auto* animation = getAnimation(victim);
+        osg::Vec3f dir = flight;
+        if (!animation || !animation->hasStuckProjectile(ammo, attackId) || dir.normalize() < 1e-4f)
+            return false;
+        const Ptr player = getPlayerPtr();
+        const auto probe = mPhysics->probeWallPinSurface(point, dir, 350.f, { victim, player });
+        if (!probe.found)
+            return false;
+        const float preIncidence = -(probe.pinDir * probe.wallNormal);
+        if (preIncidence <= 0.f)
+            return false;
+
+        // landProjectile already embedded a recoverable missile before the
+        // asynchronous damage callback. Transfer that exact hit once. Spent
+        // enchantments, broken missiles and earlier hits never create a copy.
+        auto& store = victim.getClass().getContainerStore(victim);
+        if (store.count(ammo) < 1)
+            return false;
+        ManualRef ref(mStore, ammo, 1);
+        const auto model = ref.getPtr().getClass().getCorrectedModel(ref.getPtr());
+        const auto [low, high] = mProjectileManager->missileYBounds(model);
+        const bool reversed = MWRender::projectileModelFacesBackward(model);
+        MWPhysics::ThrownObjectHit hit;
+        hit.attacker = player;
+        hit.hitPos = point;
+        hit.pinWeapon = true;
+        hit.adrenaline = true;
+        hit.weaponLength = hit.weaponBladeLength = high - low;
+        hit.weaponTipY = reversed ? -low : high;
+        if (reversed)
+        {
+            hit.weaponAxis = -hit.weaponAxis;
+            hit.weaponFlat = -hit.weaponFlat;
+        }
+        if (!(hit.weaponLength > 0.f) || !(hit.weaponTipY > 0.f && hit.weaponTipY <= 1024.f))
+            return false;
+        float estBodyThickness = headHit ? 16.f : 23.f;
+        if (victim.getType() == ESM::REC_CREA)
+        {
+            const osg::Vec3f he = getHalfExtents(victim);
+            estBodyThickness = std::clamp(std::min(he.x(), he.y()) * 1.4f, 14.f, 70.f);
+        }
+        else
+        {
+            estBodyThickness *= std::max(0.5f, victim.getCellRef().getScale());
+        }
+        if (hit.weaponBladeLength < (.5f * estBodyThickness + 1.5f) / preIncidence + 2.f)
+            return false;
+        const Ptr item = mProjectileManager->placeMissile(ammo, point, dir, 6.f);
+        if (item.isEmpty())
+            return false;
+        if (store.remove(ammo, 1) != 1)
+        {
+            deleteObject(item);
+            return false;
+        }
+        if (!animation->detachStuckProjectile(ammo, attackId))
+            Log(Debug::Warning) << "Failed to detach stuck projectile " << ammo << " after inventory removal";
+
+        const SafePtr safeItem(item);
+        const SafePtr safeVictim(victim);
+        MWPhysics::ThrownObjectHitResult result;
+        result.headHit = headHit;
+        if (tryStartWeaponWallPin(hit, item, victim, result, dir, 1200.f, probe))
+            return true;
+        const Ptr liveItem = safeItem.ptrOrEmpty();
+        const Ptr liveVictim = safeVictim.ptrOrEmpty();
+        if (!liveItem.isEmpty() && liveItem.isInCell() && !liveItem.mRef->isDeleted()
+            && liveItem.getRefData().isEnabled())
+        {
+            mPhysics->wakeDynamicProp(liveItem);
+            if (!liveVictim.isEmpty() && liveVictim.isInCell() && !liveVictim.mRef->isDeleted())
+                mPhysics->excludeMissileFromActor(liveItem, liveVictim);
+        }
+        return false;
     }
 
     bool World::tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, Ptr item, Ptr victim,
@@ -895,8 +992,10 @@ namespace MWWorld
 
         // Pre-check blade length vs body thickness at the struck region BEFORE dealing
         // adrenaline pin-kill damage, so a short dagger cannot pin through a torso or skull.
-        constexpr float minWallPenetration = 9.f;
-        const float preIncidence = std::max(0.50f, -(probe.pinDir * probe.wallNormal));
+        constexpr float minWallPenetration = 6.f;
+        const float preIncidence = -(probe.pinDir * probe.wallNormal);
+        if (preIncidence <= 0.f)
+            return false;
         float estBodyThickness = res.headHit ? 16.f : 23.f;
         if (victim.getType() == ESM::REC_CREA)
         {
@@ -907,7 +1006,14 @@ namespace MWWorld
         {
             estBodyThickness *= std::max(0.5f, victim.getCellRef().getScale());
         }
-        if (hit.weaponBladeLength < (estBodyThickness / preIncidence) + minWallPenetration)
+        // The guard only needs to clear the front half of the body.
+        // Obliqueness increases the distance from its center to the wall.
+        const auto fitsBlade = [&](float thickness) {
+            if (hit.spearWeapon)
+                return hit.weaponBladeLength >= .5f * thickness * (1.f + 1.f / preIncidence) + minWallPenetration;
+            return hit.weaponBladeLength >= (.5f * thickness + 1.5f) / preIncidence + 2.f;
+        };
+        if (!fitsBlade(estBodyThickness))
             return false;
 
         const SafePtr safeVictim(victim);
@@ -959,9 +1065,10 @@ namespace MWWorld
         if (!mPhysics->chooseRagdollWallPinPart(victim, hit.hitPos, res.headHit, part, partClearance))
             return false;
 
-        // Re-check against the exact chosen ragdoll capsule thickness.
+        // A sword must leave the guard outside the body. Unguarded
+        // missiles (notably short bolts) may sink into the struck part.
         const float actualThickness = std::max(6.f, (partClearance - 1.5f) * 2.0f);
-        if (hit.weaponBladeLength < (actualThickness / preIncidence) + minWallPenetration)
+        if (!fitsBlade(actualThickness))
             return false;
 
         auto* itemNode = item.getRefData().getBaseNode();
@@ -977,10 +1084,15 @@ namespace MWWorld
                 victim, part, probe.wallPos, probe.wallNormal, probe.pinDir, carrySpeed, maxTime, partClearance))
             return false;
 
-        mPhysics->setDynamicObjectKinematicForPin(item);
+        // Inventory missiles normally have no collision body. Their world
+        // reference and render node still follow the same carry and save path.
+        if (mPhysics->isDynamicObject(item))
+            mPhysics->setDynamicObjectKinematicForPin(item);
         osg::Vec3f renderedCenter;
         const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, part, &renderedCenter);
-        const auto offset = carryWeaponOffset(probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength);
+        const osg::Vec3f shaftOffset = weaponRot * hit.shaftOffset;
+        const auto offset = carryWeaponOffset(probe.pinDir, partClearance, hit.weaponTipY, hit.weaponBladeLength)
+            - shaftOffset;
         const osg::Vec3f carryOrigin = partCenter + offset;
         syncDynamicObject(item, carryOrigin, weaponRot, renderedCenter + offset, weaponRot, true);
         const Ptr movedWeapon = safeItem.ptrOrEmpty();
@@ -995,9 +1107,10 @@ namespace MWWorld
         }
         mPhysics->setPinnedWeaponPose(movedWeapon, carryOrigin, weaponRot);
 
-        playPinSound(hit.hitPos, "Brutal Arrow Flesh");
-        const bool redBlood = actorHasRedBlood(victim);
-        if (Settings::game().mBrutalEnabled && redBlood)
+        // Arrows and bolts emitted their impact and wound in landProjectile.
+        if (hit.spearWeapon)
+            playPinSound(hit.hitPos, "Brutal Arrow Flesh");
+        if (hit.spearWeapon && Settings::game().mBrutalEnabled && actorHasRedBlood(victim))
         {
             if (Settings::game().mBrutalBloodEffects)
                 spawnBrutalImpact("blood", hit.hitPos, probe.pinDir, hit.adrenaline ? 1.8f : 1.3f, hit.adrenaline);
@@ -1035,6 +1148,7 @@ namespace MWWorld
         rec.pinDir = probe.pinDir;
         rec.pinWorldPos = probe.wallPos + probe.wallNormal * partClearance;
         rec.weaponOrigin = carryOrigin;
+        rec.shaftOffset = shaftOffset;
         rec.weaponRot = weaponRot;
         rec.weaponTipY = hit.weaponTipY;
         rec.weaponLength = std::max(8.f, hit.weaponLength);
@@ -1092,7 +1206,7 @@ namespace MWWorld
                     osg::Vec3f renderedCenter;
                     const osg::Vec3f partCenter = mPhysics->getRagdollPartCenter(victim, rec.part, &renderedCenter);
                     const auto offset = carryWeaponOffset(
-                        rec.pinDir, rec.partClearance, rec.weaponTipY, rec.weaponBladeLength);
+                        rec.pinDir, rec.partClearance, rec.weaponTipY, rec.weaponBladeLength) - rec.shaftOffset;
                     const osg::Vec3f carryOrigin = partCenter + offset;
                     rec.weaponOrigin = carryOrigin;
                     // This weapon is kinematic during carry. Follow the visible link
@@ -1112,7 +1226,6 @@ namespace MWWorld
                         normal = rec.wallNormal;
                     if (normal * rec.pinDir > 0.f)
                         normal = -normal;
-                    const float incidence = std::max(0.28f, -(rec.pinDir * normal));
                     const osg::Vec3f desiredPinPos = arrivedWallPos + normal * rec.partClearance;
 
                     if (!mPhysics->lockRagdollWallPin(victim, rec.part, desiredPinPos, rec.pinDir, normal, true))
@@ -1124,29 +1237,45 @@ namespace MWWorld
                         continue;
                     }
 
-                    // Align weapon directly through the collision-safe locked body anchor so
-                    // the blade visibly pierces straight through the body and deeply into the surface.
+                    // The lock can push the link out from a sloped surface.
+                    // Measure again from that final center, using the same ray
+                    // for the length test and placement (never the old plane).
                     const osg::Vec3f pinBodyPos = mPhysics->getRagdollPartCenter(victim, rec.part);
-                    const float distFromWall = std::max(rec.partClearance, (pinBodyPos - arrivedWallPos) * normal);
                     const float partRadius = std::max(4.f, rec.partClearance - 1.5f);
-                    const float frontToWall = (distFromWall + partRadius) / std::max(0.50f, incidence);
-                    const float excess = rec.weaponBladeLength - frontToWall;
-                    if (excess < 6.f)
+                    const bool missile = weapon.getType() == ESM::REC_WEAP
+                        && (weapon.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow
+                            || weapon.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt);
+                    const auto surface = mPhysics->castRay(pinBodyPos - rec.pinDir * partRadius,
+                        pinBodyPos + rec.pinDir * rec.weaponBladeLength, { victim, weapon }, {},
+                        MWPhysics::Layers::SCENERY, MWPhysics::Layers::PROJECTILE);
+                    const float distance = (surface.mHitPos - pinBodyPos) * rec.pinDir;
+                    const float front = missile ? 0.f : partRadius;
+                    const float excess = rec.weaponBladeLength - distance - front;
+                    const float minEmbed = missile ? 2.f : 6.f;
+                    const bool clutterSurface = !surface.mHitObject.isEmpty()
+                        && (surface.mHitObject.getClass().isItem(surface.mHitObject)
+                            || surface.mHitObject.getType() == ESM::REC_LIGH)
+                        && mPhysics->canHoldObject(surface.mHitObject);
+                    if (!surface.mHit || distance <= 0.f || excess < minEmbed || clutterSurface)
                     {
-                        // Sloped obstacle kept the torso too far from the surface for this blade
-                        // to physically pin into the wall: release cleanly and drop/stick in body.
                         mPhysics->releaseRagdollWallPin(victim, true);
                         mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
                         mPhysics->wakeDynamicProp(weapon);
+                        mPhysics->excludeMissileFromActor(weapon, victim);
                         it = mWallPins.erase(it);
                         continue;
                     }
-
-                    const osg::Vec3f wallEntry = pinBodyPos + rec.pinDir * (distFromWall / incidence);
+                    arrivedWallPos = surface.mHitPos;
+                    normal = surface.mHitNormal;
+                    if (normal.normalize() < 1e-4f)
+                        normal = -rec.pinDir;
+                    else if (normal * rec.pinDir > 0.f)
+                        normal = -normal;
                     const float maxEmbedKeepGuard = std::max(6.f, excess - 3.5f);
-                    const float wallEmbed = std::clamp(
-                        excess * 0.78f, std::min(10.f, maxEmbedKeepGuard), std::min(46.f, maxEmbedKeepGuard));
-                    const osg::Vec3f weaponOrigin = wallEntry + rec.pinDir * (wallEmbed - rec.weaponTipY);
+                    const float wallEmbed = missile ? std::clamp(excess * .16f, minEmbed, 8.f)
+                        : std::clamp(excess * .78f, std::min(10.f, maxEmbedKeepGuard), std::min(46.f, maxEmbedKeepGuard));
+                    const osg::Vec3f weaponOrigin = arrivedWallPos + rec.pinDir * (wallEmbed - rec.weaponTipY)
+                        - rec.shaftOffset;
 
                     syncDynamicObject(weapon, weaponOrigin, rec.weaponRot, weaponOrigin, rec.weaponRot, true);
                     weapon = rec.weapon.ptrOrEmpty();
@@ -1156,19 +1285,12 @@ namespace MWWorld
                         mPhysics->excludeWeaponFromRagdoll(weapon, victim);
                     }
 
-                    if (!arrivedSurfaceId.IsInvalid())
+                    rec.surface = SafePtr(surface.mHitObject);
+                    rec.hasSurfaceTransform = false;
+                    if (const auto tm = mPhysics->getObjectTransform(surface.mHitObject))
                     {
-                        if (const Ptr hitSurface = mPhysics->findObjectByBodyId(arrivedSurfaceId); !hitSurface.isEmpty())
-                        {
-                            rec.surface = SafePtr(hitSurface);
-                            if (const auto tm = mPhysics->getObjectTransform(hitSurface))
-                            {
-                                rec.surfaceLastTransform = *tm;
-                                rec.hasSurfaceTransform = true;
-                            }
-                            else
-                                rec.hasSurfaceTransform = false;
-                        }
+                        rec.surfaceLastTransform = *tm;
+                        rec.hasSurfaceTransform = true;
                     }
 
                     // Surface impact sound & VFX.

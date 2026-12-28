@@ -12,6 +12,7 @@
 ## Table of Contents
 
 - [Combat mechanics](#combat-mechanics)
+- [Controls](#controls)
 - [Engine modifications](#engine-modifications)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -33,15 +34,20 @@ Brutal Morrowind overhauls melee, ranged, and physical combat across one-handed 
 * **First-person body & weapon animations:** Adapted Dark Messiah first-person animations for every melee weapon family, bows, and thrown weapons, paired with a visible first-person body (FPV), independent leg/torso turning, and sword blood wiping (`H`).
 * **Active blocking, parrying & blade clinches:** Hold `RMB` to manually block with a shield or parry with a melee weapon. Click attack while blocking to **shield bash**, counter out of a timed weapon parry into a **blade clinch** struggle, and block or deflect incoming arrows, bolts, and thrown weapons.
 * **Kicks, slides & stamina:** Kick (`V`) to stagger enemies, break guard, kick loose objects, or send foes off ledges; crouch out of a sprint (`Shift`) to **slide** and trip opponents (or bowl through multiple enemies at full adrenaline). Dark Messiah-style movement and stamina rules govern sprinting, jumping, attacks, blocks, and exhaustion.
-* **Adrenaline & finishers:** Dealing physical damage fills the **Adrenaline** gauge. At full charge, unleash lethal **adrenaline weapon finishers** (with optional slow motion, or guard-breaking disarms against healthy blockers), **adrenaline super kicks**, **ground finishers** on fallen enemies, and **guided ranged headshots** with bows, crossbows, and thrown weapons.
+* **Adrenaline & finishers:** Dealing physical damage fills the **Adrenaline** gauge. At full charge, unleash lethal **adrenaline weapon finishers** (with optional slow motion, or guard-breaking disarms against healthy blockers), **adrenaline super kicks**, and **guided ranged finishers**. Adrenaline arrows and bolts can pin a killed enemy to a wall.
+* **Ground finishers:** In Dark Messiah first person, stand close to a fallen hostile NPC, face them, hold a melee attack and release while they are still down. No adrenaline is required. The NPC must be below the configured health threshold (30% by default) or the charged strike must be lethal. Allow third person switches to the classic animations, which lack these finishers.
 * **Physical projectiles & object grabbing:** Arrows, bolts, and thrown weapons fly on ballistic arcs with locational damage (head/torso/limbs), water drag, sticking in bodies/wood, and ricochets off stone/metal. Grab, carry, and throw loose props, crates, barrels, and furniture (`G`) for momentum-based damage and knockdowns.
 * **Ragdolls, blood & procedural dismemberment:** Living and lethal ragdolls for NPCs, creatures (including supported Tamriel Rebuilt creatures), and the player (on exhaustion or ledge kicks). Procedurally sever heads, torsos (waist bisection), limbs, and wrists — on adrenaline finishers, with configurable chances on regular strikes, and on corpses — alongside persistent weapon blood, wall/floor splatters, growing blood pools, and bloody footprints.
-* **Dynamic NPC combat AI:** Enemies actively guard and parry with directional IK, dodge, kick, shove with both hands or a shoulder, shield-bash, chain combos, leap from ledges, lunge at retreating targets, recover dropped weapons and shields, fight wounded below 30% health, and grab/throw an exhausted, badly wounded player. Armed humanoid creatures (such as Dremora and Golden Saints) share these melee tactics alongside their spells and ranged attacks.
+* **Dynamic NPC combat AI:** Enemies actively guard and parry with directional IK, dodge, kick, shove with both hands or a shoulder, shield-bash, chain combos, leap from ledges, lunge at retreating targets, recover dropped weapons and shields, fight wounded below 30% health, and grab/throw an exhausted player at 90% health or less. Armed humanoid creatures (such as Dremora and Golden Saints) share these melee tactics alongside their spells and ranged attacks.
 
 > [!TIP]
 > **Fully modular:** Every major feature (combat, stamina, adrenaline, ragdolls, dismemberment, FPV, blood, NPC AI) can be toggled independently in **Settings → Scripts → Brutal Morrowind**. Turning all features off restores vanilla Morrowind gameplay while keeping Jolt Physics for collisions and movement. Magic casting itself remains standard Morrowind, with lethal magic transitioning targets into ragdolls.
 
 ---
+
+## Controls
+
+In **Settings → Scripts → Brutal Morrowind**, click a binding and press a key, mouse button or digital controller button. Press `Esc` to clear it. By default, hold `RMB` to block or parry, or press it while aiming to cancel a shot. Hold either `Alt` key to walk. These bindings also include sprint (`Left Shift`), kick (`V`), grab/drop (`G`) and wipe weapon (`H`).
 
 ## Engine modifications
 
@@ -103,7 +109,7 @@ Settings, saves, and imported data are stored separately from stock OpenMW:
 | **macOS** | `~/Library/Preferences/brutalmorrowind` | `~/Library/Application Support/brutalmorrowind` |
 
 > [!NOTE]
-> **Upgrading from 0.5.2:** Brutal Morrowind **0.6.0-preview.1** loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe **79**). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by 0.6.0-preview.1.
+> **Upgrading from 0.5.2:** Brutal Morrowind **0.6.0-preview.2** loads Brutal Morrowind 0.5.2 saves. Select **Import and play** once to build the new animations (import recipe **79**). On first load, bodies may shift slightly as they settle. Save in a new slot if you plan to return to 0.5.2, as 0.5.2 cannot load saves written by 0.6.0-preview.2.
 
 ---
 

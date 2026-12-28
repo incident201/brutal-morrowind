@@ -195,6 +195,7 @@ namespace MWPhysics
         bool updateWallPinAnchor(const osg::Vec3f& newPinWorldPos, const osg::Vec3f& newPinDir,
             const osg::Vec3f& newWallNormal);
         bool releaseWallPin(bool wakeAndNudge = true);
+        void excludeWallPinWeapon(const JPH::Body& weapon);
         bool isWallPinned() const { return mWallPinned; }
         bool isWallPinCarrying() const;
         std::size_t wallPinPart() const { return mWallPinPart; }
@@ -298,6 +299,7 @@ namespace MWPhysics
         JPH::Vec3 mWallPinLocalPos{ 0.f, 0.f, 0.f };
         JPH::Vec3 mWallPinLocalAxisX{ 0.f, 1.f, 0.f };
         JPH::Vec3 mWallPinLocalAxisY{ 1.f, 0.f, 0.f };
+        JPH::BodyID mWallPinWeapon;
         bool mWallPinned = false;
     };
 }

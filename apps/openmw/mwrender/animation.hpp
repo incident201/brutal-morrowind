@@ -247,6 +247,7 @@ namespace MWRender
             ESM::RefId mItem;
             std::string mBone;
             osg::Vec3f mTipInParent;
+            std::uint64_t mAttackId = 0; // Transient, used only while resolving a guided hit.
         };
         std::vector<StuckProjectile> mStuckProjectiles;
         // Phase-matched (playing, original) key times per group and playing source.
@@ -675,7 +676,9 @@ namespace MWRender
         /// The stuck missile disappears when its inventory item is taken.
         ProjectileAttachment attachStuckProjectile(VFS::Path::NormalizedView model, const ProjectileContact& contact,
             const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within = nullptr,
-            float embedOverride = -1.f);
+            float embedOverride = -1.f, std::uint64_t attackId = 0);
+        bool hasStuckProjectile(const ESM::RefId& item, std::uint64_t attackId) const;
+        bool detachStuckProjectile(const ESM::RefId& item, std::uint64_t attackId);
         void removeStuckProjectiles();
         /// Time on the first (original) source's timeline of \a group for a time of the source now playing it,
         /// matched phase by phase through their shared text keys. Weapon models keep their own animation on the

@@ -452,9 +452,12 @@ namespace MWPhysics
                 // pretend that its collision normal is pointing horizontally
                 // (fixes snagging on slightly downward-facing walls, and crawling up the bases of very steep walls
                 // because of the collision margin)
-                const bool bodyInWay = tracer.mHitObjectLayer == ObjectLayers::RAGDOLL && !actor.mFlying
+                const bool bodyInWay = (tracer.mHitObjectLayer == ObjectLayers::RAGDOLL
+                    || (tracer.mHitObjectLayer == ObjectLayers::FURNITURE && !isWalkableSlope(planeNormal)))
+                    && !actor.mFlying
                     && !underwater && actor.mInertia.z() <= 0.f && actor.mIsOnGround;
-                if ((bodyInWay || (seenGround && !isWalkableSlope(planeNormal))) && planeNormal.z() != 0)
+                if ((bodyInWay || (seenGround && !isWalkableSlope(planeNormal)))
+                    && planeNormal.z() != 0 && planeNormal.z() > -0.99f)
                 {
                     planeNormal.z() = 0;
                     planeNormal.normalize();

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <variant>
+#include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadweap.hpp>
 
 #include <components/detournavigator/agentbounds.hpp>
@@ -2202,6 +2203,7 @@ namespace MWLua
                 const auto& a = animation->getSwordWallContactForAudit();
                 sol::table wall(lua->unsafeState(), sol::create);
                 wall["count"] = a.count;
+                wall["material"] = a.material;
                 wall["soundPlayed"] = a.soundPlayed;
                 wall["sounds"] = a.sounds;
                 wall["armed"] = a.armed;
@@ -2773,6 +2775,7 @@ namespace MWLua
                     strength = [](float v) { return std::isfinite(v) ? v : 0.f; }(options.get_or("strength", 0.f)),
                     stroke, slashRight = options.get_or("brutalSlashRight", false),
                     powered = options.get_or("brutalPowered", false),
+                    resisted = options.get_or("brutalPoweredResisted", false),
                     blocked = options.get_or("brutalBlocked", false),
                     wristChance = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 100.f) : 0.f; }(
                         options.get_or("brutalWristChance", 0.f)),
@@ -2995,8 +2998,14 @@ namespace MWLua
                                     horiz *= 395.f / hlen;
                                 launchVelocity = horiz + osg::Vec3f(0.f, 0.f, std::max(launchVelocity.z(), 105.f));
                             }
-                            const bool kickApplied = (ordinaryKick || (chargedMelee && !skipFreshPushRagdoll))
-                                && lethalPoint && world->startNpcRagdoll(target, launchVelocity, lethalPoint);
+                            const bool ranged = sourceType == MWMechanics::DamageSourceType::Ranged
+                                && successful && !blocked && stroke.length2() > 1e-6f;
+                            const bool rangedFinisher = ranged && powered && !resisted && attackerPtr == MWMechanics::getPlayer();
+                            const bool pinned = rangedFinisher && lethalPoint && world->tryPinRangedKill(
+                                target, weaponId, attackId, *lethalPoint, stroke, part == ESM::PRT_Head);
+                            const bool kickApplied = pinned || ((ordinaryKick || rangedFinisher
+                                || (chargedMelee && !skipFreshPushRagdoll)) && lethalPoint
+                                && world->startNpcRagdoll(target, launchVelocity, lethalPoint));
                             if (groundFinisher)
                             {
                                 // Keep a prone victim pinned beneath the finisher blade instead of pushing it away,
@@ -3021,8 +3030,13 @@ namespace MWLua
                                 // A native attack ID deduplicates the impulse on an
                                 // existing living ragdoll without restarting it.
                                 if (started || (attackId != 0 && world->getNpcRagdollStatus(target).mExists))
+                                {
+                                    // Ranged velocity is authored for the 64 kg NPC
+                                    // body. Keep one point impulse for local rotation.
+                                    const float mass = ranged ? 64.f : 15.f;
                                     world->applyNpcRagdollImpact(target, std::numeric_limits<std::size_t>::max(),
-                                        *lethalPoint, *lethalVelocity * 15.f, attackId);
+                                        *lethalPoint, *lethalVelocity * mass, attackId);
+                                }
                             }
                             else if (!kickApplied && !skipFreshPushRagdoll) world->startNpcRagdoll(target, *lethalVelocity);
                         }

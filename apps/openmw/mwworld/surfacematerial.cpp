@@ -54,7 +54,9 @@ namespace MWWorld
             "timber", "timbers", "branch", "branches", "root", "roots", "crate", "crates", "barrel", "barrels",
             "basket", "baskets", "wicker", "mushroom", "mushrooms", "shroom", "shrooms", "table", "tables", "chair",
             "chairs", "stool", "stools", "bench", "benches", "bookshelf", "bookshelves", "desk", "desks", "cabinet",
-            "cabinets", "chest", "chests", "door", "doors", "bed", "beds", "bunkbed" };
+            "cabinets", "chest", "chests", "door", "doors", "bed", "beds", "bunkbed", "dock", "docks", "ship",
+            "ships", "shack", "shacks", "pier", "piers", "fence", "fences", "beam", "beams", "rafter", "rafters",
+            "rafterboards", "woodpillar", "carvedwood" };
         constexpr std::string_view woodPrefixes[] = { "fung" };
 
         constexpr std::string_view clothExact[] = { "straw", "thatch", "thatched", "hay", "fabric", "cloth", "textile",

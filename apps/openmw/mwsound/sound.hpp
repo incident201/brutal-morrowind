@@ -63,6 +63,7 @@ namespace MWSound
         void setLastPosition(const osg::Vec3f& lastpos) { mParams.mLastPos = lastpos; }
         void setVelocity(const osg::Vec3f& vel) { mParams.mVel = vel; }
         void setVolume(float volume) { mParams.mVolume = volume; }
+        void setPitch(float pitch) { mParams.mPitch = pitch; }
         void setBaseVolume(float volume) { mParams.mBaseVolume = volume; }
         void setPaused(bool paused) { mParams.mPaused = paused; }
         bool isPaused() const { return mParams.mPaused; }

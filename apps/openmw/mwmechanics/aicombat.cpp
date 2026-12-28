@@ -2298,7 +2298,14 @@ namespace MWMechanics
             return false;
         };
         if (!Settings::game().mBrutalNpcWeaponPickup || !actor.getClass().isNpc() || actor == getPlayer()
-            || actor.getClass().getNpcStats(actor).isWerewolf() || !characterController.canBrutalPickup())
+            || actor.getClass().getNpcStats(actor).isWerewolf())
+            return finish(false);
+
+        // Check active claims and crouches every frame. Otherwise look up the contact key
+        // on the gear refresh tick and before a new search, not on every combat update.
+        const bool checkClipNow = storage.mBrutalPickupCrouching || storage.mBrutalPickupItem.isSet()
+            || storage.mBrutalPickupGearScan <= duration;
+        if (checkClipNow && !characterController.canBrutalPickup())
             return finish(false);
 
         // The crouch and the rise with the item in hand, until the clip ends.
@@ -2468,6 +2475,8 @@ namespace MWMechanics
             storage.mBrutalPickupScan -= duration;
             if (storage.mBrutalPickupScan > 0.f)
                 return false;
+            if (!checkClipNow && !characterController.canBrutalPickup())
+                return finish(false);
             storage.mBrutalPickupScan = BrutalPickupRescan;
             // An unarmed spellcaster is not a disarmed swordsman. Let native
             // combat choose its usable magic before a loose weapon claims movement.
