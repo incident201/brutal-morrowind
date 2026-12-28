@@ -19,6 +19,7 @@
 #include <utility>
 
 #include <osg/BlendFunc>
+#include <osg/Camera>
 #include <osg/Group>
 #include <components/sceneutil/material.hpp>
 #include <osg/MatrixTransform>
@@ -650,8 +651,10 @@ namespace MWRender
         mDecapitation.reset();
         mLimbSevering.reset();
         mStandaloneCut.reset();
-        for (const auto& [k, v] : mItemLights)
-            mInsert->removeChild(v);
+        if (mInsert)
+            for (const auto& [k, v] : mItemLights)
+                mInsert->removeChild(v);
+        mItemLights.clear();
     }
 
     osg::Vec3f ActorAnimation::runAnimation(float duration)
@@ -906,7 +909,7 @@ namespace MWRender
         void clearGuards()
         {
             for (auto& entry : mEntries)
-                if (osg::ref_ptr<osg::Node> node = entry.node.get(); node && entry.guard)
+                if (osg::ref_ptr<osg::Node> node; entry.node.lock(node) && entry.guard)
                     node->removeCullCallback(entry.guard);
             mEntries.clear();
             mFragmentAlphas.clear();
@@ -938,7 +941,8 @@ namespace MWRender
 
             for (auto it = mEntries.begin(); it != mEntries.end();)
             {
-                osg::ref_ptr<osg::Node> existing = it->node.get();
+                osg::ref_ptr<osg::Node> existing;
+                it->node.lock(existing);
                 const bool keep = existing
                     && std::any_of(desired.begin(), desired.end(),
                         [&](const auto& d) { return std::get<2>(d) == existing.get(); });
@@ -954,8 +958,10 @@ namespace MWRender
 
             for (const auto& [frag, alpha, rawNode] : desired)
             {
-                auto it = std::find_if(mEntries.begin(), mEntries.end(),
-                    [rawNode](const Entry& e) { return e.node.get() == rawNode; });
+                auto it = std::find_if(mEntries.begin(), mEntries.end(), [rawNode](const Entry& e) {
+                    osg::ref_ptr<osg::Node> node;
+                    return e.node.lock(node) && node.get() == rawNode;
+                });
                 if (it != mEntries.end())
                 {
                     it->fragment = frag;
@@ -996,9 +1002,12 @@ namespace MWRender
                     cv->popStateSet();
             }
 
-            const unsigned int structureVersion = mSkeleton.valid() ? mSkeleton->getStructureVersion() : 0;
-            const bool invalidateAll
-                = (mCachedRoot.get() != root) || (mSkeleton.valid() && structureVersion != mCachedStructureVersion);
+            osg::ref_ptr<const SceneUtil::Skeleton> skeleton;
+            const bool hasSkeleton = mSkeleton.lock(skeleton);
+            const unsigned int structureVersion = hasSkeleton ? skeleton->getStructureVersion() : 0;
+            osg::ref_ptr<const osg::Node> cachedRoot;
+            const bool invalidateAll = (!mCachedRoot.lock(cachedRoot) || cachedRoot.get() != root)
+                || (hasSkeleton && structureVersion != mCachedStructureVersion);
             if (invalidateAll)
             {
                 mCachedRoot = root;
@@ -1011,11 +1020,13 @@ namespace MWRender
             {
                 if (entry.alpha <= 0.f)
                     continue;
-                osg::ref_ptr<osg::Node> node = entry.node.get();
-                if (!node || !cv->validNodeMask(*node))
+                osg::ref_ptr<osg::Node> node;
+                if (!entry.node.lock(node) || !cv->validNodeMask(*node))
                     continue;
-                bool chainReady = entry.chainValid
-                    && (node->getNumParents() != 1 || node->getParent(0) == entry.directParent.get());
+                osg::ref_ptr<const osg::Node> directParent;
+                bool chainReady = entry.chainValid && node->getNumParents() > 0
+                    && (node->getNumParents() != 1
+                        || (entry.directParent.lock(directParent) && node->getParent(0) == directParent.get()));
                 osg::Matrix localToRoot;
                 if (chainReady)
                 {
@@ -1071,7 +1082,7 @@ namespace MWRender
         // equipment. Bone origins can be well outside the posed surface.
         std::vector<DecapitationGeometry::Snapshot> snapshots;
         const DecapitationGeometry::BoneWorld bones
-            = [this](std::string_view name) { return getBoneWorldMatrix(name); };
+            = [this](std::string_view name) { return tryGetBoneWorldMatrixReadOnly(name); };
         DecapitationGeometry::SnapshotVisitor visitor(snapshots, bones, osg::Matrixf(), false);
         // A severed limb exposes its live skinned buffer to intersection
         // visitors. The wrapper arrays still contain the pose at the cut.
@@ -1181,8 +1192,11 @@ namespace MWRender
         if (!mDismemberedVisibility)
             return true;
         for (const auto& entry : mDismemberedVisibility->mEntries)
-            if (const auto* node = entry.node.get(); node && std::find(path.begin(), path.end(), node) != path.end())
+        {
+            osg::ref_ptr<osg::Node> node;
+            if (entry.node.lock(node) && std::find(path.begin(), path.end(), node.get()) != path.end())
                 return entry.alpha > 0.f;
+        }
         return mDismemberedVisibility->mTorsoAlpha > 0.f;
     }
 
@@ -1212,8 +1226,11 @@ namespace MWRender
             return 0;
         std::size_t count = 0;
         for (const auto& entry : mDismemberedVisibility->mEntries)
-            if (entry.node.valid())
+        {
+            osg::ref_ptr<osg::Node> node;
+            if (entry.node.lock(node))
                 ++count;
+        }
         return count;
     }
 
@@ -1602,9 +1619,53 @@ namespace MWRender
                 if (side && (cut.bit & LimbSeveringGeometry::Hands))
                 {
                     const auto& hand = mLimbSevering->hands[cut.bit == LimbSeveringGeometry::LeftHand ? 0 : 1];
-                    if (!hand || hand->getParentalNodePaths().empty())
+                    if (!hand)
                         continue;
-                    world = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(hand->getParentalNodePaths().front()));
+                    std::array<const osg::Node*, 64> chain;
+                    std::size_t depth = 0;
+                    const osg::Node* cur = hand.get();
+                    bool fallback = false;
+                    while (cur)
+                    {
+                        if (const osg::Camera* camera = cur->asCamera())
+                        {
+                            if (camera->getReferenceFrame() != osg::Transform::RELATIVE_RF
+                                || camera->getNumParents() == 0)
+                                break;
+                        }
+                        if (depth >= chain.size())
+                        {
+                            fallback = true;
+                            break;
+                        }
+                        chain[depth++] = cur;
+                        const unsigned parents = cur->getNumParents();
+                        if (parents == 0)
+                            break;
+                        if (parents > 1)
+                        {
+                            fallback = true;
+                            break;
+                        }
+                        cur = cur->getParent(0);
+                    }
+                    if (fallback)
+                    {
+                        const osg::NodePathList paths = hand->getParentalNodePaths();
+                        if (paths.empty())
+                            continue;
+                        world = osg::Matrixf(SceneUtil::computeLocalToWorldUnmasked(paths.front()));
+                    }
+                    else if (depth > 0)
+                    {
+                        osg::Matrix matrix;
+                        for (std::size_t i = depth; i > 0; --i)
+                            if (const osg::Transform* transform = chain[i - 1]->asTransform())
+                                transform->computeLocalToWorldMatrix(matrix, nullptr);
+                        world = osg::Matrixf(matrix);
+                    }
+                    else
+                        continue;
                 }
                 if (!world)
                     continue;

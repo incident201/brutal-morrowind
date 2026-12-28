@@ -55,8 +55,7 @@ namespace
         {
             gc->resizedImplementation(x, y, width, height);
 
-            mPostProcessor->setRenderTargetSize(width, height);
-            mPostProcessor->resize();
+            mPostProcessor->queueResize(width, height);
         }
 
         MWRender::PostProcessor* mPostProcessor;
@@ -131,6 +130,28 @@ namespace MWRender
     {
         auto& shaderManager = mRendering.getResourceSystem()->getSceneManager()->getShaderManager();
 
+        osg::GraphicsContext* gc = viewer->getCamera()->getGraphicsContext();
+        osg::GLExtensions* ext = gc->getState()->get<osg::GLExtensions>();
+
+        mWidth = gc->getTraits()->width;
+        mHeight = gc->getTraits()->height;
+
+        if (!ext->glDisablei && ext->glDisableIndexedEXT)
+            ext->glDisablei = ext->glDisableIndexedEXT;
+
+#ifdef ANDROID
+        ext->glDisablei = nullptr;
+#endif
+
+        if (ext->glDisablei)
+            mNormalsSupported = true;
+        else
+            Log(Debug::Error) << "'glDisablei' unsupported, pass normals will not be available to shaders.";
+
+        mGLSLVersion = static_cast<int>(ext->glslLanguageVersion * 100);
+        mUBO = ext->isUniformBufferObjectSupported && mGLSLVersion >= 330;
+        mStateUpdater = new Fx::StateUpdater(mUBO);
+
         std::shared_ptr<LuminanceCalculator> luminanceCalculator = std::make_shared<LuminanceCalculator>(shaderManager);
 
         for (auto& canvas : mCanvases)
@@ -198,28 +219,6 @@ namespace MWRender
         distortion->setLocked(true);
         mInternalTechniques.push_back(std::move(distortion));
 
-        osg::GraphicsContext* gc = viewer->getCamera()->getGraphicsContext();
-        osg::GLExtensions* ext = gc->getState()->get<osg::GLExtensions>();
-
-        mWidth = gc->getTraits()->width;
-        mHeight = gc->getTraits()->height;
-
-        if (!ext->glDisablei && ext->glDisableIndexedEXT)
-            ext->glDisablei = ext->glDisableIndexedEXT;
-
-#ifdef ANDROID
-        ext->glDisablei = nullptr;
-#endif
-
-        if (ext->glDisablei)
-            mNormalsSupported = true;
-        else
-            Log(Debug::Error) << "'glDisablei' unsupported, pass normals will not be available to shaders.";
-
-        mGLSLVersion = static_cast<int>(ext->glslLanguageVersion * 100);
-        mUBO = ext->isUniformBufferObjectSupported && mGLSLVersion >= 330;
-        mStateUpdater = new Fx::StateUpdater(mUBO);
-
         addChild(mHUDCamera);
         addChild(mRootNode);
 
@@ -243,14 +242,51 @@ namespace MWRender
         osgUtil::RenderBin::addRenderBinPrototype("DepthSortedBin", transparentBin);
     }
 
+    void PostProcessor::detachFromViewer()
+    {
+        osg::ref_ptr<PostProcessor> selfGuard(this);
+        if (mViewer)
+        {
+            const bool wasRunning = mViewer->areThreadsRunning();
+            if (wasRunning)
+                mViewer->stopThreading();
+            if (osg::Camera* cam = mViewer->getCamera())
+            {
+                if (mPingPongCull)
+                    cam->removeCullCallback(mPingPongCull);
+                if (cam->getUserData() == this)
+                    cam->setUserData(nullptr);
+                if (osg::GraphicsContext* gc = cam->getGraphicsContext())
+                    gc->setResizedCallback(nullptr);
+            }
+            if (mViewer->getSceneData() == this)
+                mViewer->setSceneData(nullptr);
+            mViewer = nullptr;
+        }
+        if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("DepthSortedBin"))
+            bin->setDrawCallback(nullptr);
+        if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("OpaqueResolve"))
+            bin->setDrawCallback(nullptr);
+        if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("Distortion"))
+            bin->setDrawCallback(nullptr);
+    }
+
     PostProcessor::~PostProcessor()
     {
         if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("DepthSortedBin"))
+            bin->setDrawCallback(nullptr);
+        if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("OpaqueResolve"))
+            bin->setDrawCallback(nullptr);
+        if (auto* bin = osgUtil::RenderBin::getRenderBinPrototype("Distortion"))
             bin->setDrawCallback(nullptr);
     }
 
     void PostProcessor::resize()
     {
+        const bool wasRunning = mViewer && mViewer->areThreadsRunning();
+        if (wasRunning)
+            mViewer->stopThreading();
+
         mHUDCamera->resize(mWidth, mHeight);
         mViewer->getCamera()->resize(mWidth, mHeight);
         if (Stereo::getStereo())
@@ -267,6 +303,9 @@ namespace MWRender
 
         mDirty = true;
         mDirtyFrameId = !frameId;
+
+        if (wasRunning)
+            mViewer->startThreading();
     }
 
     void PostProcessor::populateTechniqueFiles()
@@ -415,7 +454,32 @@ namespace MWRender
 
         updateLiveReload();
 
-        reloadIfRequired();
+        bool hasPendingResize = false;
+        int pendingWidth = 0;
+        int pendingHeight = 0;
+        {
+            std::lock_guard<std::mutex> lock(mResizeMutex);
+            if (mResizePending)
+            {
+                hasPendingResize = true;
+                pendingWidth = mPendingWidth;
+                pendingHeight = mPendingHeight;
+                mResizePending = false;
+            }
+        }
+        if (hasPendingResize)
+            setRenderTargetSize(pendingWidth, pendingHeight);
+
+        const bool needsThreadStop = mReload || hasPendingResize || (mDirty && mDirtyFrameId == frameId)
+            || (mNormalsSupported && mNormals != mPrevNormals) || (mPassLights != mPrevPassLights);
+        const bool wasRunning = needsThreadStop && mViewer && mViewer->areThreadsRunning();
+        if (wasRunning)
+            mViewer->stopThreading();
+
+        if (mReload)
+            reloadIfRequired();
+        else if (hasPendingResize)
+            resize();
 
         mCanvases[frameId]->setNodeMask(~0u);
         mCanvases[!frameId]->setNodeMask(0);
@@ -433,8 +497,6 @@ namespace MWRender
             mPrevNormals = mNormals;
             mPrevPassLights = mPassLights;
 
-            mViewer->stopThreading();
-
             if (mNormalsSupported)
             {
                 auto& shaderManager
@@ -448,13 +510,14 @@ namespace MWRender
             mStateUpdater->bindPointLights(mPassLights ? mRendering.getLightRoot()->getPPLightsBuffer() : nullptr);
             mStateUpdater->reset();
 
-            mViewer->startThreading();
-
             createObjectsForFrame(frameId);
 
             mDirty = true;
             mDirtyFrameId = !frameId;
         }
+
+        if (wasRunning)
+            mViewer->startThreading();
     }
 
     void PostProcessor::createObjectsForFrame(size_t frameId)
@@ -579,6 +642,20 @@ namespace MWRender
 
     void PostProcessor::dirtyTechniques(bool dirtyAttachments)
     {
+        const bool wasRunning = mViewer && mViewer->areThreadsRunning();
+        if (wasRunning)
+            mViewer->stopThreading();
+        struct ThreadResumeGuard
+        {
+            osgViewer::Viewer* mViewer;
+            bool mResume;
+            ~ThreadResumeGuard()
+            {
+                if (mResume && mViewer)
+                    mViewer->startThreading();
+            }
+        } resumeGuard{ mViewer, wasRunning };
+
         size_t frameId = frame() % 2;
 
         mDirty = true;

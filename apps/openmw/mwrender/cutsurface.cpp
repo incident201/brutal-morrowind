@@ -5,6 +5,7 @@
 #include <limits>
 
 #include <osg/BufferObject>
+#include <osg/FrameStamp>
 #include <osg/Group>
 
 #include <components/settings/values.hpp>
@@ -67,13 +68,14 @@ namespace MWRender
         }
         mLastTraversal = sQuery;
         mLastBufferIndex = mDraw.size();
+        mForcePose = false;
     }
 
     void CutSurface::invalidatePose()
     {
         std::lock_guard lock(mMutex);
         mLastTraversal = sQuery;
-        mLastBufferIndex = mDraw.size();
+        mForcePose = true;
     }
 
     void CutSurface::releaseGLObjects(osg::State* state) const
@@ -133,7 +135,10 @@ namespace MWRender
             return;
         }
         std::lock_guard lock(mMutex);
-        if (auto* buffer = drawBuffer(visitor.getTraversalNumber()))
+        const unsigned frame = visitor.getFrameStamp()
+            ? visitor.getFrameStamp()->getFrameNumber()
+            : visitor.getTraversalNumber();
+        if (auto* buffer = drawBuffer(frame))
             buffer->accept(visitor);
     }
 
@@ -141,7 +146,7 @@ namespace MWRender
     {
         if (frame == sQuery)
             return pickBuffer();
-        if (mLastBufferIndex < mDraw.size() && mDraw[mLastBufferIndex])
+        if (!mForcePose && mLastBufferIndex < mDraw.size() && mDraw[mLastBufferIndex])
         {
             if (mLastTraversal == frame || isPoseUnchanged(frame))
             {
@@ -157,6 +162,7 @@ namespace MWRender
         {
             mLastTraversal = frame;
             mLastBufferIndex = slot;
+            mForcePose = false;
             ++mPoseRevision;
             return buffer.get();
         }
@@ -179,6 +185,20 @@ namespace MWRender
             buffer->accept(functor);
         else
             osg::Geometry::accept(functor);
+    }
+
+    bool CutSurface::applyToDrawBuffers(const std::function<void(osg::Geometry&)>& fn)
+    {
+        std::lock_guard lock(mMutex);
+        bool any = false;
+        for (auto& buffer : mDraw)
+        {
+            if (!buffer)
+                continue;
+            fn(*buffer);
+            any = true;
+        }
+        return any;
     }
 
     CutRim::CutRim()
@@ -303,6 +323,11 @@ namespace MWRender
             CutSurface::accept(visitor);
     }
 
+    bool CutRim::isCullEnabled() const
+    {
+        return Settings::game().mNpcBloodDecals;
+    }
+
     bool CutRim::isPoseUnchanged(unsigned frame) const
     {
         if (frame == sQuery)
@@ -315,10 +340,9 @@ namespace MWRender
             {
                 if (surface == this)
                     return false;
-                std::unique_lock<std::mutex> lock(surface->mMutex);
-                if (!surface->drawBuffer(frame))
-                    return false;
-                if (surface->mPoseRevision == 0 || surface->mPoseRevision != patch.lastPoseRevision)
+                std::lock_guard<std::mutex> lock(surface->mMutex);
+                if (surface->mLastTraversal != frame || surface->mPoseRevision == 0
+                    || surface->mPoseRevision != patch.lastPoseRevision)
                     return false;
             }
             else
@@ -377,6 +401,7 @@ namespace MWRender
             for (std::size_t i = 0; i < mPatches.size(); ++i)
                 mPatches[i].lastPoseRevision = nextRevisions[i];
         output->dirty();
+        buffer->dirtyBound();
         return true;
     }
 }

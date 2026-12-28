@@ -129,7 +129,8 @@ namespace MWRender
             }
 
             state.applyTextureAttribute(0, mTextureScene);
-            resolveViewport->apply(state);
+            if (resolveViewport)
+                resolveViewport->apply(state);
 
             drawGeometry(renderInfo);
             state.popStateSet();
@@ -145,13 +146,24 @@ namespace MWRender
 
         const unsigned int handle = mFbos[0] ? mFbos[0]->getHandle(state.getContextID()) : 0;
 
-        if (handle == 0 || mDirty)
+        bool drawFboClobbered = false;
+        if (handle == 0 || mDirty.exchange(false, std::memory_order_acq_rel))
         {
+            drawFboClobbered = true;
+            GLfloat prevClearColor[4] = { 0.f, 0.f, 0.f, 0.f };
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
+            GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+            glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
+            const GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+            if (prevScissor)
+                glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
             for (auto& fbo : mFbos)
             {
                 fbo = new osg::FrameBufferObject;
                 attachCloneOfTemplate(fbo, osg::FrameBufferObject::BufferComponent::COLOR_BUFFER0, mTextureScene);
-                fbo->apply(state);
+                fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
                 glClearColor(0.5, 0.5, 0.5, 1);
                 glClear(GL_COLOR_BUFFER_BIT);
             }
@@ -161,7 +173,7 @@ namespace MWRender
                 mMultiviewResolveFramebuffer = new osg::FrameBufferObject();
                 attachCloneOfTemplate(mMultiviewResolveFramebuffer,
                     osg::FrameBufferObject::BufferComponent::COLOR_BUFFER0, mTextureScene);
-                mMultiviewResolveFramebuffer->apply(state);
+                mMultiviewResolveFramebuffer->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
                 glClearColor(0.5, 0.5, 0.5, 1);
                 glClear(GL_COLOR_BUFFER_BIT);
 
@@ -170,6 +182,12 @@ namespace MWRender
                         .getTexture());
             }
 
+            glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+            glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+            if (prevScissor)
+                glEnable(GL_SCISSOR_TEST);
+            state.haveAppliedAttribute(osg::StateAttribute::COLORMASK);
+
             mLuminanceCalculator->dirty(mTextureScene->getTextureWidth(), mTextureScene->getTextureHeight());
 
             if (Stereo::getStereo())
@@ -177,8 +195,6 @@ namespace MWRender
                     = new osg::Viewport(0, 0, mTextureScene->getTextureWidth(), mTextureScene->getTextureHeight());
             else
                 mRenderViewport = nullptr;
-
-            mDirty = false;
         }
 
         constexpr std::array<std::array<int, 2>, 3> buffers
@@ -197,7 +213,7 @@ namespace MWRender
         int lastDraw = 0;
         int lastShader = 0;
 
-        unsigned int lastApplied = handle;
+        unsigned int lastApplied = drawFboClobbered ? ~0u : handle;
 
         const unsigned int cid = state.getContextID();
 
@@ -226,34 +242,58 @@ namespace MWRender
         // When textures are created (or resized) we need to either dirty them and/or clear them.
         // Otherwise, there will be undefined behavior when reading from a texture that has yet to be written to in a
         // later pass.
-        for (const auto& attachment : mDirtyAttachments)
+        std::vector<Fx::Types::RenderTarget> dirtyAttachments;
         {
-            const auto [w, h]
-                = attachment.mSize.get(mTextureScene->getTextureWidth(), mTextureScene->getTextureHeight());
+            std::lock_guard<std::mutex> lock(mDirtyAttachmentsMutex);
+            dirtyAttachments.swap(mDirtyAttachments);
+        }
+        if (!dirtyAttachments.empty())
+        {
+            lastApplied = ~0u;
+            GLfloat prevClearColor[4] = { 0.f, 0.f, 0.f, 0.f };
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
+            GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+            glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
+            const GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+            if (prevScissor)
+                glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-            attachment.mTarget->setTextureSize(w, h);
-            if (attachment.mMipMap)
-                attachment.mTarget->setNumMipmapLevels(osg::Image::computeNumberOfMipmapLevels(w, h));
-            attachment.mTarget->dirtyTextureObject();
-
-            osg::ref_ptr<osg::FrameBufferObject> fbo = new osg::FrameBufferObject;
-
-            fbo->setAttachment(
-                osg::FrameBufferObject::BufferComponent::COLOR_BUFFER0, osg::FrameBufferAttachment(attachment.mTarget));
-            fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
-
-            glViewport(0, 0, attachment.mTarget->getTextureWidth(), attachment.mTarget->getTextureHeight());
-            state.haveAppliedAttribute(osg::StateAttribute::VIEWPORT);
-            glClearColor(attachment.mClearColor.r(), attachment.mClearColor.g(), attachment.mClearColor.b(),
-                attachment.mClearColor.a());
-            glClear(GL_COLOR_BUFFER_BIT);
-
-            if (attachment.mTarget->getNumMipmapLevels() > 0)
+            for (const auto& attachment : dirtyAttachments)
             {
-                state.setActiveTextureUnit(0);
-                state.applyTextureAttribute(0, attachment.mTarget);
-                ext->glGenerateMipmap(GL_TEXTURE_2D);
+                const auto [w, h]
+                    = attachment.mSize.get(mTextureScene->getTextureWidth(), mTextureScene->getTextureHeight());
+
+                attachment.mTarget->setTextureSize(w, h);
+                if (attachment.mMipMap)
+                    attachment.mTarget->setNumMipmapLevels(osg::Image::computeNumberOfMipmapLevels(w, h));
+                attachment.mTarget->dirtyTextureObject();
+
+                osg::ref_ptr<osg::FrameBufferObject> fbo = new osg::FrameBufferObject;
+
+                fbo->setAttachment(osg::FrameBufferObject::BufferComponent::COLOR_BUFFER0,
+                    osg::FrameBufferAttachment(attachment.mTarget));
+                fbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+
+                glViewport(0, 0, attachment.mTarget->getTextureWidth(), attachment.mTarget->getTextureHeight());
+                state.haveAppliedAttribute(osg::StateAttribute::VIEWPORT);
+                glClearColor(attachment.mClearColor.r(), attachment.mClearColor.g(), attachment.mClearColor.b(),
+                    attachment.mClearColor.a());
+                glClear(GL_COLOR_BUFFER_BIT);
+
+                if (attachment.mTarget->getNumMipmapLevels() > 0)
+                {
+                    state.setActiveTextureUnit(0);
+                    state.applyTextureAttribute(0, attachment.mTarget);
+                    ext->glGenerateMipmap(GL_TEXTURE_2D);
+                }
             }
+
+            glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+            glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+            if (prevScissor)
+                glEnable(GL_SCISSOR_TEST);
+            state.haveAppliedAttribute(osg::StateAttribute::COLORMASK);
         }
 
         for (const size_t& index : filtered)
@@ -310,7 +350,7 @@ namespace MWRender
                 else if (pass.mResolve && index == filtered.back())
                 {
                     bindDestinationFbo();
-                    if (!destinationFbo && !Stereo::getMultiview())
+                    if (!destinationFbo && !Stereo::getMultiview() && resolveViewport)
                     {
                         resolveViewport->apply(state);
                     }
@@ -319,18 +359,18 @@ namespace MWRender
                 {
                     lastDraw = buffer[0];
                     lastShader = buffer[0];
-                    mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT]->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+                    const auto& targetFbo = mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT];
+                    targetFbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+                    lastApplied = targetFbo->getHandle(cid);
                     buffer = buffers[lastShader - GL_COLOR_ATTACHMENT0_EXT];
-
-                    lastApplied = mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT]->getHandle(cid);
                 }
                 else
                 {
-                    mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT]->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+                    const auto& targetFbo = mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT];
+                    targetFbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
+                    lastApplied = targetFbo->getHandle(cid);
                     lastDraw = buffer[0];
                     std::swap(buffer[0], buffer[1]);
-
-                    lastApplied = mFbos[buffer[0] - GL_COLOR_ATTACHMENT0_EXT]->getHandle(cid);
                 }
 
                 state.pushStateSet(pass.mStateSet);
@@ -362,7 +402,8 @@ namespace MWRender
             ext->glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, 0);
             lastApplied = 0;
 
-            resolveViewport->apply(state);
+            if (resolveViewport)
+                resolveViewport->apply(state);
             state.pushStateSet(mMultiviewResolveStateSet);
             state.apply();
 
@@ -378,6 +419,5 @@ namespace MWRender
         }
 
         cacheEmptyUniformStacks(uniformMap, emptyUniformStacks);
-        mDirtyAttachments.clear();
     }
 }

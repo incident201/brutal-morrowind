@@ -1657,6 +1657,8 @@ namespace MWRender
             auto anim = entry.animation.get();
             if (!base || !anim)
             {
+                if (entry.hiddenActive)
+                    applyHiddenState(entry, false);
                 it = mPropEntries.erase(it);
                 continue;
             }

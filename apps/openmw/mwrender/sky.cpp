@@ -468,7 +468,8 @@ namespace MWRender
     {
         if (mSkyRootNode)
         {
-            mSkyRootNode->getParent(0)->removeChild(mSkyRootNode);
+            while (mSkyRootNode->getNumParents() > 0)
+                mSkyRootNode->getParent(0)->removeChild(mSkyRootNode);
             mSkyRootNode = nullptr;
         }
     }
@@ -645,12 +646,10 @@ namespace MWRender
             mCurrentParticleEffect = weather.getParticleEffect();
             mParticleOcclusion = weather.getOcclusionEnabled();
 
-            // cleanup old particles
-            if (mParticleEffect)
-            {
-                mParticleNode->removeChild(mParticleEffect);
-                mParticleEffect = nullptr;
-            }
+            // cleanup old particles and their ModularProgram children
+            if (mParticleNode)
+                mParticleNode->removeChildren(0, mParticleNode->getNumChildren());
+            mParticleEffect = nullptr;
 
             if (mCurrentParticleEffect.empty())
             {

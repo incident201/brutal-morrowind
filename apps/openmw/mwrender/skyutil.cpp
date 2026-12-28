@@ -1,5 +1,6 @@
 #include "skyutil.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -234,7 +235,17 @@ namespace MWRender
 
         float dt = MWBase::Environment::get().getFrameDuration();
 
-        float lastRatio = mLastRatio[osg::observer_ptr<osg::Camera>(camera)];
+        std::erase_if(mLastRatio, [](const auto& entry) {
+            osg::ref_ptr<osg::Camera> cam;
+            return !entry.first.lock(cam);
+        });
+
+        auto it = std::find_if(mLastRatio.begin(), mLastRatio.end(), [camera](const auto& entry) {
+            osg::ref_ptr<osg::Camera> cam;
+            return entry.first.lock(cam) && cam.get() == camera;
+        });
+
+        float lastRatio = (it != mLastRatio.end()) ? it->second : 0.f;
 
         float change = dt * 10;
 
@@ -243,7 +254,10 @@ namespace MWRender
         else
             visibleRatio = std::max(visibleRatio, lastRatio - change);
 
-        mLastRatio[osg::observer_ptr<osg::Camera>(camera)] = visibleRatio;
+        if (it != mLastRatio.end())
+            it->second = visibleRatio;
+        else if (camera)
+            mLastRatio.emplace_back(osg::observer_ptr<osg::Camera>(camera), visibleRatio);
 
         return visibleRatio;
     }

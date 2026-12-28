@@ -1625,7 +1625,9 @@ namespace MWRender
 
     osg::MatrixTransform* Animation::getBoneTransform(std::string_view bone)
     {
-        auto it = getNodeMap().find(bone);
+        getNodeMap();
+        std::lock_guard<std::mutex> lock(mNodeMapMutex);
+        auto it = mNodeMap.find(bone);
         return it == mNodeMap.end() ? nullptr : it->second.get();
     }
 
@@ -1927,7 +1929,15 @@ namespace MWRender
     void Animation::clearAnimSources()
     {
         mStates.clear();
-        for (const auto& [name, node] : mNodeMap)
+        std::vector<osg::ref_ptr<osg::MatrixTransform>> nodes;
+        {
+            std::lock_guard<std::mutex> lock(mNodeMapMutex);
+            nodes.reserve(mNodeMap.size());
+            for (const auto& [name, node] : mNodeMap)
+                if (node)
+                    nodes.push_back(node);
+        }
+        for (const auto& node : nodes)
         {
             osg::UserDataContainer* data = node->getUserDataContainer();
             if (!data)
@@ -2595,6 +2605,10 @@ namespace MWRender
 
     void Animation::setBoneLocalMatrix(std::string_view bone, const osg::Matrixf& local)
     {
+        const float* p = local.ptr();
+        for (int i = 0; i < 16; ++i)
+            if (!std::isfinite(p[i]))
+                return;
         if (const auto found = getNodeMap().find(bone); found != getNodeMap().end())
         {
             setRagdollSleeping(false);
@@ -3003,7 +3017,7 @@ namespace MWRender
             return;
         setRagdollSleeping(false);
         ActiveControllersVector recovery;
-        if (recoveryDuration>0.f)
+        if (std::isfinite(recoveryDuration) && recoveryDuration > 0.f)
         {
             mRagdollRecoveryProgress=std::make_shared<float>(0.f);
             mRagdollRecoveryDuration=recoveryDuration;
@@ -4416,7 +4430,8 @@ namespace MWRender
             if (mGlowUpdater)
                 mObjectRoot->removeUpdateCallback(mGlowUpdater);
             previousStateset = mObjectRoot->getStateSet();
-            mObjectRoot->getParent(0)->removeChild(mObjectRoot);
+            while (mObjectRoot->getNumParents() > 0)
+                mObjectRoot->getParent(0)->removeChild(mObjectRoot);
         }
         mGlowUpdater = nullptr;
         mObjectRoot = nullptr;
@@ -4807,6 +4822,16 @@ namespace MWRender
             return found->second;
     }
 
+    bool Animation::hasNodeReadOnly(std::string_view name) const
+    {
+        if (!mNodeMapCreated.load(std::memory_order_acquire))
+            return false;
+        std::lock_guard<std::mutex> lock(mNodeMapMutex);
+        if (!mNodeMapCreated.load(std::memory_order_relaxed))
+            return false;
+        return mNodeMap.find(name) != mNodeMap.end();
+    }
+
     std::optional<osg::Matrixf> Animation::getNodeWorldTransform(std::string_view name) const
     {
         const auto& nodes = getNodeMap();
@@ -5016,16 +5041,22 @@ namespace MWRender
         // Only the scene owner may touch the batch registry. Destruction can run in UnrefQueue.
         if (mCorpseBatcher)
             mCorpseBatcher->unbake(mPtr.mRef);
+        removeStuckProjectiles();
         removeFromSceneImpl();
     }
 
     void Animation::removeFromSceneImpl()
     {
-        if (mGlowLight != nullptr)
-            mInsert->removeChild(mGlowLight);
+        if (mInsert != nullptr)
+        {
+            if (mGlowLight != nullptr)
+                mInsert->removeChild(mGlowLight);
 
-        if (mObjectRoot != nullptr)
-            mInsert->removeChild(mObjectRoot);
+            if (mObjectRoot != nullptr)
+                mInsert->removeChild(mObjectRoot);
+        }
+        mGlowLight = nullptr;
+        mObjectRoot = nullptr;
     }
 
     void Animation::animationEnded(AnimState& state) const

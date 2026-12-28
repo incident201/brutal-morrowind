@@ -1,5 +1,6 @@
 #include "screenshotmanager.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -19,17 +20,24 @@ namespace MWRender
     {
     public:
         NotifyDrawCompletedCallback()
-            : mDone(false)
+            : mArmed(false)
+            , mDone(true)
             , mFrame(0)
         {
         }
 
         void operator()(osg::RenderInfo& renderInfo) const override
         {
+            if (!mArmed.load(std::memory_order_acquire))
+                return;
             std::lock_guard<std::mutex> lock(mMutex);
-            if (renderInfo.getState()->getFrameStamp()->getFrameNumber() >= mFrame && !mDone)
+            if (!mArmed.load(std::memory_order_relaxed))
+                return;
+            if (renderInfo.getState() && renderInfo.getState()->getFrameStamp()
+                && renderInfo.getState()->getFrameStamp()->getFrameNumber() >= mFrame && !mDone)
             {
                 mDone = true;
+                mArmed.store(false, std::memory_order_release);
                 mCondition.notify_one();
             }
         }
@@ -37,9 +45,7 @@ namespace MWRender
         void waitTillDone()
         {
             std::unique_lock<std::mutex> lock(mMutex);
-            if (mDone)
-                return;
-            mCondition.wait(lock);
+            mCondition.wait(lock, [this]() { return mDone; });
         }
 
         void reset(unsigned int frame)
@@ -47,8 +53,10 @@ namespace MWRender
             std::lock_guard<std::mutex> lock(mMutex);
             mDone = false;
             mFrame = frame;
+            mArmed.store(true, std::memory_order_release);
         }
 
+        mutable std::atomic<bool> mArmed;
         mutable std::condition_variable mCondition;
         mutable std::mutex mMutex;
         mutable bool mDone;
@@ -66,19 +74,30 @@ namespace MWRender
         }
         void drawImplementation(osg::RenderInfo& renderInfo, const osg::Drawable* /*drawable*/) const override
         {
-            int screenW = static_cast<int>(renderInfo.getCurrentCamera()->getViewport()->width());
-            int screenH = static_cast<int>(renderInfo.getCurrentCamera()->getViewport()->height());
+            const osg::Camera* camera = renderInfo.getCurrentCamera();
+            if (!camera)
+                return;
+            const osg::Viewport* viewport = camera->getViewport();
+            if (!viewport)
+                return;
+
+            int screenW = static_cast<int>(viewport->width());
+            int screenH = static_cast<int>(viewport->height());
             if (Stereo::getStereo())
             {
                 auto eyeRes = Stereo::Manager::instance().eyeResolution();
                 screenW = eyeRes.x();
                 screenH = eyeRes.y();
             }
+            if (screenW <= 0 || screenH <= 0 || mWidth <= 0 || mHeight <= 0)
+                return;
             double imageaspect = double(mWidth) / double(mHeight);
             int leftPadding = std::max(0, static_cast<int>(screenW - screenH * imageaspect) / 2);
             int topPadding = std::max(0, static_cast<int>(screenH - screenW / imageaspect) / 2);
             int width = screenW - leftPadding * 2;
             int height = screenH - topPadding * 2;
+            if (width <= 0 || height <= 0)
+                return;
 
             mImage->readPixels(leftPadding, topPadding, width, height, GL_RGB, GL_UNSIGNED_BYTE);
             mImage->scaleImage(mWidth, mHeight, 1);
@@ -94,9 +113,22 @@ namespace MWRender
         : mViewer(viewer)
         , mDrawCompleteCallback(new NotifyDrawCompletedCallback)
     {
+        if (mViewer && mViewer->getCamera())
+            mViewer->getCamera()->addFinalDrawCallback(mDrawCompleteCallback);
     }
 
-    ScreenshotManager::~ScreenshotManager() {}
+    ScreenshotManager::~ScreenshotManager()
+    {
+        if (mViewer && mViewer->getCamera() && mDrawCompleteCallback)
+        {
+            const bool wasRunning = mViewer->areThreadsRunning();
+            if (wasRunning)
+                mViewer->stopThreading();
+            mViewer->getCamera()->removeFinalDrawCallback(mDrawCompleteCallback);
+            if (wasRunning)
+                mViewer->startThreading();
+        }
+    }
 
     void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
     {
@@ -111,7 +143,6 @@ namespace MWRender
 
         // Ref https://gitlab.com/OpenMW/openmw/-/issues/6013
         mDrawCompleteCallback->reset(mViewer->getFrameStamp()->getFrameNumber());
-        mViewer->getCamera()->setFinalDrawCallback(mDrawCompleteCallback);
         mViewer->eventTraversal();
         mViewer->updateTraversal();
         // This extra traversal resets procedural hand poses. Reuse the last

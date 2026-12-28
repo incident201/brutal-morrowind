@@ -1,10 +1,20 @@
+#include "apps/openmw/mwbase/environment.hpp"
+#include "apps/openmw/mwclass/container.hpp"
 #include "apps/openmw/mwmechanics/wristcontact.hpp"
 #include "apps/openmw/mwrender/camera.hpp"
 #include "apps/openmw/mwrender/swordsegmentintersector.hpp"
+#include "apps/openmw/mwrender/weaponactoranimation.hpp"
 #include "apps/openmw/mwrender/weaponsweep.hpp"
+#include "apps/openmw/mwworld/esmstore.hpp"
+#include "apps/openmw/mwworld/livecellref.hpp"
+#include "apps/openmw/mwworld/worldimp.hpp"
+#include "apps/openmw/mwworld/worldmodel.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <memory>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -12,6 +22,7 @@
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
 
+#include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadweap.hpp>
 
 namespace
@@ -1036,5 +1047,134 @@ namespace
         EXPECT_NEAR(hit.layers[0].ratio, 0.3f, 1e-3f);
         EXPECT_EQ(hit.layers[1].refnum, refB);
         EXPECT_NEAR(hit.layers[1].ratio, 0.7f, 1e-3f);
+    }
+
+    TEST(WeaponSweepTest, ActiveSweepRegistryIsThreadSafeAndUnregistersOnRemoveFromScene)
+    {
+        class TestWeaponActorAnimation final : public MWRender::WeaponActorAnimation
+        {
+        public:
+            using MWRender::WeaponActorAnimation::WeaponActorAnimation;
+            void reloadBrutalAnimations() override {}
+            osg::Node* getPartNode(ESM::PartReferenceType) const override { return nullptr; }
+
+        protected:
+            osg::Group* getArrowBone() override { return nullptr; }
+            osg::Node* getWeaponNode() override { return nullptr; }
+            Resource::ResourceSystem* getResourceSystem() override { return nullptr; }
+            void showWeapon(bool) override {}
+        };
+
+        MWBase::Environment env;
+        MWWorld::World world{ nullptr, -1, {}, {} };
+        env.setWorld(world);
+        env.setWorldModel(world.getWorldModel());
+        env.setESMStore(world.getStore());
+        MWClass::Container::registerSelf();
+
+        ESM::Container cont;
+        cont.blank();
+        cont.mId = ESM::RefId::stringRefId("sweep_registry_test");
+        world.getStore().insertStatic(cont);
+
+        auto makeLiveRef = [&](unsigned index) {
+            ESM::CellRef ref;
+            ref.blank();
+            ref.mRefID = cont.mId;
+            ref.mRefNum = ESM::RefNum{ .mIndex = index, .mContentFile = 0 };
+            return std::make_unique<MWWorld::LiveCellRef<ESM::Container>>(ref, &cont);
+        };
+
+        constexpr std::size_t kActorCount = 8;
+        std::vector<std::unique_ptr<MWWorld::LiveCellRef<ESM::Container>>> liveRefs;
+        std::vector<osg::ref_ptr<osg::Group>> roots;
+        std::vector<osg::ref_ptr<TestWeaponActorAnimation>> anims;
+        liveRefs.reserve(kActorCount);
+        roots.reserve(kActorCount);
+        anims.reserve(kActorCount);
+
+        for (std::size_t i = 0; i < kActorCount; ++i)
+        {
+            liveRefs.push_back(makeLiveRef(static_cast<unsigned>(i + 1)));
+            roots.emplace_back(new osg::Group);
+            anims.emplace_back(new TestWeaponActorAnimation(MWWorld::Ptr(liveRefs.back().get()), roots.back(), nullptr));
+        }
+
+        // Verify removeFromScene() unregisters an active sweep while the animation is still alive
+        // (before deferred destruction in UnrefQueue).
+        {
+            auto& anim = anims[0];
+            MWRender::WeaponSweepRequest req;
+            req.swingId = 42u;
+            req.meleeActive = true;
+            anim->configureWeaponSweep(req);
+            EXPECT_TRUE(anim->hasActiveWeaponSweep());
+            EXPECT_TRUE(MWRender::WeaponActorAnimation::isActiveSweepAnimation(anim.get()));
+            const auto before = MWRender::WeaponActorAnimation::snapshotActiveSweepAnimations();
+            EXPECT_NE(std::find(before.begin(), before.end(), anim.get()), before.end());
+
+            anim->removeFromScene();
+            EXPECT_FALSE(anim->hasActiveWeaponSweep());
+            EXPECT_FALSE(MWRender::WeaponActorAnimation::isActiveSweepAnimation(anim.get()));
+            const auto after = MWRender::WeaponActorAnimation::snapshotActiveSweepAnimations();
+            EXPECT_EQ(std::find(after.begin(), after.end(), anim.get()), after.end());
+
+            // Calling removeFromScene() again must remain idempotent.
+            anim->removeFromScene();
+            EXPECT_FALSE(MWRender::WeaponActorAnimation::isActiveSweepAnimation(anim.get()));
+        }
+
+        // Verify concurrent registration, erasure, snapshot, and lookup across threads.
+        std::atomic<bool> done{ false };
+        std::vector<std::thread> writers;
+        constexpr std::size_t kWriters = 4;
+        writers.reserve(kWriters);
+        for (std::size_t t = 0; t < kWriters; ++t)
+        {
+            writers.emplace_back([&, t]() {
+                auto* a = anims[t * 2].get();
+                auto* b = anims[t * 2 + 1].get();
+                MWRender::WeaponSweepRequest activeReq;
+                activeReq.meleeActive = true;
+                for (int iter = 0; iter < 400; ++iter)
+                {
+                    activeReq.swingId = static_cast<std::uint64_t>(iter + 1);
+                    a->configureWeaponSweep(activeReq);
+                    b->configureWeaponSweep(activeReq);
+                    a->disarmWeaponSweep();
+                    b->removeFromScene();
+                }
+                a->removeFromScene();
+                b->removeFromScene();
+            });
+        }
+
+        std::vector<std::thread> readers;
+        readers.reserve(2);
+        for (int r = 0; r < 2; ++r)
+        {
+            readers.emplace_back([&]() {
+                while (!done.load(std::memory_order_acquire))
+                {
+                    const auto snap = MWRender::WeaponActorAnimation::snapshotActiveSweepAnimations();
+                    for (auto* ptr : snap)
+                        (void)MWRender::WeaponActorAnimation::isActiveSweepAnimation(ptr);
+                    for (const auto& anim : anims)
+                        (void)MWRender::WeaponActorAnimation::isActiveSweepAnimation(anim.get());
+                }
+            });
+        }
+
+        for (auto& w : writers)
+            w.join();
+        done.store(true, std::memory_order_release);
+        for (auto& r : readers)
+            r.join();
+
+        for (const auto& anim : anims)
+            EXPECT_FALSE(MWRender::WeaponActorAnimation::isActiveSweepAnimation(anim.get()));
+        const auto finalSnap = MWRender::WeaponActorAnimation::snapshotActiveSweepAnimations();
+        for (const auto& anim : anims)
+            EXPECT_EQ(std::find(finalSnap.begin(), finalSnap.end(), anim.get()), finalSnap.end());
     }
 }

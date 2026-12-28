@@ -627,6 +627,11 @@ namespace MWRender
         {
             for (const auto& surface : articulatedSurfaces)
                 surface->prepare();
+            for (const auto& group : { lower, upper })
+                if (group)
+                    for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                        if (auto* rim = dynamic_cast<CutRim*>(group->getChild(i)))
+                            rim->prepare();
         }
         void clearDecals()
         {
@@ -931,7 +936,12 @@ namespace MWRender
             const float safeScale = std::max(1.f, scale);
             const float maxExtent = 40.f * safeScale;
             const float maxGap = 4.f * safeScale;
-            const auto neckInv = osg::Matrixd::inverse(neck), headInv = osg::Matrixd::inverse(head);
+            osg::Matrixd neckInv, headInv;
+            if (!neckInv.invert(osg::Matrixd(neck)) || !headInv.invert(osg::Matrixd(head)))
+            {
+                failure = 2;
+                return false;
+            }
             headInNeck = osg::Matrixd(head) * neckInv;
             bloodNeckInverse = neckInv;
             bloodHeadInverse = headInv;
@@ -1011,7 +1021,7 @@ namespace MWRender
                     triAction.reserve(triangles.triangles.size());
                 for (const auto& tri : triangles.triangles)
                 {
-                    if (tri[0]>=p->size()||tri[1]>=p->size()||tri[2]>=p->size()) return false;
+                    if (tri[0]>=p->size()||tri[1]>=p->size()||tri[2]>=p->size()) { failure = 10; return false; }
                     ++sourceTriangles;
                     std::vector<Vertex> input;
                     osg::Vec3f face=((*p)[tri[1]]-(*p)[tri[0]])^((*p)[tri[2]]-(*p)[tri[0]]); face.normalize();
@@ -1129,7 +1139,7 @@ namespace MWRender
                         }
                     }
                     auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(snapshot.sourceDrawable.get());
-                    if (!rig) return false;
+                    if (!rig) { failure = 11; return false; }
                     auto source = std::make_shared<ArticulatedSource>();
                     source->sourceDrawable = snapshot.sourceDrawable;
                     source->snapshotGeometry = snapshot.geometry;

@@ -1,10 +1,14 @@
 #ifndef OPENMW_MWRENDER_SKYUTIL_H
 #define OPENMW_MWRENDER_SKYUTIL_H
 
+#include <utility>
+#include <vector>
+
 #include <osg/Matrixf>
 #include <osg/Texture2D>
 #include <osg/Transform>
 #include <osg/Vec4f>
+#include <osg/observer_ptr>
 
 #include <osgParticle/ConstantRateCounter>
 #include <osgParticle/Shooter>
@@ -138,12 +142,13 @@ namespace MWRender
 
     protected:
         float getVisibleRatio(osg::Camera* camera);
+        std::size_t getTrackedCameraCount() const { return mLastRatio.size(); }
 
     private:
         osg::ref_ptr<osg::OcclusionQueryNode> mOcclusionQueryVisiblePixels;
         osg::ref_ptr<osg::OcclusionQueryNode> mOcclusionQueryTotalPixels;
 
-        std::map<osg::observer_ptr<osg::Camera>, float> mLastRatio;
+        std::vector<std::pair<osg::observer_ptr<osg::Camera>, float>> mLastRatio;
     };
 
     class AtmosphereUpdater : public SceneUtil::StateSetUpdater

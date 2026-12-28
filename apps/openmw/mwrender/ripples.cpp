@@ -237,6 +237,8 @@ namespace MWRender
             return;
 
         osg::State& state = *renderInfo.getState();
+        if (!state.getFrameStamp())
+            return;
         const std::size_t currentFrame = state.getFrameStamp()->getFrameNumber() % 2;
         const State& frameState = mState[currentFrame];
         if (frameState.mPaused)
@@ -244,7 +246,10 @@ namespace MWRender
             return;
         }
 
-        osg::GLExtensions& ext = *state.get<osg::GLExtensions>();
+        osg::GLExtensions* extPtr = state.get<osg::GLExtensions>();
+        if (!extPtr)
+            return;
+        osg::GLExtensions& ext = *extPtr;
         const unsigned contextID = state.getContextID();
 
         GLint prevFbo = 0;
@@ -273,37 +278,45 @@ namespace MWRender
             if (prevScissor)
                 glEnable(GL_SCISSOR_TEST);
             ext.glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(prevFbo));
+            if (mUseCompute)
+                ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             if (!frameState.mSimulate)
                 return;
         }
 
-        const auto bindImage = [&](osg::Texture2D* texture, GLuint index, GLenum access) {
+        const auto bindImage = [&](osg::Texture2D* texture, GLuint index, GLenum access) -> bool {
             osg::Texture::TextureObject* to = texture->getTextureObject(contextID);
             if (!to || texture->isDirty(contextID))
             {
                 state.applyTextureAttribute(index, texture);
                 to = texture->getTextureObject(contextID);
             }
+            if (!to)
+                return false;
             ext.glBindImageTexture(index, to->id(), 0, GL_FALSE, 0, access, GL_RGBA16F);
+            return true;
         };
 
         // PASS: Blot in all ripple spawners
         state.pushStateSet(frameState.mStateset);
         state.apply();
         state.applyAttribute(mProgramBlobber);
-        for (const auto& [name, stack] : state.getUniformMap())
+        if (const auto* po = state.getLastAppliedProgramObject())
         {
-            if (!stack.uniformVec.empty())
-                state.getLastAppliedProgramObject()->apply(*(stack.uniformVec.back().first));
+            for (const auto& [name, stack] : state.getUniformMap())
+            {
+                if (!stack.uniformVec.empty())
+                    po->apply(*(stack.uniformVec.back().first));
+            }
         }
 
         if (mUseCompute)
         {
-            bindImage(mTextures[1], 0, GL_WRITE_ONLY_ARB);
-            bindImage(mTextures[0], 1, GL_READ_ONLY_ARB);
-
-            ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
-            ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            if (bindImage(mTextures[1], 0, GL_WRITE_ONLY_ARB) && bindImage(mTextures[0], 1, GL_READ_ONLY_ARB))
+            {
+                ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
+                ext.glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            }
         }
         else
         {
@@ -316,18 +329,21 @@ namespace MWRender
         state.applyAttribute(mProgramSimulation);
         if (mUseCompute)
         {
-            bindImage(mTextures[0], 0, GL_WRITE_ONLY_ARB);
-            bindImage(mTextures[1], 1, GL_READ_ONLY_ARB);
-
-            ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
-            ext.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            if (bindImage(mTextures[0], 0, GL_WRITE_ONLY_ARB) && bindImage(mTextures[1], 1, GL_READ_ONLY_ARB))
+            {
+                ext.glDispatchCompute(sRTTSize / 16, sRTTSize / 16, 1);
+                ext.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            }
         }
         else
         {
-            for (const auto& [name, stack] : state.getUniformMap())
+            if (const auto* po = state.getLastAppliedProgramObject())
             {
-                if (!stack.uniformVec.empty())
-                    state.getLastAppliedProgramObject()->apply(*(stack.uniformVec.back().first));
+                for (const auto& [name, stack] : state.getUniformMap())
+                {
+                    if (!stack.uniformVec.empty())
+                        po->apply(*(stack.uniformVec.back().first));
+                }
             }
             mFBOs[0]->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
             state.applyTextureAttribute(0, mTextures[1]);

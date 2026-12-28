@@ -1,6 +1,7 @@
 #ifndef OPENMW_MWRENDER_RENDERPREWARM_H
 #define OPENMW_MWRENDER_RENDERPREWARM_H
 
+#include "cutsurface.hpp"
 #include "vismask.hpp"
 
 #include <osg/Geometry>
@@ -97,6 +98,29 @@ namespace MWRender
             void apply(osg::Drawable& drawable) override
             {
                 drawable.setCullingActive(false);
+                if (auto* surface = dynamic_cast<CutSurface*>(&drawable))
+                {
+                    surface->prepare();
+                    bool hasValidBounds = false;
+                    surface->applyToDrawBuffers([&](osg::Geometry& buffer) {
+                        if (buffer.getBoundingBox().valid())
+                            hasValidBounds = true;
+                    });
+                    if (!hasValidBounds && !surface->getBoundingBox().valid())
+                        return;
+                    auto completion = std::make_shared<Completion>();
+                    osg::ref_ptr<DrawCallback> callback = new DrawCallback(completion);
+                    surface->setUseDisplayList(false);
+                    surface->setDrawCallback(callback);
+                    const bool hasBuffers = surface->applyToDrawBuffers([&](osg::Geometry& buffer) {
+                        buffer.setCullingActive(false);
+                        buffer.setUseDisplayList(false);
+                        buffer.setDrawCallback(callback);
+                    });
+                    if (hasBuffers && surface->isCullEnabled())
+                        completions.push_back(std::move(completion));
+                    return;
+                }
                 if (!drawable.asGeometry() || !drawable.getBoundingBox().valid())
                     return;
                 auto completion = std::make_shared<Completion>();
@@ -171,7 +195,6 @@ namespace MWRender
             return false;
         }
 
-    private:
         void detach()
         {
             if (!mRoot)
@@ -181,6 +204,8 @@ namespace MWRender
                 mRoot->getParent(0)->removeChild(mRoot);
             mRoot = nullptr;
         }
+
+    private:
         osg::ref_ptr<osg::Group> mRoot;
         std::vector<std::shared_ptr<Completion>> mCompletions;
         unsigned mUpdates = 0;

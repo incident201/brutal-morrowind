@@ -26,6 +26,7 @@ namespace MWRender
     public:
         using ActorAnimation::ActorAnimation;
         ~WeaponActorAnimation() override;
+        void removeFromScene() override;
 
         virtual void reloadBrutalAnimations() = 0;
         std::map<std::string, osg::Vec3f> getShieldGeometryForAudit() const;

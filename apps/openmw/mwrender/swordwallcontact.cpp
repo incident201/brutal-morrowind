@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <unordered_set>
 
@@ -111,9 +112,15 @@ namespace MWRender
             return interpolateWeaponPose(a, b, t);
         }
 
-        std::unordered_set<WeaponActorAnimation*>& activeSweepRegistry()
+        struct ActiveSweepRegistry
         {
-            static std::unordered_set<WeaponActorAnimation*> registry;
+            std::mutex mutex;
+            std::unordered_set<WeaponActorAnimation*> animations;
+        };
+
+        ActiveSweepRegistry& activeSweepRegistry()
+        {
+            static ActiveSweepRegistry registry;
             return registry;
         }
     }
@@ -123,27 +130,41 @@ namespace MWRender
         setActiveSweepRegistered(false);
     }
 
+    void WeaponActorAnimation::removeFromScene()
+    {
+        disarmWeaponSweep();
+        clearNpcGuardPose();
+        clearNpcTwoHandGuardPose();
+        ActorAnimation::removeFromScene();
+    }
+
     void WeaponActorAnimation::setActiveSweepRegistered(bool registered)
     {
+        auto& reg = activeSweepRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
         if (mActiveSweepRegistered == registered)
             return;
         mActiveSweepRegistered = registered;
-        auto& reg = activeSweepRegistry();
         if (registered)
-            reg.insert(this);
+            reg.animations.insert(this);
         else
-            reg.erase(this);
+            reg.animations.erase(this);
     }
 
     std::vector<WeaponActorAnimation*> WeaponActorAnimation::snapshotActiveSweepAnimations()
     {
-        const auto& reg = activeSweepRegistry();
-        return std::vector<WeaponActorAnimation*>(reg.begin(), reg.end());
+        auto& reg = activeSweepRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        return std::vector<WeaponActorAnimation*>(reg.animations.begin(), reg.animations.end());
     }
 
     bool WeaponActorAnimation::isActiveSweepAnimation(const WeaponActorAnimation* anim)
     {
-        return anim != nullptr && activeSweepRegistry().contains(const_cast<WeaponActorAnimation*>(anim));
+        if (anim == nullptr)
+            return false;
+        auto& reg = activeSweepRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        return reg.animations.contains(const_cast<WeaponActorAnimation*>(anim));
     }
 
     const WeaponMeshGeometry& WeaponActorAnimation::getCachedParryWeaponMesh(osg::Node* weaponNode) const
@@ -1432,6 +1453,9 @@ namespace MWRender
                     double radians;
                     osg::Vec3f fold;
                     turn.getRotate(radians, fold);
+                    if (!std::isfinite(radians) || !std::isfinite(fold.x()) || !std::isfinite(fold.y())
+                        || !std::isfinite(fold.z()))
+                        return;
                     const int center = std::lround(osg::RadiansToDegrees(radians));
                     for (int d = std::max(0, center - spread); d <= std::min(fresh ? maxDegrees : 175, center + spread); ++d)
                         consider(fold, d, fallbackWithdrawal);

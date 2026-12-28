@@ -187,8 +187,11 @@ namespace MWRender::NpcGuardIk
         bounds.setTraversalNumber(visitor.getTraversalNumber());
         if (const auto* stamp = visitor.getFrameStamp())
         {
-            thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp = new osg::FrameStamp;
-            *reusableStamp = *stamp;
+            thread_local osg::ref_ptr<osg::FrameStamp> reusableStamp;
+            if (!reusableStamp || reusableStamp->referenceCount() > 1)
+                reusableStamp = new osg::FrameStamp(*stamp);
+            else
+                *reusableStamp = *stamp;
             bounds.setFrameStamp(reusableStamp.get());
         }
         bounds.setNodeMaskOverride(~0u);

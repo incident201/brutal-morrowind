@@ -331,17 +331,18 @@ namespace MWRender
         if (lod > getMaxLodLevel())
             return nullptr;
         GroundcoverChunkId id = std::make_tuple(center, size);
-        osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id);
-        if (obj)
+        if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
             return static_cast<osg::Node*>(obj.get());
-        else
-        {
-            InstanceMap instances;
-            collectInstances(instances, size, center);
-            osg::ref_ptr<osg::Node> node = createChunk(instances, center);
-            mCache->addEntryToObjectCache(id, node.get());
-            return node;
-        }
+
+        std::lock_guard<std::mutex> lock(mMissMutex);
+        if (osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
+            return static_cast<osg::Node*>(obj.get());
+
+        InstanceMap instances;
+        collectInstances(instances, size, center);
+        osg::ref_ptr<osg::Node> node = createChunk(instances, center);
+        mCache->addEntryToObjectCache(id, node.get());
+        return node;
     }
 
     Groundcover::Groundcover(

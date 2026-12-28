@@ -75,22 +75,25 @@ namespace MWRender
         // draws scene into primary attachments
         bin->drawImplementation(renderInfo, previous);
 
-        if (!mPostPass)
+        if (!mPostPass || !opaqueFbo)
             return;
 
         opaqueFbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
 
         // draw transparent post-pass to populate a postprocess friendly depth texture with alpha-clipped geometry
 
-        unsigned int numToPop = previous ? osgUtil::StateGraph::numToPop(previous->_parent) : 0;
+        unsigned int numToPop = (previous && previous->_parent) ? osgUtil::StateGraph::numToPop(previous->_parent) : 0;
         if (numToPop > 1)
             numToPop--;
-        unsigned int insertStateSetPosition = state.getStateSetStackSize() - numToPop;
+        const unsigned int stackSize = state.getStateSetStackSize();
+        const unsigned int insertStateSetPosition = numToPop <= stackSize ? (stackSize - numToPop) : 0;
 
         state.insertStateSet(insertStateSetPosition, mStateSet);
         for (auto rit = bin->getRenderLeafList().begin(); rit != bin->getRenderLeafList().end(); rit++)
         {
             osgUtil::RenderLeaf* rl = *rit;
+            if (!rl || !rl->_parent || !rl->_drawable)
+                continue;
             const osg::StateSet* ss = rl->_parent->getStateSet();
 
             if (rl->_drawable->getNodeMask() == Mask_ParticleSystem)
@@ -99,7 +102,7 @@ namespace MWRender
             if (mWater && rl->_drawable.get() == mWater->getDrawable())
                 continue;
 
-            if (ss->getAttribute(osg::StateAttribute::MATERIAL))
+            if (ss && ss->getAttribute(osg::StateAttribute::MATERIAL))
             {
                 const SceneUtil::Material* mat
                     = static_cast<const SceneUtil::Material*>(ss->getAttribute(osg::StateAttribute::MATERIAL));

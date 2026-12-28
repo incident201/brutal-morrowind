@@ -2552,6 +2552,11 @@ namespace MWRender
     void LimbSeveringGeometry::prepareDrawBuffers()
     {
         for (const auto& surface : surfaces) surface->prepare();
+        for (const auto& region : regions)
+            if (region)
+                for (unsigned i = 0; i < region->getNumChildren(); ++i)
+                    if (auto* rim = dynamic_cast<CutRim*>(region->getChild(i)))
+                        rim->prepare();
         for (const auto& cut : cuts)
             for (const auto& side : cut.caps)
                 for (unsigned i = 0; i < side->getNumChildren(); ++i)

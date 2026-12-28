@@ -148,9 +148,10 @@ namespace MWRender
 
             std::optional<Vec> position() const
             {
-                if (!node)
+                osg::ref_ptr<osg::MatrixTransform> locked;
+                if (!node.lock(locked))
                     return {};
-                const auto paths = node->getParentalNodePaths();
+                const auto paths = locked->getParentalNodePaths();
                 if (paths.empty())
                     return {};
                 return SceneUtil::computeLocalToWorldUnmasked(paths.front()).getTrans();
@@ -158,14 +159,15 @@ namespace MWRender
 
             void rotate(Vec degrees)
             {
-                if (!node || node->getNumParents() != 1)
+                osg::ref_ptr<osg::MatrixTransform> locked;
+                if (!node.lock(locked) || locked->getNumParents() != 1)
                     return;
                 if (!std::isfinite(degrees.x()) || !std::isfinite(degrees.y()) || !std::isfinite(degrees.z()))
                     return;
                 const float angle = degrees.normalize();
                 if (!std::isfinite(angle) || angle < .001f)
                     return;
-                const auto paths = node->getParent(0)->getParentalNodePaths();
+                const auto paths = locked->getParent(0)->getParentalNodePaths();
                 if (paths.empty())
                     return;
                 const auto parent = SceneUtil::computeLocalToWorldUnmasked(paths.front());
@@ -176,16 +178,17 @@ namespace MWRender
                 if (!std::isfinite(axis.x()) || !std::isfinite(axis.y()) || !std::isfinite(axis.z())
                     || axis.normalize() < .001f)
                     return;
-                source = node->getMatrix();
+                source = locked->getMatrix();
                 auto local = *source * osg::Matrixf::rotate(osg::DegreesToRadians(angle), axis);
                 local.setTrans(source->getTrans());
-                node->setMatrix(local);
+                locked->setMatrix(local);
             }
 
             void restore()
             {
-                if (node.valid() && source)
-                    node->setMatrix(*source);
+                osg::ref_ptr<osg::MatrixTransform> locked;
+                if (source && node.lock(locked))
+                    locked->setMatrix(*source);
                 source.reset();
             }
         };
@@ -250,7 +253,7 @@ namespace MWRender
             // On a horizontal or incomplete rig confine the response to the head and neck.
             Vec spine = neck && waist ? *neck - *waist : Vec();
             const float span = spine.normalize();
-            if (span < 1.f || spine.z() < .55f || !bones[Chest].node)
+            if (!(span >= 1.f) || !(spine.z() >= .55f) || !bones[Chest].node)
             {
                 Vec axis = skull && neck ? *skull - *neck : up;
                 const float length = axis.normalize();
@@ -401,7 +404,9 @@ namespace MWRender
 
     void ActorAnimation::applyHitPose()
     {
-        if (mHitPose && !mHitPose->applied && !isRagdollPose() && mHitPose->root.get() == mObjectRoot.get())
+        osg::ref_ptr<osg::Node> root;
+        if (mHitPose && !mHitPose->applied && !isRagdollPose() && mHitPose->root.lock(root)
+            && root.get() == mObjectRoot.get())
             mHitPose->apply(*this);
     }
 
@@ -427,8 +432,9 @@ namespace MWRender
         if (!mHitPose)
             return;
         restoreGuardAndHitPoses();
-        if (mHitPose->root.valid())
-            mHitPose->root->removeUpdateCallback(mHitPose->callback);
+        osg::ref_ptr<osg::Node> root;
+        if (mHitPose->root.lock(root))
+            root->removeUpdateCallback(mHitPose->callback);
         mHitPose.reset();
     }
 
@@ -445,8 +451,12 @@ namespace MWRender
         if (!mObjectRoot || isRagdollPose() || isRagdollRecovering() || !canReact(stats) || !std::isfinite(force)
             || stroke.normalize() < .001f)
             return;
-        if (mHitPose && mHitPose->root.get() != mObjectRoot.get())
-            clearHitPose();
+        if (mHitPose)
+        {
+            osg::ref_ptr<osg::Node> root;
+            if (!mHitPose->root.lock(root) || root.get() != mObjectRoot.get())
+                clearHitPose();
+        }
         if (!mHitPose)
         {
             mHitPose = std::make_shared<HitPose>(*this);
@@ -465,12 +475,15 @@ namespace MWRender
 
     void ActorAnimation::updateHitPose(float dt)
     {
+        if (!std::isfinite(dt) || dt < 0.f)
+            return;
         restoreGuardAndHitPoses();
         auto& pose = *mHitPose;
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         pose.age += dt;
-        if (pose.age >= poseDuration || pose.root.get() != mObjectRoot.get() || isRagdollPose() || isRagdollRecovering()
-            || !canReact(stats))
+        osg::ref_ptr<osg::Node> root;
+        if (pose.age >= poseDuration || !pose.root.lock(root) || root.get() != mObjectRoot.get() || isRagdollPose()
+            || isRagdollRecovering() || !canReact(stats))
         {
             clearHitPose();
             return;

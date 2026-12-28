@@ -2,6 +2,8 @@
 #define OPENMW_MWRENDER_PINGPONGCANVAS_H
 
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <optional>
 
 #include <osg/FrameBufferObject>
@@ -33,10 +35,11 @@ namespace MWRender
 
         void resizeGLObjectBuffers(unsigned int maxSize) override;
 
-        void dirty() { mDirty = true; }
+        void dirty() { mDirty.store(true, std::memory_order_release); }
 
         void setDirtyAttachments(const std::vector<Fx::Types::RenderTarget>& attachments)
         {
+            std::lock_guard<std::mutex> lock(mDirtyAttachmentsMutex);
             mDirtyAttachments = attachments;
         }
 
@@ -77,7 +80,8 @@ namespace MWRender
         osg::ref_ptr<osg::Texture> mTextureNormals;
         osg::ref_ptr<osg::Texture> mTextureDistortion;
 
-        mutable bool mDirty = false;
+        mutable std::atomic<bool> mDirty{ false };
+        mutable std::mutex mDirtyAttachmentsMutex;
         mutable std::vector<Fx::Types::RenderTarget> mDirtyAttachments;
         mutable osg::ref_ptr<osg::Viewport> mRenderViewport;
         mutable osg::ref_ptr<osg::FrameBufferObject> mMultiviewResolveFramebuffer;

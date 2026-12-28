@@ -24,10 +24,15 @@ namespace MWRender
         if (ESM::isEsm4Ext(cellIndex.mWorldspace))
         {
             const ESM4::World* worldspace = world.getStore().get<ESM4::World>().find(cellIndex.mWorldspace);
-            if (!worldspace->mParent.isZeroOrUnset() && worldspace->mParentUseFlags & ESM4::World::UseFlag_Land)
+            if (worldspace && !worldspace->mParent.isZeroOrUnset()
+                && worldspace->mParentUseFlags & ESM4::World::UseFlag_Land)
                 cellIndex.mWorldspace = worldspace->mParent;
         }
 
+        if (const auto cached = mCache->getRefFromObjectCacheOrNone(cellIndex))
+            return *cached;
+
+        std::lock_guard<std::mutex> lock(mMissMutex);
         if (const auto cached = mCache->getRefFromObjectCacheOrNone(cellIndex))
             return *cached;
 

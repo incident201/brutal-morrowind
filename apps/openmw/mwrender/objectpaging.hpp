@@ -56,6 +56,8 @@ namespace MWRender
         float mMinSizeMergeFactor;
         float mMinSizeCostMultiplier;
 
+        std::mutex mMissMutex;
+
         std::mutex mRefTrackerMutex;
         struct RefTracker
         {

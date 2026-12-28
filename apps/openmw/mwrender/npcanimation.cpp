@@ -1233,16 +1233,30 @@ namespace MWRender
 
     void NpcAnimation::attachLeftWeaponMount(const osg::Matrixf& grip)
     {
-        if (auto existing = mNodeMap.find(sBrutalLeftWeaponBone); existing != mNodeMap.end())
+        osg::ref_ptr<osg::MatrixTransform> existingMount;
         {
-            existing->second->setMatrix(grip);
+            std::lock_guard lock(mNodeMapMutex);
+            if (auto existing = mNodeMap.find(sBrutalLeftWeaponBone); existing != mNodeMap.end())
+                existingMount = existing->second;
+        }
+        if (existingMount)
+        {
+            existingMount->setMatrix(grip);
             return;
         }
-        if (const auto hand = getNodeMap().find("Bip01 L Hand"); hand != getNodeMap().end())
+        getNodeMap();
+        osg::ref_ptr<osg::MatrixTransform> hand;
+        {
+            std::lock_guard lock(mNodeMapMutex);
+            if (auto it = mNodeMap.find("Bip01 L Hand"); it != mNodeMap.end())
+                hand = it->second;
+        }
+        if (hand)
         {
             osg::ref_ptr<osg::MatrixTransform> mount = new osg::MatrixTransform(grip);
             mount->setName(std::string(sBrutalLeftWeaponBone));
-            hand->second->addChild(mount);
+            hand->addChild(mount);
+            std::lock_guard lock(mNodeMapMutex);
             mNodeMap.emplace(mount->getName(), mount);
         }
     }
@@ -2040,11 +2054,28 @@ namespace MWRender
 
     void NpcAnimation::removeFromScene()
     {
-        // Release requests and stop looping part sounds on the main thread before deferred destruction.
+        // Release requests, stop looping part sounds, and clean up live scene/cross-actor state
+        // on the main thread before deferred destruction in UnrefQueue.
         stopPartSounds();
+        mAmmunition.reset();
+        mScabbard.reset();
+        mHolsteredShield.reset();
+        mKickPose = {};
+        mCachedKickElevRad.store(0.1623f, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(mCachedKickMutex);
+            mCachedKickBootWorld.reset();
+        }
         mWeaponPreloads.clear();
         mWeaponPreloader.reset();
-        ActorAnimation::removeFromScene();
+        mDecapitationRenderPrewarm.reset();
+        clearBrutalThrownDagger();
+        restoreTransientPose();
+        clearRagdollGarmentCoverage();
+        mGarmentAudit.reset();
+        resetBodyAwareness();
+        resetPlayerShadow();
+        WeaponActorAnimation::removeFromScene();
     }
 
     void NpcAnimation::refreshWeaponPreloads()
@@ -2131,6 +2162,8 @@ namespace MWRender
         mSwimBodyEnterBlend = 0.f;
         mSwimBodyTrailBlend = 0.f;
         mSwimBodyHasPrevOrigin = false;
+        if (mBodyAwarenessAnimation)
+            mBodyAwarenessAnimation->removeFromScene();
         mBodyAwarenessAnimation = nullptr;
         if (mBodyAwarenessRoot)
             mInsert->removeChild(mBodyAwarenessRoot);
@@ -2196,6 +2229,8 @@ namespace MWRender
                 mObjectRoot->removeCullCallback(mPlayerShadowCullCallback);
             mPlayerShadowCullCallback = nullptr;
         }
+        if (mPlayerShadowAnimation)
+            mPlayerShadowAnimation->removeFromScene();
         mPlayerShadowAnimation = nullptr;
         if (mPlayerShadowRoot)
             mInsert->removeChild(mPlayerShadowRoot);
@@ -2668,7 +2703,7 @@ namespace MWRender
     {
         if (!mBodyAwarenessAnimation)
             return std::nullopt;
-        const auto neck = mBodyAwarenessAnimation->getBoneWorldMatrix("Bip01 Neck");
+        const auto neck = mBodyAwarenessAnimation->tryGetBoneWorldMatrixReadOnly("Bip01 Neck");
         if (!neck)
             return std::nullopt;
         return osg::Vec3f(neck->getTrans());
@@ -5474,6 +5509,8 @@ namespace MWRender
         if (mBodyAwareness || mShadowOnly || mPtr != MWMechanics::getPlayer())
         {
             mKickPose.active = false;
+            std::lock_guard<std::mutex> lock(mCachedKickMutex);
+            mCachedKickBootWorld.reset();
             return;
         }
         std::string activeGroup;
@@ -5490,6 +5527,8 @@ namespace MWRender
             mKickPose.locked = false;
             mKickPose.hasStartFoot = false;
             mKickPose.group.clear();
+            std::lock_guard<std::mutex> lock(mCachedKickMutex);
+            mCachedKickBootWorld.reset();
             return;
         }
 
@@ -5542,6 +5581,8 @@ namespace MWRender
         }
         if (elapsed >= 0.34f)
             mKickPose.locked = true;
+        mCachedKickElevRad.store(mKickPose.currentElevRad, std::memory_order_relaxed);
+        updateCachedProceduralKickBoot();
     }
 
     void NpcAnimation::notifyKickContact()
@@ -5552,8 +5593,13 @@ namespace MWRender
 
     void NpcAnimation::fitProceduralKickPose()
     {
-        if (!mKickPose.active || mKickPose.group == "brutal_kick1h_low")
+        if (!mKickPose.active)
             return;
+        if (mKickPose.group == "brutal_kick1h_low")
+        {
+            updateCachedProceduralKickBoot();
+            return;
+        }
 
         const auto* baseNode = mPtr.getRefData().getBaseNode();
         const float heightScale = baseNode ? std::clamp(baseNode->getScale().z(), 0.7f, 1.4f) : 1.f;
@@ -5756,6 +5802,27 @@ namespace MWRender
             if (body->mSkeleton)
                 body->mSkeleton->bumpPoseVersion();
         }
+        updateCachedProceduralKickBoot();
+    }
+
+    void NpcAnimation::updateCachedProceduralKickBoot()
+    {
+        std::optional<osg::Vec3f> cached;
+        if (mKickPose.active && !mKickPose.group.empty())
+        {
+            osg::Vec3f bootWorld, hipWorld;
+            float kickTime = 0.f, elevRad = 0.f;
+            if (sampleProceduralKickBoot(bootWorld, hipWorld, kickTime, elevRad))
+                cached = bootWorld;
+        }
+        std::lock_guard<std::mutex> lock(mCachedKickMutex);
+        mCachedKickBootWorld = cached;
+    }
+
+    std::optional<osg::Vec3f> NpcAnimation::getCachedProceduralKickBoot() const
+    {
+        std::lock_guard<std::mutex> lock(mCachedKickMutex);
+        return mCachedKickBootWorld;
     }
 
     bool NpcAnimation::sampleProceduralKickBoot(
@@ -6581,7 +6648,7 @@ namespace MWRender
     {
         std::map<std::string, osg::Vec3f> result;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> bones =
-            [&](std::string_view name) { return getBoneWorldMatrix(name); };
+            [&](std::string_view name) { return tryGetBoneWorldMatrixReadOnly(name); };
         for (const auto& [part, prefix] : { std::pair{ ESM::PRT_LFoot, "leftFootMesh" },
                  std::pair{ ESM::PRT_RFoot, "rightFootMesh" } })
         {
@@ -6629,8 +6696,8 @@ namespace MWRender
         {
             const auto arrow = mAmmunition->getNode();
             const auto paths = arrow->getParentalNodePaths();
-            const auto nock = getBowNockWorld();
-            const auto rest = getBowRestWorld();
+            const auto nock = getBowNockWorld(true);
+            const auto rest = getBowRestWorld(true);
             if (!paths.empty() && nock && rest)
             {
                 const osg::Matrixf arrowWorld = osg::computeLocalToWorld(paths.front());
@@ -6657,7 +6724,7 @@ namespace MWRender
             }
         }
         const std::function<std::optional<osg::Matrixf>(std::string_view)> boneWorld
-            = [&](std::string_view name) { return getBoneWorldMatrix(name); };
+            = [&](std::string_view name) { return tryGetBoneWorldMatrixReadOnly(name); };
         for (const auto& [name, part] : { std::pair{ "leftHand", ESM::PRT_LHand },
                  std::pair{ "rightHand", ESM::PRT_RHand }, std::pair{ "leftItem", ESM::PRT_Shield },
                  std::pair{ "rightItem", ESM::PRT_Weapon },
@@ -6746,7 +6813,7 @@ namespace MWRender
         std::size_t triangles = 0, insideParts = 0, unsupported = 0;
         std::size_t weaponTriangles = 0, shieldTriangles = 0;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> bones
-            = [this](std::string_view name) { return getBoneWorldMatrix(name); };
+            = [this](std::string_view name) { return tryGetBoneWorldMatrixReadOnly(name); };
         for (std::size_t index = 0; index < std::size(mObjectParts); ++index)
         {
             const auto& part = mObjectParts[index];
@@ -6801,7 +6868,7 @@ namespace MWRender
             return {};
         std::vector<DecapitationGeometry::Snapshot> snapshots;
         const std::function<std::optional<osg::Matrixf>(std::string_view)> boneWorld=
-            [&](std::string_view name){return getBoneWorldMatrix(name);};
+            [&](std::string_view name){return tryGetBoneWorldMatrixReadOnly(name);};
         DecapitationGeometry::SnapshotVisitor visitor(snapshots,boneWorld,osg::Matrixf(),true);
         visitor.snapshot(shield);
         if(visitor.failed || snapshots.empty())return {};
@@ -7588,23 +7655,23 @@ namespace MWRender
             mResourceSystem->getSceneManager()->recreateShaders(prepared->lower);
             mResourceSystem->getSceneManager()->recreateShaders(prepared->upper);
             if (!prewarmOnly)
-            {
                 transferBloodDecalsToHead(*prepared, true);
-                prepared->prepareDrawBuffers();
-            }
+            prepared->prepareDrawBuffers();
             if(prewarmOnly)
             {
+                osg::ref_ptr<osg::Group> preview=new osg::Group;
+                preview->addChild(prepared->lower);preview->addChild(prepared->upper);
+                // Keep at most one pending preview per NPC when equipment changes.
+                // Finish all subgraph preparation and prewarm mutations before handing
+                // the nodes to ICO's DrawThreadPerContext compilation queue.
+                mDecapitationRenderPrewarm.reset();
+                mDecapitationRenderPrewarm=ClippedRenderPrewarm::attach(preview,mObjectRoot);
+                mDecapitationWarmDrawables=mDecapitationRenderPrewarm ? mDecapitationRenderPrewarm->drawableCount() : 0;
                 if(auto* compile=mResourceSystem->getSceneManager()->getIncrementalCompileOperation())
                 {
                     compile->add(prepared->lower);compile->add(prepared->upper);
                     mDecapitationPrewarmQueued+=2;
                 }
-                osg::ref_ptr<osg::Group> preview=new osg::Group;
-                preview->addChild(prepared->lower);preview->addChild(prepared->upper);
-                // Keep at most one pending preview per NPC when equipment changes.
-                mDecapitationRenderPrewarm.reset();
-                mDecapitationRenderPrewarm=ClippedRenderPrewarm::attach(preview,mObjectRoot);
-                mDecapitationWarmDrawables=mDecapitationRenderPrewarm ? mDecapitationRenderPrewarm->drawableCount() : 0;
                 return true;
             }
             // All allocation, decoding and contour validation finished before any visible mutation.
@@ -8124,10 +8191,15 @@ namespace MWRender
             // RotateController will accumulate rotations.
             if (mStates.size() > 0)
             {
-                NodeMap::iterator found = mNodeMap.find("bip01 neck");
-                if (found != mNodeMap.end())
+                osg::ref_ptr<osg::MatrixTransform> neckNode;
                 {
-                    osg::MatrixTransform* node = found->second.get();
+                    std::lock_guard<std::mutex> lock(mNodeMapMutex);
+                    if (NodeMap::iterator found = mNodeMap.find("bip01 neck"); found != mNodeMap.end())
+                        neckNode = found->second;
+                }
+                if (neckNode)
+                {
+                    osg::MatrixTransform* node = neckNode.get();
                     mFirstPersonNeckController = new RotateController(mObjectRoot.get());
                     osg::observer_ptr<NpcAnimation> selfObs(this);
                     mFirstPersonNeckController->setOffsetProvider([selfObs] {
@@ -8177,9 +8249,15 @@ namespace MWRender
                         int idx = 0;
                         for (const char* bone : { "bip01 l clavicle", "bip01 r clavicle" })
                         {
-                            if (auto it = mNodeMap.find(bone); it != mNodeMap.end())
+                            osg::ref_ptr<osg::MatrixTransform> clavicleNode;
                             {
-                                osg::MatrixTransform* clavicle = it->second.get();
+                                std::lock_guard<std::mutex> lock(mNodeMapMutex);
+                                if (auto it = mNodeMap.find(bone); it != mNodeMap.end())
+                                    clavicleNode = it->second;
+                            }
+                            if (clavicleNode)
+                            {
+                                osg::MatrixTransform* clavicle = clavicleNode.get();
                                 auto* ctrl = new RotateController(mObjectRoot.get());
                                 ctrl->setTransientPose(true);
                                 ctrl->setPivotProvider([selfObs] {
@@ -8197,11 +8275,17 @@ namespace MWRender
                         }
                         if (hasShieldViewmodel())
                         {
-                            if (auto it = mNodeMap.find("bip01 l forearm"); it != mNodeMap.end())
+                            osg::ref_ptr<osg::MatrixTransform> forearmNode;
+                            {
+                                std::lock_guard<std::mutex> lock(mNodeMapMutex);
+                                if (auto it = mNodeMap.find("bip01 l forearm"); it != mNodeMap.end())
+                                    forearmNode = it->second;
+                            }
+                            if (forearmNode)
                             {
                                 // Stop the transform path at the forearm itself so the
                                 // rotation is in its parent's (upper arm) joint frame.
-                                auto* forearm = it->second.get();
+                                auto* forearm = forearmNode.get();
                                 mShieldElbowController = new RotateController(forearm);
                                 mShieldElbowController->setEnabled(false);
                                 mShieldElbowController->setTransientPose(true);
@@ -8217,6 +8301,7 @@ namespace MWRender
         {
             mSwimCameraPivotBlend = 0.f;
             mSlideCameraPivotBlend = 0.f;
+            std::lock_guard<std::mutex> lock(mNodeMapMutex);
             WeaponAnimation::addControllers(mNodeMap, mActiveControllers, mObjectRoot.get());
         }
     }
@@ -8419,13 +8504,21 @@ namespace MWRender
             {
                 if (!hasGrip || found != 7)
                     return;
-                const auto handIt = getNodeMap().find("Bip01 L Hand");
-                if (handIt == getNodeMap().end())
-                    return;
-                osg::MatrixTransform* hand = handIt->second.get();
-                if (auto existing = mNodeMap.find("Brutal Archer Grip"); existing != mNodeMap.end())
+                getNodeMap();
+                osg::ref_ptr<osg::MatrixTransform> hand;
+                osg::ref_ptr<osg::MatrixTransform> existingGrip;
                 {
-                    existing->second->setMatrix(grip);
+                    std::lock_guard lock(mNodeMapMutex);
+                    if (auto handIt = mNodeMap.find("Bip01 L Hand"); handIt != mNodeMap.end())
+                        hand = handIt->second;
+                    if (auto existing = mNodeMap.find("Brutal Archer Grip"); existing != mNodeMap.end())
+                        existingGrip = existing->second;
+                }
+                if (!hand)
+                    return;
+                if (existingGrip)
+                {
+                    existingGrip->setMatrix(grip);
                 }
                 else
                 {
@@ -8446,6 +8539,7 @@ namespace MWRender
                         bone->setName("Brutal Archer Grip");
                         hand->addChild(bone);
                     }
+                    std::lock_guard lock(mNodeMapMutex);
                     mNodeMap.emplace(bone->getName(), bone);
                 }
                 // Both wrists and the weapon morph must have advanced before fitting.
@@ -8478,33 +8572,43 @@ namespace MWRender
         }
     }
 
-    std::optional<osg::Vec3f> NpcAnimation::getBowNockWorld() const
+    std::optional<osg::Vec3f> NpcAnimation::getBowNockWorld(bool readOnly) const
     {
         if (!mArrowMount)
             return std::nullopt;
+        const auto boneWorld = [&](std::string_view name) {
+            return readOnly ? tryGetBoneWorldMatrixReadOnly(name) : getBoneWorldMatrix(name);
+        };
         // Anchor the nock and bowstring in the first-joint hook crease of the curled index and
         // middle fingers (Mediterranean draw) rather than Dark Messiah's wrist-adjacent offset
         // or the curled-in fingertips (which cross too far left at full draw).
-        const auto f11 = getBoneWorldMatrix("Bip01 R Finger11");
-        const auto f21 = getBoneWorldMatrix("Bip01 R Finger21");
+        const auto f11 = boneWorld("Bip01 R Finger11");
+        const auto f21 = boneWorld("Bip01 R Finger21");
         if (f11 && f21)
             return (f11->getTrans() + f21->getTrans()) * 0.5f;
-        if (const auto right = getBoneWorldMatrix("Bip01 R Hand"))
+        if (const auto right = boneWorld("Bip01 R Hand"))
             return mArrowMount->mNock * *right;
         return std::nullopt;
     }
 
-    std::optional<osg::Vec3f> NpcAnimation::getBowRestWorld() const
+    std::optional<osg::Vec3f> NpcAnimation::getBowRestWorld(bool readOnly) const
     {
-        const auto left = getBoneWorldMatrix("Bip01 L Hand");
+        const auto boneWorld = [&](std::string_view name) {
+            return readOnly ? tryGetBoneWorldMatrixReadOnly(name) : getBoneWorldMatrix(name);
+        };
+        const auto left = boneWorld("Bip01 L Hand");
         if (!mArrowMount || !left)
             return std::nullopt;
         // The rest moves with the fitted bow, including its mesh-specific grip correction.
         osg::Vec3f rest = mArrowMount->mRest * *left;
-        if (const auto bowMount = getBoneWorldMatrix(mNpcBowEquipped ? "Brutal Archer Grip" : sBrutalLeftWeaponBone))
+        if (const auto bowMount = boneWorld(mNpcBowEquipped ? "Brutal Archer Grip" : sBrutalLeftWeaponBone))
         {
-            const osg::Vec3f restLocal = rest * osg::Matrixf::inverse(*bowMount);
-            rest = (restLocal * mBowMountAdjust) * *bowMount;
+            osg::Matrixf invBowMount;
+            if (invBowMount.invert(*bowMount))
+            {
+                const osg::Vec3f restLocal = rest * invBowMount;
+                rest = (restLocal * mBowMountAdjust) * *bowMount;
+            }
         }
         return rest;
     }

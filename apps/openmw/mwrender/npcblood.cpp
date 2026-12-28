@@ -148,7 +148,7 @@ namespace MWRender
 
             void remove()
             {
-                if (auto* marks = decals.get())
+                if (osg::ref_ptr<SceneUtil::SurfaceDecals> marks; decals.lock(marks))
                     marks->removePatch(id);
                 decals = nullptr;
                 id = 0;
@@ -676,8 +676,9 @@ namespace MWRender
     {
         if (!mCutBloodFlow)
             return;
-        if (mCutBloodFlow->root.valid() && mCutBloodFlow->callback)
-            mCutBloodFlow->root->removeUpdateCallback(mCutBloodFlow->callback);
+        if (mCutBloodFlow->callback)
+            if (osg::ref_ptr<osg::Group> root; mCutBloodFlow->root.lock(root))
+                root->removeUpdateCallback(mCutBloodFlow->callback);
         mCutBloodFlow->root = nullptr;
         mCutBloodFlow->callback = nullptr;
         mCutBloodFlow->active = false;
@@ -799,13 +800,18 @@ namespace MWRender
             clearCutBloodFlow();
             return;
         }
-        if (flow.root.get() != mObjectRoot.get())
+        if (osg::ref_ptr<osg::Group> oldRoot; !flow.root.lock(oldRoot) || oldRoot.get() != mObjectRoot.get())
         {
-            if (flow.root.valid() && flow.callback)
-                flow.root->removeUpdateCallback(flow.callback);
+            if (flow.callback && oldRoot)
+                oldRoot->removeUpdateCallback(flow.callback);
             flow.root = mObjectRoot;
-            flow.callback = new CutBloodFlow::Callback(this);
-            mObjectRoot->addUpdateCallback(flow.callback);
+            if (mObjectRoot)
+            {
+                flow.callback = new CutBloodFlow::Callback(this);
+                mObjectRoot->addUpdateCallback(flow.callback);
+            }
+            else
+                flow.callback = nullptr;
         }
     }
 
@@ -1426,11 +1432,11 @@ namespace MWRender
         std::set<const SceneUtil::SurfaceDecals*> surfaces;
         std::size_t attached = 0, vertices = 0, evaluations = 0;
         for (const auto& record : b.records)
-            if (const auto* marks = record.patch.decals.get())
+            if (osg::ref_ptr<SceneUtil::SurfaceDecals> marks; record.patch.decals.lock(marks))
             {
                 ++attached;
                 vertices += record.anchors.size();
-                if (surfaces.insert(marks).second)
+                if (surfaces.insert(marks.get()).second)
                     evaluations += marks->evaluationCount();
             }
         std::size_t frozenHead = 0, frozenNeck = 0;
@@ -1981,6 +1987,7 @@ namespace MWRender
                     if (existing != view.marks.end())
                     {
                         ordered.push_back(std::move(*existing));
+                        existing->anchors.reset();
                         continue;
                     }
                     const auto [fadeLevel, dryLevel] = appearanceLevels(mark);
@@ -2011,8 +2018,8 @@ namespace MWRender
             for (std::size_t i = 0; i < view.marks.size(); ++i)
             {
                 auto& visual = view.marks[i];
-                auto* decals = visual.patch.decals.get();
-                if (!decals)
+                osg::ref_ptr<SceneUtil::SurfaceDecals> decals;
+                if (!visual.patch.decals.lock(decals))
                     continue;
                 const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
                 if (cacheStale || fadeLevel != visual.fadeLevel || dryLevel != visual.dryLevel)
@@ -2789,7 +2796,7 @@ namespace MWRender
                     const float fade = it->baseFade
                         + (1.f - it->baseFade)
                             * std::clamp((it->age - holdSeconds) / (lifetimeSeconds - holdSeconds), 0.f, 1.f);
-                    if (auto* decals = it->patch.decals.get())
+                    if (osg::ref_ptr<SceneUtil::SurfaceDecals> decals; it->patch.decals.lock(decals))
                     {
                         const std::uint64_t cacheGen = store->stateCacheGeneration();
                         const bool cacheStale = it->stateCacheGeneration != cacheGen;
@@ -2824,7 +2831,8 @@ namespace MWRender
             std::size_t evaluations = 0;
             for (const auto& hand : view.hands)
                 for (const auto& mark : hand.marks)
-                    if (const auto* decals = mark.patch.decals.get(); decals && surfaces.insert(decals).second)
+                    if (osg::ref_ptr<SceneUtil::SurfaceDecals> decals;
+                        mark.patch.decals.lock(decals) && surfaces.insert(decals.get()).second)
                         evaluations += decals->evaluationCount();
             result["evaluations"] = double(evaluations);
             result["drips"] = double(view.drips);

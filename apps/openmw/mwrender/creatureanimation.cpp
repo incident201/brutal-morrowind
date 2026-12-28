@@ -500,6 +500,7 @@ namespace MWRender
         : WeaponActorAnimation(ptr, osg::ref_ptr<osg::Group>(ptr.getRefData().getBaseNode()), resourceSystem)
         , mShowWeapons(false)
         , mShowCarriedLeft(false)
+        , mWeaponAnimationTime(std::make_shared<WeaponAnimationTime>(this))
     {
         MWWorld::LiveCellRef<ESM::Creature>* ref = mPtr.get<ESM::Creature>();
 
@@ -524,8 +525,6 @@ namespace MWRender
 
             equipmentChanged();
         }
-
-        mWeaponAnimationTime = std::make_shared<WeaponAnimationTime>(this);
     }
 
     CreatureWeaponAnimation::~CreatureWeaponAnimation()
@@ -536,9 +535,10 @@ namespace MWRender
 
     void CreatureWeaponAnimation::removeFromScene()
     {
-        clearNpcGuardPose();
-        clearNpcTwoHandGuardPose();
-        ActorAnimation::removeFromScene();
+        mAmmunition.reset();
+        mWeapon.reset();
+        mShield.reset();
+        WeaponActorAnimation::removeFromScene();
     }
 
     void CreatureWeaponAnimation::restoreTransientPose()
@@ -908,7 +908,10 @@ namespace MWRender
     {
         Animation::addControllers();
         if (mObjectRoot)
+        {
+            std::lock_guard<std::mutex> lock(mNodeMapMutex);
             WeaponAnimation::addControllers(mNodeMap, mActiveControllers, mObjectRoot.get());
+        }
     }
 
     osg::Vec3f CreatureWeaponAnimation::runAnimation(float duration)

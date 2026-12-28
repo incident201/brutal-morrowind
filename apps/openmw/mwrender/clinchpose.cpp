@@ -163,8 +163,8 @@ namespace MWRender
         if (!mSprintSourcePose.empty())
         {
             for (const auto& [node, source] : mSprintSourcePose)
-                if (node.valid())
-                    node->setMatrix(source);
+                if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                    ref->setMatrix(source);
             mSprintSourcePose.clear();
             for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get() })
                 if (body && body->mSkeleton)
@@ -173,8 +173,8 @@ namespace MWRender
         if (!mKickSourcePose.empty())
         {
             for (const auto& [node, source] : mKickSourcePose | std::views::reverse)
-                if (node.valid())
-                    node->setMatrix(source);
+                if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                    ref->setMatrix(source);
             mKickSourcePose.clear();
             for (auto* body : { mBodyAwarenessAnimation.get(), mPlayerShadowAnimation.get(), this })
                 if (body && body->mSkeleton)
@@ -182,13 +182,13 @@ namespace MWRender
         }
         const bool wipeFitted = !mSwordWipeSourcePose.empty();
         for (const auto& [node, source] : mSwordWipeSourcePose)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mSwordWipeSourcePose.clear();
         const bool bowArmFitted = !mBowArmSourcePose.empty();
         for (const auto& [node, source] : mBowArmSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mBowArmSourcePose.clear();
         if (!wipeFitted && !bowArmFitted && mClinchSourcePose.empty() && mSwordWallSourcePose.empty()
             && mSpearSourcePose.empty() && mHeldGripSourcePose.empty() && mBackstabSourcePose.empty())
@@ -198,30 +198,30 @@ namespace MWRender
             return;
         }
         for (const auto& [node, source] : mBackstabSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mBackstabSourcePose.clear();
-        if (auto* skeleton = mBackstabVictimSkeleton.get())
+        if (osg::ref_ptr<SceneUtil::Skeleton> skeleton; mBackstabVictimSkeleton.lock(skeleton))
             skeleton->bumpPoseVersion();
         mBackstabVictimSkeleton = nullptr;
         for (const auto& [node, source] : mHeldGripSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mHeldGripSourcePose.clear();
         for (const auto& [node, source] : mSwordWallSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mSwordWallSourcePose.clear();
         // Recoil is fitted on top of the close spear grip.
         for (const auto& [node, source] : mSpearSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mSpearSourcePose.clear();
         for (const auto& [node, source] : mClinchSourcePose | std::views::reverse)
-            if (node.valid())
-                node->setMatrix(source);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; node.lock(ref))
+                ref->setMatrix(source);
         mClinchSourcePose.clear();
-        if (auto* skeleton = mClinchAttackerSkeleton.get())
+        if (osg::ref_ptr<SceneUtil::Skeleton> skeleton; mClinchAttackerSkeleton.lock(skeleton))
             skeleton->bumpPoseVersion();
         mClinchAttackerSkeleton = nullptr;
         // The fitters captured the already aimed limbs. Remove their edits
@@ -642,7 +642,7 @@ namespace MWRender
                 osg::Vec3f along = foreWorld->getTrans() - shoulder;
                 osg::Vec3f target = foreWorld->getTrans() - attached;
                 const float length = along.normalize(), span = target.normalize();
-                if (length < .001f || span < .001f)
+                if (!(length >= .001f) || !(span >= .001f))
                     continue;
                 osg::Matrixf stretch;
                 for (int row = 0; row < 3; ++row)
@@ -702,14 +702,14 @@ namespace MWRender
                     const osg::Vec3f shoulder = upperWorld->getTrans();
                     const float forwardOfEye = (shoulder - eye) * fwd;
                     const float pullBack = (forwardOfEye + minShoulderBehindEye) * retreatWeight;
-                    if (pullBack <= 0.05f)
+                    if (!(pullBack > 0.05f))
                         continue;
                     const osg::Vec3f shift = -fwd * pullBack;
                     const osg::Vec3f attached = shoulder + shift;
                     osg::Vec3f along = foreWorld->getTrans() - shoulder;
                     osg::Vec3f target = foreWorld->getTrans() - attached;
                     const float length = along.normalize(), span = target.normalize();
-                    if (length < .001f || span < .001f)
+                    if (!(length >= .001f) || !(span >= .001f))
                         continue;
                     osg::Matrixf stretch;
                     for (int row = 0; row < 3; ++row)

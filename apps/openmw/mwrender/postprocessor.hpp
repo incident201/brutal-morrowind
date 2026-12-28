@@ -2,6 +2,8 @@
 #define OPENMW_MWRENDER_POSTPROCESSOR_H
 
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -106,6 +108,8 @@ namespace MWRender
 
         ~PostProcessor();
 
+        void detachFromViewer();
+
         void setupTransparentBin(const Water* water);
 
         void traverse(osg::NodeVisitor& nv) override;
@@ -198,6 +202,14 @@ namespace MWRender
             mHeight = height;
         }
 
+        void queueResize(int width, int height)
+        {
+            std::lock_guard<std::mutex> lock(mResizeMutex);
+            mPendingWidth = width;
+            mPendingHeight = height;
+            mResizePending = true;
+        }
+
         void disableDynamicShaders();
 
         int renderWidth() const;
@@ -267,6 +279,11 @@ namespace MWRender
         int mWidth;
         int mHeight;
         int mSamples;
+
+        std::mutex mResizeMutex;
+        bool mResizePending = false;
+        int mPendingWidth = 0;
+        int mPendingHeight = 0;
 
         osg::ref_ptr<Fx::StateUpdater> mStateUpdater;
         osg::ref_ptr<PingPongCull> mPingPongCull;

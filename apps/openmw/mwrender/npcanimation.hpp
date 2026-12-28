@@ -16,9 +16,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 #include <osg/observer_ptr>
@@ -217,7 +219,11 @@ namespace MWRender
             std::string group;
         };
         ProceduralKickState mKickPose;
+        mutable std::mutex mCachedKickMutex;
+        std::optional<osg::Vec3f> mCachedKickBootWorld;
+        std::atomic<float> mCachedKickElevRad{ 0.1623f };
         void updateProceduralKickState(float duration);
+        void updateCachedProceduralKickBoot();
         std::optional<float> mGroundFinisherPitch;
         float mGroundFinisherLowering = 0.f;
         std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>> mSwordWipeSourcePose;
@@ -510,8 +516,8 @@ namespace MWRender
         struct ArcherPose;
         void loadArrowMount(bool npc = false);
         bool mNpcBowEquipped = false;
-        std::optional<osg::Vec3f> getBowNockWorld() const;
-        std::optional<osg::Vec3f> getBowRestWorld() const;
+        std::optional<osg::Vec3f> getBowNockWorld(bool readOnly = false) const;
+        std::optional<osg::Vec3f> getBowRestWorld(bool readOnly = false) const;
         std::optional<osg::Vec3f> getBowstringNockWorld() const;
         void fitBowArm();
         void collectBowstringMorphs(osg::Node& root);
@@ -648,7 +654,8 @@ namespace MWRender
         void notifyKickContact();
         bool sampleProceduralKickBoot(osg::Vec3f& outBootWorld, osg::Vec3f& outHipWorld,
             float& outKickTime, float& outElevRad) const;
-        float getProceduralKickElevation() const { return mKickPose.currentElevRad; }
+        std::optional<osg::Vec3f> getCachedProceduralKickBoot() const;
+        float getProceduralKickElevation() const { return mCachedKickElevRad.load(std::memory_order_relaxed); }
         void fitPlayerGrabPose();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);

@@ -71,9 +71,21 @@ namespace MWRender
         bool hasParentWorld = false;
         if (mUseRotationPivot && !nodepaths.empty())
         {
+            osg::Matrixf invMatrix;
+            if (!invMatrix.invert(matrix))
+            {
+                traverse(node, nv);
+                return;
+            }
             // First-person upper limbs aim about the stable eye rather than the
             // neck behind it, so looking up cannot swing the hands through the camera.
-            parentWorld = osg::Matrixf::inverse(matrix) * worldMat;
+            parentWorld = invMatrix * worldMat;
+            osg::Matrixf invParentWorld;
+            if (!invParentWorld.invert(parentWorld))
+            {
+                traverse(node, nv);
+                return;
+            }
             hasParentWorld = true;
             // The carrier is an animated ancestor, so its callback has already run.
             // Its body/head translation remains outside the view-pitch rotation.
@@ -116,7 +128,7 @@ namespace MWRender
                 }
             }
             matrix = worldMat * osg::Matrixf::translate(-pivot) * osg::Matrixf::rotate(mRotate)
-                * osg::Matrixf::translate(postPivot) * osg::Matrixf::inverse(parentWorld);
+                * osg::Matrixf::translate(postPivot) * invParentWorld;
         }
         else
         {
@@ -126,6 +138,15 @@ namespace MWRender
         const osg::Vec3f offset = mOffsetProvider ? mOffset + mOffsetProvider() : mOffset;
         const osg::Vec3f localDelta = worldOrientInverse * offset;
         matrix.setTrans(matrix.getTrans() + localDelta);
+        bool finite = true;
+        for (int i = 0; i < 16; ++i)
+            if (!std::isfinite(matrix.ptr()[i]))
+                finite = false;
+        if (!finite)
+        {
+            traverse(node, nv);
+            return;
+        }
         if (hasParentWorld)
             mLastPostPivot = postPivot + osg::Matrixf::transform3x3(localDelta, parentWorld);
 

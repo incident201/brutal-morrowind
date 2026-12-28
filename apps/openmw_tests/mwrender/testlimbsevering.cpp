@@ -2,12 +2,17 @@
 #include "apps/openmw/mwphysics/creaturerig.hpp"
 #include "apps/openmw/mwrender/animation.hpp"
 #include "apps/openmw/mwrender/cutislands.hpp"
+#include "apps/openmw/mwrender/cutsurface.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
+#include "apps/openmw/mwrender/renderprewarm.hpp"
 #include <cmath>
 #include <components/esm3/loadarmo.hpp>
 #include <components/sceneutil/skeleton.hpp>
+#include <components/settings/values.hpp>
 #include <gtest/gtest.h>
 #include <limits>
+#include <osg/FrameStamp>
+#include <osg/State>
 #include <osgUtil/CullVisitor>
 
 namespace
@@ -1246,5 +1251,364 @@ namespace
             EXPECT_LT(std::abs(p.y()), 5.f);
             EXPECT_LT(std::abs(p.z()), 10.f);
         }
+    }
+
+    TEST(ClippedRenderPrewarmTest, CutSurfaceAndCutRimAttachClippedDrawCallbacksAndComplete)
+    {
+        struct RestoreDecalsSetting
+        {
+            bool prev;
+            explicit RestoreDecalsSetting(bool value)
+                : prev(Settings::game().mNpcBloodDecals.get())
+            {
+                Settings::game().mNpcBloodDecals.set(value);
+            }
+            ~RestoreDecalsSetting() { Settings::game().mNpcBloodDecals.set(prev); }
+        };
+
+        class TestCutSurface final : public MWRender::CutSurface
+        {
+        public:
+            TestCutSurface()
+            {
+                osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+                points->push_back(osg::Vec3f(-1.f, -.02f, 0.f));
+                points->push_back(osg::Vec3f(-1.f, .02f, 0.f));
+                points->push_back(osg::Vec3f(-1.f, 0.f, -2.f));
+                setVertexArray(points);
+                addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+                setCullingActive(false);
+            }
+
+        protected:
+            bool pose(osg::Geometry*, unsigned) const override { return true; }
+        };
+
+        struct CaptureDraws final : osgUtil::CullVisitor
+        {
+            std::vector<osg::ref_ptr<osg::Geometry>> mDraws;
+            using osgUtil::CullVisitor::apply;
+            void apply(osg::Node& node) override { traverse(node); }
+            void apply(osg::Group& group) override { traverse(group); }
+            void apply(osg::Geometry& geometry) override { mDraws.emplace_back(&geometry); }
+        };
+
+        struct NoOpDrawable final : osg::Drawable
+        {
+            osg::BoundingBox mBox;
+            mutable unsigned mDraws = 0;
+            mutable double mMinDrawnEyeZ = std::numeric_limits<double>::infinity();
+
+            explicit NoOpDrawable(const osg::BoundingBox& box)
+                : mBox(box)
+            {
+                setInitialBound(box);
+            }
+            NoOpDrawable(const NoOpDrawable& other, const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY)
+                : osg::Drawable(other, op)
+                , mBox(other.mBox)
+            {
+            }
+            osg::Object* cloneType() const override { return new NoOpDrawable(osg::BoundingBox()); }
+            osg::Object* clone(const osg::CopyOp& op) const override { return new NoOpDrawable(*this, op); }
+            osg::BoundingBox computeBoundingBox() const override { return mBox; }
+            void drawImplementation(osg::RenderInfo& info) const override
+            {
+                ++mDraws;
+                const osg::Matrix mv = info.getState()->getModelViewMatrix();
+                for (unsigned i = 0; i < 8; ++i)
+                    mMinDrawnEyeZ = std::min(mMinDrawnEyeZ, double((mBox.corner(i) * mv).z()));
+            }
+        };
+
+        const auto runClippedDraw = [](const osg::Geometry& geom, osg::RenderInfo& renderInfo) {
+            const auto* cb = geom.getDrawCallback();
+            ASSERT_NE(cb, nullptr);
+            NoOpDrawable proxy(geom.getBoundingBox());
+            cb->drawImplementation(renderInfo, &proxy);
+            EXPECT_EQ(proxy.mDraws, 1u);
+            EXPECT_GE(proxy.mMinDrawnEyeZ, 0.99);
+            // Once drawn, subsequent calls must be no-ops.
+            cb->drawImplementation(renderInfo, &proxy);
+            EXPECT_EQ(proxy.mDraws, 1u);
+        };
+
+        // Case 1: mNpcBloodDecals enabled — plain geometry, CutSurface, and CutRim all attach
+        // clipping callbacks to their actual culled drawables and complete in 1 frame.
+        {
+            RestoreDecalsSetting enableDecals(true);
+
+            osg::ref_ptr<osg::Group> parent = new osg::Group;
+            osg::ref_ptr<osg::Group> preview = new osg::Group;
+            osg::ref_ptr<osg::Geometry> plain = box(0.f);
+            osg::ref_ptr<TestCutSurface> surface = new TestCutSurface;
+
+            const std::array<osg::Vec3f, 3> contour{ { { -1.f, -.02f, 0.f }, { -1.f, .02f, 0.f }, { 1.f, 0.f, 0.f } } };
+            osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+            rim->add(*surface, {}, contour, {}, osg::Vec3f(1.f, 0.f, 0.f), osg::Vec3f(0.f, 1.f, 0.f), 1.f, 0.f);
+            ASSERT_GT(rim->getVertexArray()->getNumElements(), 0u);
+            rim->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, rim->getVertexArray()->getNumElements()));
+            rim->prepare();
+
+            preview->addChild(plain);
+            preview->addChild(surface);
+            preview->addChild(rim);
+
+            auto prewarm = MWRender::ClippedRenderPrewarm::attach(preview, parent.get());
+            ASSERT_NE(prewarm, nullptr);
+            EXPECT_EQ(parent->getNumChildren(), 1u);
+            EXPECT_EQ(prewarm->drawableCount(), 3u);
+            EXPECT_FALSE(prewarm->drawn());
+
+            // Every triple-buffered draw slot on both CutSurface and CutRim must carry the clipping callback.
+            unsigned surfaceSlots = 0;
+            EXPECT_TRUE(surface->applyToDrawBuffers([&](osg::Geometry& buf) {
+                ++surfaceSlots;
+                EXPECT_NE(buf.getDrawCallback(), nullptr);
+                EXPECT_FALSE(buf.getUseDisplayList());
+                EXPECT_FALSE(buf.isCullingActive());
+            }));
+            EXPECT_EQ(surfaceSlots, 3u);
+
+            unsigned rimSlots = 0;
+            EXPECT_TRUE(rim->applyToDrawBuffers([&](osg::Geometry& buf) {
+                ++rimSlots;
+                EXPECT_NE(buf.getDrawCallback(), nullptr);
+                EXPECT_FALSE(buf.getUseDisplayList());
+                EXPECT_FALSE(buf.isCullingActive());
+            }));
+            EXPECT_EQ(rimSlots, 3u);
+
+            // Cull the attached prewarm root and verify no unclipped drawables are emitted.
+            osg::ref_ptr<CaptureDraws> cull = new CaptureDraws;
+            cull->setTraversalMask(~0u);
+            cull->setTraversalNumber(1);
+            parent->accept(*cull);
+            ASSERT_EQ(cull->mDraws.size(), 3u);
+
+            osg::ref_ptr<osg::State> state = new osg::State;
+            state->setUseModelViewAndProjectionUniforms(true);
+            state->applyProjectionMatrix(new osg::RefMatrix(osg::Matrix::perspective(60.0, 1.0, 1.0, 1000.0)));
+            const osg::Matrix initialMv = osg::Matrix::translate(0.0, 0.0, -50.0);
+            state->applyModelViewMatrix(initialMv);
+            osg::RenderInfo renderInfo(state.get(), nullptr);
+
+            for (const auto& geom : cull->mDraws)
+            {
+                EXPECT_NE(geom.get(), surface.get());
+                EXPECT_NE(geom.get(), rim.get());
+                runClippedDraw(*geom, renderInfo);
+                EXPECT_EQ(state->getModelViewMatrix(), initialMv);
+            }
+
+            EXPECT_TRUE(prewarm->drawn());
+
+            // detach() cleanly removes the prewarm group from parent and is idempotent.
+            prewarm->detach();
+            EXPECT_EQ(parent->getNumChildren(), 0u);
+            prewarm->detach();
+            EXPECT_EQ(parent->getNumChildren(), 0u);
+        }
+
+        // Case 2: mNpcBloodDecals disabled — CutRim buffers still receive clipping callbacks
+        // (never unclipped if toggled on), and CutRim does not block completion.
+        {
+            RestoreDecalsSetting disableDecals(false);
+
+            osg::ref_ptr<osg::Group> parent = new osg::Group;
+            osg::ref_ptr<osg::Group> preview = new osg::Group;
+            osg::ref_ptr<TestCutSurface> surface = new TestCutSurface;
+            const std::array<osg::Vec3f, 3> contour{ { { -1.f, -.02f, 0.f }, { -1.f, .02f, 0.f }, { 1.f, 0.f, 0.f } } };
+            osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+            rim->add(*surface, {}, contour, {}, osg::Vec3f(1.f, 0.f, 0.f), osg::Vec3f(0.f, 1.f, 0.f), 1.f, 0.f);
+            rim->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, rim->getVertexArray()->getNumElements()));
+            rim->prepare();
+
+            preview->addChild(surface);
+            preview->addChild(rim);
+
+            auto prewarm = MWRender::ClippedRenderPrewarm::attach(preview, parent.get());
+            ASSERT_NE(prewarm, nullptr);
+            EXPECT_EQ(prewarm->drawableCount(), 1u);
+
+            EXPECT_TRUE(rim->applyToDrawBuffers([&](osg::Geometry& buf) {
+                EXPECT_NE(buf.getDrawCallback(), nullptr);
+            }));
+
+            osg::ref_ptr<CaptureDraws> cull = new CaptureDraws;
+            cull->setTraversalMask(~0u);
+            cull->setTraversalNumber(1);
+            parent->accept(*cull);
+            ASSERT_EQ(cull->mDraws.size(), 1u);
+
+            osg::ref_ptr<osg::State> state = new osg::State;
+            state->setUseModelViewAndProjectionUniforms(true);
+            state->applyProjectionMatrix(new osg::RefMatrix(osg::Matrix::perspective(60.0, 1.0, 1.0, 1000.0)));
+            state->applyModelViewMatrix(osg::Matrix::translate(0.0, 0.0, -50.0));
+            osg::RenderInfo renderInfo(state.get(), nullptr);
+
+            runClippedDraw(*cull->mDraws[0], renderInfo);
+            EXPECT_TRUE(prewarm->drawn());
+            EXPECT_TRUE(prewarm->update());
+            EXPECT_FALSE(prewarm->timedOut());
+            EXPECT_EQ(parent->getNumChildren(), 0u);
+        }
+    }
+
+    TEST(CutRimStateAndFrameReuseTest, PrepareDrawBuffersRefreshesCutRimStateSets)
+    {
+        osg::ref_ptr<osg::Geometry> skin = box(0.f, -0.2f, 0.2f);
+        const std::array<osg::Vec3f, 3> contour{ { { -2.f, -2.f, 0.f }, { 2.f, -2.f, 0.f }, { 2.f, 2.f, 0.f } } };
+
+        const auto makeRim = [&](osg::StateSet* initialState) {
+            osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+            rim->add(*skin, {}, contour, {}, osg::Vec3f(1.f, 0.f, 0.f), osg::Vec3f(0.f, 1.f, 0.f), 3.f, 0.f);
+            rim->setStateSet(initialState);
+            rim->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, rim->getVertexArray()->getNumElements()));
+            rim->prepare();
+            return rim;
+        };
+
+        osg::ref_ptr<osg::StateSet> initialState = new osg::StateSet;
+        osg::ref_ptr<osg::StateSet> recreatedState = new osg::StateSet;
+
+        // DecapitationGeometry: CutRim children attached to lower and upper must update all 3 draw buffers.
+        {
+            DecapitationGeometry decap;
+            auto lowerRim = makeRim(initialState);
+            auto upperRim = makeRim(initialState);
+            ASSERT_GT(lowerRim->getVertexArray()->getNumElements(), 0u);
+            decap.lower->addChild(lowerRim);
+            decap.upper->addChild(upperRim);
+
+            lowerRim->setStateSet(recreatedState);
+            upperRim->setStateSet(recreatedState);
+            decap.prepareDrawBuffers();
+
+            for (const auto& rim : { lowerRim, upperRim })
+            {
+                unsigned slots = 0;
+                EXPECT_TRUE(rim->applyToDrawBuffers([&](osg::Geometry& buf) {
+                    ++slots;
+                    EXPECT_EQ(buf.getStateSet(), recreatedState.get());
+                }));
+                EXPECT_EQ(slots, 3u);
+            }
+        }
+
+        // LimbSeveringGeometry: CutRim children attached to regions[i] must update all 3 draw buffers.
+        {
+            LimbSeveringGeometry limb;
+            osg::ref_ptr<osg::Group> region = new osg::Group;
+            auto regionRim = makeRim(initialState);
+            ASSERT_GT(regionRim->getVertexArray()->getNumElements(), 0u);
+            region->addChild(regionRim);
+            limb.regions.push_back(region);
+
+            regionRim->setStateSet(recreatedState);
+            limb.prepareDrawBuffers();
+
+            unsigned slots = 0;
+            EXPECT_TRUE(regionRim->applyToDrawBuffers([&](osg::Geometry& buf) {
+                ++slots;
+                EXPECT_EQ(buf.getStateSet(), recreatedState.get());
+            }));
+            EXPECT_EQ(slots, 3u);
+        }
+    }
+
+    TEST(CutRimStateAndFrameReuseTest, SameFrameStampReusesSlotAndUnchangedPeekDoesNotMutateSkin)
+    {
+        struct RestoreDecalsSetting
+        {
+            bool prev;
+            explicit RestoreDecalsSetting(bool value)
+                : prev(Settings::game().mNpcBloodDecals.get())
+            {
+                Settings::game().mNpcBloodDecals.set(value);
+            }
+            ~RestoreDecalsSetting() { Settings::game().mNpcBloodDecals.set(prev); }
+        };
+
+        class CountingCutSurface final : public MWRender::CutSurface
+        {
+        public:
+            mutable unsigned mPoseCalls = 0;
+            bool mPoseUnchanged = false;
+
+            CountingCutSurface()
+            {
+                osg::ref_ptr<osg::Vec3Array> points = new osg::Vec3Array;
+                points->push_back(osg::Vec3f(-1.f, -.02f, 0.f));
+                points->push_back(osg::Vec3f(-1.f, .02f, 0.f));
+                points->push_back(osg::Vec3f(-1.f, 0.f, -2.f));
+                setVertexArray(points);
+                addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+                setCullingActive(false);
+                prepare();
+            }
+
+        protected:
+            bool pose(osg::Geometry*, unsigned) const override
+            {
+                ++mPoseCalls;
+                return true;
+            }
+            bool isPoseUnchanged(unsigned) const override { return mPoseUnchanged; }
+        };
+
+        struct CaptureDraws final : osgUtil::CullVisitor
+        {
+            std::vector<osg::ref_ptr<osg::Geometry>> mDraws;
+            using osgUtil::CullVisitor::apply;
+            void apply(osg::Node& node) override { traverse(node); }
+            void apply(osg::Group& group) override { traverse(group); }
+            void apply(osg::Geometry& geometry) override { mDraws.emplace_back(&geometry); }
+        };
+
+        RestoreDecalsSetting enableDecals(true);
+
+        osg::ref_ptr<CountingCutSurface> surface = new CountingCutSurface;
+        const std::array<osg::Vec3f, 3> contour{ { { -1.f, -.02f, 0.f }, { -1.f, .02f, 0.f }, { 1.f, 0.f, 0.f } } };
+        osg::ref_ptr<MWRender::CutRim> rim = new MWRender::CutRim;
+        rim->add(*surface, {}, contour, {}, osg::Vec3f(1.f, 0.f, 0.f), osg::Vec3f(0.f, 1.f, 0.f), 1.f, 0.f);
+        ASSERT_GT(rim->getVertexArray()->getNumElements(), 0u);
+        rim->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, rim->getVertexArray()->getNumElements()));
+        rim->prepare();
+
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        root->addChild(surface);
+        root->addChild(rim);
+
+        const auto runCull = [&](unsigned frameNumber, unsigned traversalNumber) {
+            osg::ref_ptr<CaptureDraws> cull = new CaptureDraws;
+            osg::ref_ptr<osg::FrameStamp> stamp = new osg::FrameStamp;
+            stamp->setFrameNumber(frameNumber);
+            cull->setFrameStamp(stamp.get());
+            cull->setTraversalMask(~0u);
+            cull->setTraversalNumber(traversalNumber);
+            root->accept(*cull);
+            return cull->mDraws;
+        };
+
+        // Frame 1, pass 1: both surface and rim pose once.
+        const auto draws1a = runCull(1, 100);
+        ASSERT_EQ(draws1a.size(), 2u);
+        EXPECT_EQ(surface->mPoseCalls, 1u);
+
+        // Frame 1, pass 2 (different traversal number, same FrameStamp frame): both reuse the same slot.
+        const auto draws1b = runCull(1, 101);
+        ASSERT_EQ(draws1b.size(), 2u);
+        EXPECT_EQ(surface->mPoseCalls, 1u);
+        EXPECT_EQ(draws1b[0].get(), draws1a[0].get());
+        EXPECT_EQ(draws1b[1].get(), draws1a[1].get());
+
+        // Frame 2 with unchanged surface pose: rim peeks surface without rotating either draw buffer.
+        surface->mPoseUnchanged = true;
+        const auto draws2 = runCull(2, 102);
+        ASSERT_EQ(draws2.size(), 2u);
+        EXPECT_EQ(surface->mPoseCalls, 1u);
+        EXPECT_EQ(draws2[0].get(), draws1a[0].get());
+        EXPECT_EQ(draws2[1].get(), draws1a[1].get());
     }
 }

@@ -7,6 +7,8 @@
 #include <components/esmterrain/storage.hpp>
 #include <components/resource/resourcemanager.hpp>
 
+#include <mutex>
+
 namespace ESM
 {
     struct Land;
@@ -28,6 +30,7 @@ namespace MWRender
 
     private:
         int mLoadFlags;
+        std::mutex mMissMutex;
     };
 
 }

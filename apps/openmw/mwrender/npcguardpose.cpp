@@ -103,6 +103,7 @@ namespace MWRender
         osg::Vec3f selectedAxis;
         float minimumMaterialCoordinate = -std::numeric_limits<float>::infinity();
         float maximumMaterialCoordinate = std::numeric_limits<float>::infinity();
+        mutable std::mutex auditExtremaMutex;
         bool auditShieldExtremaDirty = false;
         osg::Matrixd meshItemWorldD;
         osg::Matrixd auditActorInverseD;
@@ -116,41 +117,44 @@ namespace MWRender
 
     const WeaponActorAnimation::NpcGuardGeometry& WeaponActorAnimation::getNpcGuardGeometryForAudit() const
     {
-        if (mNpcGuardPose && mNpcGuardPose->auditShieldExtremaDirty && mNpcGuardPose->shield
-            && mNpcGuardPose->meshSnapshotValid)
+        if (mNpcGuardPose)
         {
-            auto& pose = *mNpcGuardPose;
-            float low = std::numeric_limits<float>::infinity(), high = -low;
-            float back = low, front = high;
-            for (const auto& triangle : pose.triangles)
-                for (const auto& point : triangle)
-                {
-                    const osg::Vec3d worldPointD = osg::Vec3d(point) * pose.meshItemWorldD;
-                    const osg::Vec3f worldPoint(worldPointD);
-                    const osg::Vec3f localPoint(worldPointD * pose.auditActorInverseD);
-                    const float depth = (localPoint - pose.auditSpine) * pose.auditForwardActor;
-                    if (localPoint.z() < low)
+            std::lock_guard<std::mutex> lock(mNpcGuardPose->auditExtremaMutex);
+            if (mNpcGuardPose->auditShieldExtremaDirty && mNpcGuardPose->shield && mNpcGuardPose->meshSnapshotValid)
+            {
+                auto& pose = *mNpcGuardPose;
+                float low = std::numeric_limits<float>::infinity(), high = -low;
+                float back = low, front = high;
+                for (const auto& triangle : pose.triangles)
+                    for (const auto& point : triangle)
                     {
-                        low = localPoint.z();
-                        mNpcGuardGeometry.shieldBottom = worldPoint;
+                        const osg::Vec3d worldPointD = osg::Vec3d(point) * pose.meshItemWorldD;
+                        const osg::Vec3f worldPoint(worldPointD);
+                        const osg::Vec3f localPoint(worldPointD * pose.auditActorInverseD);
+                        const float depth = (localPoint - pose.auditSpine) * pose.auditForwardActor;
+                        if (localPoint.z() < low)
+                        {
+                            low = localPoint.z();
+                            mNpcGuardGeometry.shieldBottom = worldPoint;
+                        }
+                        if (localPoint.z() > high)
+                        {
+                            high = localPoint.z();
+                            mNpcGuardGeometry.shieldTop = worldPoint;
+                        }
+                        if (depth < back)
+                        {
+                            back = depth;
+                            mNpcGuardGeometry.shieldBackPoint = worldPoint;
+                        }
+                        if (depth > front)
+                        {
+                            front = depth;
+                            mNpcGuardGeometry.shieldFrontPoint = worldPoint;
+                        }
                     }
-                    if (localPoint.z() > high)
-                    {
-                        high = localPoint.z();
-                        mNpcGuardGeometry.shieldTop = worldPoint;
-                    }
-                    if (depth < back)
-                    {
-                        back = depth;
-                        mNpcGuardGeometry.shieldBackPoint = worldPoint;
-                    }
-                    if (depth > front)
-                    {
-                        front = depth;
-                        mNpcGuardGeometry.shieldFrontPoint = worldPoint;
-                    }
-                }
-            pose.auditShieldExtremaDirty = false;
+                pose.auditShieldExtremaDirty = false;
+            }
         }
         return mNpcGuardGeometry;
     }
@@ -164,7 +168,8 @@ namespace MWRender
         const auto& pose = *mNpcGuardPose;
         osg::Node* current = pose.shield ? (getCarriedLeftShown() ? getPartNode(ESM::PRT_Shield) : nullptr)
                                          : (getWeaponsShown() ? getPartNode(ESM::PRT_Weapon) : nullptr);
-        return current && current == pose.item.get();
+        osg::ref_ptr<osg::Node> item;
+        return current && pose.item.lock(item) && current == item.get();
     }
 
     std::optional<WeaponActorAnimation::NpcGuardMeshTrace> WeaponActorAnimation::traceNpcGuardMeshForAudit(
@@ -272,7 +277,10 @@ namespace MWRender
 
         // Put the viewmodel's silhouette in the same projection as the world projectile.
         // Compute in 64-bit double to avoid Matrixf inverse cancellation at large world coordinates (Narsis/TR).
-        const auto* camera = MWBase::Environment::get().getWorld()->getRenderingManager()->getCamera();
+        auto* rendering = MWBase::Environment::get().getWorld()->getRenderingManager();
+        const auto* camera = rendering ? rendering->getCamera() : nullptr;
+        if (!camera)
+            return osg::Matrixf(*frameD);
         const osg::Matrixd viewD(camera->getViewMatrix());
         double fov, aspect, near, far;
         if (camera->getProjectionMatrix().getPerspective(fov, aspect, near, far))
@@ -426,11 +434,11 @@ namespace MWRender
         auto& pose = *mNpcGuardPose;
         pose.pendingDuration += std::clamp(duration, 0.f, .1f);
         pose.pendingElapsed += std::max(duration, 0.f);
-        if (pose.root.get() != mObjectRoot.get())
+        if (osg::ref_ptr<osg::Node> oldRoot; !pose.root.lock(oldRoot) || oldRoot.get() != mObjectRoot.get())
         {
             restoreNpcGuardPose();
-            if (pose.root.valid())
-                pose.root->removeUpdateCallback(pose.callback);
+            if (oldRoot)
+                oldRoot->removeUpdateCallback(pose.callback);
             pose.root = mObjectRoot.get();
             pose.item = nullptr;
             pose.prepared = pose.orientationPrepared = pose.witnessPrepared = pose.choicePrepared = false;
@@ -447,8 +455,8 @@ namespace MWRender
         if (!mNpcGuardPose || mNpcGuardPose->source.empty())
             return;
         for (const auto& [bone, matrix] : mNpcGuardPose->source)
-            if (bone.valid())
-                bone->setMatrix(matrix);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; bone.lock(ref))
+                ref->setMatrix(matrix);
         mNpcGuardPose->source.clear();
         if (mSkeleton)
             mSkeleton->bumpPoseVersion();
@@ -459,8 +467,8 @@ namespace MWRender
         if (!mNpcGuardPose)
             return;
         restoreNpcGuardPose();
-        if (mNpcGuardPose->root.valid())
-            mNpcGuardPose->root->removeUpdateCallback(mNpcGuardPose->callback);
+        if (osg::ref_ptr<osg::Node> root; mNpcGuardPose->root.lock(root))
+            root->removeUpdateCallback(mNpcGuardPose->callback);
         mNpcGuardPose.reset();
         mNpcGuardGeometry = {};
         clearNpcGuardRigAudit();

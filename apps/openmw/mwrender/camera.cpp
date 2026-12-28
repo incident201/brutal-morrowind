@@ -193,7 +193,7 @@ namespace MWRender
             return;
         }
 
-        if (mQueuedMode && mAnimation->upperBodyReady())
+        if (mQueuedMode && mAnimation && mAnimation->upperBodyReady())
             setMode(*mQueuedMode);
         if (mProcessViewChange)
             processViewChange();
@@ -819,7 +819,7 @@ namespace MWRender
 
     void Camera::processViewChange()
     {
-        if (mTrackingPtr.isEmpty())
+        if (mTrackingPtr.isEmpty() || !mAnimation)
             return;
         if (mMode == Mode::FirstPerson)
         {

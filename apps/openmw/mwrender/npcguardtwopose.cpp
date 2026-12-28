@@ -793,12 +793,12 @@ namespace MWRender
         }
         pose.pendingDuration += std::clamp(duration, 0.f, .05f);
         pose.pendingElapsed += std::max(duration, 0.f);
-        if (pose.root.get() != mObjectRoot.get())
+        if (osg::ref_ptr<osg::Node> oldRoot; !pose.root.lock(oldRoot) || oldRoot.get() != mObjectRoot.get())
         {
             clearNpcGuardRigAudit();
             restoreNpcTwoHandGuardPose();
-            if (pose.root.valid())
-                pose.root->removeUpdateCallback(pose.callback);
+            if (oldRoot)
+                oldRoot->removeUpdateCallback(pose.callback);
             pose.root = mObjectRoot.get();
             pose.item = nullptr;
             pose.referenceReady = pose.published = pose.cache = pose.releasing = false;
@@ -814,8 +814,8 @@ namespace MWRender
         if (!mNpcTwoHandGuardPose)
             return;
         for (const auto& [bone, matrix] : mNpcTwoHandGuardPose->source)
-            if (bone.valid())
-                bone->setMatrix(matrix);
+            if (osg::ref_ptr<osg::MatrixTransform> ref; bone.lock(ref))
+                ref->setMatrix(matrix);
         if (!mNpcTwoHandGuardPose->source.empty() && mSkeleton)
             mSkeleton->bumpPoseVersion();
         mNpcTwoHandGuardPose->source.clear();
@@ -827,8 +827,8 @@ namespace MWRender
             return;
         clearNpcGuardRigAudit();
         restoreNpcTwoHandGuardPose();
-        if (mNpcTwoHandGuardPose->root.valid())
-            mNpcTwoHandGuardPose->root->removeUpdateCallback(mNpcTwoHandGuardPose->callback);
+        if (osg::ref_ptr<osg::Node> root; mNpcTwoHandGuardPose->root.lock(root))
+            root->removeUpdateCallback(mNpcTwoHandGuardPose->callback);
         mNpcTwoHandGuardPose.reset();
         mNpcGuardGeometry = {};
     }
@@ -2118,8 +2118,9 @@ namespace MWRender
 
     bool WeaponActorAnimation::hasNpcTwoHandGuardMeshForCombat() const
     {
+        osg::ref_ptr<osg::Node> item;
         return mNpcTwoHandGuardPose && mNpcTwoHandGuardPose->snapshot && getWeaponsShown()
-            && mNpcTwoHandGuardPose->item.valid() && getPartNode(ESM::PRT_Weapon) == mNpcTwoHandGuardPose->item.get();
+            && mNpcTwoHandGuardPose->item.lock(item) && getPartNode(ESM::PRT_Weapon) == item.get();
     }
 
     bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const

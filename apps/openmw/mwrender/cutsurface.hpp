@@ -4,6 +4,7 @@
 #include <osg/Geometry>
 
 #include <array>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -25,6 +26,8 @@ namespace MWRender
         void accept(osg::NodeVisitor& visitor) override;
         void accept(osg::PrimitiveFunctor& functor) const override;
         void accept(osg::PrimitiveIndexFunctor& functor) const override;
+        bool applyToDrawBuffers(const std::function<void(osg::Geometry&)>& fn);
+        virtual bool isCullEnabled() const { return true; }
 
     protected:
         CutSurface() = default;
@@ -45,6 +48,7 @@ namespace MWRender
         std::array<osg::ref_ptr<osg::Geometry>, 3> mDraw;
         unsigned mLastTraversal = sQuery;
         std::size_t mLastBufferIndex = 3;
+        bool mForcePose = false;
         std::uint64_t mPoseRevision = 0;
         mutable osg::ref_ptr<osg::Geometry> mPick;
     };
@@ -65,6 +69,7 @@ namespace MWRender
         void accept(osg::NodeVisitor& visitor) override;
         void accept(osg::PrimitiveFunctor&) const override {}
         void accept(osg::PrimitiveIndexFunctor&) const override {}
+        bool isCullEnabled() const override;
 
     private:
         bool pose(osg::Geometry* buffer, unsigned frame) const override;

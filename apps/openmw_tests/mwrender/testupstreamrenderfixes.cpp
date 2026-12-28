@@ -4,6 +4,7 @@
 #include <apps/openmw/mwlua/localscripts.hpp>
 #include <apps/openmw/mwrender/animation.hpp>
 #include <apps/openmw/mwrender/globalmap.hpp>
+#include <apps/openmw/mwrender/skyutil.hpp>
 #include <apps/openmw/mwworld/positioncellgrid.hpp>
 #include <apps/openmw/mwworld/scene.hpp>
 
@@ -12,25 +13,37 @@
 #include <components/lua/luastate.hpp>
 #include <components/misc/constants.hpp>
 #include <components/resource/resourcesystem.hpp>
+#include <components/sceneutil/batchdrawstate.hpp>
 #include <components/sceneutil/mwshadowtechnique.hpp>
 #include <components/sceneutil/workqueue.hpp>
+#include <components/shader/removedalphafunc.hpp>
 #include <components/testing/util.hpp>
 
+#include <osg/Array>
 #include <osg/Callback>
+#include <osg/Camera>
+#include <osg/GLExtensions>
 #include <osg/Group>
 #include <osg/Image>
+#include <osg/OcclusionQueryNode>
+#include <osg/State>
 #include <osg/Texture2D>
+#include <osg/VertexArrayState>
 #include <osgUtil/CullVisitor>
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -527,5 +540,188 @@ namespace
         // The previously submitted texture image buffer must remain completely untouched.
         for (unsigned int i = 0; i < submittedToTexture->getTotalSizeInBytes(); ++i)
             ASSERT_EQ(submittedToTexture->data()[i], 0x5Au);
+    }
+
+    TEST(UpstreamRenderFixes, RemovedAlphaFuncGetInstanceIsThreadSafe)
+    {
+        constexpr std::size_t kFuncCount = GL_ALWAYS - GL_NEVER + 1;
+        constexpr int kNumThreads = 8;
+        constexpr int kIterations = 500;
+
+        std::atomic<int> ready{ 0 };
+        std::atomic<bool> start{ false };
+        std::array<std::array<const Shader::RemovedAlphaFunc*, kFuncCount>, kNumThreads> seen{};
+        std::vector<std::thread> threads;
+        threads.reserve(kNumThreads);
+
+        for (int t = 0; t < kNumThreads; ++t)
+        {
+            threads.emplace_back([t, &ready, &start, &seen] {
+                ready.fetch_add(1, std::memory_order_acq_rel);
+                while (!start.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+
+                for (int iter = 0; iter < kIterations; ++iter)
+                {
+                    for (GLenum func = GL_NEVER; func <= GL_ALWAYS; ++func)
+                    {
+                        const std::size_t idx = static_cast<std::size_t>(func - GL_NEVER);
+                        osg::ref_ptr<Shader::RemovedAlphaFunc> inst = Shader::RemovedAlphaFunc::getInstance(func);
+                        ASSERT_NE(inst.get(), nullptr);
+                        EXPECT_EQ(inst->getFunction(), static_cast<osg::AlphaFunc::ComparisonFunction>(func));
+                        if (iter == 0)
+                            seen[t][idx] = inst.get();
+                        else
+                            EXPECT_EQ(seen[t][idx], inst.get());
+                    }
+                }
+            });
+        }
+
+        while (ready.load(std::memory_order_acquire) < kNumThreads)
+            std::this_thread::yield();
+        start.store(true, std::memory_order_release);
+
+        for (std::thread& th : threads)
+            th.join();
+
+        std::unordered_set<const Shader::RemovedAlphaFunc*> uniqueInstances;
+        for (std::size_t idx = 0; idx < kFuncCount; ++idx)
+        {
+            const Shader::RemovedAlphaFunc* expected = seen[0][idx];
+            ASSERT_NE(expected, nullptr);
+            uniqueInstances.insert(expected);
+            for (int t = 1; t < kNumThreads; ++t)
+                EXPECT_EQ(seen[t][idx], expected);
+        }
+        EXPECT_EQ(uniqueInstances.size(), kFuncCount);
+    }
+
+    TEST(UpstreamRenderFixes, VertexArrayStateVboFlagAndAttributeCleanup)
+    {
+        class TestVboState : public osg::State
+        {
+        public:
+            void setVboSupported(bool supported) { _isVertexBufferObjectSupported = supported; }
+        };
+
+        struct CountingArrayDispatch final : osg::VertexArrayState::ArrayDispatch
+        {
+            const char* className() const override { return "CountingArrayDispatch"; }
+            void disable(osg::State&) override { ++disableCount; }
+            int disableCount = 0;
+        };
+
+        static std::vector<std::pair<GLenum, GLuint>>* sBindLog = nullptr;
+        auto spyBindBuffer = +[](GLenum target, GLuint buffer) {
+            if (sBindLog)
+                sBindLog->emplace_back(target, buffer);
+        };
+        std::vector<std::pair<GLenum, GLuint>> bindLog;
+        sBindLog = &bindLog;
+        struct ClearLogGuard
+        {
+            ~ClearLogGuard() { sBindLog = nullptr; }
+        } clearGuard;
+
+        osg::ref_ptr<TestVboState> state = new TestVboState();
+        state->setContextID(0);
+        osg::ref_ptr<osg::GLExtensions> ext = new osg::GLExtensions(0);
+        ext->isBufferObjectSupported = true;
+        ext->glBindBuffer = spyBindBuffer;
+        state->set<osg::GLExtensions>(ext.get());
+        state->setVboSupported(true);
+
+        osg::ref_ptr<osg::VertexArrayState> vas = new osg::VertexArrayState(state.get());
+        state->setCurrentVertexArrayState(vas.get());
+
+        // Simulate CompositeMapRenderer leaking VBO-disabled state into VertexArrayState, then restore via production helper.
+        vas->setVertexBufferObjectSupported(false);
+        EXPECT_FALSE(vas->isVertexBufferObjectSupported());
+        SceneUtil::BatchVertexArrayUtil::restoreVboSupport(*state, *vas);
+        EXPECT_TRUE(vas->isVertexBufferObjectSupported());
+
+        // Non-shrinking texcoord dispatcher growth guard via production helper.
+        vas->assignTexCoordArrayDispatcher(2);
+        EXPECT_EQ(vas->_texCoordArrays.size(), 2u);
+        SceneUtil::BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
+        EXPECT_EQ(vas->_texCoordArrays.size(), 8u);
+
+        vas->assignTexCoordArrayDispatcher(12);
+        EXPECT_EQ(vas->_texCoordArrays.size(), 12u);
+        SceneUtil::BatchVertexArrayUtil::ensureTexCoordUnits(*vas, 8);
+        EXPECT_EQ(vas->_texCoordArrays.size(), 12u);
+
+        // Null VBO/EBO fallback must issue raw glBindBuffer(..., 0) even when OSG's cached VBO/EBO is already null
+        // (e.g. after BatchStream::skin().ensureUploaded() bound a raw streaming VBO behind OSG's back).
+        bindLog.clear();
+        SceneUtil::BatchVertexArrayUtil::bindOrUnbindVbo(*state, *vas, nullptr);
+        ASSERT_EQ(bindLog.size(), 1u);
+        EXPECT_EQ(bindLog[0].first, GL_ARRAY_BUFFER_ARB);
+        EXPECT_EQ(bindLog[0].second, 0u);
+
+        bindLog.clear();
+        SceneUtil::BatchVertexArrayUtil::bindOrUnbindEbo(*state, *vas, nullptr);
+        ASSERT_EQ(bindLog.size(), 1u);
+        EXPECT_EQ(bindLog[0].first, GL_ELEMENT_ARRAY_BUFFER_ARB);
+        EXPECT_EQ(bindLog[0].second, 0u);
+
+        // cleanup() must disable active vertex attributes and unbind both EBO and VBO to 0.
+        osg::ref_ptr<CountingArrayDispatch> dispatch = new CountingArrayDispatch;
+        osg::ref_ptr<osg::Vec3Array> dummyArray = new osg::Vec3Array;
+        dispatch->array = dummyArray.get();
+        dispatch->modifiedCount = 7;
+        dispatch->active = true;
+        vas->_activeDispatchers.push_back(dispatch.get());
+
+        bindLog.clear();
+        SceneUtil::BatchVertexArrayUtil::cleanup(*state, *vas);
+        EXPECT_EQ(dispatch->disableCount, 1);
+        EXPECT_FALSE(dispatch->active);
+        EXPECT_EQ(dispatch->array, nullptr);
+        EXPECT_EQ(dispatch->modifiedCount, 0xffffffffu);
+        EXPECT_TRUE(vas->_activeDispatchers.empty());
+        EXPECT_TRUE(vas->_previous_activeDispatchers.empty());
+        ASSERT_GE(bindLog.size(), 2u);
+        EXPECT_EQ(bindLog[bindLog.size() - 2].first, GL_ELEMENT_ARRAY_BUFFER_ARB);
+        EXPECT_EQ(bindLog[bindLog.size() - 2].second, 0u);
+        EXPECT_EQ(bindLog[bindLog.size() - 1].first, GL_ARRAY_BUFFER_ARB);
+        EXPECT_EQ(bindLog[bindLog.size() - 1].second, 0u);
+    }
+
+    TEST(UpstreamRenderFixes, OcclusionCallbackPrunesExpiredCameras)
+    {
+        class TestOcclusionCallback : public MWRender::OcclusionCallback
+        {
+        public:
+            using OcclusionCallback::OcclusionCallback;
+            float query(osg::Camera* camera) { return getVisibleRatio(camera); }
+            std::size_t trackedCount() const { return getTrackedCameraCount(); }
+        };
+
+        MWBase::Environment env;
+        env.setFrameDuration(0.1f);
+
+        osg::ref_ptr<osg::OcclusionQueryNode> visible = new osg::OcclusionQueryNode;
+        osg::ref_ptr<osg::OcclusionQueryNode> total = new osg::OcclusionQueryNode;
+        TestOcclusionCallback callback(visible, total);
+
+        osg::ref_ptr<osg::Camera> liveCamera = new osg::Camera;
+        {
+            osg::ref_ptr<osg::Camera> tempCamera1 = new osg::Camera;
+            osg::ref_ptr<osg::Camera> tempCamera2 = new osg::Camera;
+            EXPECT_FLOAT_EQ(callback.query(tempCamera1.get()), 0.f);
+            EXPECT_FLOAT_EQ(callback.query(tempCamera2.get()), 0.f);
+            EXPECT_FLOAT_EQ(callback.query(liveCamera.get()), 0.f);
+            EXPECT_EQ(callback.trackedCount(), 3u);
+        }
+
+        // After tempCamera1 and tempCamera2 are destroyed, the next query must prune expired observers.
+        EXPECT_FLOAT_EQ(callback.query(liveCamera.get()), 0.f);
+        EXPECT_EQ(callback.trackedCount(), 1u);
+
+        // Null camera must not be tracked.
+        EXPECT_FLOAT_EQ(callback.query(nullptr), 0.f);
+        EXPECT_EQ(callback.trackedCount(), 1u);
     }
 }

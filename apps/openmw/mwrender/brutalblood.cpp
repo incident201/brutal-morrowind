@@ -589,9 +589,6 @@ namespace MWRender
         public:
             BloodDecalBinCallback()
                 : mFogPassState(new osg::StateSet)
-                , mExponentialFog(Settings::fog().mExponentialFog)
-                , mRadialFog(Settings::fog().mRadialFog)
-                , mSkyBlending(Settings::fog().mSkyBlending)
             {
                 constexpr auto flags
                     = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
@@ -603,14 +600,22 @@ namespace MWRender
                 osgUtil::RenderBin* bin, osg::RenderInfo& renderInfo, osgUtil::RenderLeaf*& previous) override
             {
                 osg::State& state = *renderInfo.getState();
+                const auto& fog = Settings::fog();
+                const bool exponentialFog = fog.mExponentialFog;
+                const bool radialFog = fog.mRadialFog;
+                const bool skyBlending = fog.mSkyBlending;
+
                 unsigned int insertStateSetPosition = 0;
                 const bool hasBinState = bin->getStateSet() != nullptr;
                 if (hasBinState)
                 {
-                    unsigned int numToPop = previous ? osgUtil::StateGraph::numToPop(previous->_parent) : 0;
+                    unsigned int numToPop = (previous && previous->_parent)
+                        ? osgUtil::StateGraph::numToPop(previous->_parent)
+                        : 0;
                     if (numToPop > 1)
                         --numToPop;
-                    insertStateSetPosition = state.getStateSetStackSize() - numToPop;
+                    const unsigned int stackSize = state.getStateSetStackSize();
+                    insertStateSetPosition = numToPop <= stackSize ? (stackSize - numToPop) : 0;
                     state.insertStateSet(insertStateSetPosition, bin->getStateSet());
                 }
 
@@ -624,9 +629,9 @@ namespace MWRender
                         return;
                     leaf->render(renderInfo, previous);
                     previous = leaf;
-                    if (!mSkyBlending && leaf->_modelview
+                    if (!skyBlending && leaf->_modelview
                         && !bloodFogPassNeeded(leaf->_drawable->getBoundingBox(), *leaf->_modelview,
-                            bloodFogStart(state), mExponentialFog, mRadialFog, mSkyBlending))
+                            bloodFogStart(state), exponentialFog, radialFog, skyBlending))
                         return;
                     const osg::StateSet* leafState = leaf->_parent ? leaf->_parent->getStateSet() : nullptr;
                     if (leafState)
@@ -660,7 +665,6 @@ namespace MWRender
 
         private:
             osg::ref_ptr<osg::StateSet> mFogPassState;
-            const bool mExponentialFog, mRadialFog, mSkyBlending;
         };
 
         void ensureBloodDecalRenderBin()

@@ -129,6 +129,10 @@ namespace MWRender
         if (const osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
             return static_cast<osg::Node*>(obj.get());
 
+        std::lock_guard<std::mutex> lock(mMissMutex);
+        if (const osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(id))
+            return static_cast<osg::Node*>(obj.get());
+
         const unsigned char lod = static_cast<unsigned char>(lodFlags >> (4 * 4));
         osg::ref_ptr<osg::Node> node = createChunk(size, center, activeGrid, viewPoint, compile, lod);
         mCache->addEntryToObjectCache(id, node.get());
@@ -218,10 +222,12 @@ namespace MWRender
                 }
                 if (const osg::LOD* lod = dynamic_cast<const osg::LOD*>(node))
                 {
+                    const auto& rangeList = lod->getRangeList();
                     std::vector<std::pair<osg::ref_ptr<osg::Node>, LODRange>> children;
-                    for (unsigned int i = 0; i < lod->getNumChildren(); ++i)
-                        if (const auto r = intersection(lod->getRangeList()[i], mDistances); !empty(r))
-                            children.emplace_back(operator()(lod->getChild(i)), lod->getRangeList()[i]);
+                    for (unsigned int i = 0; i < lod->getNumChildren() && i < rangeList.size(); ++i)
+                        if (const auto r = intersection(rangeList[i], mDistances); !empty(r))
+                            if (osg::ref_ptr<osg::Node> child = operator()(lod->getChild(i)))
+                                children.emplace_back(std::move(child), rangeList[i]);
                     if (children.empty())
                         return nullptr;
 
@@ -242,8 +248,17 @@ namespace MWRender
                 }
                 if (const osg::Sequence* sq = dynamic_cast<const osg::Sequence*>(node))
                 {
+                    if (sq->getNumChildren() == 0)
+                        return nullptr;
+                    const int value = sq->getValue();
+                    const unsigned int index = (value >= 0 && static_cast<unsigned int>(value) < sq->getNumChildren())
+                        ? static_cast<unsigned int>(value)
+                        : 0u;
+                    osg::Node* clonedChild = operator()(sq->getChild(index));
+                    if (!clonedChild)
+                        return nullptr;
                     osg::Group* n = new osg::Group;
-                    n->addChild(operator()(sq->getChild(sq->getValue() != -1 ? sq->getValue() : 0)));
+                    n->addChild(clonedChild);
                     n->setDataVariance(osg::Object::STATIC);
                     return n;
                 }
@@ -353,14 +368,21 @@ namespace MWRender
                 }
                 if (osg::LOD* lod = dynamic_cast<osg::LOD*>(&node))
                 {
-                    for (unsigned int i = 0; i < lod->getNumChildren(); ++i)
-                        if (const auto r = intersection(lod->getRangeList()[i], mDistances); !empty(r))
+                    const auto& rangeList = lod->getRangeList();
+                    for (unsigned int i = 0; i < lod->getNumChildren() && i < rangeList.size(); ++i)
+                        if (const auto r = intersection(rangeList[i], mDistances); !empty(r))
                             traverse(*lod->getChild(i));
                     return;
                 }
                 if (osg::Sequence* sq = dynamic_cast<osg::Sequence*>(&node))
                 {
-                    traverse(*sq->getChild(sq->getValue() != -1 ? sq->getValue() : 0));
+                    if (sq->getNumChildren() == 0)
+                        return;
+                    const int value = sq->getValue();
+                    const unsigned int index = (value >= 0 && static_cast<unsigned int>(value) < sq->getNumChildren())
+                        ? static_cast<unsigned int>(value)
+                        : 0u;
+                    traverse(*sq->getChild(index));
                     return;
                 }
 
@@ -404,6 +426,27 @@ namespace MWRender
             StateSetCounter mGlobalStateSetCounter;
             LODRange mDistances = { 0.f, 0.f };
         };
+    }
+
+    osg::ref_ptr<osg::Node> copyNodeForObjectPagingForTest(
+        const osg::Node* node, bool activeGrid, float minDistance, float maxDistance)
+    {
+        if (!node)
+            return nullptr;
+        AnalyzeVisitor analyzeVisitor(~Mask_UpdateVisitor);
+        analyzeVisitor.mDistances = { minDistance, maxDistance };
+        const_cast<osg::Node*>(node)->accept(analyzeVisitor);
+
+        CopyOp copyOp(activeGrid, ~Mask_UpdateVisitor);
+        copyOp.setCopyFlags(osg::CopyOp::DEEP_COPY_NODES);
+        copyOp.mDistances = { minDistance, maxDistance };
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        root->addChild(copyOp(node));
+        return root;
+    }
+
+    namespace
+    {
 
         class DebugVisitor : public osg::NodeVisitor
         {
@@ -1038,10 +1081,10 @@ namespace MWRender
 
     bool ObjectPaging::unlockCache()
     {
-        if (!mRefTrackerLocked)
-            return false;
         {
             std::lock_guard<std::mutex> lock(mRefTrackerMutex);
+            if (!mRefTrackerLocked)
+                return false;
             mRefTrackerLocked = false;
             if (mRefTracker == mRefTrackerNew)
                 return false;

@@ -58,6 +58,8 @@ namespace MWRender
                 mLastRenderedFrame = nv->getTraversalNumber();
 
                 osg::ref_ptr<osg::FrameStamp> previousFramestamp = const_cast<osg::FrameStamp*>(nv->getFrameStamp());
+                if (!previousFramestamp)
+                    return;
                 osg::FrameStamp* fs = new osg::FrameStamp(*previousFramestamp);
                 fs->setSimulationTime(0.0);
 
@@ -444,7 +446,8 @@ namespace MWRender
 
     int InventoryPreview::getSlotSelected(int posX, int posY)
     {
-        if (!mViewport)
+        if (!mViewport || mViewport->width() <= 0.0 || mViewport->height() <= 0.0 || !mAnimation || !mRTTNode
+            || !mDrawOnceCallback)
             return -1;
         double projX = (posX / mViewport->width()) * 2 - 1;
         double projY = (posY / mViewport->height()) * 2 - 1;
@@ -463,10 +466,16 @@ namespace MWRender
         visitor.setTraversalNumber(mDrawOnceCallback->getLastRenderedFrame());
 
         auto* camera = mRTTNode->getCamera(nullptr);
-        osg::Node::NodeMask nodeMask = camera->getNodeMask();
+        if (!camera)
+            return -1;
+        struct NodeMaskGuard
+        {
+            osg::Camera* mCamera;
+            osg::Node::NodeMask mMask;
+            ~NodeMaskGuard() { mCamera->setNodeMask(mMask); }
+        } maskGuard{ camera, camera->getNodeMask() };
         camera->setNodeMask(~0u);
         camera->accept(visitor);
-        camera->setNodeMask(nodeMask);
 
         if (intersector->containsIntersections())
         {

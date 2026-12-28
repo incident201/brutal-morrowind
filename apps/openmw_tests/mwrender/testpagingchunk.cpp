@@ -4,6 +4,10 @@
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadstat.hpp>
 
+#include <osg/Group>
+#include <osg/LOD>
+#include <osg/Sequence>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -13,6 +17,9 @@
 
 namespace MWRender
 {
+    osg::ref_ptr<osg::Node> copyNodeForObjectPagingForTest(
+        const osg::Node* node, bool activeGrid, float minDistance, float maxDistance);
+
     namespace
     {
         // Independent oracle: the full-cache predicate used before key lookup.
@@ -192,6 +199,85 @@ namespace MWRender
             paging.cache().addEntryToObjectCache(chunk, nullptr);
             EXPECT_TRUE(paging.enableObject(ESM::REC_STAT, { 1, 0 }, osg::Vec3f(4096, 4096, 0), { 0, 0 }, false));
             EXPECT_EQ(paging.cache().getStats().mSize, 0u);
+        }
+
+        TEST(ObjectPagingCopyOpTest, HandlesMismatchedLodRangeListAndEmptyOrInvalidSequence)
+        {
+            // LOD with more children than range entries must not read past rangeList.
+            {
+                osg::ref_ptr<osg::LOD> lod = new osg::LOD;
+                osg::ref_ptr<osg::Group> child0 = new osg::Group;
+                osg::ref_ptr<osg::Group> child1 = new osg::Group;
+                lod->addChild(child0.get(), 0.f, 100.f);
+                lod->addChild(child1.get(), 100.f, 200.f);
+                lod->setRangeList({ { 0.f, 100.f } });
+                ASSERT_EQ(lod->getNumChildren(), 2u);
+                ASSERT_EQ(lod->getRangeList().size(), 1u);
+
+                osg::ref_ptr<osg::Node> copied = copyNodeForObjectPagingForTest(lod.get(), true, 0.f, 50.f);
+                ASSERT_NE(copied.get(), nullptr);
+                const osg::Group* root = copied->asGroup();
+                ASSERT_NE(root, nullptr);
+                EXPECT_EQ(root->getNumChildren(), 1u);
+            }
+
+            // LOD with empty rangeList must safely produce no copied children.
+            {
+                osg::ref_ptr<osg::LOD> lod = new osg::LOD;
+                lod->addChild(new osg::Group, 0.f, 100.f);
+                lod->setRangeList({});
+                ASSERT_EQ(lod->getNumChildren(), 1u);
+                ASSERT_TRUE(lod->getRangeList().empty());
+
+                osg::ref_ptr<osg::Node> copied = copyNodeForObjectPagingForTest(lod.get(), true, 0.f, 50.f);
+                ASSERT_NE(copied.get(), nullptr);
+                const osg::Group* root = copied->asGroup();
+                ASSERT_NE(root, nullptr);
+                EXPECT_EQ(root->getNumChildren(), 0u);
+            }
+
+            // Empty osg::Sequence must not index child 0 out of bounds.
+            {
+                osg::ref_ptr<osg::Sequence> seq = new osg::Sequence;
+                ASSERT_EQ(seq->getNumChildren(), 0u);
+
+                osg::ref_ptr<osg::Node> copied = copyNodeForObjectPagingForTest(seq.get(), true, 0.f, 50.f);
+                ASSERT_NE(copied.get(), nullptr);
+                const osg::Group* root = copied->asGroup();
+                ASSERT_NE(root, nullptr);
+                EXPECT_EQ(root->getNumChildren(), 0u);
+            }
+
+            // osg::Sequence with out-of-range value must fall back safely to child 0,
+            // and with valid value must pick the selected child.
+            {
+                osg::ref_ptr<osg::Sequence> seq = new osg::Sequence;
+                osg::ref_ptr<osg::Group> first = new osg::Group;
+                first->addChild(new osg::Node);
+                osg::ref_ptr<osg::Group> second = new osg::Group;
+                second->addChild(new osg::Node);
+                second->addChild(new osg::Node);
+                seq->addChild(first.get(), 1.0);
+                seq->addChild(second.get(), 1.0);
+
+                seq->setValue(5);
+                osg::ref_ptr<osg::Node> fallbackCopied = copyNodeForObjectPagingForTest(seq.get(), true, 0.f, 50.f);
+                ASSERT_NE(fallbackCopied.get(), nullptr);
+                ASSERT_EQ(fallbackCopied->asGroup()->getNumChildren(), 1u);
+                const osg::Group* fallbackSeqGroup = fallbackCopied->asGroup()->getChild(0)->asGroup();
+                ASSERT_NE(fallbackSeqGroup, nullptr);
+                ASSERT_EQ(fallbackSeqGroup->getNumChildren(), 1u);
+                EXPECT_EQ(fallbackSeqGroup->getChild(0)->asGroup()->getNumChildren(), 1u);
+
+                seq->setValue(1);
+                osg::ref_ptr<osg::Node> validCopied = copyNodeForObjectPagingForTest(seq.get(), true, 0.f, 50.f);
+                ASSERT_NE(validCopied.get(), nullptr);
+                ASSERT_EQ(validCopied->asGroup()->getNumChildren(), 1u);
+                const osg::Group* validSeqGroup = validCopied->asGroup()->getChild(0)->asGroup();
+                ASSERT_NE(validSeqGroup, nullptr);
+                ASSERT_EQ(validSeqGroup->getNumChildren(), 1u);
+                EXPECT_EQ(validSeqGroup->getChild(0)->asGroup()->getNumChildren(), 2u);
+            }
         }
     }
 }

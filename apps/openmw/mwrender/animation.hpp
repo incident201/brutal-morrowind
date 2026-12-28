@@ -695,6 +695,7 @@ namespace MWRender
 
         // World transforms are applied parents first after physics moves the actor root.
         std::optional<osg::Matrixf> getBoneWorldMatrix(std::string_view bone) const;
+        bool hasNodeMap() const { return mNodeMapCreated.load(std::memory_order_acquire); }
         std::optional<osg::Matrixf> tryGetBoneWorldMatrixReadOnly(std::string_view bone) const;
         osg::MatrixTransform* getBoneTransform(std::string_view bone);
         bool hasBoneController(std::string_view bone) const;
@@ -737,6 +738,7 @@ namespace MWRender
         const osg::Node* getNode(std::string_view name) const;
 
         bool hasNode(std::string_view name) const { return getNode(name) != nullptr; }
+        bool hasNodeReadOnly(std::string_view name) const;
 
         /// Return the world transform of the node with the specified name, or nothing if not existing.
         std::optional<osg::Matrixf> getNodeWorldTransform(std::string_view name) const;

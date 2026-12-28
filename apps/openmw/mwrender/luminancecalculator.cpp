@@ -98,10 +98,18 @@ namespace MWRender
         if (!mEnabled)
             return;
 
+        if (!ext || !ext->isFrameBufferObjectSupported)
+            return;
+
         bool dirty = !mCompiled;
 
         if (dirty)
             compile();
+
+        GLint prevDrawFbo = 0;
+        GLint prevReadFbo = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_EXT, &prevDrawFbo);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_EXT, &prevReadFbo);
 
         auto& buffer = mBuffers[frameId];
         buffer.sceneLumFbo->apply(state, osg::FrameBufferObject::DRAW_FRAMEBUFFER);
@@ -111,6 +119,7 @@ namespace MWRender
         state.apply(buffer.sceneLumSS);
         canvas.drawGeometry(renderInfo);
 
+        state.setActiveTextureUnit(0);
         state.applyTextureAttribute(0, buffer.mipmappedSceneLuminanceTex);
         ext->glGenerateMipmap(GL_TEXTURE_2D);
 
@@ -132,8 +141,8 @@ namespace MWRender
         state.apply(buffer.resolveSS);
         canvas.drawGeometry(renderInfo);
 
-        ext->glBindFramebuffer(
-            GL_FRAMEBUFFER_EXT, state.getGraphicsContext() ? state.getGraphicsContext()->getDefaultFboId() : 0);
+        ext->glBindFramebuffer(GL_DRAW_FRAMEBUFFER_EXT, static_cast<GLuint>(prevDrawFbo));
+        ext->glBindFramebuffer(GL_READ_FRAMEBUFFER_EXT, static_cast<GLuint>(prevReadFbo));
     }
 
     osg::ref_ptr<osg::Texture2D> LuminanceCalculator::getLuminanceTexture(size_t frameId) const

@@ -525,6 +525,8 @@ namespace MWRender
         SceneUtil::RigGeometry::setWorldSkinRoot(nullptr);
         // let background loading thread finish before we delete anything else
         mWorkQueue = nullptr;
+        if (mPostProcessor)
+            mPostProcessor->detachFromViewer();
     }
 
     osgUtil::IncrementalCompileOperation* RenderingManager::getIncrementalCompileOperation()
@@ -2651,7 +2653,19 @@ namespace MWRender
                 && (it->second == "force per pixel lighting" || it->second == "classic falloff"
                     || it->second == "clamp lighting"))
             {
-                mViewer->stopThreading();
+                const bool wasRunning = mViewer->areThreadsRunning();
+                if (wasRunning)
+                    mViewer->stopThreading();
+                struct ThreadResumeGuard
+                {
+                    osgViewer::Viewer* mViewer;
+                    bool mResume;
+                    ~ThreadResumeGuard()
+                    {
+                        if (mResume)
+                            mViewer->startThreading();
+                    }
+                } resumeGuard{ mViewer.get(), wasRunning };
 
                 auto defines = mResourceSystem->getSceneManager()->getShaderManager().getGlobalDefines();
                 defines["forcePPL"] = Settings::shaders().mForcePerPixelLighting ? "1" : "0";
@@ -2662,13 +2676,11 @@ namespace MWRender
                 {
                     mBrutalBlood->invalidateStateCaches();
                     if (mObjects)
-                mObjects->refreshBloodDecals();
+                        mObjects->refreshBloodDecals();
                 }
 
                 if (MWMechanics::getPlayer().isInCell() && it->second == "classic falloff")
                     configureAmbient(*MWMechanics::getPlayer().getCell()->getCell());
-
-                mViewer->startThreading();
             }
             else if (it->first == "Shaders"
                 && (it->second == "light radius multiplier" || it->second == "maximum light distance"
@@ -2684,7 +2696,19 @@ namespace MWRender
                 if (it->second == "max lights" || it->second == "clustered lighting"
                     || it->second == "particle point lighting")
                 {
-                    mViewer->stopThreading();
+                    const bool wasRunning = mViewer->areThreadsRunning();
+                    if (wasRunning)
+                        mViewer->stopThreading();
+                    struct ThreadResumeGuard
+                    {
+                        osgViewer::Viewer* mViewer;
+                        bool mResume;
+                        ~ThreadResumeGuard()
+                        {
+                            if (mResume)
+                                mViewer->startThreading();
+                        }
+                    } resumeGuard{ mViewer.get(), wasRunning };
 
                     visitor.setDoThreadUnsafeOps(true);
                     mViewer->getSceneData()->accept(visitor);
@@ -2699,12 +2723,10 @@ namespace MWRender
                     {
                         mBrutalBlood->invalidateStateCaches();
                         if (mObjects)
-                mObjects->refreshBloodDecals();
+                            mObjects->refreshBloodDecals();
                     }
 
                     mStateUpdater->reset();
-
-                    mViewer->startThreading();
                 }
 
                 if (!lightManagersUpdated)
@@ -2712,6 +2734,20 @@ namespace MWRender
             }
             else if (it->first == "Shadows")
             {
+                const bool wasRunning = mViewer->areThreadsRunning();
+                if (wasRunning)
+                    mViewer->stopThreading();
+                struct ThreadResumeGuard
+                {
+                    osgViewer::Viewer* mViewer;
+                    bool mResume;
+                    ~ThreadResumeGuard()
+                    {
+                        if (mResume)
+                            mViewer->startThreading();
+                    }
+                } resumeGuard{ mViewer.get(), wasRunning };
+
                 if (mPlayerAnimation && (it->second == "player shadows" || it->second == "enable shadows"))
                     mPlayerAnimation->updatePlayerShadow();
                 mShadowManager->setupShadowSettings(
@@ -2731,15 +2767,13 @@ namespace MWRender
                         defines.erase(key);
                     for (const auto& [key, value] : shadowDefines)
                         defines[key] = value;
-                    mViewer->stopThreading();
                     mResourceSystem->getSceneManager()->getShaderManager().setGlobalDefines(defines);
                     if (mBrutalBlood)
                     {
                         mBrutalBlood->invalidateStateCaches();
                         if (mObjects)
-                mObjects->refreshBloodDecals();
+                            mObjects->refreshBloodDecals();
                     }
-                    mViewer->startThreading();
                     mAppliedShadowDefines = std::move(shadowDefines);
                 }
             }
@@ -2819,7 +2853,7 @@ namespace MWRender
 
     float RenderingManager::getFieldOfView() const
     {
-        return mFieldOfViewOverridden ? mFieldOfViewOverridden : mFieldOfView;
+        return mFieldOfViewOverridden ? mFieldOfViewOverride : mFieldOfView;
     }
 
     osg::Vec3f RenderingManager::getHalfExtents(const MWWorld::ConstPtr& object) const
