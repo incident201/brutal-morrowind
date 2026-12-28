@@ -60,6 +60,32 @@ namespace MWMechanics
             return *right;
         }
 
+        const ESM::RefId& clinchGrind()
+        {
+            static const ESM::RefId id = ESM::RefId::stringRefId("Brutal Sword Parry");
+            return id;
+        }
+
+        // Dark Messiah's Sword_Versus_Sword: one long grind over the whole contest.
+        // Resuming from a menu continues it at the contest's current time.
+        void startClinchGrind(const MWWorld::Ptr& player, float age)
+        {
+            if (!Settings::game().mBrutalCombatSounds)
+                return;
+            const auto sounds = MWBase::Environment::get().getSoundManager();
+            if (!sounds->playSound3D(player, clinchGrind(), 1.f, 1.f, MWSound::Type::Sfx, MWSound::PlayMode::Normal, age)
+                && age <= 0.f)
+                sounds->playSound3D(player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
+        }
+
+        // The recordings outlast the contest. A short fade avoids a click.
+        void stopClinchGrind(const MWWorld::Ptr& player, bool& grinding)
+        {
+            if (grinding && !player.isEmpty())
+                MWBase::Environment::get().getSoundManager()->fadeOutSound3D(player, clinchGrind(), .1f);
+            grinding = false;
+        }
+
         constexpr int terrainMask
             = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
 
@@ -390,6 +416,7 @@ namespace MWMechanics
             return;
         if (emitEvents)
             resolveSwordClinch("cancel", reason);
+        stopClinchGrind(mSwordClinch->player, mSwordClinch->grinding);
         const auto session = *mSwordClinch;
         mSwordClinch.reset();
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
@@ -445,7 +472,11 @@ namespace MWMechanics
             return;
         }
         if (paused || MWBase::Environment::get().getWindowManager()->isGuiMode())
+        {
+            // Menus hold the contest, but do not pause sound effects.
+            stopClinchGrind(mSwordClinch->player, mSwordClinch->grinding);
             return;
+        }
         auto& session = *mSwordClinch;
         auto world = MWBase::Environment::get().getWorld();
         auto& playerController = mIndex.at(session.player.mRef)->getCharacterController();
@@ -487,14 +518,6 @@ namespace MWMechanics
             // placement below must not freeze or later restart that animation.
             playerController.playPairedAnimation("brutal_clinch");
             opponentController.playPairedAnimation("brutal_clinch");
-            // A timed parry can be ineligible or lose its pending claim before
-            // this update. Play the versus grind once, with the committed pair.
-            if (Settings::game().mBrutalCombatSounds)
-            {
-                const auto sounds = MWBase::Environment::get().getSoundManager();
-                if (!sounds->playSound3D(session.player, ESM::RefId::stringRefId("Brutal Sword Parry"), 1.f, 1.f))
-                    sounds->playSound3D(session.player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
-            }
             world->clearActorExternalVelocity(session.player);
             world->clearActorExternalVelocity(session.opponent);
             // As the original: at once, facing the player, on the floor below the spot, and
@@ -525,7 +548,16 @@ namespace MWMechanics
         else
             session.age += dt;
 
+        // A timed parry can be ineligible or lose its pending claim before
+        // this update. The versus grind belongs to the committed pair only.
+        if (session.phase <= 2 && !session.grinding)
+        {
+            session.grinding = true;
+            startClinchGrind(session.player, session.age);
+        }
+
         const auto endContest = [&](bool won) {
+            stopClinchGrind(session.player, session.grinding);
             session.phase = won ? 3 : 4;
             session.age = 0.f;
             for (const MWWorld::Ptr& actor : { session.player, session.opponent })

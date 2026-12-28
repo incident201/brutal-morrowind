@@ -802,7 +802,10 @@ namespace MWRender
         constexpr std::size_t maxParticles = 1536;
         const bool wallSpark = kind == "wall_sparks";
         const bool spark = kind == "sparks" || wallSpark;
-        const bool guardSpark = kind == "sparks" && (woundKind == "weapon_block" || woundKind == "shield_block");
+        // The held blades of a clinch: the parry clash, repeated small and close to the steel.
+        const bool clinchSpark = kind == "sparks" && woundKind == "weapon_clinch";
+        const bool guardSpark
+            = clinchSpark || (kind == "sparks" && (woundKind == "weapon_block" || woundKind == "shield_block"));
         const bool fountain = kind == "cutfountain";
         const bool bloodHit = kind == "blood";
         const int variant = spark ? 1
@@ -1102,12 +1105,14 @@ namespace MWRender
             // Push spawned particles slightly outward toward the attacker/camera along `normal`
             // so exact sweep contacts on curved shields or guarding blades are never Z-occluded
             // behind the shield mesh, while preserving the exact logged contact point upstream.
-            const osg::Vec3f burstOrigin = position + normal * 6.0f;
+            const osg::Vec3f burstOrigin = position + normal * (clinchSpark ? 1.f : 6.f);
+            const float burstSize = clinchSpark ? .55f : 1.f;
+            const float burstSpeed = clinchSpark ? .6f : 1.f;
 
             // 1. Blazing metallic clash starburst flash right at the contact point.
             if (mBrutalImpactTemplates[20])
             {
-                const int flashCount = power ? 3 : 2;
+                const int flashCount = clinchSpark ? 1 : power ? 3 : 2;
                 for (int f = 0; f < flashCount && mBrutalParticles.size() < maxParticles; ++f)
                 {
                     BrutalParticle flash;
@@ -1122,8 +1127,8 @@ namespace MWRender
                     flash.drag = 6.f;
                     const float baseSize = (9.5f + 2.5f * sparkBoost)
                         * (power ? 1.22f : 1.f) * (f == 0 ? 1.f : (0.72f + 0.25f * random()));
-                    flash.size = baseSize;
-                    flash.endSize = baseSize * 1.45f;
+                    flash.size = baseSize * burstSize;
+                    flash.endSize = flash.size * 1.45f;
                     flash.roll = random() * 6.2831853f;
                     flash.rollRate = (random() < 0.5f ? -1.f : 1.f) * (1.5f + 3.5f * random());
                     flash.life = 0.085f + 0.045f * random();
@@ -1134,7 +1139,8 @@ namespace MWRender
             }
 
             // 2. High-speed fiery orange streaks (comet, sharp needle, forked twin sparks).
-            const int streakCount = std::clamp(int(std::lround(22.f * clampedIntensity * (power ? 1.35f : 1.f))), 16, 64);
+            const int streakCount = std::clamp(
+                int(std::lround(22.f * clampedIntensity * (power ? 1.35f : 1.f))), clinchSpark ? 5 : 16, 64);
             for (int i = 0; i < streakCount && mBrutalParticles.size() < maxParticles; ++i)
             {
                 const float pick = random();
@@ -1153,7 +1159,7 @@ namespace MWRender
                 particle.spark = true;
                 particle.variant = v;
                 particle.life = 0.24f + 0.34f * random();
-                const float sizeMul = (power ? 1.20f : 1.f) * (1.f + 0.18f * sparkBoost);
+                const float sizeMul = (power ? 1.20f : 1.f) * (1.f + 0.18f * sparkBoost) * burstSize;
                 particle.size = (1.85f + random() * 1.85f) * sizeMul;
                 particle.endSize = particle.size * 0.50f;
                 particle.opacity = 1.0f + 0.35f * sparkBoost;
@@ -1163,7 +1169,7 @@ namespace MWRender
                 particle.drag = 1.9f + 0.7f * random();
                 particle.position = burstOrigin + tangent * ((random() * 2.f - 1.f) * 2.2f)
                     + bitangent * ((random() * 2.f - 1.f) * 2.2f);
-                const float speedMul = 0.52f + 1.08f * random();
+                const float speedMul = (0.52f + 1.08f * random()) * burstSpeed;
                 particle.velocity = (normal * (42.f + 78.f * random())
                     + tangent * ((random() * 2.f - 1.f) * 215.f)
                     + bitangent * (-55.f + 195.f * random())) * speedMul;
@@ -1174,7 +1180,7 @@ namespace MWRender
             // 3. Glowing molten orange cinders/embers arcing outward under gravity.
             if (mBrutalImpactTemplates[21])
             {
-                const int emberCount = power ? 14 : 10;
+                const int emberCount = clinchSpark ? 2 : power ? 14 : 10;
                 for (int e = 0; e < emberCount && mBrutalParticles.size() < maxParticles; ++e)
                 {
                     BrutalParticle ember;
@@ -1182,13 +1188,13 @@ namespace MWRender
                     ember.variant = 21;
                     ember.position = burstOrigin + tangent * ((random() * 2.f - 1.f) * 2.6f)
                         + bitangent * ((random() * 2.f - 1.f) * 2.6f);
-                    const float speedMul = 0.40f + 0.85f * random();
+                    const float speedMul = (0.40f + 0.85f * random()) * burstSpeed;
                     ember.velocity = (normal * (32.f + 62.f * random())
                         + tangent * ((random() * 2.f - 1.f) * 150.f)
                         + bitangent * (25.f + 135.f * random())) * speedMul;
                     ember.gravity = 540.f + 180.f * random();
                     ember.drag = 1.15f + 0.5f * random();
-                    ember.size = (1.7f + 1.9f * random()) * (power ? 1.18f : 1.f);
+                    ember.size = (1.7f + 1.9f * random()) * (power ? 1.18f : 1.f) * burstSize;
                     ember.endSize = ember.size * 0.32f;
                     ember.life = 0.36f + 0.42f * random();
                     ember.opacity = 0.95f;

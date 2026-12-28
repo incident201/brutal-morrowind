@@ -1110,6 +1110,18 @@ ineligible weapon or interrupted pending pair therefore retains ordinary
 deflection feedback without announcing a clinch. Entry windows and eligibility
 checks are unchanged.
 
+That grind is Dark Messiah's own contest sound, `Sword_Versus_Sword`, imported as
+`parry_01` to `parry_03`. Its recordings outlast the contest, so it fades out on
+a win, loss or cancellation. A menu stops it, and it continues from the current
+contest time afterwards.
+
+While the blades are held, metal weapons throw a small burst of sparks every 0.1
+to 0.25 seconds. Each burst starts midway between the closest points of the two
+rendered blades, measured after the pose correction of the latest frame, and
+none appears while the blades are apart. The bursts reuse the parry clash at a
+lower intensity and follow the spark effects option. Every clinch origin shares
+them.
+
 During entry and contest, Dark Messiah directs the view from the player's eyes
 toward the opponent's animated chest, with the separate head-motion track added
 on top. The port now follows the corresponding native body head and NPC Spine2
