@@ -726,13 +726,10 @@ namespace MWMechanics
         bool isBrutalPlayerBashing() const;
         bool isBrutalPlayerChargingAttack() const;
         bool canSwordClinch() const;
-        /// A full-strength swing of either hand, released but not landed and not at its hit moment yet.
-        bool isBrutalChargedStrokeActive() const
-        {
-            return mActiveStroke.mActive && mActiveStroke.mUseSweep && !mActiveStroke.mFinalized
-                && !mActiveStroke.mStopSweeping && !mActiveStroke.mHitKeySeen && !mActiveStroke.mPrimaryHitDone
-                && !mActiveStroke.mFast && mActiveStroke.mStrength >= .8f;
-        }
+        /// The active stroke is past its windup and, for a leap, planted again.
+        bool hasActiveStrokeSwingStarted() const;
+        /// A full-strength swing of either hand, already swinging but not landed and not at its hit moment yet.
+        bool isBrutalChargedStrokeActive() const;
         bool hasPhysicalDeath() const;
         void playPairedAnimation(std::string_view group, float speed = 1.f);
         void finishPairedAnimation(bool preserveRecovery);

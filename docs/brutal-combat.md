@@ -1113,8 +1113,9 @@ deflection feedback without announcing a clinch. The parry entry window and
 eligibility checks are unchanged.
 
 Two charged swings that meet head-on also start a clinch. When one lands, the
-struck fighter's own swing must still be on its way, before its hit moment. Both
-swings must have at least 80% strength. The fighters must face each other, and
+struck fighter's own swing must already be moving, but still before its hit
+moment. A windup, a leap that has not landed or a shield braced ahead of the
+swing does not count. Both swings must have at least 80% strength. The fighters must face each other, and
 one of them must be the player. Exhausted and adrenaline strikes are excluded.
 The weapon, distance, stamina and cooldown checks are the same as for a parry.
 The landing blow then deals no damage and the usual contest follows. If any
