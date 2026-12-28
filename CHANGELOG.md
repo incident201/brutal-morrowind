@@ -1,3 +1,22 @@
+Brutal Morrowind 0.6.0-preview.2
+---------------------------------
+
+    Block/parry (default RMB) and walk (default Left Alt / Right Alt) are now rebindable in Settings -> Scripts -> Brutal Morrowind (#137). Selecting either Alt key restores the pair, Esc clears a binding cleanly, and rebinding guard away from RMB restores normal RMB inventory access.
+    Unresisted adrenaline arrows and bolts can now pin killed enemies to walls and doors, moving with doors, surviving save/load, and recovering the exact ammo once. Guided bow and crossbow finishers track the body (thrown weapons still aim at the head), and ordinary shots push the struck body part along the incoming flight path including its vertical component.
+    Taking an unscripted world book or scroll from its reader in Dark Messiah first person plays the pickup animation while preserving native ownership, crime, stack-count, and save/load semantics (#138). Scripted, container, and out-of-reach books keep ActionTake.
+    Non-carriable candles and lamps can now settle, stack, tip over, and be moved as dynamic physics props.
+    Reorganized the Brutal Morrowind settings menu into clear labeled sections with descriptions and compact grouped indentation.
+    Added ambient.setSoundFileVolume with immediate OpenAL updates and smooth real-time exhaustion heartbeat fading.
+    Fixed travelling followers spawning inside each other or obstacles after loading the destination cell, and allowed peaceful actors at the exact same center to step apart (#135).
+    Fixed NPC grab throws to launch from the fitted skeleton pose and let the chest and head pull the limbs through their joints while preserving planned launch velocity.
+    Steadied carried props over steps, preserved finger contact during G grabs, slid two-handed loads past obstructions, and improved stool seat grips and wall tucking.
+    Interpolated severed hands and impaling weapons on the dynamics clock while keeping saves and wall-pin collisions authoritative, and kept render time continuous when dynamics switch to half steps.
+    Carried the first-person halberd beside the left ribs and eased the rear grip into attacks.
+    Fixed ground-finisher victim recovery, Jolt lateral/furniture contacts, chair armrest and shelf panel triangle clipping, propStrengthScale NaN handling, late-extension kick gating, inset-door materials, staff rush elbow/motion, wall bounce material resets, and RigGeometry stale-stream fallback.
+    Tightened Lua/C++ safety guards across ragdoll, combat, exhaustion, slide, and camera scripts, and documented the 90% health threshold for NPC player grabs (#136).
+    Reduced repeat work in crowded fights and rigid mesh checks (two-pose ragdoll sampling buffer, throttled idle pickup-clip scans, and avoiding plain-geometry downcasts).
+    Dark Messiah import recipe 79 is unchanged from 0.6.0-preview.1; no reimport is required when updating from 0.6.0-preview.1. Updating from 0.5.2 or earlier requires Import and play once.
+
 Brutal Morrowind 0.6.0-preview.1
 ---------------------------------
 
