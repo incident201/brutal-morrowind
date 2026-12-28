@@ -272,9 +272,10 @@ namespace MWWorld
             if (bit == held && owner == mPhysics->getHeldObject())
                 return setFragmentCell(owner, bit, cell->getId());
             const auto location = ESM::positionToExteriorCellLocation(p.x(), p.y(), space);
-            setFragmentCell(owner, bit, space == ESM::Cell::sDefaultWorldspaceId
-                ? ESM::RefId::esm3ExteriorCell(location.mX, location.mY)
-                : mWorldModel.getExterior(location, false).getCell()->getId());
+            if (space == ESM::Cell::sDefaultWorldspaceId)
+                setFragmentCell(owner, bit, ESM::RefId::esm3ExteriorCell(location.mX, location.mY));
+            else if (const CellStore* ext = mWorldModel.findExterior(location))
+                setFragmentCell(owner, bit, ext->getCell()->getId());
         });
     }
 
@@ -388,9 +389,12 @@ namespace MWWorld
                 {
                     owner.getClass().insertObjectRendering(
                         owner, owner.getClass().getCorrectedModel(owner), *mRendering);
-                    const auto yaw = owner.getRefData().getPosition().rot[2];
-                    mRendering->rotateObject(owner, osg::Quat(yaw, osg::Vec3f(0, 0, -1)));
-                    record.displayOnly = true;
+                    if (owner.getRefData().getBaseNode())
+                    {
+                        const auto yaw = owner.getRefData().getPosition().rot[2];
+                        mRendering->rotateObject(owner, osg::Quat(yaw, osg::Vec3f(0, 0, -1)));
+                        record.displayOnly = true;
+                    }
                 }
                 const bool rebuilding = !mPhysics->hasRagdoll(owner);
                 if (rebuilding)

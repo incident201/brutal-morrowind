@@ -735,6 +735,14 @@ OMW::Engine::Engine(Files::ConfigurationManager& configurationManager)
 
 OMW::Engine::~Engine()
 {
+    // Stop background workers and viewer draw/cull threads while world, GUI, screen capture,
+    // and resource subsystems are still alive so teardown callbacks never race with DrawThreadPerContext.
+    mLuaWorker = nullptr;
+    if (mWorkQueue != nullptr)
+        mWorkQueue->stop();
+    if (mViewer != nullptr && mViewer->areThreadsRunning())
+        mViewer->stopThreading();
+
     if (mScreenCaptureOperation != nullptr)
     {
         mScreenCaptureOperation->stop();
@@ -752,7 +760,6 @@ OMW::Engine::~Engine()
     mSoundManager = nullptr;
     mInputManager = nullptr;
     mStateManager = nullptr;
-    mLuaWorker = nullptr;
     mLuaManager = nullptr;
     mL10nManager = nullptr;
 

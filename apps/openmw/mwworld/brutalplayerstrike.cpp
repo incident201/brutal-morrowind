@@ -118,17 +118,21 @@ namespace MWWorld
             if (!playerAnimation || !playerAnimation->hasPlayerDeathView())
                 return false;
         }
+        const auto hasBone = [&](std::string_view bone) {
+            if (animation->hasNodeMap())
+                return animation->tryGetBoneWorldMatrixReadOnly(bone).has_value();
+            return animation->getBoneWorldMatrix(bone).has_value();
+        };
         if (rig)
         {
             for (const auto& part : rig->mParts)
-                if (!animation->getBoneWorldMatrix(part.mBone))
+                if (!hasBone(part.mBone))
                     return false;
             return true;
         }
         for (const auto& name : MWPhysics::Ragdoll::getRequiredBones())
         {
-            const auto bone = animation->getBoneWorldMatrix(name);
-            if (!bone)
+            if (!hasBone(name))
                 return false;
         }
         return true;
@@ -252,6 +256,8 @@ namespace MWWorld
         if (!canStartNpcRagdoll(ptr))
             return false;
         auto* animation = getAnimation(ptr);
+        if (!animation)
+            return false;
         std::vector<std::string> boneNames;
         std::map<std::string, osg::Matrixf, std::less<>> bones;
         const auto* rig = MWPhysics::findCreatureRig(ptr);
@@ -260,16 +266,26 @@ namespace MWWorld
             boneNames.reserve(rig->mParts.size());
             for (const auto& part : rig->mParts)
             {
+                const auto mat = animation->getBoneWorldMatrix(part.mBone);
+                if (!mat)
+                    return false;
                 boneNames.push_back(part.mBone);
-                bones.emplace(part.mBone, *animation->getBoneWorldMatrix(part.mBone));
+                bones.emplace(part.mBone, *mat);
             }
         }
         else
         {
             boneNames = MWPhysics::Ragdoll::getRequiredBones();
             for (const auto& name : boneNames)
-                bones.emplace(name, *animation->getBoneWorldMatrix(name));
+            {
+                const auto mat = animation->getBoneWorldMatrix(name);
+                if (!mat)
+                    return false;
+                bones.emplace(name, *mat);
+            }
         }
+        if (boneNames.empty())
+            return false;
         const auto connected = reconnectLimbs ? bones : MWPhysics::Ragdoll::BoneMatrices{};
         const auto liveRoot = bones.at(boneNames.front()).getTrans();
         using Pose = MWPhysics::Ragdoll::BonePose;

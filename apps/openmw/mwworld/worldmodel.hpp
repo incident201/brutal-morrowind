@@ -47,6 +47,8 @@ namespace MWWorld
 
         void clear();
 
+        CellStore* findExterior(ESM::ExteriorCellLocation location) const;
+
         CellStore& getExterior(ESM::ExteriorCellLocation location, bool forceLoad = true) const;
 
         CellStore* findCell(ESM::RefId id, bool forceLoad = true) const;

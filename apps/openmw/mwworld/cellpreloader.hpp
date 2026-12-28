@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace ESMTerrain
 {
@@ -102,6 +103,7 @@ namespace MWWorld
 
     private:
         void clearAllTasks();
+        void detachWorkItem(std::shared_ptr<SceneUtil::WorkItem> item);
 
         Resource::ResourceSystem* mResourceSystem;
         Resource::PhysicsShapeManager* mPhysicsShapeManager;
@@ -134,6 +136,7 @@ namespace MWWorld
 
         // Cells that are currently being preloaded, or have already finished preloading
         PreloadMap mPreloadCells;
+        std::vector<std::shared_ptr<SceneUtil::WorkItem>> mDetachedItems;
 
         std::vector<std::shared_ptr<Terrain::View>> mTerrainViews;
         std::vector<PositionCellGrid> mTerrainPreloadPositions;

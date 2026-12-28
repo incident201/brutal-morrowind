@@ -1083,7 +1083,7 @@ namespace MWWorld
         if (ptr.mRef->isDeleted())
         {
             ptr.getCellRef().setCount(1);
-            if (mWorldScene->getActiveCells().find(ptr.getCell()) != mWorldScene->getActiveCells().end()
+            if (ptr.isInCell() && mWorldScene->getActiveCells().find(ptr.getCell()) != mWorldScene->getActiveCells().end()
                 && ptr.getRefData().isEnabled())
             {
                 mWorldScene->addObjectToScene(ptr);
@@ -1282,7 +1282,11 @@ namespace MWWorld
 
     MWWorld::Ptr World::moveObject(const Ptr& ptr, const osg::Vec3f& position, bool movePhysics, bool moveToActive)
     {
+        if (!ptr.isInCell())
+            return ptr;
         CellStore* cell = ptr.getCell();
+        if (!cell)
+            return ptr;
         ESM::RefId worldspaceId
             = cell->isExterior() ? cell->getCell()->getWorldSpace() : ESM::Cell::sDefaultWorldspaceId;
         const ESM::ExteriorCellLocation index
@@ -2576,6 +2580,8 @@ namespace MWWorld
 
     bool World::isWaterWalkingCastableOnTarget(const MWWorld::ConstPtr& target) const
     {
+        if (!target.isInCell())
+            return false;
         const MWWorld::CellStore* cell = target.getCell();
         if (!cell->getCell()->hasWater())
             return true;
@@ -4165,9 +4171,9 @@ namespace MWWorld
                     return true;
 
                 const ESM::Position& origPos = ptr.getCellRef().getPosition();
-                mWorld.moveObject(ptr, origPos.asVec3());
-                mWorld.rotateObject(ptr, origPos.asRotationVec3());
-                ptr.getClass().adjustPosition(ptr, true);
+                const Ptr moved = mWorld.moveObject(ptr, origPos.asVec3());
+                mWorld.rotateObject(moved, origPos.asRotationVec3());
+                moved.getClass().adjustPosition(moved, true);
             }
             return true;
         }

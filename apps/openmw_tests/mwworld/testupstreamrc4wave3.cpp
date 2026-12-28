@@ -9,6 +9,7 @@
 #include <apps/openmw/mwsound/sound.hpp>
 #include <apps/openmw/mwsound/sounddecoder.hpp>
 #include <apps/openmw/mwsound/soundmanagerimp.hpp>
+#include <apps/openmw/mwworld/cellpreloader.hpp>
 #include <apps/openmw/mwworld/containerstore.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
@@ -16,12 +17,17 @@
 #include <apps/openmw/mwworld/worldmodel.hpp>
 #include <components/esm3/loadcont.hpp>
 #include <components/esm3/loadmisc.hpp>
+#include <components/loadinglistener/loadinglistener.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/niffilemanager.hpp>
+#include <components/resource/resourcesystem.hpp>
 #include <components/sceneutil/cullsafeboundsvisitor.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/skeleton.hpp>
+#include <components/sceneutil/workqueue.hpp>
+#include <components/terrain/view.hpp>
+#include <components/terrain/world.hpp>
 #include <components/testing/util.hpp>
 #include <components/vfs/file.hpp>
 
@@ -32,6 +38,7 @@
 #include <osgUtil/UpdateVisitor>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -820,5 +827,155 @@ namespace
         chord.reset();
         EXPECT_EQ(chord.handleActionValueChanged(MWInput::A_ToggleWeapon, 0.f, 1.f, true, false, false, remapped),
             std::nullopt);
+    }
+
+    class CountingTerrainView final : public Terrain::View
+    {
+    public:
+        explicit CountingTerrainView(std::atomic<int>& liveViews)
+            : mLiveViews(liveViews)
+        {
+            ++mLiveViews;
+        }
+
+        ~CountingTerrainView() override { --mLiveViews; }
+
+        void reset() override {}
+
+    private:
+        std::atomic<int>& mLiveViews;
+    };
+
+    class ThrowingTerrainWorld final : public Terrain::World
+    {
+    public:
+        ThrowingTerrainWorld(osg::Group* parent, std::atomic<int>& liveViews)
+            : Terrain::World(parent, nullptr, 0, ESM::RefId())
+            , mLiveViews(liveViews)
+        {
+        }
+
+        std::unique_ptr<Terrain::View> createView() override
+        {
+            return std::make_unique<CountingTerrainView>(mLiveViews);
+        }
+
+        void preload(Terrain::View*, const osg::Vec3f&, const osg::Vec4i&, std::atomic<bool>&,
+            Loading::Reporter&) override
+        {
+            throw std::runtime_error("simulated terrain preload failure");
+        }
+
+    private:
+        std::atomic<int>& mLiveViews;
+    };
+
+    class BlockingTerrainWorld final : public Terrain::World
+    {
+    public:
+        BlockingTerrainWorld(osg::Group* parent, std::atomic<int>& liveViews, std::promise<void>& entered,
+            std::shared_future<void> release, std::atomic<bool>& sawAbort, std::atomic<bool>& finished)
+            : Terrain::World(parent, nullptr, 0, ESM::RefId())
+            , mLiveViews(liveViews)
+            , mEntered(entered)
+            , mRelease(std::move(release))
+            , mSawAbort(sawAbort)
+            , mFinished(finished)
+        {
+        }
+
+        std::unique_ptr<Terrain::View> createView() override
+        {
+            return std::make_unique<CountingTerrainView>(mLiveViews);
+        }
+
+        void preload(Terrain::View*, const osg::Vec3f&, const osg::Vec4i&, std::atomic<bool>& abort,
+            Loading::Reporter&) override
+        {
+            if (!mSignaled.exchange(true))
+                mEntered.set_value();
+            mRelease.wait_for(std::chrono::seconds(2));
+            if (abort.load())
+                mSawAbort.store(true);
+            mFinished.store(true);
+        }
+
+    private:
+        std::atomic<int>& mLiveViews;
+        std::promise<void>& mEntered;
+        std::shared_future<void> mRelease;
+        std::atomic<bool>& mSawAbort;
+        std::atomic<bool>& mFinished;
+        std::atomic<bool> mSignaled{ false };
+    };
+
+    TEST(UpstreamRc4Wave3, CellPreloaderTerrainExceptionCompletesAndSetTerrainClearsViews)
+    {
+        const VFS::Manager vfs;
+        Resource::ResourceSystem resources(&vfs, 1.0, nullptr);
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+
+        std::atomic<int> liveViews1{ 0 };
+        std::atomic<int> liveViews2{ 0 };
+        ThrowingTerrainWorld terrain1(root.get(), liveViews1);
+        ThrowingTerrainWorld terrain2(root.get(), liveViews2);
+
+        MWWorld::CellPreloader preloader(&resources, nullptr, &terrain1, nullptr);
+        auto queue = std::make_shared<SceneUtil::WorkQueue>(1);
+        preloader.setWorkQueue(queue);
+
+        const std::array<MWWorld::PositionCellGrid, 1> positions{ { { osg::Vec3f(0.f, 0.f, 0.f),
+            osg::Vec4i(-1, -1, 1, 1) } } };
+        preloader.setTerrainPreloadPositions(positions);
+
+        Loading::Listener listener;
+        // Must return cleanly rather than hanging when Terrain::World::preload throws.
+        preloader.syncTerrainLoad(listener);
+
+        EXPECT_GT(liveViews1.load(), 0);
+        preloader.setTerrain(&terrain2);
+        EXPECT_EQ(liveViews1.load(), 0);
+    }
+
+    TEST(UpstreamRc4Wave3, CellPreloaderClearWaitsForDetachedTasks)
+    {
+        const VFS::Manager vfs;
+        Resource::ResourceSystem resources(&vfs, 1.0, nullptr);
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+
+        std::atomic<int> liveViews{ 0 };
+        std::promise<void> entered;
+        auto enteredFuture = entered.get_future();
+        std::promise<void> release;
+        auto releaseFuture = release.get_future().share();
+        std::atomic<bool> sawAbort{ false };
+        std::atomic<bool> finished{ false };
+
+        BlockingTerrainWorld terrain(root.get(), liveViews, entered, releaseFuture, sawAbort, finished);
+        MWWorld::CellPreloader preloader(&resources, nullptr, &terrain, nullptr);
+        auto queue = std::make_shared<SceneUtil::WorkQueue>(1);
+        preloader.setWorkQueue(queue);
+
+        const std::array<MWWorld::PositionCellGrid, 1> positions1{ { { osg::Vec3f(0.f, 0.f, 0.f),
+            osg::Vec4i(-1, -1, 1, 1) } } };
+        const std::array<MWWorld::PositionCellGrid, 1> positions2{ { { osg::Vec3f(1000.f, 0.f, 0.f),
+            osg::Vec4i(2, 2, 4, 4) } } };
+
+        preloader.setTerrainPreloadPositions(positions1);
+        ASSERT_EQ(enteredFuture.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+        // Detach the running terrain preload item with a different grid target.
+        preloader.setTerrainPreloadPositions(positions2);
+
+        std::thread releaser([&release]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            release.set_value();
+        });
+
+        preloader.clear();
+        EXPECT_TRUE(finished.load());
+        EXPECT_TRUE(sawAbort.load());
+
+        releaser.join();
     }
 }

@@ -387,15 +387,15 @@ namespace
                 existing->mData.mBrutalCorpsePositionRepaired |= repairCorpse;
                 const ESM::Position& oldpos = existing->mRef.getPosition();
                 const ESM::Position& newpos = existing->mData.getPosition();
-                const MWWorld::Ptr ptr(existing, cellstore);
+                MWWorld::Ptr ptr(existing, cellstore);
                 if ((oldscale != existing->mRef.getScale() || oldpos.asVec3() != newpos.asVec3()
                         || oldpos.rot[0] != newpos.rot[0] || oldpos.rot[1] != newpos.rot[1]
                         || oldpos.rot[2] != newpos.rot[2])
                     && !ptr.getClass().isActor())
-                    MWBase::Environment::get().getWorld()->moveObject(ptr, newpos.asVec3());
-                if (!existing->mData.isEnabled())
+                    ptr = MWBase::Environment::get().getWorld()->moveObject(ptr, newpos.asVec3());
+                if (!ptr.getRefData().isEnabled())
                 {
-                    existing->mData.enable();
+                    ptr.getRefData().enable();
                     MWBase::Environment::get().getWorld()->disable(ptr);
                 }
                 MWBase::Environment::get().getWorldModel()->registerPtr(ptr);

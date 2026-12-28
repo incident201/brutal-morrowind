@@ -795,7 +795,9 @@ namespace MWWorld
 
     const std::map<ESM::RefId, uint8_t>& WeatherManager::getRegionChances(ESM::RefId regionID) const
     {
-        return mRegions.at(regionID).getChances();
+        static const std::map<ESM::RefId, uint8_t> empty;
+        const auto it = mRegions.find(regionID);
+        return it != mRegions.end() ? it->second.getChances() : empty;
     }
 
     void WeatherManager::playerTeleported(const ESM::RefId& playerRegion, bool isExterior)

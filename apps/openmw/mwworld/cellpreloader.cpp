@@ -133,10 +133,14 @@ namespace MWWorld
             , mPreloadInstances(preloadInstances)
             , mAbort(false)
         {
-            mTerrainView = mTerrain->createView();
+            mTerrainView = mTerrain ? mTerrain->createView() : nullptr;
 
-            ListModelsVisitor visitor{ mMeshes, mOutfits };
+            std::vector<VFS::Path::NormalizedView> meshViews;
+            ListModelsVisitor visitor{ meshViews, mOutfits };
             cell->forEachConst(visitor);
+            mMeshes.reserve(meshViews.size());
+            for (const VFS::Path::NormalizedView path : meshViews)
+                mMeshes.emplace_back(path);
         }
 
         void abort() override { mAbort = true; }
@@ -152,12 +156,13 @@ namespace MWWorld
         /// Preload work to be called from the worker thread.
         void doWork() override
         {
-            if (mIsExterior)
+            if (mIsExterior && mTerrain)
             {
                 try
                 {
                     mTerrain->cacheCell(mTerrainView.get(), mCellLocation.mX, mCellLocation.mY);
-                    mLand = mLandManager->getLand(mCellLocation);
+                    if (mLandManager)
+                        mLand = mLandManager->getLand(mCellLocation);
                     if (mLand && !mAbort)
                     {
                         const ESM::LandData* data = mLand->getData(ESM::Land::DATA_VHGT);
@@ -196,7 +201,7 @@ namespace MWWorld
 
             VFS::Path::Normalized mesh;
             VFS::Path::Normalized kfname;
-            for (VFS::Path::NormalizedView path : mMeshes)
+            for (const VFS::Path::Normalized& path : mMeshes)
             {
                 if (mAbort)
                     break;
@@ -238,7 +243,7 @@ namespace MWWorld
         bool mIsExterior;
         ESM::ExteriorCellLocation mCellLocation;
         ESM::RefId mCellId;
-        std::vector<VFS::Path::NormalizedView> mMeshes;
+        std::vector<VFS::Path::Normalized> mMeshes;
         std::set<VFS::Path::Normalized> mOutfits;
         Resource::SceneManager* mSceneManager;
         Resource::PhysicsShapeManager* mPhysicsShapeManager;
@@ -274,12 +279,24 @@ namespace MWWorld
 
         void doWork() override
         {
-            for (unsigned int i = 0; i < mTerrainViews.size() && i < mPreloadPositions.size() && !mAbort; ++i)
+            try
             {
-                mTerrainViews[i]->reset();
-                mWorld->preload(mTerrainViews[i].get(), mPreloadPositions[i].mPosition,
-                    mPreloadPositions[i].mCellBounds, mAbort, mLoadingReporter);
+                for (unsigned int i = 0; i < mTerrainViews.size() && i < mPreloadPositions.size() && !mAbort; ++i)
+                {
+                    mTerrainViews[i]->reset();
+                    mWorld->preload(mTerrainViews[i].get(), mPreloadPositions[i].mPosition,
+                        mPreloadPositions[i].mCellBounds, mAbort, mLoadingReporter);
+                }
             }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Warning) << "Failed to preload terrain: " << e.what();
+            }
+            catch (...)
+            {
+                Log(Debug::Warning) << "Failed to preload terrain: unknown exception";
+            }
+            mTerrainViews.clear();
             mLoadingReporter.complete();
         }
 
@@ -368,7 +385,7 @@ namespace MWWorld
 
             if (oldestTimestamp + threshold < timestamp)
             {
-                oldestCell->second.mWorkItem->abort();
+                detachWorkItem(std::move(oldestCell->second.mWorkItem));
                 mPreloadCells.erase(oldestCell);
                 ++mEvicted;
             }
@@ -398,12 +415,7 @@ namespace MWWorld
         PreloadMap::iterator found = mPreloadCells.find(cell);
         if (found != mPreloadCells.end())
         {
-            if (found->second.mWorkItem)
-            {
-                found->second.mWorkItem->abort();
-                found->second.mWorkItem = nullptr;
-            }
-
+            detachWorkItem(std::move(found->second.mWorkItem));
             mPreloadCells.erase(found);
             ++mLoaded;
         }
@@ -411,16 +423,9 @@ namespace MWWorld
 
     void CellPreloader::clear()
     {
-        for (PreloadMap::iterator it = mPreloadCells.begin(); it != mPreloadCells.end();)
-        {
-            if (it->second.mWorkItem)
-            {
-                it->second.mWorkItem->abort();
-                it->second.mWorkItem = nullptr;
-            }
-
-            mPreloadCells.erase(it++);
-        }
+        clearAllTasks();
+        mTerrainPreloadPositions.clear();
+        mLoadedTerrainPositions.clear();
     }
 
     void CellPreloader::updateCache(double timestamp)
@@ -429,11 +434,7 @@ namespace MWWorld
         {
             if (mPreloadCells.size() >= mMinCacheSize && it->second.mTimeStamp < timestamp - mExpiryDelay)
             {
-                if (it->second.mWorkItem)
-                {
-                    it->second.mWorkItem->abort();
-                    it->second.mWorkItem = nullptr;
-                }
+                detachWorkItem(std::move(it->second.mWorkItem));
                 mPreloadCells.erase(it++);
                 ++mExpired;
             }
@@ -441,7 +442,10 @@ namespace MWWorld
                 ++it;
         }
 
-        if (timestamp - mLastResourceCacheUpdate > 1.0 && (!mUpdateCacheItem || mUpdateCacheItem->isDone()))
+        std::erase_if(mDetachedItems,
+            [](const std::shared_ptr<SceneUtil::WorkItem>& item) { return !item || item->isDone(); });
+
+        if (mWorkQueue && timestamp - mLastResourceCacheUpdate > 1.0 && (!mUpdateCacheItem || mUpdateCacheItem->isDone()))
         {
             // the resource cache is cleared from the worker thread so that we're not holding up the main thread with
             // delete operations
@@ -454,6 +458,7 @@ namespace MWWorld
         {
             mLoadedTerrainPositions = mTerrainPreloadPositions;
             mLoadedTerrainTimestamp = timestamp;
+            mTerrainPreloadItem.reset();
         }
     }
 
@@ -503,9 +508,10 @@ namespace MWWorld
         {
             const bool sameGrids = std::ranges::equal(mTerrainPreloadPositions, positions,
                 [](const PositionCellGrid& l, const PositionCellGrid& r) { return l.mCellBounds == r.mCellBounds; });
-            if (!sameGrids)
+            if (positions.empty() || !sameGrids)
             {
-                mTerrainPreloadItem->abort();
+                detachWorkItem(std::move(mTerrainPreloadItem));
+                mTerrainViews.clear();
                 // Do not record the aborted target as loaded in updateCache.
                 mTerrainPreloadPositions.clear();
             }
@@ -513,6 +519,9 @@ namespace MWWorld
         }
         else
         {
+            if (!positions.empty() && (!mWorkQueue || !mTerrain))
+                return;
+
             if (mTerrainViews.size() > positions.size())
                 mTerrainViews.resize(positions.size());
             else if (mTerrainViews.size() < positions.size())
@@ -541,15 +550,37 @@ namespace MWWorld
         if (terrain != mTerrain)
         {
             clearAllTasks();
+            mTerrainViews.clear();
+            mTerrainPreloadPositions.clear();
+            mLoadedTerrainPositions.clear();
             mTerrain = terrain;
         }
+    }
+
+    void CellPreloader::detachWorkItem(std::shared_ptr<SceneUtil::WorkItem> item)
+    {
+        if (!item)
+            return;
+        item->abort();
+        if (!item->isDone())
+            mDetachedItems.push_back(std::move(item));
     }
 
     void CellPreloader::clearAllTasks()
     {
         if (mTerrainPreloadItem)
-        {
             mTerrainPreloadItem->abort();
+
+        for (const auto& [cell, entry] : mPreloadCells)
+            if (entry.mWorkItem)
+                entry.mWorkItem->abort();
+
+        for (const auto& item : mDetachedItems)
+            if (item)
+                item->abort();
+
+        if (mTerrainPreloadItem)
+        {
             mTerrainPreloadItem->waitTillDone();
             mTerrainPreloadItem = nullptr;
         }
@@ -560,13 +591,16 @@ namespace MWWorld
             mUpdateCacheItem = nullptr;
         }
 
-        for (PreloadMap::iterator it = mPreloadCells.begin(); it != mPreloadCells.end(); ++it)
-            it->second.mWorkItem->abort();
+        for (const auto& [cell, entry] : mPreloadCells)
+            if (entry.mWorkItem)
+                entry.mWorkItem->waitTillDone();
 
-        for (PreloadMap::iterator it = mPreloadCells.begin(); it != mPreloadCells.end(); ++it)
-            it->second.mWorkItem->waitTillDone();
+        for (const auto& item : mDetachedItems)
+            if (item)
+                item->waitTillDone();
 
         mPreloadCells.clear();
+        mDetachedItems.clear();
     }
 
     void CellPreloader::reportStats(unsigned int frameNumber, Misc::FrameStats& stats) const

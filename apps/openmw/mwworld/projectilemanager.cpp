@@ -500,7 +500,8 @@ namespace MWWorld
         }
 
         // Actors can't cast target spells underwater
-        if (caster.getClass().isActor() && MWBase::Environment::get().getWorld()->isUnderwater(caster.getCell(), pos))
+        if (caster.getClass().isActor() && caster.isInCell()
+            && MWBase::Environment::get().getWorld()->isUnderwater(caster.getCell(), pos))
             return;
 
         osg::Quat orient;
@@ -716,6 +717,8 @@ namespace MWWorld
         if (const auto found = mMissileYBoundsCache.find(model.value()); found != mMissileYBoundsCache.end())
             return found->second;
         osg::ref_ptr<osg::Node> node = mResourceSystem->getSceneManager()->getInstance(model);
+        if (!node)
+            return { 0.f, 0.f };
         osg::ComputeBoundsVisitor bounds;
         node->accept(bounds);
         const auto& box = bounds.getBoundingBox();
@@ -734,9 +737,10 @@ namespace MWWorld
         const ESM::RefId& id, const osg::Vec3f& tip, const osg::Vec3f& direction, float depth)
     {
         MWBase::World* world = MWBase::Environment::get().getWorld();
-        MWWorld::CellStore* cell = world->getPlayerPtr().getCell();
-        if (cell == nullptr)
+        const MWWorld::Ptr player = world->getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
             return {};
+        MWWorld::CellStore* cell = player.getCell();
         if (cell->isExterior())
             cell = &MWBase::Environment::get().getWorldModel()->getExterior(
                 ESM::positionToExteriorCellLocation(tip.x(), tip.y(), cell->getCell()->getWorldSpace()));
@@ -834,9 +838,10 @@ namespace MWWorld
     MWWorld::Ptr ProjectileManager::dropSpentProjectile(ProjectileState& state, const osg::Vec3f& position)
     {
         MWBase::World* world = MWBase::Environment::get().getWorld();
-        MWWorld::CellStore* cell = world->getPlayerPtr().getCell();
-        if (cell == nullptr)
+        const MWWorld::Ptr player = world->getPlayerPtr();
+        if (player.isEmpty() || !player.isInCell())
             return {};
+        MWWorld::CellStore* cell = player.getCell();
         if (cell->isExterior())
             cell = &MWBase::Environment::get().getWorldModel()->getExterior(
                 ESM::positionToExteriorCellLocation(position.x(), position.y(), cell->getCell()->getWorldSpace()));
@@ -920,7 +925,8 @@ namespace MWWorld
         std::vector<Ptr> actors;
         environment.getMechanicsManager()->getActorsInRange(nearby, radius, actors);
         const Ptr player = MWMechanics::getPlayer();
-        if ((player.getRefData().getPosition().asVec3() - nearby).length2() <= radius * radius
+        if (!player.isEmpty() && player.isInCell()
+            && (player.getRefData().getPosition().asVec3() - nearby).length2() <= radius * radius
             && std::ranges::find(actors, player) == actors.end())
             actors.push_back(player);
 
@@ -1031,7 +1037,7 @@ namespace MWWorld
         MWWorld::Ptr liveCaster = caster;
         if (!deadActorHit)
         {
-            if (finisherHit && target.getClass().isNpc()
+            if (finisherHit && !target.isEmpty() && target.getClass().isNpc()
                 && (shieldHit
                     || (type && type->mWeaponClass == ESM::WeaponType::Thrown
                         && (!contact || contact->mPart != ESM::PRT_Head))))
@@ -1528,7 +1534,10 @@ namespace MWWorld
         {
             mCleanupTimer = 2.0f;
 
-            const osg::Vec3 playerPos = MWMechanics::getPlayer().getRefData().getPosition().asVec3();
+            const Ptr player = MWMechanics::getPlayer();
+            if (player.isEmpty())
+                return;
+            const osg::Vec3 playerPos = player.getRefData().getPosition().asVec3();
             auto isCleanable = [&playerPos](const ProjectileManager::State& state) -> bool {
                 constexpr float farawayThreshold = 72000.0f;
                 return (state.mNode->getPosition() - playerPos).length2() >= farawayThreshold * farawayThreshold;
@@ -1751,6 +1760,28 @@ namespace MWWorld
     {
         const bool physical = MWMechanics::physicalProjectiles();
         const auto waterHeight = mPhysics->getWaterHeight();
+        struct PendingProjectileImpact
+        {
+            SafePtr mCaster;
+            SafePtr mTarget;
+            bool mHadExplicitCaster = false;
+            bool mHadTarget = false;
+            ESM::RefId mIdArrow;
+            ESM::RefId mBowId;
+            osg::Vec3f mHitPosition;
+            osg::Vec3f mHitNormal;
+            osg::Vec3f mVelocity;
+            float mAttackStrength = 0.f;
+            float mAttackWindUp = -1.f;
+            MWPhysics::ProjectileHitType mHitType = MWPhysics::ProjectileHitType::World;
+            std::uint64_t mFinisherAttackId = 0;
+            bool mFinisherHit = false;
+            float mKineticEnergyScale = 1.f;
+            bool mFinisherResisted = false;
+            bool mFinisherCounterChecked = false;
+        };
+        std::vector<PendingProjectileImpact> pendingProjectileImpacts;
+
         for (auto& projectileState : mProjectiles)
         {
             if (projectileState.mToDelete)
@@ -1796,23 +1827,8 @@ namespace MWWorld
             }
 
             const auto target = projectile->getTarget();
-            auto caster = projectileState.getCaster();
-            assert(target.isEmpty() || target != caster);
-
-            if (caster.isEmpty())
-                caster = target;
-
-            // Try to get a Ptr to the bow that was used. It might no longer exist.
-            MWWorld::ManualRef projectileRef(*MWBase::Environment::get().getESMStore(), projectileState.mIdArrow);
-            MWWorld::Ptr bow = projectileRef.getPtr();
-            if (!caster.isEmpty() && caster.getClass().hasInventoryStore(caster)
-                && projectileState.mIdArrow != projectileState.mBowId)
-            {
-                MWWorld::InventoryStore& inv = caster.getClass().getInventoryStore(caster);
-                MWWorld::ContainerStoreIterator invIt = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-                if (invIt != inv.end() && invIt->getCellRef().getRefId() == projectileState.mBowId)
-                    bow = *invIt;
-            }
+            const auto originalCaster = projectileState.getCaster();
+            assert(target.isEmpty() || target != originalCaster);
 
             const auto hitPosition = projectile->getHitPosition();
 
@@ -1834,11 +1850,60 @@ namespace MWWorld
                 const float headHeight = std::clamp(mPhysics->getHalfExtents(target).z() * .25f, 8.f, 32.f);
                 finisherHit = head && (target.getClass().isNpc() || std::abs(hitPosition.z() - head->z()) <= headHeight);
             }
-            landProjectile(caster, target, bow, projectileRef.getPtr(), hitPosition,
-                projectile->getHitNormal(), projectileState.mVelocity,
-                projectileState.mAttackStrength, projectileState.mAttackWindUp, projectile->getHitType(), projectileState.mFinisherAttackId, finisherHit,
-                kineticEnergyScale, projectileState.mFinisherResisted, projectileState.mFinisherCounterChecked);
             projectileState.mToDelete = true;
+            pendingProjectileImpacts.push_back({ SafePtr(originalCaster), SafePtr(target), !originalCaster.isEmpty(),
+                !target.isEmpty(), projectileState.mIdArrow, projectileState.mBowId, hitPosition,
+                projectile->getHitNormal(), projectileState.mVelocity, projectileState.mAttackStrength,
+                projectileState.mAttackWindUp, projectile->getHitType(), projectileState.mFinisherAttackId,
+                finisherHit, kineticEnergyScale, projectileState.mFinisherResisted,
+                projectileState.mFinisherCounterChecked });
+        }
+
+        // Resolve projectile impacts AFTER iterating mProjectiles so hit/spell/script
+        // side effects (launching new projectiles or clearing mProjectiles) cannot invalidate iterators.
+        if (!pendingProjectileImpacts.empty())
+        {
+            const auto& esmStore = *MWBase::Environment::get().getESMStore();
+            for (const auto& impact : pendingProjectileImpacts)
+            {
+                Ptr target = impact.mTarget.ptrOrEmpty();
+                bool finisherHit = impact.mFinisherHit;
+                if (impact.mHadTarget
+                    && (target.isEmpty() || !target.isInCell() || target.mRef->isDeleted()
+                        || !target.getRefData().isEnabled()))
+                {
+                    target = Ptr();
+                    finisherHit = false;
+                }
+                else if (target.isEmpty())
+                {
+                    finisherHit = false;
+                }
+                Ptr caster = impact.mCaster.ptrOrEmpty();
+                if (impact.mHadExplicitCaster
+                    && (caster.isEmpty() || !caster.isInCell() || caster.mRef->isDeleted()
+                        || !caster.getRefData().isEnabled()))
+                    caster = Ptr();
+                if (caster.isEmpty())
+                    caster = target;
+
+                // Try to get a Ptr to the bow that was used. It might no longer exist.
+                MWWorld::ManualRef projectileRef(esmStore, impact.mIdArrow);
+                MWWorld::Ptr bow = projectileRef.getPtr();
+                if (!caster.isEmpty() && caster.getClass().hasInventoryStore(caster)
+                    && impact.mIdArrow != impact.mBowId)
+                {
+                    MWWorld::InventoryStore& inv = caster.getClass().getInventoryStore(caster);
+                    MWWorld::ContainerStoreIterator invIt = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                    if (invIt != inv.end() && invIt->getCellRef().getRefId() == impact.mBowId)
+                        bow = *invIt;
+                }
+
+                landProjectile(caster, target, bow, projectileRef.getPtr(), impact.mHitPosition,
+                    impact.mHitNormal, impact.mVelocity, impact.mAttackStrength, impact.mAttackWindUp,
+                    impact.mHitType, impact.mFinisherAttackId, finisherHit,
+                    impact.mKineticEnergyScale, impact.mFinisherResisted, impact.mFinisherCounterChecked);
+            }
         }
 
         struct PendingMagicBoltImpact

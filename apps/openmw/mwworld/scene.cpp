@@ -444,20 +444,28 @@ namespace MWWorld
             const int verts = ESM::getLandSize(worldspace);
             const int worldsize = ESM::getCellSize(worldspace);
 
-            if (data)
+            try
             {
-                JPH::ShapeRefC shape = mPreloader->getHeightFieldShape(cell, *land);
-                if (!shape)
-                    shape = MWPhysics::HeightField::makeShape(
-                        data->getHeights().data(), worldsize, verts, data->getMinHeight(), data->getMaxHeight());
-                mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
+                if (data)
+                {
+                    JPH::ShapeRefC shape = mPreloader->getHeightFieldShape(cell, *land);
+                    if (!shape)
+                        shape = MWPhysics::HeightField::makeShape(
+                            data->getHeights().data(), worldsize, verts, data->getMinHeight(), data->getMaxHeight());
+                    mPhysics->addHeightField(*shape, cellX, cellY, worldsize, land);
+                }
+                else if (!ESM::isEsm4Ext(worldspace))
+                {
+                    static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
+                    const auto shape = MWPhysics::HeightField::makeShape(
+                        defaultHeight.data(), worldsize, verts, ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
+                    mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
+                }
             }
-            else if (!ESM::isEsm4Ext(worldspace))
+            catch (const std::exception& e)
             {
-                static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
-                const auto shape = MWPhysics::HeightField::makeShape(
-                    defaultHeight.data(), worldsize, verts, ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
-                mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
+                Log(Debug::Error) << "Failed to create heightfield for cell " << cell.getCell()->getDescription()
+                                  << ": " << e.what();
             }
             if (mPhysics->getHeightField(cellX, cellY))
             {
@@ -474,6 +482,7 @@ namespace MWWorld
                         heights.mSize = static_cast<std::size_t>(data->getLandSize());
                         heights.mMinHeight = data->getMinHeight();
                         heights.mMaxHeight = data->getMaxHeight();
+                        heights.mOwner = land;
                         return heights;
                     }
                 }();
@@ -1145,7 +1154,7 @@ namespace MWWorld
 
     void Scene::preloadCells(float dt)
     {
-        if (dt <= 1e-06)
+        if (dt <= 1e-06 || !mCurrentCell)
             return;
         std::vector<PositionCellGrid> exteriorPositions;
 
@@ -1387,7 +1396,10 @@ namespace MWWorld
         for (ESM::Transport::Dest& dest : listVisitor.mList)
         {
             if (!dest.mCellName.empty())
-                preloadCell(mWorld.getWorldModel().getInterior(dest.mCellName));
+            {
+                if (CellStore* cell = mWorld.getWorldModel().findInterior(dest.mCellName))
+                    preloadCell(*cell);
+            }
             else
             {
                 osg::Vec3f pos = dest.mPos.asVec3();

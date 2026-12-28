@@ -212,6 +212,39 @@ MWWorld::WorldModel::WorldModel(MWWorld::ESMStore& store, ESM::ReadersCache& rea
 
 namespace MWWorld
 {
+    CellStore* WorldModel::findExterior(ESM::ExteriorCellLocation location) const
+    {
+        if (const auto it = mExteriors.find(location); it != mExteriors.end())
+            return it->second;
+
+        if (ESM::isEsm4Ext(location.mWorldspace))
+        {
+            const ESM4::Cell* cell = mStore.get<ESM4::Cell>().searchExterior(location);
+            if (cell == nullptr)
+                return nullptr;
+            if (const auto it = mCells.find(cell->mId); it != mCells.end())
+            {
+                mExteriors.emplace(location, &it->second);
+                return &it->second;
+            }
+            CellStore* const cellStore = &emplaceCellStore(cell->mId, Cell(*cell), mStore, mReaders, mCells);
+            mExteriors.emplace(location, cellStore);
+            return cellStore;
+        }
+
+        const ESM::Cell* cell = mStore.get<ESM::Cell>().search(location.mX, location.mY);
+        if (cell == nullptr)
+            return nullptr;
+        if (const auto it = mCells.find(cell->mId); it != mCells.end())
+        {
+            mExteriors.emplace(location, &it->second);
+            return &it->second;
+        }
+        CellStore* const cellStore = &emplaceCellStore(cell->mId, Cell(*cell), mStore, mReaders, mCells);
+        mExteriors.emplace(location, cellStore);
+        return cellStore;
+    }
+
     CellStore& WorldModel::getExterior(ESM::ExteriorCellLocation location, bool forceLoad) const
     {
         CellStore* cellStore = getOrCreateExterior(location, mExteriors, mStore, mReaders, mCells, true);
