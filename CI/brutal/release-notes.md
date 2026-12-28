@@ -93,7 +93,7 @@ Brutal Morrowind **0.6.0-preview.1** includes the following changes since **0.5.
 - Added two-handed shoves and shoulder bashes for NPCs and compatible humanoid creatures. The choice depends on Strength, stance and equipment.
 - Strong opponents can bash with a shoulder while keeping both hands on their weapon. Spellcasters can shove between spells. A timed shield block absorbs the damage and reduces knockback.
 - Strong opponents can sidestep or brace behind a shield when a kick or charged blow would send them over a ledge.
-- If the player is exhausted and has 30% health or less, a strong opponent can grab and throw them. The AI checks clearance for the lift, turn and throw and favors a clear drop over a ledge.
+- If the player is exhausted and has 90% health or less, a strong opponent can grab and throw them. The AI checks clearance for the lift, turn and throw and favors a clear drop over a ledge.
 - Staggering or killing the attacker breaks the hold. On release, the player's ragdoll takes over from the last animated pose. Normal fall damage applies.
 
 ## Ranged combat

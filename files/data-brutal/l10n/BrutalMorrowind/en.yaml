@@ -86,7 +86,7 @@ swapSideAttacksDescription: "Swap left and right sidestep slash directions (Dark
 wallBounceEnabled: Weapon recoil from walls
 wallBounceEnabledDescription: "Weapons recoil after striking scenery."
 npcAiTweaks: NPC AI tweaks
-npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges. At 30% health or less, a strong opponent can grab and throw you if you are exhausted."
+npcAiTweaksDescription: "Dark Messiah combat pacing, windups and dodges. At 90% health or less, a strong opponent can grab and throw you if you are exhausted."
 npcStagger: NPC hit reactions
 npcStaggerDescription: "Enemies flinch and stagger when hit."
 hitPoseEnabled: Directional hit reactions (pose)

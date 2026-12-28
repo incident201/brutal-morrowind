@@ -86,7 +86,7 @@ swapSideAttacksDescription: "Меняет местами направления 
 wallBounceEnabled: Отскок оружия от стен
 wallBounceEnabledDescription: "Оружие отскакивает при ударе об окружение."
 npcAiTweaks: Изменения ИИ NPC
-npcAiTweaksDescription: "Темп боя, замахи и уклонения Dark Messiah. При истощении и запасе здоровья не выше 30% сильный противник может схватить и бросить вас."
+npcAiTweaksDescription: "Темп боя, замахи и уклонения Dark Messiah. При истощении и запасе здоровья не выше 90% сильный противник может схватить и бросить вас."
 npcStagger: Реакции NPC на удары
 npcStaggerDescription: "Противники вздрагивают и пошатываются от ударов."
 hitPoseEnabled: Реакция на удары (поза)

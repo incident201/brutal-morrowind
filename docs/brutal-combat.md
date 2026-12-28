@@ -339,7 +339,7 @@ loading a save; the NPC's decision to guard against a drawn bow is separate.
 
 ### NPC grabs and throws
 
-An exhausted player at or below 30% of modified maximum health is vulnerable
+An exhausted player at or below 90% of modified maximum health is vulnerable
 to a strong melee opponent. The threshold is inclusive. Reaching zero starts
 exhaustion. A player with 10% fatigue who has never emptied the bar is safe.
 

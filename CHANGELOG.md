@@ -26,7 +26,7 @@ Brutal Morrowind 0.6.0-preview.1
     The injured NPC drops any drawn weapon and retreats at 1 HP for 6–10 seconds or until taking more damage. A spellcaster keeps any sheathed weapon. Saving and loading preserves which hands were cut and the remaining time.
     Because 0.6.0-preview.1 introduces major changes and new defaults, upgrading from an earlier version resets the Brutal Morrowind script settings once to the new defaults; subsequent user changes are preserved.
     Dropped weapons and shields collide with living characters as they fall. Walking and sliding can push them along the ground without stopping the player.
-    Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 30% health or less.
+    Exhaustion now ends at 20% fatigue. Strong melee opponents can grab and throw an exhausted player at 90% health or less.
     After a knockdown or throw, the player now gets up from the back or stomach. The first-person view follows the rise and the hands return to guard together.
     Dodge the reach or restore fatigue before contact. Enemies prefer a nearby drop when there is room to turn and throw.
     Switched all game modes and tools to Jolt Physics 5.7.0. Physics now selects the worker count automatically.
