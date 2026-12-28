@@ -92,7 +92,7 @@ shieldBashEnabledDescription: "Click attack while blocking with a shield to bash
 parryEnabled: Weapon parry
 parryEnabledDescription: "Hold block to guard with a melee weapon."
 clinchEnabled: Blade clinch
-clinchEnabledDescription: "Attack right after a parry (requires Dark Messiah animations)."
+clinchEnabledDescription: "A timed parry can lock blades with an enemy. Two charged swings can also start a clinch when Physical weapon hit detection is enabled. Requires Dark Messiah animations."
 hitRecovery: No player hit recoil
 hitRecoveryDescription: "Incoming damage does not interrupt your actions."
 

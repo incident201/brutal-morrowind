@@ -1140,33 +1140,37 @@ deadline. Menus pause the contest and animation together.
 A weapon deflection plays its short contact impact. The sustained versus grind
 starts once when the paired animation actually begins. A late timed parry,
 ineligible weapon or interrupted pending pair therefore retains ordinary
-deflection feedback without announcing a clinch. The parry entry window and
-eligibility checks are unchanged.
+deflection feedback without announcing a clinch. Every entry, including
+an adrenaline counter, requires the NPC to be fighting the player. A hit
+on an NPC fighting someone else can then trigger the usual assault response.
 
-Two charged swings that meet head-on also start a clinch. When one lands, the
-struck fighter's own swing must already be moving, but still before its hit
-moment. A windup, a leap that has not landed or a shield braced ahead of the
-swing does not count. Both swings must have at least 80% strength. The fighters must face each other, and
-one of them must be the player, with the NPC already in combat with them. Exhausted and adrenaline strikes are excluded,
-as are any swing with an adrenaline charge still armed, the weak first cut of a
-one-handed rush and anything during a slide.
-The weapon, distance, stamina and cooldown checks are the same as for a parry.
-The landing blow then deals no damage and the usual contest follows. If any
-check fails, the blow resolves normally. The entry is logged as
-`BRUTAL_CHARGED_CLINCH`.
+With **Physical weapon hit detection** (`meleeGeometry`) enabled, two charged
+swings that meet head-on can also start a clinch. This entry uses the weapon
+sweep to determine whether the opponent's blade is moving and has yet to hit.
+Disabling the setting leaves the timed parry route available. The combatants
+must face each other and both swings must reach 80% strength. A windup, a leap
+before landing or a shield braced ahead of the swing does not count. Exhaustion,
+an armed or spent adrenaline charge on the current strike, the weak opening
+cut of a one-handed rush and slides all exclude a charged clash.
 
-The versus grind is Dark Messiah's own contest sound, `Sword_Versus_Sword`,
-imported as `parry_01` to `parry_03`. Its recordings outlast the contest, so it
-fades out on a win, loss or cancellation. A menu stops it, and it continues from
-the current contest time afterwards.
+The weapon, distance, stamina and cooldown checks match a parry. If any check
+fails, the blow resolves normally. Otherwise, the blow deals no damage and
+starts the contest without awarding a perfect shield block. The engine logs
+this entry as `BRUTAL_CHARGED_CLINCH`.
 
-While the blades are held, metal weapons throw a small burst of sparks every 0.1
-to 0.25 seconds. Each burst starts midway between the closest points of the two
-rendered blades, measured after the pose correction of the latest frame, and
-none appears while the blades are apart. Spears and halberds throw none, because
-they meet the other blade on the wooden haft. The bursts reuse the parry clash at a
-lower intensity and follow the spark effects option. Every clinch origin shares
-them.
+The versus grind uses Dark Messiah's `Sword_Versus_Sword` recordings,
+imported as `parry_01` to `parry_03`. A menu pauses the playing sound.
+Closing the menu resumes the same recording at the same playback position,
+volume and pitch. The sound fades out on a win, loss or cancellation. If
+the contest ends while the sound is paused, it stays silent.
+
+Metal blades throw their first sparks when the rendered weapons touch, then
+every 0.1 to 0.25 seconds while held together. The engine checks the latest
+pose before emitting each burst at the midpoint between the closest points of
+the blades. It discards queued bursts after separation or the end of the
+contest. Spears and halberds meet the other blade on the wooden haft and
+produce no sparks. All clinch entries use the same reduced intensity and
+respect the spark effects option.
 
 During entry and contest, Dark Messiah directs the view from the player's eyes
 toward the opponent's animated chest, with the separate head-motion track added
