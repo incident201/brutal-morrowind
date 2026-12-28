@@ -56,7 +56,8 @@ local function nativeImpact(data)
     if not settings.get('enabled') then reaction=nil;return end
     refreshReaction()
     if not reaction or not reaction.attacker:isValid() then return end
-    if data.hitObject and (types.Actor.objectIsInstance(data.hitObject)
+    if data.hitObject and (not data.hitObject:isValid()
+        or types.Actor.objectIsInstance(data.hitObject)
         or types.Item.objectIsInstance(data.hitObject)) then return end
     if data.speed < C.wallMinSpeed or math.abs(data.normal.z) > 0.7 then return end
     self:sendEvent('Hit', {attacker = reaction.attacker, successful = true,

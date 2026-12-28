@@ -408,7 +408,8 @@ return {
                 and staggerDamage >= HEAVY_HIT_FRACTION * types.Actor.stats.dynamic.health(self).base then
                 local charged = attack and attack.sourceType == 'melee' and attack.brutalCharged
                     and not attack.brutalKick and not attack.brutalBash
-                    and attack.attacker and types.Player.objectIsInstance(attack.attacker)
+                    and attack.attacker and attack.attacker:isValid()
+                    and types.Player.objectIsInstance(attack.attacker)
                 if stagger(self, data.lightMeleeReaction == true, charged == true) then heavyStaggers = heavyStaggers + 1 end
             end
             if not attack or (damage <= 0 and not data.wristsSevered) then
