@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
+#include <components/debug/debuglog.hpp>
+#include <components/esm3/loadarmo.hpp>
 #include <components/esm3/loadweap.hpp>
+#include <components/misc/rng.hpp>
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -23,9 +27,12 @@
 #include "brutaloptions.hpp"
 #include "brutalstamina.hpp"
 #include "character.hpp"
+#include "combat.hpp"
 #include "creaturestats.hpp"
 #include "damagesourcetype.hpp"
 #include "movement.hpp"
+#include "swordclinch.hpp"
+#include "weapontype.hpp"
 
 namespace MWMechanics
 {
@@ -53,6 +60,26 @@ namespace MWMechanics
                     return {};
             }
             return *right;
+        }
+
+        void applyClinchGrind(const MWWorld::Ptr& player, ClinchGrind::Action action)
+        {
+            using Action = ClinchGrind::Action;
+            if (action == Action::None || player.isEmpty())
+                return;
+            static const ESM::RefId id = ESM::RefId::stringRefId("Brutal Sword Parry");
+            const auto sounds = MWBase::Environment::get().getSoundManager();
+            if (action == Action::Start)
+            {
+                if (Settings::game().mBrutalCombatSounds && !sounds->playSound3D(player, id, 1.f, 1.f))
+                    sounds->playSound3D(player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
+            }
+            else if (action == Action::Fade)
+                sounds->fadeOutSound3D(player, id, .1f);
+            else if (action == Action::Stop || !Settings::game().mBrutalCombatSounds)
+                sounds->stopSound3D(player, id);
+            else
+                sounds->setSoundPaused3D(player, id, action == Action::Pause);
         }
 
         constexpr int terrainMask
@@ -84,8 +111,9 @@ namespace MWMechanics
                 0.f, animation->getTextKeyTime(name + ": stop") - animation->getTextKeyTime(name + ": start"));
         }
 
-        int scaledClinchClicks(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
-            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, int baseRequired)
+        // Positive when the opponent has the advantage in strength and weapon skill.
+        float clinchAdvantage(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon)
         {
             const auto& pStats = player.getClass().getCreatureStats(player);
             const auto& oStats = opponent.getClass().getCreatureStats(opponent);
@@ -97,7 +125,13 @@ namespace MWMechanics
             const float oSkill = !opponentWeapon.isEmpty()
                 ? opponent.getClass().getSkill(opponent, opponentWeapon.getClass().getEquipmentSkill(opponentWeapon))
                 : 0.f;
-            const float diff = (oStr + oSkill) - (pStr + pSkill);
+            return (oStr + oSkill) - (pStr + pSkill);
+        }
+
+        int scaledClinchClicks(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, int baseRequired)
+        {
+            const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
             const int extra = diff > 20.f ? 2 : (diff > -10.f ? 1 : 0);
             return std::clamp(baseRequired + extra, 1, 30);
         }
@@ -110,6 +144,55 @@ namespace MWMechanics
             const float maxDmg = static_cast<float>(std::max({ data.mSlash[1], data.mChop[1], data.mThrust[1] }));
             return std::clamp(maxDmg * 0.45f, 10.f, 28.f);
         }
+
+        // A shield stays equipped but unused while both hands hold the weapon.
+        bool carriesShield(const MWWorld::Ptr& actor, const MWWorld::Ptr& weapon)
+        {
+            if (getWeaponType(weapon.get<ESM::Weapon>()->mBase->mData.mType)->mFlags & ESM::WeaponType::TwoHanded)
+                return false;
+            const auto& inventory = actor.getClass().getInventoryStore(actor);
+            const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            return left != inventory.end() && left->getType() == ESM::Armor::sRecordId
+                && left->get<ESM::Armor>()->mBase->mData.mType == ESM::Armor::Shield;
+        }
+
+        // Rolls once for a contest the player has just won.
+        bool tryClinchDisarm(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
+            const MWWorld::Ptr& playerWeapon, const MWWorld::Ptr& opponentWeapon, const osg::Vec3f& away)
+        {
+            if (!Settings::game().mBrutalEquipmentPhysics)
+                return false;
+            const auto world = MWBase::Environment::get().getWorld();
+            const float diff = clinchAdvantage(player, opponent, playerWeapon, opponentWeapon);
+            const bool wounded = isBrutalWoundedNpc(opponent);
+            const bool shield = carriesShield(opponent, opponentWeapon);
+            const float chance = Clinch::disarmChance(diff, wounded, shield);
+            const bool rolled = chance > 0.f;
+            const float roll = rolled ? Misc::Rng::rollProbability(world->getPrng()) : 0.f;
+            const bool success = rolled && roll < chance;
+            const bool disarmed = success && world->disarmNpcWeapon(opponent, away * 155.f + osg::Vec3f(0, 0, 75.f));
+            Log(Debug::Info) << "BRUTAL_CLINCH_DISARM opponent=" << opponent.getCellRef().getRefId()
+                             << " diff=" << diff << " wounded=" << wounded << " shield=" << shield
+                             << " chance=" << chance << " roll=" << (rolled ? std::to_string(roll) : "none")
+                             << " disarmed=" << disarmed
+                             << (success && !disarmed ? " (weapon release refused)" : "");
+            return disarmed;
+        }
+    }
+
+    bool Actors::isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const
+    {
+        const auto it = mIndex.find(actor.mRef);
+        return it != mIndex.end() && it->second->getCharacterController().isBrutalChargedStrokeActive();
+    }
+
+    bool Clinch::canEngage(const MWWorld::Ptr& player, const CreatureStats& playerStats,
+        const CreatureStats& opponentStats, double now)
+    {
+        // Every entry claims the pair before Npc::onHit, including an unpredicted adrenaline counter.
+        // Leave the assault reaction intact if the NPC is fighting someone else.
+        return now >= playerStats.mBrutalClinchCooldownUntil && now >= opponentStats.mBrutalClinchCooldownUntil
+            && opponentStats.getAiSequence().isInCombat(player);
     }
 
     bool Actors::requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent)
@@ -122,7 +205,7 @@ namespace MWMechanics
         auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
         const auto& opponentStats = opponent.getClass().getCreatureStats(opponent);
-        if (now < playerStats.mBrutalClinchCooldownUntil || now < opponentStats.mBrutalClinchCooldownUntil)
+        if (!Clinch::canEngage(player, playerStats, opponentStats, now))
             return false;
         if (Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat && !world->getGodModeState()
             && playerStats.mBrutalClinchMinStamina > 0.f)
@@ -219,8 +302,11 @@ namespace MWMechanics
                 return invalid("teleported");
             if (stats.getDrawState() != DrawState::Weapon)
                 return invalid("weapon_sheathed");
-            if (clinchSword(actor, actor == session.player)
-                != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
+            // Winning can knock the weapon away; the paired exit still plays to its end.
+            const bool disarmed = actor == session.opponent && session.opponentDisarmed;
+            if (!disarmed
+                && clinchSword(actor, actor == session.player)
+                    != (actor == session.player ? session.playerWeapon : session.opponentWeapon))
                 return invalid("equipment_changed");
             if (geometry && (!world->isOnGround(actor) || world->isSwimming(actor) || world->isFlying(actor)))
                 return invalid("ground_changed");
@@ -329,6 +415,7 @@ namespace MWMechanics
             return;
         if (emitEvents)
             resolveSwordClinch("cancel", reason);
+        applyClinchGrind(mSwordClinch->player, mSwordClinch->grind.stop());
         const auto session = *mSwordClinch;
         mSwordClinch.reset();
         for (const MWWorld::Ptr& actor : { session.player, session.opponent })
@@ -383,9 +470,12 @@ namespace MWMechanics
             finishSwordClinch(reason);
             return;
         }
-        if (paused || MWBase::Environment::get().getWindowManager()->isGuiMode())
-            return;
         auto& session = *mSwordClinch;
+        if (paused || MWBase::Environment::get().getWindowManager()->isGuiMode())
+        {
+            applyClinchGrind(session.player, session.grind.update(true, session.age, session.duration));
+            return;
+        }
         auto world = MWBase::Environment::get().getWorld();
         auto& playerController = mIndex.at(session.player.mRef)->getCharacterController();
         auto& opponentController = mIndex.at(session.opponent.mRef)->getCharacterController();
@@ -426,14 +516,6 @@ namespace MWMechanics
             // placement below must not freeze or later restart that animation.
             playerController.playPairedAnimation("brutal_clinch");
             opponentController.playPairedAnimation("brutal_clinch");
-            // A timed parry can be ineligible or lose its pending claim before
-            // this update. Play the versus grind once, with the committed pair.
-            if (Settings::game().mBrutalCombatSounds)
-            {
-                const auto sounds = MWBase::Environment::get().getSoundManager();
-                if (!sounds->playSound3D(session.player, ESM::RefId::stringRefId("Brutal Sword Parry"), 1.f, 1.f))
-                    sounds->playSound3D(session.player, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
-            }
             world->clearActorExternalVelocity(session.player);
             world->clearActorExternalVelocity(session.opponent);
             // As the original: at once, facing the player, on the floor below the spot, and
@@ -464,6 +546,11 @@ namespace MWMechanics
         else
             session.age += dt;
 
+        // A timed parry can be ineligible or lose its pending claim before
+        // this update. The versus grind belongs to the committed pair only.
+        if (session.phase <= 2)
+            applyClinchGrind(session.player, session.grind.update(false, session.age, session.duration));
+
         const auto endContest = [&](bool won) {
             session.phase = won ? 3 : 4;
             session.age = 0.f;
@@ -487,7 +574,13 @@ namespace MWMechanics
                     oStats.mBrutalClinchCooldownUntil
                         = std::max(oStats.mBrutalClinchCooldownUntil, now + pStats.mBrutalClinchCooldownPerTarget);
             }
-            if (!won)
+            if (won)
+            {
+                // Both exit clips have started, so they keep the armed animation set.
+                session.opponentDisarmed = tryClinchDisarm(session.player, session.opponent, session.playerWeapon,
+                    session.opponentWeapon, session.direction);
+            }
+            else
             {
                 // Use the normal attributed health-hit sink once. The scoped
                 // native flag distinguishes this authored loss from an incoming

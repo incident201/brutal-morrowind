@@ -42,6 +42,7 @@ namespace MWSound
         float mFadeVolume = 1.0f;
         float mFadeTarget = 0.0f;
         float mFadeStep = 0.0f;
+        bool mPaused = false;
     };
 
     class SoundBase
@@ -64,6 +65,8 @@ namespace MWSound
         void setVolume(float volume) { mParams.mVolume = volume; }
         void setPitch(float pitch) { mParams.mPitch = pitch; }
         void setBaseVolume(float volume) { mParams.mBaseVolume = volume; }
+        void setPaused(bool paused) { mParams.mPaused = paused; }
+        bool isPaused() const { return mParams.mPaused; }
         void setFadeout(float duration) { setFade(duration, 0.0, Play_StopAtFadeEnd); }
 
         /// Fade to the given linear gain within the specified amount of time.

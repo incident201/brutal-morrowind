@@ -92,7 +92,7 @@ shieldBashEnabledDescription: "Клик атаки из блока щитом н
 parryEnabled: Парирование оружием
 parryEnabledDescription: "Удерживайте кнопку блока для защиты оружием ближнего боя."
 clinchEnabled: Клинч клинков
-clinchEnabledDescription: "Атака сразу после парирования (нужны анимации Dark Messiah)."
+clinchEnabledDescription: "Точное парирование может привести к клинчу с противником. При включённой настройке «Физический контакт оружия» клинч возможен и при встречных заряженных ударах. Нужны анимации Dark Messiah."
 hitRecovery: Не прерывать действия игрока
 hitRecoveryDescription: "Полученный урон не сбивает атаки и другие действия игрока."
 

@@ -48,6 +48,7 @@ namespace MWSound
         virtual bool playSound3D(Sound* sound, Sound_Handle data, float offset) = 0;
         virtual void finishSound(Sound* sound) = 0;
         virtual bool isSoundPlaying(Sound* sound) = 0;
+        virtual void setSoundPaused(Sound* sound, bool paused) = 0;
         virtual void updateSound(Sound* sound) = 0;
 
         virtual bool streamSound(DecoderPtr decoder, Stream* sound, bool getLoudnessData = false) = 0;

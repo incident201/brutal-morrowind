@@ -101,6 +101,7 @@ namespace MWSound
         bool playSound3D(Sound* sound, Sound_Handle data, float offset) override;
         void finishSound(Sound* sound) override;
         bool isSoundPlaying(Sound* sound) override;
+        void setSoundPaused(Sound* sound, bool paused) override;
         void updateSound(Sound* sound) override;
 
         bool streamSound(DecoderPtr decoder, Stream* sound, bool getLoudnessData = false) override;

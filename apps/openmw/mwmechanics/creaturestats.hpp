@@ -247,6 +247,7 @@ namespace MWMechanics
         bool mBrutalInterruptMelee = false; // Authenticated NPC kick/bash contact, consumed by the player controller.
         std::uint64_t mBrutalKickAttempt = 0;
         std::uint64_t mBrutalMeleeStrokeId = 0; // Monotonic per-swing stroke ID shared across sweep follow-throughs.
+        std::uint64_t mBrutalPoweredStrokeId = 0; // Stroke that spent an adrenaline charge; its follow-throughs share the ID.
         std::uint64_t mBrutalLastBlockSerial = 0; // Monotonic serial incremented on every blocked/parried melee hit.
         // A wounded NPC knocked down by a blow (WoundedFallChance): the push, applied next update.
         osg::Vec3f mBrutalWoundedFall;

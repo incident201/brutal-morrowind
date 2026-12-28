@@ -910,6 +910,25 @@ namespace MWSound
         }
     }
 
+    void SoundManager::setSoundPaused3D(const MWWorld::ConstPtr& ptr, const ESM::RefId& soundId, bool paused)
+    {
+        const auto active = mActiveSounds.find(ptr.mRef);
+        if (active == mActiveSounds.end() || soundId.empty())
+            return;
+
+        for (const auto& entry : active->second.mList)
+        {
+            Sound* sound = entry.mSound.get();
+            if (entry.mSoundId != soundId || sound->isPaused() == paused)
+                continue;
+            sound->setPaused(paused);
+            // A movie can still hold this channel when the individual pause ends.
+            const auto blocks = [sound](int types) { return (types & sound->getPlayType()) != 0; };
+            if (paused || !std::ranges::any_of(mPausedSoundTypes, blocks))
+                mOutput->setSoundPaused(sound, paused);
+        }
+    }
+
     void SoundManager::fadeOutSound3D(const MWWorld::ConstPtr& ptr, const ESM::RefId& soundId, float duration)
     {
         SoundMap::iterator snditer = mActiveSounds.find(ptr.mRef);

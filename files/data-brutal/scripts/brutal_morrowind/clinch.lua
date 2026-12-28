@@ -8,6 +8,8 @@ local animation=require('openmw.animation')
 local camera=require('openmw.camera')
 local I=require('openmw.interfaces')
 local fx=require('scripts.brutal_morrowind.clinch_fx')
+local materialUtil=require('scripts.brutal_morrowind.material_util')
+local util=require('openmw.util')
 local headLoaded,head=pcall(require,'scripts.brutal_assets.clinch_head')
 local configuredMode=nil
 local awarded,lastResult=0,nil
@@ -85,6 +87,44 @@ local function headMotion(state)
     end
     applyHead(pitch+gripOffset,yaw,roll)
 end
+-- Short irregular bursts where the rendered blades cross, while neither side has
+-- won. Only simulation time counts, so menus and pause hold them.
+local sparkClinch,sparkMetal,sparkDelay=nil,false,0
+local function heldWeapon(actor)
+    local item=types.Actor.getEquipment(actor,types.Actor.EQUIPMENT_SLOT.CarriedRight)
+    return item and types.Weapon.objectIsInstance(item) and item or nil
+end
+-- A spear or halberd meets the other blade on its haft. Its name only describes the head.
+local function meetsOnHaft(weapon)
+    return types.Weapon.record(weapon).type==types.Weapon.TYPE.SpearTwoWide
+end
+local function metalBlades(opponent)
+    local own=heldWeapon(self)
+    local other=opponent and opponent:isValid() and heldWeapon(opponent)
+    if not own or not other or meetsOnHaft(own) or meetsOnHaft(other) then return false end
+    -- Neither blade may be nonmetal; one recognised metal name is enough.
+    return materialUtil.isMetalWeaponClash(own,other.recordId)
+        or materialUtil.isMetalWeaponClash(other,own.recordId)
+end
+local function clinchSparks(dt)
+    if type(types.Actor._getSwordClinchContact)~='function' or not types.Actor._isSwordClinchActive(self)
+        or not settings.get('sparkEffects') or not visible() then return end
+    local s=getState(self)
+    if s.phase~='align' and s.phase~='contest' then return end
+    if sparkClinch~=s.id then
+        sparkClinch,sparkMetal=s.id,metalBlades(s.opponent)
+        sparkDelay=0 -- The first burst waits for an actual blade contact.
+    end
+    if not sparkMetal then return end
+    sparkDelay=sparkDelay-dt
+    if sparkDelay>0 then return end
+    local contact=types.Actor._getSwordClinchContact(self,s.id)
+    if not contact then return end
+    sparkDelay=.1+.15*math.random()
+    core.sendGlobalEvent('BrutalImpact',{actor=self,kind='sparks',position=contact,
+        direction=util.vector3(math.random()-.5,math.random()-.5,1):normalize(),
+        woundKind='weapon_clinch',clinchId=s.id,contactExact=true,intensity=.25+.25*math.random()})
+end
 return {
     interfaceName='BrutalClinch',
     interface={version=3,isActive=function()
@@ -129,7 +169,10 @@ return {
     end},
     engineHandlers={
         onUpdate=function(dt)
-            if dt>0 then appliedPitch,appliedYaw,appliedRoll=0,0,0 end
+            if dt>0 then
+                appliedPitch,appliedYaw,appliedRoll=0,0,0
+                if available then clinchSparks(dt) end
+            end
         end,
         onFrame=function()
             if not available then return end
@@ -152,6 +195,7 @@ return {
             if available then cancel(self) end
             configuredMode=nil;awarded,lastResult=0,nil;wins,losses,cancels=0,0,0
             appliedPitch,appliedYaw,appliedRoll=0,0,0
+            sparkClinch=nil
             fx.destroy()
         end,
     },

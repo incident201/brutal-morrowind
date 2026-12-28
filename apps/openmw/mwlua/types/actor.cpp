@@ -1702,6 +1702,20 @@ namespace MWLua
             result["cooldownRemaining"] = std::max(0.0, stats.mBrutalClinchCooldownUntil - now);
             return result;
         };
+        // Where the two rendered blades cross now, or nil while they are apart.
+        actor["_getSwordClinchContact"] = [](const SelfObject& self, std::uint64_t id) -> sol::optional<osg::Vec3f> {
+            const MWWorld::Ptr ptr = self.ptrOrEmpty();
+            if (ptr.isEmpty() || ptr != MWMechanics::getPlayer())
+                return sol::nullopt;
+            const auto* animation = dynamic_cast<const MWRender::NpcAnimation*>(
+                MWBase::Environment::get().getWorld()->getAnimation(ptr));
+            if (animation)
+            {
+                if (const auto point = animation->getSwordClinchContact(id))
+                    return *point;
+            }
+            return sol::nullopt;
+        };
         actor["_getSwordClinchGeometryForAudit"] = [lua = context.mLua](const SelfObject& self) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("_getSwordClinchGeometryForAudit requires player SELF");

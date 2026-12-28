@@ -53,6 +53,7 @@
 #include "combat.hpp"
 #include "creaturestats.hpp"
 #include "movement.hpp"
+#include "swordclinch.hpp"
 #include "weapontype.hpp"
 
 namespace MWMechanics::CharacterBrutal
@@ -1295,6 +1296,26 @@ namespace MWMechanics
         mActiveStroke = std::move(stroke);
     }
 
+    bool CharacterController::hasActiveStrokeSwingStarted() const
+    {
+        const bool pastStart = mActiveStroke.mHitKeySeen || mActiveStroke.mWindowStart < 0.f
+            || (mAnimation && mAnimation->getCurrentTime(mActiveStroke.mGroup) >= mActiveStroke.mWindowStart - 0.005f);
+        const bool jumpReady = !mActiveStroke.mNpcAction || mBrutalNpcAction != BrutalNpcAction::AttackJump
+            || (mBrutalApproach.planted && MWBase::Environment::get().getWorld()->isOnGround(mPtr));
+        return pastStart && jumpReady;
+    }
+
+    bool CharacterController::isBrutalChargedStrokeActive() const
+    {
+        // An NPC action arms its stroke with the clip, long before the blade moves. During that
+        // windup a braced shield still owns the contact.
+        return mActiveStroke.mActive && mActiveStroke.mUseSweep && !mActiveStroke.mFinalized
+            && !mActiveStroke.mStopSweeping && !mActiveStroke.mHitKeySeen && !mActiveStroke.mPrimaryHitDone
+            && Clinch::isCharged(mActiveStroke.mStrength, mActiveStroke.mComboMultiplier, mActiveStroke.mFast)
+            && hasActiveStrokeSwingStarted()
+            && !mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing;
+    }
+
     void CharacterController::finalizeMeleeStroke(bool cancelled)
     {
         // Immediately disarm animation sweep state WITHOUT resetting swingId / wall-bounce recoil IK (H1).
@@ -1974,12 +1995,7 @@ namespace MWMechanics
                 }
                 else
                 {
-                    const float curTime = mAnimation->getCurrentTime(mActiveStroke.mGroup);
-                    const bool pastStart = mActiveStroke.mHitKeySeen || mActiveStroke.mWindowStart < 0.f
-                        || curTime >= mActiveStroke.mWindowStart - 0.005f;
-                    const bool jumpReady = !mActiveStroke.mNpcAction || mBrutalNpcAction != BrutalNpcAction::AttackJump
-                        || (mBrutalApproach.planted && MWBase::Environment::get().getWorld()->isOnGround(mPtr));
-                    meleeArmed = !mActiveStroke.mStopSweeping && pastStart && jumpReady
+                    meleeArmed = !mActiveStroke.mStopSweeping && hasActiveStrokeSwingStarted()
                         && (!mActiveStroke.mPrimaryHitDone || mActiveStroke.mAllowFollowThrough);
                 }
             }

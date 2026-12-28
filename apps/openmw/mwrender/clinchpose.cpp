@@ -346,6 +346,17 @@ namespace MWRender
             mSkeleton->bumpPoseVersion();
     }
 
+    std::optional<osg::Vec3f> NpcAnimation::getSwordClinchContact(std::uint64_t id) const
+    {
+        if (id == 0 || id != mClinchPoseId)
+            return std::nullopt;
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (!stats.mBrutalClinchActive || stats.mBrutalClinchId != id
+            || stats.mBrutalClinchPhase < 1 || stats.mBrutalClinchPhase > 2)
+            return std::nullopt;
+        return mSwordClinchGeometry.contact();
+    }
+
     void NpcAnimation::fitSwordClinchPose(osg::NodeVisitor& visitor)
     {
         // Refresh even on cancellation/death/paused frames without runAnimation.
@@ -353,6 +364,8 @@ namespace MWRender
         auto& audit = mSwordClinchGeometry;
         audit.active = audit.fitted = audit.clamped = false;
         audit.weight = 0.f;
+        // Unknown until this frame's fit completes; an early return must not report a contact.
+        audit.finalGap = std::numeric_limits<float>::infinity();
         if (mPtr != MWMechanics::getPlayer() || mViewMode != VM_FirstPerson || useFullBodyFirstPerson()
             || mBodyAwareness || isRagdollPose() || !visitor.getFrameStamp())
         {

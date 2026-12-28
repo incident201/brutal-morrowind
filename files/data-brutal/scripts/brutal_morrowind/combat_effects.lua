@@ -335,7 +335,9 @@ interface.onHit = function(attack)
         end
         if metal(guard) then burst('sparks', attack.hitPos, attack) end
     end
-    if aliveBefore and attack.successful and attack.sourceType == 'melee' and (attack.weapon or attack.brutalBlocked) then
+    -- A clinch starts at a body hit. Only the paired pose can locate its blade contact.
+    if aliveBefore and attack.successful and attack.sourceType == 'melee' and not attack.brutalClinch
+        and (attack.weapon or attack.brutalBlocked) then
         if attack.brutalBlocked and attack.brutalGuardWeapon then
             if weaponClash(attack) then burst('sparks', attack.brutalGuardPoint, attack) end
         elseif attack.brutalBlocked then

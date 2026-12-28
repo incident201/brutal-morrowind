@@ -1,5 +1,6 @@
 
 #include "combat.hpp"
+#include "swordclinch.hpp"
 #include "weapontype.hpp"
 #include "wristcontact.hpp"
 
@@ -1356,11 +1357,70 @@ namespace MWMechanics
         return brutalGuardBreakingAttack(attacker, strength);
     }
 
+    bool Clinch::canClash(const CreatureStats& attacker, const CreatureStats& victim, bool playerAttacking, float strength)
+    {
+        // Paired animations clear an armed charge, including one preserved by an offhand strike.
+        if (!attacker.mPowerStrike.token.empty() || !victim.mPowerStrike.token.empty())
+            return false;
+        // A powered follow-through retains the stroke ID but loses the primary hit's power flag.
+        if (attacker.mBrutalPoweredStrokeId != 0 && attacker.mBrutalPoweredStrokeId == attacker.mBrutalMeleeStrokeId)
+            return false;
+        const auto& player = playerAttacking ? attacker : victim;
+        // A slash begun during a slide can be released after the player has stood up.
+        return player.mBrutalSlidePhase == 0 && !player.mBrutalSlideAttack
+            && isCharged(strength, attacker.mBrutalComboMultiplier, playerAttacking && attacker.mBrutalFastStrike);
+    }
+
+    namespace
+    {
+        // Two charged swings meeting head-on start the existing sword clinch.
+        bool tryChargedClash(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float strength)
+        {
+            const MWWorld::Ptr player = getPlayer();
+            if (attacker != player && victim != player)
+                return false;
+            const MWWorld::Ptr& npc = attacker == player ? victim : attacker;
+            if (!npc.getClass().isNpc())
+                return false;
+            const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
+            auto& victimStats = victim.getClass().getCreatureStats(victim);
+            if (!Clinch::canClash(attackerStats, victimStats, attacker == player, strength)
+                || isBrutalWeakMeleeStrike(attacker))
+                return false;
+            // The victim's swing has not landed: its exhaustion snapshot still describes the
+            // previous strike, and a ready adrenaline charge is only consumed on contact.
+            if (brutalCombatStaminaEnabled() && isBrutalMeleeExhausted(victim))
+                return false;
+            if (!isInFrontalGuard(attacker, victim) || !isInFrontalGuard(victim, attacker))
+                return false;
+            const auto mechanics = MWBase::Environment::get().getMechanicsManager();
+            if (!mechanics->isBrutalChargedStrokeActive(victim))
+                return false;
+            // requestSwordClinch checks weapons, distance, stamina and cooldown.
+            if (!mechanics->requestSwordClinch(player, npc))
+                return false;
+            Log(Debug::Info) << "BRUTAL_CHARGED_CLINCH started by charged clash: attacker="
+                             << attacker.getCellRef().getRefId() << " victim=" << victim.getCellRef().getRefId()
+                             << " attackerStrength=" << strength;
+            // The sweep found a body, not the crossing of the blades. The paired pose supplies that contact.
+            const auto sounds = MWBase::Environment::get().getSoundManager();
+            if (!sounds->playSound3D(victim, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f, 1.f))
+                sounds->playSound3D(victim, ESM::RefId::stringRefId("Heavy Armor Hit"), 1.f, 1.f);
+            ++victimStats.mBrutalLastBlockSerial; // The sweep ends here, like on any other blocked blow.
+            return true;
+        }
+    }
+
     bool blockMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
         float damage, float attackStrength, const osg::Vec3f& hitPosition, int contactPart,
         WeaponGuardContact& guard, bool brutalPowered, const MeleeSweepHitInfo* sweepInfo)
     {
         auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
+        // Every hit has its own receipt, including early exits for a clinch or a vanilla block.
+        blockerStats.mBrutalPerfectShieldBlock = false;
+        if (!brutalPowered && tryChargedClash(attacker, blocker, attackStrength))
+            return true;
+
         const auto* blockerAnim = MWBase::Environment::get().getWorld()->getAnimation(blocker);
         const bool specialGuard = blockerAnim && blockerAnim->hasCreatureSpecialCap(MWRender::Animation::CreatureSpecial_Guard);
         const bool adaptiveNpc = (usesNpcMelee(blocker) || specialGuard) && blocker != getPlayer()
@@ -1413,8 +1473,6 @@ namespace MWMechanics
         }
         if (!blocker.getClass().hasInventoryStore(blocker))
             return false;
-
-        blockerStats.mBrutalPerfectShieldBlock = false;
 
         if (blockerStats.getDrawState() == DrawState::Spell
             || blockerStats.getKnockedDown() // Used for both knockout or knockdown

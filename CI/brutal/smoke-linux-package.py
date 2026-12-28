@@ -59,14 +59,17 @@ def main():
                 if result.returncode:
                     raise RuntimeError(f'{program}{suffix}: {result.stdout}\n{result.stderr}')
                 print(f'PASS {program}{suffix} {argument}', flush=True)
-        xvfb = subprocess.Popen(['Xvfb', ':91', '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
+        # Each client exits before the next starts. Keep Xvfb from resetting the
+        # display between the wrapper, native binary and xdotool connections.
+        xvfb = subprocess.Popen(['Xvfb', ':91', '-noreset', '-screen', '0', '1280x800x24', '-nolisten', 'tcp'],
                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         weston_log = (root / 'weston.log').open('w')
         weston = subprocess.Popen(['weston', '--backend=headless-backend.so', '--use-pixman',
                                    '--socket=brutal-test', '--idle-time=0', '--no-config'], env=env,
                                   stdout=weston_log, stderr=subprocess.STDOUT)
         try:
-            wait_for(lambda: Path('/tmp/.X11-unix/X91').exists(), xvfb, 'Xvfb')
+            wait_for(lambda: subprocess.run(['xdotool', 'getdisplaygeometry'], env=dict(env, DISPLAY=':91'),
+                                            capture_output=True, timeout=5).returncode == 0, xvfb, 'Xvfb')
             wait_for(lambda: (root / 'runtime/brutal-test').exists(), weston, 'Weston')
             game_env = dict(env, DISPLAY=':91', SDL_VIDEODRIVER='x11', LIBGL_ALWAYS_SOFTWARE='1')
             missing_content = '__package_check_missing__.omwgame'

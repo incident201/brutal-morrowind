@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "actor.hpp"
+#include "clinchgrind.hpp"
 
 namespace ESM
 {
@@ -118,6 +119,7 @@ namespace MWMechanics
 
         void forceStateUpdate(const MWWorld::Ptr& ptr) const;
         bool requestSwordClinch(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent);
+        bool isBrutalChargedStrokeActive(const MWWorld::Ptr& actor) const;
         void swordClinchInput(bool pressed);
         void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason);
 
@@ -229,6 +231,8 @@ namespace MWMechanics
             int clicks = 0, requiredClicks = 3, settledFrames = 0;
             float age = 0.f, duration = 1.4333333f, distance = 81.07684f, settledTime = 0.f, entryGrace = 0.f;
             bool resolved = false, waitingRelease = false;
+            bool opponentDisarmed = false; // The win itself removed the opponent's weapon.
+            ClinchGrind grind;
         };
         std::optional<SwordClinch> mSwordClinch;
         uint64_t mNextSwordClinchId = 0;

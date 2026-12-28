@@ -1131,15 +1131,47 @@ no new import is required. Classic arm mode retains its original behavior.
 The arms, item-grip animation and camera motion start together at contact while
 the opponent approaches the paired position. Alignment no longer freezes the
 first pose or restarts the animation and contest clock. The contest runs once
-for the original 43/30-second interval; three fresh Attack presses win, and
-holding Attack does not repeatedly add presses. The outcome is evaluated at the
+for the original 43/30-second interval. Classic mode needs three fresh Attack
+presses to win. Risk & Aggression needs four to six, depending on the strength
+and weapon-skill difference, and ignores presses in the first 0.22 seconds.
+Holding Attack does not repeatedly add presses. The outcome is evaluated at the
 deadline. Menus pause the contest and animation together.
 
 A weapon deflection plays its short contact impact. The sustained versus grind
 starts once when the paired animation actually begins. A late timed parry,
 ineligible weapon or interrupted pending pair therefore retains ordinary
-deflection feedback without announcing a clinch. Entry windows and eligibility
-checks are unchanged.
+deflection feedback without announcing a clinch. Every entry, including
+an adrenaline counter, requires the NPC to be fighting the player. A hit
+on an NPC fighting someone else can then trigger the usual assault response.
+
+With **Physical weapon hit detection** (`meleeGeometry`) enabled, two charged
+swings that meet head-on can also start a clinch. This entry uses the weapon
+sweep to determine whether the opponent's blade is moving and has yet to hit.
+Disabling the setting leaves the timed parry route available. The combatants
+must face each other and both swings must reach 80% strength. A windup, a leap
+before landing or a shield braced ahead of the swing does not count. Exhaustion,
+an armed or spent adrenaline charge on the current strike, the weak opening
+cut of a one-handed rush and slides all exclude a charged clash. This includes
+a slash started during a slide and released after standing up.
+
+The weapon, distance, stamina and cooldown checks match a parry. If any check
+fails, the blow resolves normally. Otherwise, the blow deals no damage and
+starts the contest without awarding a perfect shield block. The engine logs
+this entry as `BRUTAL_CHARGED_CLINCH`.
+
+The versus grind uses Dark Messiah's `Sword_Versus_Sword` recordings,
+imported as `parry_01` to `parry_03`. A menu pauses the playing sound.
+Closing the menu resumes the same recording at the same playback position,
+volume and pitch. The sound fades out on a win, loss or cancellation. If
+the contest ends while the sound is paused, it stays silent.
+
+Metal blades throw their first sparks when the rendered weapons touch, then
+every 0.1 to 0.25 seconds while held together. The engine checks the latest
+pose before emitting each burst at the midpoint between the closest points of
+the blades. It discards queued bursts after separation or the end of the
+contest. Spears and halberds meet the other blade on the wooden haft and
+produce no sparks. All clinch entries use the same reduced intensity and
+respect the spark effects option.
 
 During entry and contest, Dark Messiah directs the view from the player's eyes
 toward the opponent's animated chest, with the separate head-motion track added
@@ -1147,6 +1179,17 @@ on top. The port now follows the corresponding native body head and NPC Spine2
 joints throughout both phases. It no longer levels the pitch during alignment.
 The angle follows actor proportions and poses; there is no fixed dagger-specific
 camera rotation or extra grip turn.
+
+Winning a clinch can disarm the opponent. The chance follows the strength and
+weapon-skill difference already used for click scaling: none when the opponent
+leads by more than 20, 10% down to -10, and 20% from there. A wounded
+opponent has a 30% chance in both lower bands. As for a guard-break disarm, that
+means a wrist wound, or health below the wounded fraction while the wounded NPC
+option is on. These are final values. An opponent holding a shield is never disarmed; one that stays
+equipped behind a two-handed weapon does not count. Without
+equipment physics nothing is rolled or logged. Otherwise the result is decided
+once, after the winning exit starts, and logged as `BRUTAL_CLINCH_DISARM`. A zero
+chance does not consume a random number and is logged with `roll=none`.
 
 ## Dual-dagger shoulders
 
