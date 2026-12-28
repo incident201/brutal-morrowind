@@ -80,6 +80,14 @@ namespace MWWorld
     public:
         using CellStoreCollection = std::set<CellStore*, std::less<>>;
 
+        // Grid updates skip active cells. Leave failed terrain loads eligible for retry.
+        template <class PrepareTerrain>
+        static void activateCell(CellStoreCollection& activeCells, CellStore& cell, PrepareTerrain prepareTerrain)
+        {
+            prepareTerrain();
+            activeCells.insert(&cell);
+        }
+
     private:
         struct ChangeCellGridRequest
         {

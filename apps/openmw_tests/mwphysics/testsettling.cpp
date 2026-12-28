@@ -30,12 +30,17 @@
 #include <apps/openmw/mwphysics/trace.h>
 #include <apps/openmw/mwphysics/walkingfeet.hpp>
 #include <apps/openmw/mwphysics/water.hpp>
+#include <apps/openmw/mwworld/cellstore.hpp>
+#include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
+#include <apps/openmw/mwworld/scene.hpp>
 #include <components/detournavigator/agentbounds.hpp>
-#include <components/detournavigator/navmeshcacheitem.hpp>
 #include <components/detournavigator/navigatorstub.hpp>
+#include <components/detournavigator/navmeshcacheitem.hpp>
+#include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadmisc.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/esm3/readerscache.hpp>
 #include <components/esm3/releasedequipmentstate.hpp>
 #include <components/physicshelpers/aabb.hpp>
 #include <components/physicshelpers/rigidsurface.hpp>
@@ -3600,6 +3605,33 @@ namespace
         step(240);
         EXPECT_FALSE(limb->IsActive());
         EXPECT_NEAR(limb->GetPosition().GetZ(), 8, .2);
+    }
+
+    TEST_F(JoltWorld, FailedHeightFieldLeavesCellInactiveForRetry)
+    {
+        ESM::Cell exterior;
+        exterior.blank();
+        MWWorld::ESMStore store;
+        ESM::ReadersCache readers;
+        MWWorld::CellStore cell(MWWorld::Cell(exterior), store, readers);
+        MWWorld::Scene::CellStoreCollection active;
+        std::unique_ptr<HeightField> field;
+        auto load = [&](const float* heights) {
+            MWWorld::Scene::activateCell(active, cell, [&] {
+                EXPECT_FALSE(active.contains(&cell));
+                const auto shape = HeightField::makeShape(heights, 128, 2, 0, 0);
+                field = std::make_unique<HeightField>(*shape, 0, 0, 128, &mScheduler);
+            });
+        };
+
+        EXPECT_THROW(load(nullptr), std::invalid_argument);
+        EXPECT_TRUE(active.empty());
+        const std::array<float, 4> flat{};
+        load(flat.data());
+        EXPECT_TRUE(active.contains(&cell));
+        JPH::RayCastResult hit;
+        EXPECT_TRUE(mWorld.GetNarrowPhaseQuery().CastRay(
+            JPH::RRayCast(RVec3(32, 48, 32), Vec3(0, 0, -64)), hit, {}, MaskedObjectLayerFilter(Layers::HEIGHTMAP)));
     }
 
     TEST_F(JoltWorld, LandContactsFollowBothRenderedDiagonals)

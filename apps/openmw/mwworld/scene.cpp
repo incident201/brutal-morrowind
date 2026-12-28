@@ -426,8 +426,6 @@ namespace MWWorld
         using DetourNavigator::HeightfieldShape;
 
         assert(mActiveCells.find(&cell) == mActiveCells.end());
-        mWorld.changingFragmentCell(cell, true);
-        mActiveCells.insert(&cell);
 
         Log(Debug::Info) << "Loading cell " << cell.getCell()->getDescription();
 
@@ -437,35 +435,29 @@ namespace MWWorld
         ESM::RefId worldspace = cellVariant.getWorldSpace();
         ESM::ExteriorCellLocation cellIndex(cellX, cellY, worldspace);
 
-        if (cellVariant.isExterior())
-        {
+        activateCell(mActiveCells, cell, [&] {
+            if (!cellVariant.isExterior())
+                return;
+
             std::shared_ptr<const ESMTerrain::LandObject> land = mRendering.getLandManager()->getLand(cellIndex);
             const ESM::LandData* data = land ? land->getData(ESM::Land::DATA_VHGT) : nullptr;
             const int verts = ESM::getLandSize(worldspace);
             const int worldsize = ESM::getCellSize(worldspace);
 
-            try
+            if (data)
             {
-                if (data)
-                {
-                    JPH::ShapeRefC shape = mPreloader->getHeightFieldShape(cell, *land);
-                    if (!shape)
-                        shape = MWPhysics::HeightField::makeShape(
-                            data->getHeights().data(), worldsize, verts, data->getMinHeight(), data->getMaxHeight());
-                    mPhysics->addHeightField(*shape, cellX, cellY, worldsize, land);
-                }
-                else if (!ESM::isEsm4Ext(worldspace))
-                {
-                    static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
-                    const auto shape = MWPhysics::HeightField::makeShape(
-                        defaultHeight.data(), worldsize, verts, ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
-                    mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
-                }
+                JPH::ShapeRefC shape = mPreloader->getHeightFieldShape(cell, *land);
+                if (!shape)
+                    shape = MWPhysics::HeightField::makeShape(
+                        data->getHeights().data(), worldsize, verts, data->getMinHeight(), data->getMaxHeight());
+                mPhysics->addHeightField(*shape, cellX, cellY, worldsize, land);
             }
-            catch (const std::exception& e)
+            else if (!ESM::isEsm4Ext(worldspace))
             {
-                Log(Debug::Error) << "Failed to create heightfield for cell " << cell.getCell()->getDescription()
-                                  << ": " << e.what();
+                static const std::vector<float> defaultHeight(verts * verts, ESM::Land::DEFAULT_HEIGHT);
+                const auto shape = MWPhysics::HeightField::makeShape(
+                    defaultHeight.data(), worldsize, verts, ESM::Land::DEFAULT_HEIGHT, ESM::Land::DEFAULT_HEIGHT);
+                mPhysics->addHeightField(*shape, cellX, cellY, worldsize);
             }
             if (mPhysics->getHeightField(cellX, cellY))
             {
@@ -486,9 +478,18 @@ namespace MWWorld
                         return heights;
                     }
                 }();
-                mNavigator.addHeightfield(cellPosition, worldsize, shape, navigatorUpdateGuard);
+                try
+                {
+                    mNavigator.addHeightfield(cellPosition, worldsize, shape, navigatorUpdateGuard);
+                }
+                catch (...)
+                {
+                    mPhysics->removeHeightField(cellX, cellY);
+                    throw;
+                }
             }
-        }
+        });
+        mWorld.changingFragmentCell(cell, true);
 
         ESM::visit(ESM::VisitOverload{
                        [&](const ESM::Cell& c) {
