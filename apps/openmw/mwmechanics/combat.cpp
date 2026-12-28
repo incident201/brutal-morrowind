@@ -2842,7 +2842,8 @@ namespace MWMechanics
                 damage *= 2.5f;
 
             const osg::Vec3f flightDirection = flight ? flight->second - flight->first : osg::Vec3f();
-            const int part = contact && contact->mPart >= 0 ? contact->mPart : finisherHit ? ESM::PRT_Head : -1;
+            const bool thrownFinisher = finisherHit && weapon == projectile;
+            const int part = contact && contact->mPart >= 0 ? contact->mPart : thrownFinisher ? ESM::PRT_Head : -1;
             MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0, attackStrength,
                 attackWindUp, damage, true, impactPosition, true, MWMechanics::DamageSourceType::Ranged, attackId, finisherHit,
                 false, part, false, contact ? &contact->mNormal : nullptr, false, appliedEnchantment, false, nullptr,

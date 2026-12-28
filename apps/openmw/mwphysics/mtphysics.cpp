@@ -206,7 +206,7 @@ namespace
                 }
             }
 
-            // 2. Slide bowling scatter (ordinary walking pushes props natively via MoveKinematic).
+            // 2. Slide bowling scatter. Ordinary walking nudges clutter at contact.
             if (!isFiniteVec3(frameData.mSimulationVelocity))
                 continue;
             osg::Vec3f hVel(frameData.mSimulationVelocity.x(), frameData.mSimulationVelocity.y(), 0.f);
@@ -735,7 +735,8 @@ namespace
                 if (push.body)
                     mPushes.add(push.body->GetID(), Misc::Convert::toJolt<JPH::RVec3>(push.point),
                         Misc::Convert::toJolt<JPH::Vec3>(push.direction), push.speed, frameData.mHalfExtentsZ,
-                        push.slideStep);
+                        push.slideStep, push.body->GetObjectLayer() == MWPhysics::ObjectLayers::FURNITURE
+                            ? .65f * frameData.mFurniturePushScale : .65f);
                 if (push.slideStep > 0.f)
                 {
                     // Only the player uses kinetic movement. Commit once,

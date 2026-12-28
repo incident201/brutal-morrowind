@@ -69,6 +69,22 @@ namespace
         EXPECT_GT(propWaterDensity("iron_arrow.nif", ""), propWaterDensity("", ""));
     }
 
+    TEST(SurfaceMaterial, WoodenArchitectureUsesTheContactTextureBeforeTheModel)
+    {
+        using MWWorld::SurfaceMaterial;
+        using MWWorld::classifySurface;
+        for (const auto* model : { "ex_imp_dock_01.nif", "ex_de_docks_128.nif", "in_prison_ship.nif",
+                 "in_de_shack_01.nif", "ex_pier_01.nif", "ex_gg_fence_01.nif", "in_cavern_beam10.nif",
+                 "in_t_council_beams.nif", "in_nord_rafter_01.nif", "in_nord_rafterboards_01.nif" })
+            EXPECT_EQ(classifySurface({}, model, SurfaceMaterial::Stone), SurfaceMaterial::Wood) << model;
+        EXPECT_EQ(classifySurface("tx_wood_wornfloor_01.dds", "in_stone.nif", SurfaceMaterial::Stone),
+            SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_Natural_Cave_Beam01.dds", {}, SurfaceMaterial::Stone), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_iron.dds", "ex_de_shack_door.nif", SurfaceMaterial::Wood), SurfaceMaterial::Metal);
+        EXPECT_EQ(classifySurface("tx_stone.dds", "ex_imp_dock_01.nif", SurfaceMaterial::Wood), SurfaceMaterial::Stone);
+        EXPECT_EQ(classifySurface({}, "misc_shackles00.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Unknown);
+    }
+
     TEST(SurfaceMaterial, TokenBoundaryClassificationAvoidsFalseSubstrings)
     {
         using MWWorld::SurfaceMaterial;
@@ -1087,6 +1103,50 @@ namespace
         mScheduler.bodies().SetObjectLayer(limb->GetID(), ObjectLayers::RAGDOLL);
         EXPECT_EQ(hit(Layers::WORLD), item->GetID());
         EXPECT_EQ(hit(Layers::WORLD | Layers::DYNAMIC_WORLD), limb->GetID());
+    }
+
+    TEST_F(JoltWorld, LoosePropsSupportInPlaceReleaseWithoutBlockingTheGrip)
+    {
+        MWClass::Miscellaneous::registerSelf();
+        ESM::Miscellaneous item;
+        item.blank();
+        item.mId = ESM::RefId::stringRefId("test_note");
+        ESM::CellRef ref;
+        ref.blank();
+        ref.mRefID = item.mId;
+        MWWorld::LiveCellRef<ESM::Miscellaneous> live(ref, &item);
+        auto source = std::make_shared<Resource::PhysicsShape>();
+        source->mCollisionShape = new JPH::BoxShape(Vec3(6, 4, .5f));
+        auto note = std::make_shared<Object>(
+            MWWorld::Ptr(&live), Resource::makeInstance(source), osg::Quat(), Layers::WORLD, &mScheduler);
+        mScheduler.holdObject(note, {}, .1f, nullptr);
+        const auto center = mScheduler.getHeldCenter();
+        const auto below = center - osg::Vec3f(0, 0, 2);
+        add(new JPH::BoxShape(Vec3(12, 12, 2)), RVec3(0, 0, -3.5f), ObjectLayers::PROP);
+        osg::Vec3f normal;
+        EXPECT_EQ(mScheduler.sweepHeldPose(center, below, osg::Quat()), 1.f);
+        const float supportedFraction = mScheduler.sweepHeldPose(center, below, osg::Quat(), &normal, true);
+        EXPECT_LT(supportedFraction, 1.f);
+        EXPECT_GT(normal.z(), .5f);
+        const bool keepActiveWhenSupported = !(supportedFraction < 1.f && normal.z() > .5f);
+        EXPECT_FALSE(keepActiveWhenSupported);
+        EXPECT_TRUE(mScheduler.releaseHeldObject(
+            nullptr, {}, {}, false, false, .1f, true, keepActiveWhenSupported));
+        EXPECT_FALSE(note->getCollisionObject()->IsActive());
+
+        // Re-hold away from support: the derived keepActive flag keeps the body awake on release.
+        mScheduler.holdObject(note, {}, .1f, nullptr);
+        const osg::Vec3f airyCenter = center + osg::Vec3f(40, 0, 20);
+        mScheduler.setHeldPose(airyCenter, osg::Quat(), note.get());
+        osg::Vec3f airNormal;
+        const float airFraction = mScheduler.sweepHeldPose(
+            airyCenter, airyCenter - osg::Vec3f(0, 0, 2), osg::Quat(), &airNormal, true);
+        EXPECT_EQ(airFraction, 1.f);
+        const bool keepActiveInAir = !(airFraction < 1.f && airNormal.z() > .5f);
+        EXPECT_TRUE(keepActiveInAir);
+        EXPECT_TRUE(mScheduler.releaseHeldObject(
+            nullptr, {}, {}, false, false, .1f, true, keepActiveInAir));
+        EXPECT_TRUE(note->getCollisionObject()->IsActive());
     }
 
     TEST_F(JoltWorld, AReleasedItemAboveTheEyeDoesNotRaiseTheCameraFloor)

@@ -33,6 +33,8 @@
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 
+#include "../mwlua/localscripts.hpp"
+
 #include "../mwmechanics/creaturestats.hpp"
 
 #include "../mwphysics/joltlayers.hpp"
@@ -53,6 +55,7 @@
 #include "actiontake.hpp"
 #include "cellstore.hpp"
 #include "class.hpp"
+#include "containerstore.hpp"
 #include "datetimemanager.hpp"
 #include "manualref.hpp"
 #include "player.hpp"
@@ -207,35 +210,21 @@ namespace MWWorld
         std::vector<MWPhysics::PhysicsSystem::SceneryActivation> supports;
         if (!mPhysics->collectSceneryStack(ptr, supports, lifting))
             return false;
-        std::vector<Ptr> cargo;
-        std::vector<std::pair<Ptr, osg::Vec3f>> liftedCargo;
+        std::vector<SupportedProp> cargo;
         for (const auto& entry : supports)
         {
             const auto& support = entry.ptr;
             const auto* object = mPhysics->getObject(support);
             if (!object || (!object->isDynamic() && !safeSceneryPlacement(support, *mPhysics, *mRendering)))
                 return false;
-            const std::size_t before = cargo.size();
             if (!collectSupportedProps(support, mRendering->getCullSafeBoundingBox(support), cargo,
-                    object->isDynamic() ? nullptr : object))
+                    object->isDynamic() ? nullptr : object, entry.shift))
                 return false;
-            if (entry.shift.length2() > .05f * .05f)
-                for (std::size_t i = before; i < cargo.size(); ++i)
-                    liftedCargo.emplace_back(cargo[i], entry.shift);
         }
         mPhysics->activateSceneryStack(supports);
         for (const auto& entry : supports)
             if (entry.ptr != ptr)
                 mPhysics->wakeDynamicProp(entry.ptr);
-        for (const auto& [item, delta] : liftedCargo)
-        {
-            const auto* body = mPhysics->getObject(item);
-            if (!body || !body->isDynamic())
-            {
-                osg::Vec3f pos = item.getRefData().getPosition().asVec3() + delta;
-                moveObject(item, pos, false);
-            }
-        }
         wakeCargo(cargo, true);
         return true;
     }
@@ -251,7 +240,8 @@ namespace MWWorld
             {
                 const float actual = mPhysics->getDynamicMass(ptr);
                 const float speed = impulse.length() / actual;
-                const auto bounded = speed > 340.f ? impulse * (340.f / speed) : impulse;
+                constexpr float maxSpeed = 620.f;
+                const auto bounded = speed > maxSpeed ? impulse * (maxSpeed / speed) : impulse;
                 mPhysics->applyObjectImpulse(ptr, bounded, actual, contactOrigin);
             }
             return;
@@ -429,12 +419,28 @@ namespace MWWorld
 
     bool World::deferBookPocketTake(const Ptr& book)
     {
-        if (book.isEmpty() || !mPhysics || !mPhysics->hasHeldObject())
+        // Both readers call this only on Take. Keep the native action for container
+        // and scripted books, occupied hands, or a missing/disabled pickup script.
+        if (book.isEmpty() || book.getType() != ESM::REC_BOOK || !book.isInCell()
+            || book.getCellRef().getCount() <= 0 || !book.getRefData().isEnabled()
+            || !book.getClass().getScript(book).empty() || !mPhysics || mPhysics->hasHeldObject()
+            || !isFirstPerson() || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalObjectGrab
+            || !grabControlsEnabled() || !canHoldObject(book))
             return false;
-        if (mPhysics->getHeldObject() != book || !mPhysics->getHeldGrip().pocketTake)
+        const auto* camera = mRendering ? mRendering->getCamera() : nullptr;
+        const auto bounds = mRendering ? mRendering->getCullSafeBoundingBox(book) : osg::BoundingBoxf();
+        if (!camera || !bounds.valid())
+            return false;
+        const osg::Vec3f eye = camera->getPosition();
+        osg::Vec3f closest;
+        for (unsigned axis = 0; axis < 3; ++axis)
+            closest[axis] = std::clamp(eye[axis], bounds._min[axis], bounds._max[axis]);
+        const float reach = std::max(sGrabReach, 205.f);
+        if ((closest - eye).length2() > reach * reach)
             return false;
         const Ptr player = getPlayerPtr();
-        if (player.isEmpty())
+        if (player.isEmpty()
+            || !MWLua::LocalScripts::callPlayerInterface<bool>("BrutalObjectGrab", "canAnimateBookTake").value_or(false))
             return false;
         MWBase::Environment::get().getLuaManager()->bookTakeApproved(player, book);
         return true;
@@ -445,9 +451,14 @@ namespace MWWorld
         if (book.isEmpty() || actor.isEmpty() || !book.isInCell() || !book.getRefData().isEnabled()
             || book.getContainerStore() != nullptr || book.getCellRef().getCount() <= 0)
             return false;
-        MWBase::Environment::get().getWindowManager()->playSound(ESM::RefId::stringRefId("Item Book Up"));
-        MWWorld::ActionTake take(book);
-        take.execute(actor);
+        if (actor == getPlayerPtr())
+            MWBase::Environment::get().getWindowManager()->playSound(ESM::RefId::stringRefId("Item Book Up"));
+        int count = book.getCellRef().getCount();
+        if (book.getClass().isGold(book))
+            count *= book.getClass().getValue(book);
+        MWBase::Environment::get().getMechanicsManager()->itemTaken(actor, book, MWWorld::Ptr(), count);
+        actor.getClass().getContainerStore(actor).add(book, count);
+        deleteObject(book);
         return true;
     }
 
@@ -962,20 +973,30 @@ namespace MWWorld
 
     void World::wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds)
     {
-        std::vector<Ptr> cargo;
+        std::vector<SupportedProp> cargo;
         collectSupportedProps(support, supportBounds, cargo, nullptr);
         wakeCargo(cargo, support.getType() == ESM::REC_CONT || support.getType() == ESM::REC_STAT);
     }
 
-    void World::wakeCargo(std::span<const Ptr> cargo, bool persistent)
+    void World::wakeCargo(std::span<const SupportedProp> cargo, bool persistent)
     {
-        for (const auto& item : cargo)
+        for (auto [item, shift] : cargo)
+        {
+            if (shift.length2() > .05f * .05f)
+            {
+                // Pre-promoted sleeping props still have the authored pose.
+                // Never teleport a live projectile passing through the footprint.
+                const auto* body = mPhysics->getObject(item);
+                if (!body || !body->isSimulatingDynamic() || !body->getCollisionObject()->IsActive())
+                    item = moveObject(item, item.getRefData().getPosition().asVec3() + shift, true);
+            }
             if (mPhysics->wakeDynamicProp(item) && persistent && !item.getRefData().getReleasedMotion())
                 item.getRefData().setReleasedMotion({ ESM::ReleasedEquipmentMotion::State::Moving });
+        }
     }
 
     bool World::collectSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds,
-        std::vector<Ptr>& cargo, const MWPhysics::Object* proposed) const
+        std::vector<SupportedProp>& cargo, const MWPhysics::Object* proposed, const osg::Vec3f& shift) const
     {
         if (!mPhysics || !(Settings::game().mBrutalDynamicProps || Settings::game().mBrutalObjectGrab)
             || !supportBounds.valid())
@@ -1035,10 +1056,10 @@ namespace MWWorld
         if (candidates.empty())
             return true;
 
-        std::vector<osg::BoundingBoxf> queue{ supportBounds };
+        std::vector<std::pair<osg::BoundingBoxf, osg::Vec3f>> queue{ { supportBounds, shift } };
         for (std::size_t idx = 0; idx < queue.size(); ++idx)
         {
-            const osg::BoundingBoxf a = queue[idx];
+            const auto [a, inherited] = queue[idx];
             const float aWidthX = std::max(0.f, a._max.x() - a._min.x());
             const float aWidthY = std::max(0.f, a._max.y() - a._min.y());
             const float aHeight = std::max(0.f, a._max.z() - a._min.z());
@@ -1055,9 +1076,14 @@ namespace MWWorld
                 if (b._max.x() <= a._min.x() + insetX || b._min.x() >= a._max.x() - insetX
                     || b._max.y() <= a._min.y() + insetY || b._min.y() >= a._max.y() - insetY)
                     continue;
-                if (idx == 0 && proposed && b.zMin() < a.zMax() - .85f && b.zMax() > a.zMin() + .85f
-                    && mPhysics->overlapsScenery(*proposed, c.item))
-                    return false;
+                osg::Vec3f delta = inherited;
+                if (idx == 0 && proposed && b.zMin() < a.zMax() - .85f && b.zMax() > a.zMin() + .85f)
+                {
+                    const auto lift = mPhysics->sceneryCargoLift(*proposed, c.item);
+                    if (!lift)
+                        return false;
+                    delta.z() += *lift;
+                }
                 const bool restingAbove = b._min.z() >= a._min.z() + minStep && b._min.z() <= a._max.z() + 3.5f;
                 const float bCenterX = 0.5f * (b._min.x() + b._max.x());
                 const float bCenterY = 0.5f * (b._min.y() + b._max.y());
@@ -1070,9 +1096,19 @@ namespace MWWorld
                 if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
-                if (std::find(cargo.begin(), cargo.end(), c.item) == cargo.end())
-                    cargo.push_back(c.item);
-                queue.push_back(b);
+                const auto found = std::find_if(cargo.begin(), cargo.end(),
+                    [&](const SupportedProp& prop) { return prop.item == c.item; });
+                if (found == cargo.end())
+                    cargo.push_back({ c.item, delta });
+                else
+                {
+                    found->shift.z() = std::max(found->shift.z(), delta.z());
+                    if (delta.x() != 0.f && std::abs(delta.x()) > std::abs(found->shift.x()))
+                        found->shift.x() = delta.x();
+                    if (delta.y() != 0.f && std::abs(delta.y()) > std::abs(found->shift.y()))
+                        found->shift.y() = delta.y();
+                }
+                queue.emplace_back(b, delta);
             }
         }
         return true;

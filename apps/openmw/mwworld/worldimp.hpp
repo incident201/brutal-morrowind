@@ -216,6 +216,7 @@ namespace MWWorld
             osg::Vec3f pinDir;
             osg::Vec3f pinWorldPos;
             osg::Vec3f weaponOrigin;
+            osg::Vec3f shaftOffset; // World-space, needed only during carry.
             osg::Quat weaponRot;
             float weaponTipY = 0.f;
             float weaponLength = 40.f;
@@ -265,9 +266,14 @@ namespace MWWorld
         void promoteUntouchedPropsInBoxes(const std::vector<std::pair<osg::Vec3f, osg::Vec3f>>& boxes);
         void promoteNearbyUntouchedProps(float duration);
         bool prepareScenery(const Ptr& ptr, bool lifting = false);
+        struct SupportedProp
+        {
+            Ptr item;
+            osg::Vec3f shift;
+        };
         bool collectSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds,
-            std::vector<Ptr>& cargo, const MWPhysics::Object* proposed) const;
-        void wakeCargo(std::span<const Ptr> cargo, bool persistent);
+            std::vector<SupportedProp>& cargo, const MWPhysics::Object* proposed, const osg::Vec3f& shift = {}) const;
+        void wakeCargo(std::span<const SupportedProp> cargo, bool persistent);
         void wakeSupportedProps(const Ptr& support, const osg::BoundingBoxf& supportBounds);
         void processThrownObjects();
         bool tryStartWeaponWallPin(const MWPhysics::ThrownObjectHit& hit, Ptr item, Ptr victim,
@@ -520,6 +526,8 @@ namespace MWWorld
         std::string getNpcCutState(const Ptr& ptr) const override;
         bool restoreNpcCutState(const Ptr& ptr, std::string_view state) override;
         std::string getNpcRagdollPoseData(const Ptr& ptr) const override;
+        bool tryPinRangedKill(const Ptr& victim, const ESM::RefId& ammo, std::uint64_t attackId,
+            const osg::Vec3f& point, const osg::Vec3f& flight, bool headHit) override;
         std::string getNpcWallPinData(const Ptr& ptr, Ptr& outWeapon, Ptr& outSurface) const override;
         bool restoreNpcWallPin(
             const Ptr& ptr, std::string_view data, const Ptr& weapon, const Ptr& surface) override;

@@ -343,8 +343,17 @@ namespace MWMechanics
             return std::nullopt;
 
         const bool groundedRagdoll = world->isNpcGroundedRagdoll(target);
-        if (!groundedRagdoll && (!stats.getKnockedDown() || !world->isOnGround(target) || world->isSwimming(target)))
-            return std::nullopt;
+        if (!groundedRagdoll)
+        {
+            // Recovering from a living ragdoll clears the knockdown flag before
+            // the stand-up clip starts. The torso test below decides when the
+            // NPC is actually upright. The victim controller pauses either pose.
+            const auto* animation = world->getAnimation(target);
+            const bool gettingUp = animation && (animation->isPlaying("brutal_standup_front")
+                || animation->isPlaying("brutal_standup_back"));
+            if ((!stats.getKnockedDown() && !gettingUp) || !world->isOnGround(target) || world->isSwimming(target))
+                return std::nullopt;
+        }
 
         const bool belowThreshold
             = health.getCurrent() * 100.f < health.getModified() * Settings::game().mBrutalGroundFinisherHealth.get();
@@ -360,32 +369,43 @@ namespace MWMechanics
         const auto playerBounds = world->getHalfExtents(mPtr, true);
         const osg::Vec3f origin = getMeleeAim(mPtr).first;
         const float reach = getMeleeWeaponReach(mPtr, mWeapon);
-        const float radius = std::max(12.f, targetBounds.x());
         // Measure against the ragdoll's actual chest. Its standing actor bounds can be
         // several feet away when a kick moves the body.
         const osg::Vec2f horizontal(torso.x() - playerPose.pos[0], torso.y() - playerPose.pos[1]);
         const osg::Vec2f forward(std::sin(playerPose.rot[2]), std::cos(playerPose.rot[2]));
         const float distance = std::min(reach + playerBounds.y(), playerBounds.z() * 1.65f)
             + (lockedTarget ? playerBounds.y() : 0.f);
-        // Select by proximity and horizontal facing. A locked victim can roll toward either side during the windup.
-        if ((!lockedTarget && horizontal * forward < 0.f) || horizontal.length2() > distance * distance
-            || torso.z() > origin.z() || torso.z() < playerPose.pos[2] - radius)
+        // Looking down, the player may be straddling the chest. Allow the
+        // overlap of the player's feet, without selecting a victim behind them.
+        const bool underfoot = horizontal.length2() <= playerBounds.y() * playerBounds.y();
+        if ((!lockedTarget && !underfoot && horizontal * forward < 0.f) || horizontal.length2() > distance * distance
+            || torso.z() > origin.z() || torso.z() < playerPose.pos[2] - playerBounds.z())
             return std::nullopt;
 
-        constexpr int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR
-            | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
-        if (world->getRayCasting()->castRay(origin, torso, { mPtr, target }, {}, mask).mHit)
-            return std::nullopt;
+        // A vertical hit refines the entry point, but a shield on the chest
+        // or a low ceiling above it must not veto an otherwise clear strike.
         MWPhysics::RayCastingResult surface;
-        if (world->castRenderingRay(surface, origin, torso, true, false, false, {}, true) && surface.mHitObject != target)
-            return std::nullopt;
-        if (world->castRenderingRay(surface, torso + osg::Vec3f(0, 0, 44.f), torso, true, false, false, {}, true))
+        const bool onBody = world->castRenderingRay(surface, torso + osg::Vec3f(0, 0, 44.f), torso,
+            true, false, false, {}, true) && surface.mHitObject == target;
+        const osg::Vec3f contact = onBody ? surface.mHitPos : torso;
+
+        // Only actual cover or an intervening actor blocks the strike. Loose
+        // items also occupy WORLD, including weapons that have come to rest.
+        std::vector<MWWorld::ConstPtr> ignored{ mPtr, target };
+        const auto* rays = world->getRayCasting();
+        for (;;)
         {
-            if (surface.mHitObject != target)
+            const auto hit = rays->castRay(origin, contact, ignored, {},
+                MWPhysics::CollisionMask_Default | MWPhysics::Layers::DYNAMIC_WORLD);
+            if (!hit.mHit)
+                return contact;
+            const auto& object = hit.mHitObject;
+            const bool movableLight = !object.isEmpty() && object.getType() == ESM::REC_LIGH
+                && world->canHoldObject(object);
+            if (object.isEmpty() || (!object.getClass().isItem(object) && !movableLight))
                 return std::nullopt;
-            return surface.mHitPos;
+            ignored.push_back(object);
         }
-        return torso;
     }
 
     bool CharacterController::startGroundFinisher()
@@ -484,7 +504,9 @@ namespace MWMechanics
                 const float lowering = std::clamp(authoredDrop + strike->z() - facing.z() + 2.f, 8.f, 64.f);
                 finisher.mLowering = std::lerp(finisher.mLowering, lowering, blend);
             }
-            if (reach > 8.f)
+            // The yaw of an almost vertical target is unstable. Do not whip
+            // the camera sideways as the chest rolls underneath the player.
+            if (reach > world->getHalfExtents(mPtr, true).y())
             {
                 const float gripAngle = strike ? std::clamp(std::atan2(strike->x(), strike->y()), -.37f, .37f) : 0.f;
                 const float angle = std::atan2(facing.x(), facing.y()) - gripAngle - finisher.mInitialYaw;

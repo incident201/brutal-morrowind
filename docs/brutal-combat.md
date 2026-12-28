@@ -640,8 +640,35 @@ aimed bow, crossbow or thrown weapon.
 Missile-owned guards use this short threat memory rather than inheriting the
 2.4-second melee guard hold. Existing melee guards keep their ordinary pacing,
 and old melee-contact pressure cannot start a new guard after the player switches
-to a missile weapon. Arrow flight, physical shield coverage, damage, defensive
-fatigue costs and the existing ranged NPC movement rules are unchanged.
+to a missile weapon. The shield still has to intercept the projectile.
+
+## Player missiles and wall pins
+
+In the Dark Messiah first-person view an ordinary crossbow shot leaves the
+rail aimed at the visible point under the reticle when it covers an actor.
+The bolt then follows its normal trajectory. Gravity, shields and cover
+still apply. A shot through empty space beside a limb carries on past the
+actor's collision shape. A missile that strikes flesh but cannot stick or
+break drops forward from the point of contact.
+
+Ordinary lethal shots push the struck body part along the incoming path,
+including its vertical component. For a human-sized target the initial
+speeds are about 85–150 units/s for arrows, 170 for bolts and 75–125 for
+throwing weapons, depending on the draw or throw.
+
+At full adrenaline, bows and crossbows track the body of an exposed NPC
+or creature near the reticle. Thrown weapon finishers still aim at the
+head. Strong opponents can resist, dodge or block. An unresisted lethal
+shot can drive the body into a surface up to 350 units behind it with a
+recoverable arrow or bolt. Without a suitable surface the body launches
+at about 420 units/s.
+
+Thrown blades, arrows and bolts share the same wall pin. The engine
+checks the real surface along the shaft after the body reaches it. The
+weapon must reach the surface through the struck part. A sword must also
+leave the guard outside the body. The pin follows a moving door and
+survives saving and loading. Pulling out the weapon releases the body and
+recovers the same item once.
 
 ## Hit reactions and light-attack stun locks
 
@@ -975,7 +1002,9 @@ See [ranged tactics](../apps/openmw/mwmechanics/archertactics.cpp),
 
 ## Ground-finisher victim recovery
 
-Starting a ground finisher requires a prone hostile NPC either strictly below
+Release a held melee attack near a prone hostile NPC. The ordinary charge
+input threshold suffices because the finisher has its own windup. A tap
+still attacks normally. The target must be either strictly below
 the configured ground-finisher health threshold or guaranteed to die from the
 released charged melee strike (including physical damage after armor, difficulty
 and weapon-skill scaling plus conservative on-strike weapon enchantment and
@@ -995,8 +1024,10 @@ when a combat handler vetoes the damage.
 Cancelling the attack or destroying the player's controller also releases
 it. Paralysis and teleport are validated before animation updates can be skipped
 or the teleport flag cleared, so they cannot hold a living victim until a delayed
-attack resumes. The reservation is transient and is cleared on loading a save. NPCs that
-are not selected for a finisher retain their ordinary recovery timing.
+attack resumes. The reservation is transient and is cleared on loading a save. When ground
+finishers are enabled, wounded NPCs below the configured threshold stay down
+for at least 2.75 seconds on land. The low part of either get-up animation
+is still eligible. Dropped items do not block access to the torso.
 
 Implementation: [character controller](../apps/openmw/mwmechanics/character.cpp),
 [ragdoll recovery](../apps/openmw/mwphysics/physicssystem.cpp), and

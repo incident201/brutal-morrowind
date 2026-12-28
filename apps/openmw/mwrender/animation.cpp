@@ -3781,7 +3781,8 @@ namespace MWRender
     }
 
     ProjectileAttachment Animation::attachStuckProjectile(VFS::Path::NormalizedView model, const ProjectileContact& contact,
-        const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within, float embedOverride)
+        const osg::Vec3f& direction, const ESM::RefId& item, osg::Node* within, float embedOverride,
+        std::uint64_t attackId)
     {
         osg::Vec3f flight = direction;
         if (flight.normalize() < 1e-4f)
@@ -3837,7 +3838,41 @@ namespace MWRender
                 return ProjectileAttachment::NoSurface;
         }
 
-        return addStuckProjectile(model, tipPosition, flight, item, *parent, parentToWorld, bone);
+        const auto result = addStuckProjectile(model, tipPosition, flight, item, *parent, parentToWorld, bone);
+        if (result == ProjectileAttachment::Attached)
+            mStuckProjectiles.back().mAttackId = attackId;
+        return result;
+    }
+
+    bool Animation::hasStuckProjectile(const ESM::RefId& item, std::uint64_t attackId) const
+    {
+        if (attackId == 0 || item.empty())
+            return false;
+        const auto it = std::find_if(mStuckProjectiles.begin(), mStuckProjectiles.end(), [&](const auto& stuck) {
+            return stuck.mAttackId == attackId && stuck.mItem == item && !stuck.mBone.empty();
+        });
+        if (it == mStuckProjectiles.end())
+            return false;
+        osg::ref_ptr<osg::Group> group;
+        return it->mParent.lock(group) && group->containsNode(it->mNode);
+    }
+
+    bool Animation::detachStuckProjectile(const ESM::RefId& item, std::uint64_t attackId)
+    {
+        if (attackId == 0 || item.empty())
+            return false;
+        const auto it = std::find_if(mStuckProjectiles.begin(), mStuckProjectiles.end(), [&](const auto& stuck) {
+            return stuck.mAttackId == attackId && stuck.mItem == item && !stuck.mBone.empty();
+        });
+        if (it == mStuckProjectiles.end())
+            return false;
+        osg::ref_ptr<osg::Group> group;
+        const bool live = it->mParent.lock(group) && group->containsNode(it->mNode);
+        if (live)
+            group->removeChild(it->mNode);
+        mStuckProjectiles.erase(it);
+        saveBodyProjectiles();
+        return live;
     }
 
     static float projectileModelTip(osg::Node& projectile, bool backward)

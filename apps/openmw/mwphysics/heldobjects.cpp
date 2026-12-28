@@ -17,10 +17,18 @@ namespace MWPhysics
     {
         class GripObstacles final : public JPH::ObjectLayerFilter
         {
+            bool mIncludeProps;
+
         public:
+            explicit GripObstacles(bool includeProps = false)
+                : mIncludeProps(includeProps)
+            {
+            }
+
             bool ShouldCollide(JPH::ObjectLayer layer) const override
             {
-                return layer == ObjectLayers::FURNITURE || layer == ObjectLayers::WORLD
+                return (mIncludeProps && layer == ObjectLayers::PROP)
+                    || layer == ObjectLayers::FURNITURE || layer == ObjectLayers::WORLD
                     || layer == ObjectLayers::RIGID_SURFACE || layer == ObjectLayers::DOOR
                     || layer == ObjectLayers::HEIGHTMAP || layer == ObjectLayers::CAMERA_ONLY;
             }
@@ -232,7 +240,7 @@ namespace MWPhysics
     }
 
     float PhysicsTaskScheduler::sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
-        const osg::Quat& rotation, osg::Vec3f* outNormal) const
+        const osg::Quat& rotation, osg::Vec3f* outNormal, bool includeProps) const
     {
         if (outNormal)
             *outNormal = {};
@@ -246,7 +254,8 @@ namespace MWPhysics
         const MaskedBroadPhaseLayerFilter bpObstacles(Layers::SCENERY | Layers::CAMERA_ONLY | Layers::DYNAMIC_WORLD);
         const auto sweep = [&](const JPH::Body* body, const JPH::RMat44& transform) {
             JPH::RShapeCast cast(body->GetShape(), JPH::Vec3::sReplicate(1), transform, direction);
-            mWorld.GetNarrowPhaseQuery().CastShape(cast, settings, pose.GetTranslation(), hits, bpObstacles, GripObstacles{});
+            mWorld.GetNarrowPhaseQuery().CastShape(
+                cast, settings, pose.GetTranslation(), hits, bpObstacles, GripObstacles{ includeProps });
         };
         if (mHeldState.fragment.empty())
             sweep(mHeldState.body, pose);
@@ -554,13 +563,19 @@ namespace MWPhysics
                     Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
                     !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
                     flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength,
-                    flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat });
+                    flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat, flight.spear.shaftOffset,
+                    flight.spear.pinAim });
                 if (isActorTarget)
                 {
-                    const auto bounce = velocity * .04f + normal * 32.f + JPH::Vec3(0, 0, 22);
+                    // Preserve the forward component on a glancing flesh hit. If the
+                    // weapon embeds, its attachment replaces this loose-body motion.
+                    const auto drift = velocity * .04f + JPH::Vec3(0, 0, -22.f);
                     for (auto* part : flight.parts)
-                        bodies().SetLinearAndAngularVelocity(part->GetID(), bounce,
+                    {
+                        excludeBodyCollision(*part, *target);
+                        bodies().SetLinearAndAngularVelocity(part->GetID(), drift,
                             part->GetAngularVelocity() * .25f + JPH::Vec3(2.2f, -1.5f, 1.2f));
+                    }
                 }
                 mImpactSoundCooldowns[item] = .18f;
                 flight.body = nullptr;
@@ -598,6 +613,19 @@ namespace MWPhysics
         mContacts->consume([&](const auto& contact) {
             const auto first = contact.a->GetObjectLayer();
             const auto second = contact.b->GetObjectLayer();
+            if (contact.propNudge > 0.f)
+            {
+                const bool actorFirst = first == ObjectLayers::ACTOR;
+                const auto* prop = actorFirst ? contact.b : contact.a;
+                auto direction = actorFirst ? contact.normal : -contact.normal;
+                direction.SetZ(0.f);
+                direction = direction.NormalizedOr(JPH::Vec3::sZero());
+                // Target velocity, not additive thrust per contact manifold.
+                const float delta = contact.propNudge - prop->GetLinearVelocity().Dot(direction);
+                if (delta > 0.f)
+                    bodies().AddLinearVelocity(prop->GetID(), direction * std::min(delta, contact.propNudge));
+                return;
+            }
             if (ObjectLayers::isFoot(first) || ObjectLayers::isFoot(second))
             {
                 const auto it = mRagdollTransforms.find(ObjectLayers::isFoot(first) ? contact.b : contact.a);

@@ -1,4 +1,4 @@
--- Peripheral dark vignette + subtle chromatic aberration + heartbeat while stamina is exhausted.
+-- Low stamina brings in a heartbeat. Only exhaustion activates the vignette and chromatic aberration.
 local self = require('openmw.self')
 local core = require('openmw.core')
 local types = require('openmw.types')
@@ -11,12 +11,15 @@ local hasAssets, assets = pcall(require, 'scripts.brutal_assets.effects')
 
 local HEARTBEAT_FALLBACK = 'sound/brutal_dm/exhausted_heartbeat_01.wav'
 local HEARTBEAT_VOLUME = 1.25
+local HEARTBEAT_START, HEARTBEAT_MIN = 0.30, 0.06
+local HEARTBEAT_ATTACK, HEARTBEAT_RELEASE = 0.35, 0.70
 
 local shader, checked, warmed, warmFrames = nil, false, false, nil
 local active
 local alpha, pulseClock, previousRealTime = 0, 0, nil
 local lastExhausted = false
 local heartbeatChecked, heartbeatFile, heartbeatPlaying = false, nil, false
+local heartbeatIntensity, retryAt = 0, 0
 
 local function clamp(value, low, high)
     return math.max(low, math.min(high, value))
@@ -38,26 +41,44 @@ local function resolveHeartbeatFile()
     return heartbeatFile
 end
 
-local function setHeartbeat(playing)
-    if not hasAmbient or not ambient or not ambient.playSoundFile then
-        heartbeatPlaying = false
+local function stopHeartbeat()
+    if heartbeatPlaying and hasAmbient and ambient.stopSoundFile and heartbeatFile then
+        ambient.stopSoundFile(heartbeatFile)
+    end
+    heartbeatPlaying, heartbeatIntensity, retryAt = false, 0, 0
+end
+
+local function updateHeartbeat(fraction, dt, now)
+    if fraction and fraction > HEARTBEAT_START and not heartbeatPlaying then return end
+    if not fraction or not hasAmbient or not ambient.setSoundFileVolume or not core.sound.isEnabled()
+        or (hasSettings and not settings.get('combatSounds')) then
+        stopHeartbeat()
         return
     end
-    local soundOn = not (hasSettings and settings and settings.get) or settings.get('combatSounds')
-    local want = playing == true and soundOn
-    local file = want and resolveHeartbeatFile() or heartbeatFile
-    if not want or not file then
-        if heartbeatPlaying and heartbeatFile and ambient.stopSoundFile then
-            ambient.stopSoundFile(heartbeatFile)
-        end
-        heartbeatPlaying = false
+    local file = resolveHeartbeatFile()
+    if not file or dt <= 0 or now < retryAt then return end
+
+    -- Start quietly at 30%, reach full gain at empty, and fade in real time even during slow motion.
+    local target = fraction <= HEARTBEAT_START
+        and clamp(1 - (1 - HEARTBEAT_MIN) * fraction / HEARTBEAT_START, 0, 1) or 0
+    local tau = target > heartbeatIntensity and HEARTBEAT_ATTACK or HEARTBEAT_RELEASE
+    heartbeatIntensity = target + (heartbeatIntensity - target) * math.exp(-dt / tau)
+    if target == 0 and heartbeatIntensity < 0.001 then
+        stopHeartbeat()
         return
     end
-    local stillPlaying = heartbeatPlaying
-        and (not ambient.isSoundFilePlaying or ambient.isSoundFilePlaying(file))
-    if not stillPlaying then
-        ambient.playSoundFile(file, { volume = HEARTBEAT_VOLUME, pitch = 1.0, loop = true, scale = false })
-        heartbeatPlaying = true
+    local volume = HEARTBEAT_VOLUME * heartbeatIntensity
+    if heartbeatPlaying and ambient.setSoundFileVolume(file, volume) then return end
+
+    -- A cleared audio source must not restart just to finish a fade-out.
+    if target == 0 then
+        stopHeartbeat()
+        return
+    end
+    ambient.playSoundFile(file, { volume = volume, loop = true, scale = false })
+    heartbeatPlaying = ambient.isSoundFilePlaying and ambient.isSoundFilePlaying(file) or false
+    if not heartbeatPlaying then
+        heartbeatIntensity, retryAt = 0, now + 0.5
     end
 end
 
@@ -74,7 +95,7 @@ local function setActive(value)
     end
 end
 
-local function destroy()
+local function destroy(onLoad)
     if shader and alpha ~= 0 then
         shader:setFloat('brutalExhaustAlpha', 0)
         shader:setFloat('brutalExhaustPulse', 0)
@@ -83,17 +104,21 @@ local function destroy()
     lastExhausted = false
     warmFrames = nil
     warmed = false
-    setHeartbeat(false)
+    -- Reloading scripts recreates Lua state but can leave the old loop in the audio manager.
+    if onLoad and hasAmbient and ambient.isSoundFilePlaying and resolveHeartbeatFile() then
+        heartbeatPlaying = ambient.isSoundFilePlaying(heartbeatFile)
+    end
+    stopHeartbeat()
     setActive(false)
     setEnabled(false)
 end
 
 local function visible()
-    return not types.Actor.isDead(self)
+    return not core.isWorldPaused() and not types.Actor.isDead(self)
         and not I.UI.getMode() and I.UI.isHudVisible()
 end
 
-local function draw(exhausted)
+local function draw(exhausted, fraction)
     local now = core.getRealTime()
     local rawDt = previousRealTime and now - previousRealTime or 0
     previousRealTime = now
@@ -102,7 +127,7 @@ local function draw(exhausted)
             shader:setFloat('brutalExhaustAlpha', 0)
             shader:setFloat('brutalExhaustPulse', 0)
         end
-        setHeartbeat(false)
+        stopHeartbeat()
         setActive(false)
         alpha, previousRealTime = 0, nil
         lastExhausted = false
@@ -113,7 +138,7 @@ local function draw(exhausted)
     end
     local dt = math.max(rawDt, 0)
     lastExhausted = exhausted == true
-    setHeartbeat(lastExhausted)
+    updateHeartbeat(fraction, dt, now)
     if not checked then
         checked = true
         local ok, loaded = pcall(postprocessing.load, 'brutal_exhaustion')
@@ -163,6 +188,7 @@ return {
             exhausted = lastExhausted,
             warmed = warmed == true,
             heartbeatPlaying = heartbeatPlaying == true,
+            heartbeatVolume = HEARTBEAT_VOLUME * heartbeatIntensity,
             heartbeatFile = heartbeatFile,
         }
     end,

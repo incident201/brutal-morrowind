@@ -4753,6 +4753,7 @@ namespace MWPhysics
             const JPH::Vec3& bodyLocalAxisY, float gravity)
         {
             JPH::SixDOFConstraintSettings settings;
+            settings.mNumPositionStepsOverride = 8;
             // Body 1 is sFixedToWorld (COM at world origin, identity rotation), so LocalToBodyCOM
             // puts mPosition1/mAxis*1 in world space while preserving Body 2's fixed local attachment
             // when a moving door updates the world pin target.
@@ -5027,8 +5028,37 @@ namespace MWPhysics
         return true;
     }
 
+    void Ragdoll::excludeWallPinWeapon(const JPH::Body& weapon)
+    {
+        if (!mWallPinned || !mTaskScheduler)
+            return;
+        if (!mWallPinWeapon.IsInvalid() && mWallPinWeapon != weapon.GetID())
+        {
+            if (const auto* previous = mTaskScheduler->world().GetBodyLockInterfaceNoLock().TryGetBody(mWallPinWeapon);
+                previous && previous->IsInBroadPhase())
+                for (const auto* part : mBodies)
+                    if (part)
+                        mTaskScheduler->excludeBodyCollision(*previous, *part, 0.f);
+        }
+        mWallPinWeapon = weapon.GetID();
+        for (const auto* part : mBodies)
+            if (part)
+                mTaskScheduler->excludeBodyCollision(weapon, *part, std::numeric_limits<float>::infinity());
+    }
+
     bool Ragdoll::releaseWallPin(bool wakeAndNudge)
     {
+        // A removed weapon's body id may already be stale. After release,
+        // re-enable each pair as soon as the weapon clears that part.
+        if (mTaskScheduler && !mWallPinWeapon.IsInvalid())
+        {
+            if (const auto* weapon = mTaskScheduler->world().GetBodyLockInterfaceNoLock().TryGetBody(mWallPinWeapon);
+                weapon && weapon->IsInBroadPhase())
+                for (const auto* part : mBodies)
+                    if (part)
+                        mTaskScheduler->excludeBodyCollision(*weapon, *part, 0.f);
+            mWallPinWeapon = JPH::BodyID();
+        }
         const bool wasPinned = mWallPinned || mWallPinConstraint != nullptr;
         if (mWallPinConstraint && mTaskScheduler)
         {

@@ -5244,15 +5244,18 @@ namespace MWRender
             // the floor without over-lunging the pelvis or breaking anatomy.
             const float lowAdvance = ground * 7.f * heightScale * kickSmoothstep((kickTime - 0.22f) / 0.10f)
                 * (1.f - kickSmoothstep((kickTime - 0.39f) / 0.14f));
-            const float lift = kickSmoothstep((currentElevRad - levelKickElevation) / osg::DegreesToRadians(16.f));
-            const float advance = (lift * 7.f - deep * 5.f) * heightScale * dropEnv;
+            // Let the pelvis follow the drive at chest height too. Keep the
+            // existing floor stride and the full high-kick advance unchanged.
+            const float drive = kickSmoothstep((currentElevRad + osg::DegreesToRadians(26.f))
+                / osg::DegreesToRadians(35.f));
+            const float advance = (drive * 7.f - deep * 5.f) * heightScale * dropEnv;
             return osg::Vec3f(0.f, advance + lowAdvance, -pelvisDrop);
         }
 
         KickPosePlan computeKickPosePlan(std::string_view group, float kickTime, float currentElevRad,
             const osg::Vec3f& pelvis, const osg::Vec3f& lHip,
             const osg::Vec3f& rHip, const osg::Vec3f& rKnee, const osg::Vec3f& rFoot,
-            const std::optional<osg::Vec3f>& rToe, float heightScale)
+            const std::optional<osg::Vec3f>& rToe, float heightScale, bool recessedBody)
         {
             KickPosePlan out;
             if (group != "brutal_kick1h" && group != "brutal_kick")
@@ -5378,6 +5381,12 @@ namespace MWRender
             out.heelWeight = chamberWeight;
             footY += (reach - footY) * chamberWeight;
             footZ += (hip1.z() - 10.f * heightScale - footZ) * chamberWeight;
+
+            // The first-person beast torso is mounted behind the eye. Bring the
+            // raised foot clear of the camera in the pose itself. The leg solver
+            // limits reach, so both rendering and contact use the same ankle.
+            if (recessedBody)
+                footY += static_cast<float>(sBeastBodyRetreat) * dropEnv;
 
             const osg::Vec3f wantFoot(footX, footY, footZ);
             osg::Vec3f axis = wantFoot - hip1;
@@ -5611,7 +5620,8 @@ namespace MWRender
                     toePos = toeM->getTrans();
 
             const KickPosePlan plan = computeKickPosePlan(group, mKickPose.kickTime, mKickPose.currentElevRad,
-                pelPos, lHipPos, thighM->getTrans(), calfM->getTrans(), footM->getTrans(), toePos, heightScale);
+                pelPos, lHipPos, thighM->getTrans(), calfM->getTrans(), footM->getTrans(), toePos, heightScale,
+                body == mBodyAwarenessAnimation.get() && mBeastRace && MWMechanics::brutalDmFirstPerson());
             if (!plan.valid)
                 continue;
 
@@ -5787,7 +5797,8 @@ namespace MWRender
         const osg::Vec3f lHipPos = lThighM ? osg::Vec3f(lThighM->getTrans()) : (hip - osg::Vec3f(13.f * heightScale, 0.f, 0.f));
 
         const KickPosePlan plan = computeKickPosePlan(
-            group, mKickPose.kickTime, mKickPose.currentElevRad, pelPos, lHipPos, hip, knee, foot, toePos, heightScale);
+            group, mKickPose.kickTime, mKickPose.currentElevRad, pelPos, lHipPos, hip, knee, foot, toePos, heightScale,
+            body == mBodyAwarenessAnimation.get() && mBeastRace && MWMechanics::brutalDmFirstPerson());
 
         const osg::Vec3f hipLocal = plan.valid ? plan.hip1 : hip;
         osg::Vec3f bootLocal = plan.valid ? plan.bootLocal : (toePos ? (foot + *toePos) * 0.5f : foot);

@@ -301,7 +301,8 @@ namespace MWMechanics
         mBrutalRushPushes = 0;
         mBrutalRushLastZ = mPtr.getRefData().getPosition().pos[2];
         // Carry the run through the shoulder transfer until the drive impulse.
-        if (mWeaponTypeId == ESM::WeaponType::SpearTwoWide || brutalPairedWeapon(mWeaponTypeId))
+        const bool staffSet = mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponTypeId);
+        if (staffSet || brutalPairedWeapon(mWeaponTypeId))
             mPtr.getClass().getCreatureStats(mPtr).mBrutalRushing = true;
         MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
         return true;
@@ -309,26 +310,48 @@ namespace MWMechanics
 
     void CharacterController::updateBrutalRushMotion(float from, float to)
     {
-        if (mBrutalCombo != BrutalCombo::Rush || to <= from || mWeaponTypeId == ESM::WeaponType::SpearTwoWide)
-            return; // The adapted spear rush has its own start/drive impulses.
+        if (mBrutalCombo != BrutalCombo::Rush || to <= from)
+            return;
         const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
         const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
         const bool shield = left != inventory.end() && left->getType() == ESM::Armor::sRecordId
             && updateCarriedLeftVisible(mWeaponTypeId);
-        const bool daggers = isBrutalDaggerSet(), staff = isBrutalChainStaff();
+        const bool daggers = isBrutalDaggerSet();
+        const bool staff = mWeaponTypeId == ESM::WeaponType::BluntTwoWide
+            && mAnimation && mAnimation->useBrutalStaffSet();
+        struct Push
+        {
+            const char* mKey;
+            float mLead;
+            float mStrength;
+        };
         // Source event 2136 is separate from swing (2107) and contact (2102/2139).
         // Recipe 38 already preserves the latter clocks. Recover the missing
         // movement markers relative to them so existing imports remain usable.
-        const float lead[] = { staff ? -1.f / 30.f : shield || daggers ? -2.f / 30.f : -2.f / 24.f,
-            daggers ? 2.f / 30.f : staff || shield ? -2.f / 30.f : -2.f / 24.f };
-        const float strength[] = { 500.f, daggers ? 200.f : staff ? 300.f : 500.f };
+        Push pushes[] = {
+            { "brutal_rush: swing", staff ? -1.f / 30.f : shield || daggers ? -2.f / 30.f : -2.f / 24.f, 500.f },
+            { "brutal_rush: swing2", daggers ? 2.f / 30.f : staff || shield ? -2.f / 30.f : -2.f / 24.f,
+                daggers ? 200.f : staff ? 450.f : 500.f },
+        };
+        // The spear plants on start and drives its single thrust on swing.
+        // The halberd shares the weapon type, but has two distinct cuts.
+        if (isBrutalHalberd())
+        {
+            pushes[0] = { "brutal_rush: swing", 0.f, 500.f };
+            pushes[1] = { "brutal_rush: swing2", 0.f, 450.f };
+        }
+        else if (mWeaponTypeId == ESM::WeaponType::SpearTwoWide && mAnimation && mAnimation->useBrutalStaffSet())
+        {
+            pushes[0] = { "brutal_rush: start", 0.f, 180.f };
+            pushes[1] = { "brutal_rush: swing", 0.f, 380.f };
+        }
         // Text-key lookup can also see swing2 on the underlying sword set.
         const unsigned strokes = brutalPairedWeapon(mWeaponTypeId) ? 1 : 2;
         for (unsigned i = 0; i < strokes; ++i)
         {
-            const float swing = mAnimation->getTextKeyTime(i == 0 ? "brutal_rush: swing" : "brutal_rush: swing2");
-            const float at = swing + lead[i];
-            if (swing < 0.f || at < from || at > to || (mBrutalRushPushes & (1u << i)))
+            const float marker = mAnimation->getTextKeyTime(pushes[i].mKey);
+            const float at = marker + pushes[i].mLead;
+            if (marker < 0.f || at < from || at > to || (mBrutalRushPushes & (1u << i)))
                 continue;
             mBrutalRushPushes |= 1u << i;
             // These are planted-foot lunges, not air acceleration. Consume a
@@ -341,7 +364,7 @@ namespace MWMechanics
             // component skips its ground probe and launches a downhill rush.
             const osg::Vec3f impulse(std::sin(yaw), std::cos(yaw), 0.f);
             mPtr.getClass().getCreatureStats(mPtr).mBrutalRushing = true;
-            world->addActorExternalVelocity(mPtr, impulse * (strength[i] * MWPhysics::PlayerKinetics::DmScale));
+            world->addActorExternalVelocity(mPtr, impulse * (pushes[i].mStrength * MWPhysics::PlayerKinetics::DmScale));
         }
     }
 

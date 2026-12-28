@@ -46,6 +46,7 @@
 #include "../mwphysics/joltlayers.hpp"
 #include "../mwphysics/physicssystem.hpp"
 #include "../mwphysics/ragdoll.hpp"
+#include "../mwphysics/scenery.hpp"
 
 #include "../mwrender/actoranimation.hpp"
 #include "../mwrender/animation.hpp"
@@ -61,6 +62,7 @@
 #include "inventorystore.hpp"
 #include "manualref.hpp"
 #include "player.hpp"
+#include "surfacematerial.hpp"
 
 namespace MWWorld
 {
@@ -651,6 +653,7 @@ namespace MWWorld
     {
         osg::Vec3f mFrom, mTo;
         osg::Vec3f mVelocity; // World-space motion of the boot or shield, without sweep padding.
+        osg::Vec3f mActorExtension{}; // Forward allowance at full leg extension, without moving props.
         float mSoleDrop = 0.f; // Extra downward sole reach for prone bodies/low actors on slopes (never hits floor).
     };
 
@@ -662,6 +665,7 @@ namespace MWWorld
         std::vector<std::pair<Ptr, osg::BoundingBox>> mNearby;
         bool mReady = false;
         bool mCheckActors = true;
+        osg::Vec3f mActorExtension{};
         float mSoleDrop = 0.f;
     };
 
@@ -673,11 +677,14 @@ namespace MWWorld
             sweepDebug && sweepDebug->isEnabled())
             sweepDebug->recordKickBootCollider(from, to, radius, items.mSoleDrop);
         const osg::Vec3f rawDelta = to - from;
-        const auto fractionAlong = [&](const MWPhysics::RayCastingResult& hit) {
+        const auto fractionAlongRaw = [&](const MWPhysics::RayCastingResult& hit) {
             // Jolt reports the point on the target. Reconstruct the centre of
             // the sphere at impact to compare it with the other sweeps.
             const osg::Vec3f center = hit.mHitPos + hit.mHitNormal * radius;
-            return std::clamp(((center - from) * rawDelta) / std::max(rawDelta.length2(), 1e-8f), 0.f, 1.f);
+            return ((center - from) * rawDelta) / std::max(rawDelta.length2(), 1e-8f);
+        };
+        const auto fractionAlong = [&](const MWPhysics::RayCastingResult& hit) {
+            return std::clamp(fractionAlongRaw(hit), 0.f, 1.f);
         };
 
         const auto hasStaticLos = [&](const osg::Vec3f& targetPt, const Ptr& targetObj) {
@@ -707,7 +714,7 @@ namespace MWWorld
         osg::Vec3f actorContact;
         if (items.mCheckActors)
         {
-            auto hit = mPhysics->castSphere(from, to, radius,
+            auto hit = mPhysics->castSphere(from, to + items.mActorExtension, radius,
                 MWPhysics::Layers::ACTOR, 0xff, ignorePlayer);
             if (!hit.mHit && items.mSoleDrop > 0.f)
             {
@@ -724,7 +731,9 @@ namespace MWWorld
                 hasActor = true;
                 actorTarget = hit.mHitObject;
                 actorContact = hit.mHitPos;
-                fracActor = fractionAlong(hit);
+                // Keep fractions past 1.f unclamped so a wall before the end of
+                // the segment still beats an actor hit inside mActorExtension.
+                fracActor = std::max(0.f, fractionAlongRaw(hit));
             }
         }
 
@@ -771,7 +780,7 @@ namespace MWWorld
                 const float frac = fractionAlong(hit);
                 const Ptr obj = hit.mHitObject;
                 const bool isDynamicItem = !obj.isEmpty() && obj != held && props
-                    && obj.getClass().isItem(obj) && mPhysics->canHoldObject(obj);
+                    && (obj.getClass().isItem(obj) || obj.getType() == ESM::REC_LIGH) && mPhysics->canHoldObject(obj);
                 const bool isMovableScenery = !obj.isEmpty() && obj != held && props
                     && !isDynamicItem && getSceneryMass(obj) > 0.f;
                 if (isDynamicItem || isMovableScenery)
@@ -874,12 +883,6 @@ namespace MWWorld
                 if (std::ranges::none_of(items.mPaths,
                         [&](const auto& path) { return (approx - path.mTo).length2() <= range2; }))
                     return true;
-                if (item.getType() == ESM::REC_LIGH)
-                {
-                    const auto* light = item.get<ESM::Light>()->mBase;
-                    if (!light || !(light->mData.mFlags & ESM::Light::Carry))
-                        return true;
-                }
                 if (!mPhysics->canHoldObject(item))
                     return true;
                 const auto bounds = mRendering->getCullSafeBoundingBox(item);
@@ -949,7 +952,7 @@ namespace MWWorld
         if (hasWall && (winner == Winner::None || fracWall + 0.02f < bestRawFrac))
             return { Winner::Wall, fracWall, {}, wallContact };
         if (winner == Winner::Actor)
-            return { winner, bestRawFrac, actorTarget, actorContact };
+            return { winner, std::min(bestRawFrac, 1.f), actorTarget, actorContact };
         if (winner == Winner::Ragdoll)
             return { winner, bestRawFrac, ragdollTarget, ragdollContact, ragdollPart, ragdollHead };
         if (winner == Winner::Furniture)
@@ -973,8 +976,15 @@ namespace MWWorld
         const float dt = std::max(input.mDt, 1e-4f);
         const float speedAlong = along / dt;
         const float speedVert = vert / dt;
+        const float totalSpeed = rawDelta.length() / dt;
 
-        if (speedAlong < 35.f)
+        // The leg decelerates just before full extension. Keep the last
+        // outward sample without turning the return stroke, apex jitter, or
+        // sideways mouse-turns into another hit.
+        const bool extending = input.mKickTime >= .22f && input.mKickTime <= .36f;
+        const float minExtendingForward = std::max(8.f, totalSpeed * 0.25f);
+        if (speedAlong <= 0.f || (!extending && speedAlong < 35.f)
+            || (extending && (totalSpeed < 15.f || speedAlong < minExtendingForward)))
             return false;
 
         // Near the floor, lowering the heel is still part of the windup.
@@ -1007,7 +1017,13 @@ namespace MWWorld
         const float bootRadius = 8.5f * heightScale;
         const float toeReach = (8.f + 4.f * downward + 11.f * groundExtra) * heightScale * extension;
         const float soleDrop = 10.f * groundExtra * heightScale;
-        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, soleDrop };
+        // Phase in the last part of the toe only as the knee straightens.
+        // Leave the narrow floor sweep, lateral radius and prop reach alone.
+        const float drive = std::clamp((input.mKickTime - .23f) / .065f, 0.f, 1.f);
+        const float level = std::clamp((input.mKickElevRad + osg::DegreesToRadians(35.f))
+            / osg::DegreesToRadians(35.f), 0.f, 1.f);
+        const osg::Vec3f extra = aimHoriz * (12.f * heightScale * drive * level);
+        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, extra, soleDrop };
         return processPlayerStrike(player, input.mHipWorld, std::span(&path, 1), bootRadius, input,
             false, checkActors);
     }
@@ -1033,6 +1049,7 @@ namespace MWWorld
             for (const auto& path : paths)
             {
                 items.mSoleDrop = path.mSoleDrop;
+                items.mActorExtension = path.mActorExtension;
                 const auto hit = sweepPlayerStrike(player, origin, path.mFrom, path.mTo, radius,
                     input.mRagdollEnabled, input.mDynamicProps, items);
                 if (contacts.mResolved && hit.mKind == Kind::Wall)
@@ -1308,12 +1325,16 @@ namespace MWWorld
 
             // J = (1 + restitution) * reduced mass * speed. The striking
             // mass includes the limb behind the boot or shield.
-            const float strikingMass = bash ? 9.f : 12.f;
+            const float effort = MWPhysics::propStrengthScale(player);
+            const float strikingMass = (bash ? 9.f : furniture ? 25.f : 12.f) * effort;
             const float reducedMass = strikingMass * mass / (strikingMass + mass);
             constexpr float restitution = 0.25f;
-            const float impulse = (1.f + restitution) * reducedMass * impactSpeed;
+            // A late contact near full extension still transfers the momentum
+            // of the driver's body. Strength raises both effective mass and speed.
+            const float strikeSpeed = furniture && !bash ? std::max(impactSpeed, 460.f) : impactSpeed;
+            const float impulse = (1.f + restitution) * reducedMass * strikeSpeed * std::sqrt(effort);
             osg::Vec3f kickDir = direction;
-            const float minKickZ = furniture ? 0.05f : 0.14f;
+            const float minKickZ = furniture ? 0.20f : 0.14f;
             if (kickDir.z() < minKickZ)
             {
                 // A downward boot or shield strike against an item resting on the
@@ -1385,6 +1406,58 @@ namespace MWWorld
     {
         return mPhysics && mPhysics->applySingleMeleeRagdollHit(attacker, weapon, target, contactPoint, contactNormal,
             forward, attackType, attackStrength, charged, weak, slashRight, contactPart, sweepInfo);
+    }
+
+    namespace
+    {
+        SurfaceMaterial meleeMaterial(const Ptr& target, const MWRender::RenderingManager::SurfaceResult& surface,
+            SurfaceMaterial fallback)
+        {
+            // Paged scenery may supply only a texture. Never borrow a neighbouring object's material.
+            const Ptr& struck = target.isEmpty() ? surface.mObject : target;
+            if (struck.isEmpty())
+            {
+                if (!surface.mHit)
+                    return classifySurface({}, {}, fallback);
+                return classifySurface(surface.mTexture, {}, surface.mTerrain ? SurfaceMaterial::Earth : fallback);
+            }
+            const auto model = struck.getClass().getCorrectedModel(struck).value();
+            const SurfaceMaterial defaultMaterial = struck.getClass().isDoor() ? SurfaceMaterial::Wood : fallback;
+            if (!surface.mHit)
+                return classifySurface({}, model, defaultMaterial);
+            bool sameSurface = surface.mObject == struck;
+            if (!sameSurface && surface.mObject.isEmpty() && !surface.mTerrain && struck.getType() == ESM::REC_STAT)
+            {
+                if (auto* rendering = MWBase::Environment::get().getWorld()->getRenderingManager())
+                {
+                    const auto bounds = rendering->getCullSafeBoundingBox(struck);
+                    if (bounds.valid())
+                    {
+                        osg::BoundingBoxf expanded = bounds;
+                        expanded.expandBy(bounds._min - osg::Vec3f(4.f, 4.f, 4.f));
+                        expanded.expandBy(bounds._max + osg::Vec3f(4.f, 4.f, 4.f));
+                        sameSurface = expanded.contains(surface.mPosition);
+                    }
+                }
+            }
+            const std::string_view texture = sameSurface ? std::string_view(surface.mTexture) : std::string_view();
+            return classifySurface(texture, model, defaultMaterial);
+        }
+
+        bool playMeleeImpact(const osg::Vec3f& point, SurfaceMaterial material, float volume, float pitch)
+        {
+            if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalCombatSounds)
+                return false;
+            const bool soft = takesMissiles(material);
+            const auto* sound = material == SurfaceMaterial::Metal ? "Brutal Sword Metal"
+                : soft ? "Brutal Sword Wood" : "Brutal Sword Stone";
+            MWBase::SoundManager* manager = MWBase::Environment::get().getSoundManager();
+            if (!manager)
+                return false;
+            return manager->playSound3D(point, ESM::RefId::stringRefId(sound), volume, pitch)
+                || manager->playSound3D(point, ESM::RefId::stringRefId(soft ? "Light Armor Hit" : "Heavy Armor Hit"),
+                    volume, pitch);
+        }
     }
 
     bool World::applySingleMeleePropHit(const Ptr& attacker, const Ptr& weapon, const Ptr& target,
@@ -1463,10 +1536,9 @@ namespace MWWorld
 
         if (Settings::game().mBrutalCombatSounds)
         {
-            MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
-            const float pitch = charged ? 0.92f : 1.04f;
-            if (!sndMgr->playSound3D(contactPoint, ESM::RefId::stringRefId("Brutal Arrow Wood"), 0.72f, pitch))
-                sndMgr->playSound3D(contactPoint, ESM::RefId::stringRefId("Light Armor Hit"), 0.70f, pitch);
+            const auto surface = mRendering->castRayForSurface(contactPoint - dir * 4.f, contactPoint + dir * 4.f);
+            playMeleeImpact(contactPoint, meleeMaterial(target, surface, SurfaceMaterial::Wood), .72f,
+                charged ? .92f : 1.04f);
         }
         return true;
     }
@@ -1659,8 +1731,7 @@ namespace MWWorld
         const float chargeScale = weak ? 0.45f
             : (charged ? 1.45f : (0.70f + 0.45f * std::clamp(attackStrength, 0.f, 1.f)));
 
-        bool anyHit = false;
-        osg::Vec3f soundPos;
+        const PropCandidate* firstHit = nullptr;
         for (std::size_t idx = 0; idx < candidates.size(); ++idx)
         {
             const auto& c = candidates[idx];
@@ -1681,23 +1752,20 @@ namespace MWWorld
             try
             {
                 applyObjectImpulse(c.item, impulse, mass, contactOrigin);
-                if (!anyHit)
-                    soundPos = c.contactPoint;
-                anyHit = true;
+                if (!firstHit)
+                    firstHit = &c;
             }
             catch (const std::exception&)
             {
             }
         }
 
-        if (anyHit && Settings::game().mBrutalCombatSounds)
+        if (firstHit && Settings::game().mBrutalCombatSounds)
         {
-            MWBase::SoundManager* sndMgr = MWBase::Environment::get().getSoundManager();
-            const float pitch = charged ? 0.92f : 1.04f;
-            if (!sndMgr->playSound3D(soundPos, ESM::RefId::stringRefId("Brutal Arrow Wood"), 0.72f, pitch))
-                sndMgr->playSound3D(soundPos, ESM::RefId::stringRefId("Light Armor Hit"), 0.70f, pitch);
+            const auto material = meleeMaterial(firstHit->item, centerSurface, SurfaceMaterial::Wood);
+            playMeleeImpact(firstHit->contactPoint, material, .72f, charged ? .92f : 1.04f);
         }
-        return anyHit;
+        return firstHit != nullptr;
     }
 
     Ptr World::kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot,
@@ -1731,10 +1799,22 @@ namespace MWWorld
             if (blocked)
             {
                 const auto& contact = playerAnim->getSwordWallContactForAudit();
-                spawnBrutalImpact("wall_sparks", contact.position + contact.normal * .6f, contact.normal, 1.5f, false);
-                const bool soundPlayed = MWBase::Environment::get().getSoundManager()->playSound3D(
-                    contact.position, ESM::RefId::stringRefId("Brutal Sword Stone"), 1.f, 1.f) != nullptr;
-                playerAnim->recordSwordWallSound(soundPlayed);
+                // A close swing can cross the wall behind an inset door first.
+                // Sample from the exposed face so the boards and iron straps of
+                // the same door have distinct impacts, even on a return stroke.
+                const auto surface = mRendering->castRayForSurface(
+                    contact.position + contact.normal * 16.f, contact.position - contact.normal * 4.f);
+                const bool door = surface.mHit && !surface.mObject.isEmpty() && surface.mObject.getClass().isDoor()
+                    && (surface.mPosition - contact.position) * contact.normal >= 0.f
+                    && surface.mNormal * contact.normal > 0.7f;
+                const auto& point = door ? surface.mPosition : contact.position;
+                const auto& normal = door ? surface.mNormal : contact.normal;
+                const auto material = meleeMaterial(door ? surface.mObject : contact.target.ptrOrEmpty(),
+                    surface, SurfaceMaterial::Stone);
+                if (material == SurfaceMaterial::Stone || material == SurfaceMaterial::Metal)
+                    spawnBrutalImpact("wall_sparks", point + normal * .6f, normal, 1.5f, false);
+                playerAnim->recordSwordWallSound(
+                    getSurfaceMaterialName(material), playMeleeImpact(point, material, 1.f, 1.f));
             }
         }
 

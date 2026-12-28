@@ -187,10 +187,6 @@ end
 
 local function isKickableItem(item)
     if not item or not item:isValid() or not item.enabled then return false end
-    if types.Light.objectIsInstance(item) then
-        local rec = types.Light.record(item)
-        return rec ~= nil and rec.isCarriable
-    end
     if type(types.Actor.canHoldObject) == 'function' then
         return types.Actor.canHoldObject(item)
     end

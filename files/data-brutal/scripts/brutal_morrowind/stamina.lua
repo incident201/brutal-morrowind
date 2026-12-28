@@ -53,7 +53,7 @@ local function updateVanillaExhaustion()
     return vanillaExhausted
 end
 
-local function isExhausted()
+local function isExhausted(fraction)
     if not settings.get('enabled') or not settings.get('staminaEnabled') or isGodMode() then
         sprintExhausted = false
         return false
@@ -63,7 +63,7 @@ local function isExhausted()
         return true
     end
     if settings.get('staminaSprint') then
-        local frac = fatigueFraction()
+        local frac = fraction or fatigueFraction()
         if frac <= 0 then
             sprintExhausted = true
         elseif frac >= exhaustionReserve then
@@ -162,7 +162,11 @@ return {
         onUpdate = update,
         onFrame = function()
             if settings.get('enabled') and settings.get('staminaEnabled') then
-                exhaustionFx.draw(isExhausted())
+                local fraction
+                if (settings.get('staminaCombat') or settings.get('staminaSprint')) and not isGodMode() then
+                    fraction = fatigueFraction()
+                end
+                exhaustionFx.draw(isExhausted(fraction), fraction)
             else
                 exhaustionFx.destroy()
             end
@@ -170,7 +174,7 @@ return {
         -- The engine does not save the gait; choose it again on the next update.
         onLoad = function()
             gait, sprinting, shiftWasDown, sprintExhausted, vanillaExhausted = nil, false, false, false, false
-            exhaustionFx.destroy()
+            exhaustionFx.destroy(true)
         end,
     },
 }

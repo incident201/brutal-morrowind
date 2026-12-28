@@ -96,6 +96,8 @@ namespace MWRender
             unsigned int sweepSegments = 0, sweepCandidates = 0, sweepConfirmed = 0;
             float sweepMilliseconds = 0.f;
             std::string key, kind, mount;
+            MWWorld::SafePtr target;
+            std::string material = "unknown";
             osg::Vec3f position, normal, previousBase, previousTip, bladeBase, bladeTip, sweepFrom, sweepTo;
             osg::Vec3f currentBase, currentTip, currentContactPoint;
         };
@@ -714,8 +716,9 @@ namespace MWRender
         const SwordWallContact& getSwordWallContactForAudit() const { return mSwordWallContact; }
         void recordWeaponCycleForAudit(const WeaponCycleState& state) { mWeaponCycleState = state; }
         const WeaponCycleState& getWeaponCycleForAudit() const { return mWeaponCycleState; }
-        void recordSwordWallSound(bool played)
+        void recordSwordWallSound(std::string_view material, bool played)
         {
+            mSwordWallContact.material = material;
             mSwordWallContact.soundPlayed = played;
             if (played)
                 ++mSwordWallContact.sounds;

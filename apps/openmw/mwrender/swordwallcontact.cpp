@@ -59,6 +59,53 @@ namespace MWRender
             return key == "bouncejab" || key == "bouncehigh";
         }
 
+        // The support arm straightens through the eye as the second staff cut
+        // comes down. Lean the shoulder towards the wrist just enough to bend
+        // the elbow outwards, keeping the authored hand and staff in place.
+        bool fitStaffRushElbow(const NpcAnimation& actor, const Animation::NodeMap& nodes, const Camera& camera,
+            std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>>& sourcePose)
+        {
+            const float swing = actor.getTextKeyTime("brutal_rush: swing2");
+            const float t = actor.getCurrentTime("brutal_rush") - swing;
+            if (swing < 0.f || t <= -.18f || t >= .09f)
+                return false;
+            const float u = std::min({ (t + .18f) / .10f, (.09f - t) / .09f, 1.f });
+            const float weight = u * u * (3.f - 2.f * u);
+            const auto upper = actor.getBoneWorldMatrix("Bip01 L UpperArm");
+            const auto hand = actor.getBoneWorldMatrix("Bip01 L Hand");
+            const auto clavicle = nodes.find("Bip01 L Clavicle");
+            if (!upper || !hand || clavicle == nodes.end())
+                return false;
+            osg::Vec3f lean = hand->getTrans() - upper->getTrans();
+            if (lean.normalize() < .001f)
+                return false;
+            lean *= 3.f * weight * weight;
+            const auto& view = camera.getViewMatrix();
+            GripArmLimits limits;
+            limits.origin = hand->getTrans();
+            limits.elbows[0] = { osg::Vec3f(-view(0, 0), -view(1, 0), -view(2, 0)), float(osg::PI) * weight };
+            std::array<GripArm, 2> arms;
+            float clamp = 0.f;
+            // Solve relative to the advanced shoulder before moving the chain.
+            if (!solveGripArms(nodes, osg::Matrixf::translate(-lean),
+                    [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, limits, nullptr, 1,
+                    nullptr, true))
+                return false;
+            const auto& arm = arms[0];
+            if (!arm.bones[0]->getNumParents() || arm.bones[0]->getParent(0) != clavicle->second.get())
+                return false;
+            osg::Matrixf base = clavicle->second->getMatrix();
+            sourcePose.emplace_back(clavicle->second.get(), base);
+            base.setTrans(base.getTrans() + osg::Matrixf::transform3x3(lean, osg::Matrixf::inverse(arm.parent) * base));
+            clavicle->second->setMatrix(base);
+            for (unsigned i = 0; i < arm.bones.size(); ++i)
+            {
+                sourcePose.emplace_back(arm.bones[i], arm.source[i]);
+                arm.bones[i]->setMatrix(arm.result[i]);
+            }
+            return true;
+        }
+
         osg::Matrixf between(const Pose& a, const Pose& b, float t)
         {
             return interpolateWeaponPose(a, b, t);
@@ -346,6 +393,7 @@ namespace MWRender
             contact.swing = swing;
             contact.pending = false;
             contact.samples = 0;
+            contact.material = "unknown";
             mSwordWallStruck = false;
             mWallStruckMount = 0;
             for (auto& weapon : mSweepWeapons)
@@ -355,7 +403,10 @@ namespace MWRender
         mSwordWallGroup = group;
         mSwordWallKey = key;
         if (key.empty())
+        {
             contact.pending = false;
+            contact.material = "unknown";
+        }
     }
 
     bool NpcAnimation::consumeSwordWallContact(std::uint64_t swing, std::string& key)
@@ -378,6 +429,7 @@ namespace MWRender
         if (contact.swing != swing)
             return;
         contact.pending = false;
+        contact.material = "unknown";
         mSwordWallStruck = false;
         mSwordWallCorrectionValid = false;
         mSwordWallTailAge = -1.f;
@@ -761,6 +813,12 @@ namespace MWRender
             }
             return false;
         }
+        if (world && !mBodyAwareness && !useFullBodyFirstPerson() && mShowWeapons
+            && mPtr == MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
+            && mViewmodelSet == BrutalViewmodel_Staff && mViewMode == VM_FirstPerson
+            && getActiveGroup(BoneGroup_LeftArm) == "brutal_rush" && world->getCamera()
+            && fitStaffRushElbow(*this, getNodeMap(), *world->getCamera(), mSpearSourcePose))
+            updateWeaponPose(frameStamp);
         const bool spear = mViewmodelSet == BrutalViewmodel_Spear && mViewMode == VM_FirstPerson
             && !mBodyAwareness && !useFullBodyFirstPerson() && mShowWeapons && mPtr == MWMechanics::getPlayer()
             && Settings::game().mBrutalEnabled && Settings::game().mBrutalMeleeGeometry;
@@ -1544,6 +1602,7 @@ namespace MWRender
         if (sweep.wallContact)
         {
             const auto& wc = *sweep.wallContact;
+            contact.target = MWWorld::SafePtr(wc.target);
             contact.position = wc.position;
             contact.normal = wc.normal;
             contact.sweepFrom = wc.sweepFrom;

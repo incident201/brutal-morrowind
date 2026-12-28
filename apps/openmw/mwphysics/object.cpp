@@ -104,7 +104,7 @@ namespace MWPhysics
     void Object::createStatic()
     {
         const bool detailed = mStaticLayer == ObjectLayers::WORLD && mShapeInstance->mRigidSurface
-            && getPtr().getType() == ESM::REC_STAT;
+            && (getPtr().getType() == ESM::REC_STAT || (getPtr().getType() == ESM::REC_ACTI && !isAnimated()));
         const auto create = [&](JPH::ObjectLayer layer) {
             JPH::BodyCreationSettings settings(scaledShape(layer == ObjectLayers::MOVEMENT_HULL),
                 Misc::Convert::toJolt<JPH::RVec3>(mPosition), Misc::Convert::toJolt(mRotation).Normalized(),

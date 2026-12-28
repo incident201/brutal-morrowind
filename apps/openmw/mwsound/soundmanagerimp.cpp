@@ -1,6 +1,7 @@
 #include "soundmanagerimp.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <numeric>
 #include <set>
@@ -31,6 +32,7 @@
 
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/esmstore.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
@@ -164,8 +166,10 @@ namespace MWSound
                 // Sword parry: Sword_on_Sword for a parried blow, Sword_Versus_Sword for a timed parry.
                 { "Brutal Sword Contact", "blade_contact", 5, { .4f, .5f }, { .95f, 1.05f }, "Heavy Armor Hit" },
                 { "Brutal Sword Parry", "parry", 3, { .5f, .7f }, { .95f, 1.05f }, "Heavy Armor Hit" },
-                // Bounce: a charged swing stopped by a wall (Dark Messiah sword_on_stone).
+                // Melee impacts on scenery and loose objects.
                 { "Brutal Sword Stone", "stone_hit", 4, { .85f, .95f }, { .95f, 1.05f }, "Heavy Armor Hit" },
+                { "Brutal Sword Wood", "wood_hit", 3, { .85f, .95f }, { .95f, 1.05f }, "Light Armor Hit" },
+                { "Brutal Sword Metal", "metal_hit", 4, { .85f, .95f }, { .95f, 1.05f }, "Heavy Armor Hit" },
                 // Physical arrows: into flesh, into wood, snapping or glancing off stone and metal.
                 { "Brutal Arrow Flesh", "arrow_flesh", 3, { .55f, .7f }, { .95f, 1.05f }, "Health Damage" },
                 { "Brutal Arrow Wood", "arrow_wood", 3, { .7f, .8f }, { .95f, 1.05f }, "Light Armor Hit" },
@@ -614,6 +618,32 @@ namespace MWSound
             return nullptr;
 
         return playSound(sfx, volume, pitch, type, mode, offset);
+    }
+
+    bool SoundManager::setSoundFileVolume(VFS::Path::NormalizedView fileName, float volume, std::optional<float> pitch)
+    {
+        if (!isEnabled() || !std::isfinite(volume) || volume < 0.f
+            || (pitch && (!std::isfinite(*pitch) || *pitch <= 0.f)))
+            return false;
+
+        const auto active = mActiveSounds.find(nullptr);
+        const SoundBuffer* buffer = mSoundBuffers.lookup(fileName);
+        if (active == mActiveSounds.end() || !buffer)
+            return false;
+
+        // Positional impacts share this list, and a stopped instance can remain until updateSounds().
+        for (const auto& entry : active->second.mList)
+        {
+            Sound* sound = entry.mSound.get();
+            if (entry.mBuffer != buffer || sound->getIs3D() || !entry.mSoundId.empty() || !mOutput->isSoundPlaying(sound))
+                continue;
+            sound->setVolume(volume * buffer->getVolume());
+            if (pitch)
+                sound->setPitch(*pitch);
+            mOutput->updateSound(sound);
+            return true;
+        }
+        return false;
     }
 
     Sound* SoundManager::playSound(
@@ -1226,7 +1256,7 @@ namespace MWSound
             const auto& envRef = MWBase::Environment::get();
             const bool running = envRef.getStateManager()->getState() == MWBase::StateManager::State_Running;
             bool exhausted = false;
-            if (running && !envRef.getWindowManager()->isGuiMode())
+            if (running && !envRef.getWindowManager()->isGuiMode() && !envRef.getWorld()->getTimeManager()->isPaused())
             {
                 const MWWorld::Ptr player = MWMechanics::getPlayer();
                 if (!player.isEmpty() && !player.getClass().getCreatureStats(player).isDead())
@@ -1581,6 +1611,8 @@ namespace MWSound
         for (StreamPtr& sound : mActiveTracks)
             mOutput->finishStream(sound.get());
         mActiveTracks.clear();
+        mExhaustionMuffle = 0.f;
+        mOutput->setExhaustionMuffle(0.f);
         mLastWarmedCell = nullptr;
         mPlaybackPaused = false;
         std::fill(std::begin(mPausedSoundTypes), std::end(mPausedSoundTypes), 0);

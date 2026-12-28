@@ -2,6 +2,7 @@
 #define GAME_MWBASE_SOUNDMANAGER_H
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -171,6 +172,9 @@ namespace MWBase
             = 0;
         ///< Play a sound, independently of 3D-position
         ///< @param offset Number of seconds into the sound to start playback.
+
+        /// Adjust a live 2D file sound without starting or rewinding it. Returns false if no sound was updated.
+        virtual bool setSoundFileVolume(VFS::Path::NormalizedView fileName, float volume, std::optional<float> pitch) = 0;
 
         virtual Sound* playSound3D(const MWWorld::ConstPtr& reference, const ESM::RefId& soundId, float volume,
             float pitch, Type type = Type::Sfx, PlayMode mode = PlayMode::Normal, float offset = 0)

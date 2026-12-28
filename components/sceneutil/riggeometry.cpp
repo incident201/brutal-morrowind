@@ -2142,8 +2142,10 @@ namespace SceneUtil
                 for (unsigned int i = 0; i < mSourceGeometry->getNumPrimitiveSets(); ++i)
                     if (const osg::PrimitiveSet* ps = mSourceGeometry->getPrimitiveSet(i))
                         ps->accept(func);
+                return;
             }
-            return;
+            // A stale stream tag can outlive a recycled batch. Keep the same
+            // active/source fallback as a non-streamed intersection query.
         }
         osg::Geometry* geom = getActiveGeometry();
         if ((!geom || !geom->getVertexArray() || geom->getVertexArray()->getNumElements() == 0) && mSourceGeometry)

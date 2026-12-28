@@ -9,6 +9,7 @@
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
+#include "../mwmechanics/creaturestats.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -47,6 +48,16 @@
 
 namespace MWPhysics
 {
+    float propStrengthScale(const MWWorld::Ptr& actor)
+    {
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        const float strength = stats.getAttribute(ESM::Attribute::Strength).getModified();
+        if (!std::isfinite(strength))
+            return 1.f;
+        // Diminishing returns for fortified Strength, with ordinary effort at 50.
+        return std::sqrt(std::clamp(.2f + .016f * strength, .2f, 5.f));
+    }
+
     Furnishing furnishingType(std::string_view model)
     {
         if (model.starts_with("meshes/"))
@@ -523,7 +534,8 @@ namespace MWPhysics
                         const auto neighbor = holder->getPtr();
                         if (neighbor.isEmpty())
                             return false;
-                        if (neighbor.getClass().isItem(neighbor) && canHoldObject(neighbor))
+                        if ((neighbor.getClass().isItem(neighbor) || neighbor.getType() == ESM::REC_LIGH)
+                            && canHoldObject(neighbor))
                             continue;
                         if (!isQueued(neighbor))
                         {
@@ -533,7 +545,11 @@ namespace MWPhysics
                         }
                         continue;
                     }
-                    if (hit.mPenetrationDepth <= 0.f)
+                    // The first pass searches beyond contact to find resting
+                    // neighbours. Jolt can report positive penetration against
+                    // large floor triangles even across a small gap. Such a hit
+                    // cannot require a correction if the actual bounds are apart.
+                    if (hit.mPenetrationDepth <= 0.f || !bounds.Overlaps(other->GetWorldSpaceBounds()))
                         continue;
                     const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const float allow = terrain ? maxTerrainInset
@@ -707,7 +723,7 @@ namespace MWPhysics
                     const float allow = terrain ? maxTerrainInset
                         : std::abs(vertical) < .85f ? std::min(1.25f, settle)
                                                     : settle;
-                    if (hit.mPenetrationDepth > allow)
+                    if (hit.mPenetrationDepth > allow && finalBounds.Overlaps(other->GetWorldSpaceBounds()))
                         return false;
                 }
             }

@@ -39,16 +39,14 @@ local function canAnimateTake(obj, actor)
 end
 
 if I.Activation and type(I.Activation.addHandlerForType) == 'function' then
+    -- Books and notes use ActionRead. Only the reader's Take button requests a pickup.
     local takeTypes = {
-        types.Apparatus, types.Armor, types.Book, types.Clothing, types.Ingredient, types.Light,
+        types.Apparatus, types.Armor, types.Clothing, types.Ingredient, types.Light,
         types.Lockpick, types.Miscellaneous, types.Potion, types.Probe, types.Repair, types.Weapon,
     }
     local function onTakeActivate(obj, actor)
         if not canAnimateTake(obj, actor) then return true end
-        actor:sendEvent('BrutalTakeRequest', {
-            object = obj,
-            isBook = types.Book and types.Book.objectIsInstance(obj) == true or false,
-        })
+        actor:sendEvent('BrutalTakeRequest', { object = obj })
         return false
     end
     for _, itemType in ipairs(takeTypes) do
@@ -57,6 +55,25 @@ if I.Activation and type(I.Activation.addHandlerForType) == 'function' then
         end
     end
 end
+
+local function finishTake(data, leaveInPlace)
+    local item, player = data and data.object, data and data.player
+    if not player or not player:isValid() or not item or not item:isValid() then return end
+    if world.getHeldObject() == item then
+        if heldPocketItem == item then heldPocketItem = nil end
+        world.releaseHeldObject(player, data.eyePos or player.position,
+            data.throwDir or util.vector3(0, 1, 0), 0, false, nil, leaveInPlace)
+    end
+    if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
+    if types.Book.objectIsInstance(item) then
+        -- Even a failed grip must honor Take. Activating again would reopen the reader.
+        world.takeBookObject(item, player)
+    else
+        types.Actor.activeEffects(player):remove('invisibility')
+        world._runStandardActivationAction(item, player)
+    end
+end
+
 local function sendPhysicsAvailability(player)
     player:sendEvent('BrutalPhysicsAvailable', {available = true,
         superKick = type(world.applyNpcSuperKick) == 'function',
@@ -65,7 +82,7 @@ end
 
 -- Only the reference physically held at save time may resume without
 -- another pickup. A normal grab always uses the usual ownership checks.
-local savedGrip, savedFragment
+local savedGrip, savedFragment, heldPocketItem
 local function savedObject(value)
     return type(value) == 'userdata' and value:isValid() and value or nil
 end
@@ -75,6 +92,8 @@ return {
         onSave = function()
             local item = world.getHeldObject()
             if item then
+                -- Pocket-take holds keep the reference at its authored pose until commit.
+                if heldPocketItem == item then return end
                 local fragment = type(world.getHeldFragment) == 'function' and world.getHeldFragment() or nil
                 return { held = item, fragment = fragment }
             end
@@ -85,6 +104,7 @@ return {
         onLoad = function(data)
             savedGrip = type(data) == 'table' and savedObject(data.held) or nil
             savedFragment = savedGrip and data.fragment or nil
+            heldPocketItem = nil
         end,
     },
     eventHandlers = {BrutalPhysicsQuery = function(data)
@@ -98,13 +118,11 @@ return {
         if not item or not item:isValid() or not item.enabled or not item.cell
             or not attacker or not attacker:isValid() or types.Actor.isDead(attacker)
             or not item.cell:isInSameSpace(attacker) then return end
-        local scenery = not types.Item.objectIsInstance(item)
+        local light = types.Light.objectIsInstance(item)
+        if light and not world.canHoldObject(item) then return end
+        local scenery = not light and not types.Item.objectIsInstance(item)
         local sceneryMass = scenery and types.Actor.getSceneryMass and types.Actor.getSceneryMass(item) or 0
         if scenery and sceneryMass <= 0 then return end
-        if types.Light.objectIsInstance(item) then
-            local lightRec = types.Light.record(item)
-            if not lightRec or not lightRec.isCarriable then return end
-        end
         local box = item:getBoundingBox()
         local center = box and box.center or item.position
         local delta = center - attacker.position
@@ -155,7 +173,12 @@ return {
         end
         if not S.get('enabled') then rejectResume(); return end
         if data.pocketTake then
-            if not S.get('animatedPickupEnabled') then return end
+            if not S.get('animatedPickupEnabled') then
+                if player and player:isValid() then
+                    player:sendEvent('BrutalObjectHoldFailed', { object = item })
+                end
+                return
+            end
         elseif not S.get('objectGrabEnabled') then
             rejectResume()
             return
@@ -176,37 +199,14 @@ return {
             return
         end
         savedGrip, savedFragment = nil, nil
+        heldPocketItem = data.pocketTake and item or nil
         world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true, resume)
     end, BrutalResumeAbandoned = function()
         savedGrip, savedFragment = nil, nil
-    end, BrutalBookOpen = function(data)
-        local item, player = data and data.object, data and data.player
-        if not player or not player:isValid() or not item or not item:isValid() then return end
-        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
-        world._runStandardActivationAction(item, player)
     end, BrutalTakeCommit = function(data)
-        local item, player = data and data.object, data and data.player
-        if not player or not player:isValid() or not item or not item:isValid() then return end
-        if type(world.getHeldObject) == 'function' and world.getHeldObject() == item then
-            world.releaseHeldObject(player, data.eyePos or player.position,
-                data.throwDir or util.vector3(0, 1, 0), 0, false)
-        end
-        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
-        types.Actor.activeEffects(player):remove('invisibility')
-        if data.isBook and type(world.takeBookObject) == 'function' then
-            world.takeBookObject(item, player)
-        else
-            world._runStandardActivationAction(item, player)
-        end
+        finishTake(data, false)
     end, BrutalTakeFallback = function(data)
-        local item, player = data and data.object, data and data.player
-        if not player or not player:isValid() or not item or not item:isValid() then return end
-        if type(world.getHeldObject) == 'function' and world.getHeldObject() == item then
-            world.releaseHeldObject(player, player.position, util.vector3(0, 1, 0), 0, false, nil, true)
-        end
-        if not item.enabled or not item.cell or item.parentContainer or item.count <= 0 then return end
-        types.Actor.activeEffects(player):remove('invisibility')
-        world._runStandardActivationAction(item, player)
+        finishTake(data, true)
     end, BrutalGrabRelease = function(data)
         if type(world.releaseHeldObject) ~= 'function' then return end
         local player = data.player
@@ -214,6 +214,9 @@ return {
         if data.expectedObject and type(world.getHeldObject) == 'function'
             and world.getHeldObject() ~= data.expectedObject then
             return
+        end
+        if not data.expectedObject or data.expectedObject == heldPocketItem then
+            heldPocketItem = nil
         end
         world.releaseHeldObject(player, data.eyePos, data.throwDir, data.throwSpeed or 0, data.adrenaline == true,
             data.throwId, data.leaveInPlace == true)

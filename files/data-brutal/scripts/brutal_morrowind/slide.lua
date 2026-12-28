@@ -180,12 +180,15 @@ local function updateRunUp(dt)
 end
 
 local function isSlidePropItem(item)
-    if not item or not item:isValid() or not types.Item.objectIsInstance(item) then return false end
+    if not item or not item:isValid() or not item.enabled then return false end
     if types.Light.objectIsInstance(item) then
+        if type(types.Actor.canHoldObject) == 'function' then
+            return types.Actor.canHoldObject(item)
+        end
         local rec = types.Light.record(item)
-        if not rec or not rec.isCarriable then return false end
+        return rec ~= nil and rec.isCarriable
     end
-    return true
+    return types.Item.objectIsInstance(item)
 end
 
 local PROP_REACH, PROP_HALF_WIDTH = 54, 44

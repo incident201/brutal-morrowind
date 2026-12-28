@@ -48,7 +48,7 @@ dynamicPropsDescription: "Impacts move loose items, freestanding furniture and c
 objectGrabEnabled: Grab and throw items
 objectGrabEnabledDescription: "Pick up, carry, drop or throw items. With movable items enabled, you can also lift small crates, baskets and barrels. Size and loaded weight limit what you can lift and how far you can throw it. During adrenaline, throws knock enemies down."
 animatedPickupEnabled: Animated item pickup
-animatedPickupEnabledDescription: "Reach out and tuck world items into your inventory when activating them (E), including books and scrolls. Does not disable manual grabbing (G)."
+animatedPickupEnabledDescription: "Reach out and tuck items into your inventory on activation (E). Books and scrolls open immediately and animate only when you choose Take. Manual grabbing (G) is independent."
 movementEnabled: Walking, running and sprinting
 movementEnabledDescription: "Speed improves running up to 100. Forward sprinting also benefits from Speed above 100. Hold Alt to walk and use the assigned button to sprint."
 staminaEnabled: Dark Messiah stamina

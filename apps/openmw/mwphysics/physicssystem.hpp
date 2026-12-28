@@ -112,6 +112,7 @@ namespace MWPhysics
         const bool mKineticMovement;
         const bool mBrutalRushing;
         const bool mHasMovementInput;
+        const float mFurniturePushScale;
         const bool mBrutalSliding;
         const bool mBrutalSlideLow;
         const float mBrutalSlideFrictionBlend; // Active glide, then the phase-3 exit only.
@@ -252,6 +253,8 @@ namespace MWPhysics
         osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
         osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
         osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
+        osg::Vec3f shaftOffset{};
+        osg::Vec3f pinAim{};
     };
 
     struct DynamicObjectImpact
@@ -361,7 +364,7 @@ namespace MWPhysics
         };
 
         float getSceneryMass(const MWWorld::ConstPtr& ptr) const;
-        bool overlapsScenery(const Object& support, const MWWorld::Ptr& item) const;
+        std::optional<float> sceneryCargoLift(const Object& support, const MWWorld::Ptr& item) const;
         bool collectSceneryStack(
             const MWWorld::Ptr& ptr, std::vector<SceneryActivation>& supports, bool lifting = false);
         void activateSceneryStack(const std::vector<SceneryActivation>& supports);
@@ -392,6 +395,7 @@ namespace MWPhysics
         void setDynamicObjectVelocity(const MWWorld::Ptr& ptr, const osg::Vec3f& linear, const osg::Vec3f& angular);
         bool setDynamicObjectKinematicForPin(const MWWorld::Ptr& ptr);
         void setPinnedWeaponPose(const MWWorld::Ptr& ptr, const osg::Vec3f& origin, const osg::Quat& rotation);
+        void excludeMissileFromActor(const MWWorld::Ptr& missile, const MWWorld::Ptr& victim);
         void excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim);
         bool isDynamicObject(const MWWorld::ConstPtr& ptr) const;
         std::optional<osg::Matrixd> getObjectTransform(const MWWorld::ConstPtr& ptr) const;
@@ -728,6 +732,8 @@ namespace MWPhysics
         unsigned mHeldFragment = 0;
         float mHeldMass = 0.f;
         HeldObjectGrip mHeldGrip;
+        enum class PickupBody { Missing, Static, Dynamic };
+        PickupBody mHeldPickupBody = PickupBody::Missing;
         osg::Matrixf mHeldPickupTransform;
         osg::Vec3f mHeldPickupLinearVel, mHeldPickupAngularVel;
         float mHeldPickupCoastDist = 0.f;

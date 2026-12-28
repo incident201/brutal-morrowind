@@ -226,7 +226,7 @@ namespace MWPhysics
             osg::Vec3f* initialLinearVel = nullptr, osg::Vec3f* initialAngularVel = nullptr);
         void setHeldPose(const osg::Vec3f& center, const osg::Quat& rotation, const Object* object);
         float sweepHeldPose(const osg::Vec3f& from, const osg::Vec3f& to,
-            const osg::Quat& rotation, osg::Vec3f* outNormal = nullptr) const;
+            const osg::Quat& rotation, osg::Vec3f* outNormal = nullptr, bool includeProps = false) const;
         bool heldPoseClear(const osg::Vec3f& center, const osg::Quat& rotation,
             const osg::Vec3f& eye, osg::Vec3f* separation) const;
         struct SpearFlightParams
@@ -241,6 +241,8 @@ namespace MWPhysics
             osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
             osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
             osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
+            osg::Vec3f shaftOffset{};
+            osg::Vec3f pinAim{};
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
@@ -282,6 +284,8 @@ namespace MWPhysics
             osg::Vec3f weaponEdge = osg::Vec3f(1.f, 0.f, 0.f);
             osg::Vec3f weaponAxis = osg::Vec3f(0.f, 1.f, 0.f);
             osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
+            osg::Vec3f shaftOffset{};
+            osg::Vec3f pinAim{};
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
 

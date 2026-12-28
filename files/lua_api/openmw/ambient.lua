@@ -47,6 +47,18 @@
 -- ambient.playSoundFile("Sound\\test.mp3", params)
 
 ---
+-- Adjust a playing or paused 2D file sound without restarting it.
+-- Returns false without throwing if audio is disabled, arguments are invalid
+-- (non-finite or negative `volume`, non-finite or non-positive `pitch`), or no
+-- matching active 2D file sound exists.
+-- @function [parent=#ambient] setSoundFileVolume
+-- @param #string fileName Path used with playSoundFile
+-- @param #number volume Non-negative finite volume, with the same scale as playSoundFile
+-- @param #number pitch Optional positive finite pitch (pass `nil` or omit to keep the current pitch).
+-- @return #boolean Whether an active sound was updated
+-- @usage ambient.setSoundFileVolume("Sound\\test.mp3", 0.3)
+
+---
 -- Stop a sound
 -- @function [parent=#ambient] stopSound
 -- @param #string soundId ID of Sound record to stop

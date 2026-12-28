@@ -1012,6 +1012,9 @@ namespace MWPhysics
             auto* pinned = mBodies[params.part];
             if (!pinned || !pinned->IsDynamic() || !pinned->IsInBroadPhase())
                 return false;
+            const float incidence = -params.targetWallNormal.Dot(params.pinDir);
+            if (incidence < 0.24f)
+                return false;
             mWallPinCarry = {};
             mWallPinCarry.status = WallPinCarryStatus::Carrying;
             mWallPinCarry.params = params;
@@ -1024,7 +1027,9 @@ namespace MWPhysics
             setFragmentFootWake(frag, false);
             setFragmentMotionQuality(frag, JPH::EMotionQuality::LinearCast);
 
-            const JPH::RVec3 targetCenter = params.targetWallPos + JPH::Vec3(params.targetWallNormal * params.partClearance);
+            // Approach the measured impact point along the shaft. Sliding
+            // sideways along a sloped normal can steer a short blade off an edge.
+            const JPH::RVec3 targetCenter = params.targetWallPos - params.pinDir * (params.partClearance / incidence);
             const JPH::RVec3 startPos = pinned->GetCenterOfMassPosition();
             JPH::Vec3 toTarget(targetCenter - startPos);
             const float dist = toTarget.Length();
@@ -1270,7 +1275,8 @@ namespace MWPhysics
                 }
             }
 
-            const JPH::RVec3 targetCenter = surfacePos + JPH::Vec3(surfaceNormal * p.partClearance);
+            const float incidence = std::max(-surfaceNormal.Dot(pinDir), 0.24f);
+            const JPH::RVec3 targetCenter = surfacePos - pinDir * (p.partClearance / incidence);
             const JPH::Vec3 toTarget(targetCenter - cur);
             const float remDist = toTarget.Length();
             const float outwardGap = JPH::Vec3(cur - surfacePos).Dot(surfaceNormal) - p.partClearance;
@@ -1287,7 +1293,8 @@ namespace MWPhysics
             const bool blockedArrived = (hasLiveSurface && wallGap <= 12.f && mWallPinCarry.stallTicks >= 2)
                 || (wallGap <= 16.f && mWallPinCarry.stallTicks >= 4);
 
-            if (flushArrived || blockedArrived)
+            // The original plane can outlive an opening door or a moved crate.
+            if (hasLiveSurface && (flushArrived || blockedArrived))
             {
                 mWallPinCarry.status = WallPinCarryStatus::Arrived;
                 mWallPinCarry.arrivedWallPos = surfacePos;
