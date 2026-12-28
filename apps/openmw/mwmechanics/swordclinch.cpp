@@ -550,7 +550,8 @@ namespace MWMechanics
 
         // A timed parry can be ineligible or lose its pending claim before
         // this update. The versus grind belongs to the committed pair only.
-        if (session.phase <= 2 && !session.grinding)
+        // The deadline frame only resolves the contest; a grind started there would fade at once.
+        if (session.phase <= 2 && !session.grinding && session.age < session.duration)
         {
             session.grinding = true;
             startClinchGrind(session.player, session.age);
