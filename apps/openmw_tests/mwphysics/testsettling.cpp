@@ -23,6 +23,7 @@
 #include <apps/openmw/mwphysics/joltlisteners.hpp>
 #include <apps/openmw/mwphysics/mtphysics.hpp>
 #include <apps/openmw/mwphysics/object.hpp>
+#include <apps/openmw/mwphysics/physicssystem.hpp>
 #include <apps/openmw/mwphysics/ragdollenhancement.hpp>
 #include <apps/openmw/mwphysics/stepper.hpp>
 #include <apps/openmw/mwphysics/superkick.hpp>
@@ -2230,6 +2231,54 @@ namespace
         EXPECT_EQ(saved, restored);
         bones.begin()->second = osg::Matrixf::scale(0.f, 1.f, 1.f);
         EXPECT_TRUE(Ragdoll::encodeNpcAssembly(bones, frame).empty());
+    }
+
+    TEST(LimbPose, RagdollInheritsTheLastCompletePoseInterval)
+    {
+        RagdollAnimationSample sample;
+        Ragdoll::BoneMatrices rest;
+        for (const auto& name : Ragdoll::getRequiredBones())
+            rest.try_emplace(name);
+        sample.previousBones = rest;
+        sample.commitPose({}, nullptr);
+        EXPECT_TRUE(sample.motion(nullptr).empty());
+
+        sample.previousBones = rest;
+        sample.elapsed = .02f;
+        sample.commitPose({ 10, 0, 0 }, nullptr);
+        auto turned = rest;
+        turned.at("Bip01 Head").makeRotate(.4f, osg::Vec3f(0, 0, 1));
+        sample.previousBones = turned;
+        sample.elapsed = .11f;
+        sample.commitPose({ 13, 0, 0 }, nullptr);
+        // A skipped passive update and delayed death must not stretch the interval.
+        sample.elapsed = .04f;
+        sample.deadAge = .15f;
+        EXPECT_EQ(sample.motion(nullptr), Ragdoll::sampleAnimationMotion(rest, turned, { 3, 0, 0 }, .11f));
+
+        sample.bones.clear(); // Resurrection
+        sample.previousBones = rest;
+        sample.commitPose({}, nullptr);
+        EXPECT_TRUE(sample.motion(nullptr).empty());
+    }
+
+    TEST(LimbPose, RagdollDoesNotMixCreatureRigsWithMatchingBoneNames)
+    {
+        CreatureRig first;
+        first.mParts.resize(1);
+        first.mParts.front().mBone = "root";
+        const CreatureRig replacement = first;
+        RagdollAnimationSample sample;
+        sample.previousBones["root"].makeIdentity();
+        sample.commitPose({}, &first);
+        sample.previousBones["root"].makeTranslate(2.f, 0.f, 0.f);
+        sample.elapsed = .1f;
+        sample.commitPose({}, &first);
+        EXPECT_FLOAT_EQ(sample.motion(&first).at("root").first.x(), 20.f);
+        EXPECT_TRUE(sample.motion(&replacement).empty());
+        sample.previousBones["root"].makeIdentity();
+        sample.commitPose({}, &replacement);
+        EXPECT_TRUE(sample.motion(&replacement).empty());
     }
 
     TEST(LimbPose, SkullCentreFollowsTheHeadWhenItTurnsRelativeToTheNeck)

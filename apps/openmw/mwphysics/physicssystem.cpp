@@ -1431,11 +1431,10 @@ namespace MWPhysics
         }
         const osg::Vec3f effectiveKick = fromSave ? osg::Vec3f() : kick;
         const auto effectiveContact = fromSave ? std::nullopt : contact;
-        const auto sample = mRagdollAnimation.find(ptr.mRef);
-        const Ragdoll::BoneMotion noMotion;
-        const auto& motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-            ? sample->second.motion : noMotion;
         const auto* rig = findCreatureRig(ptr);
+        const auto sample = mRagdollAnimation.find(ptr.mRef);
+        const auto motion = !fromSave && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+            ? sample->second.motion(rig) : Ragdoll::BoneMotion{};
         const auto* animation = rig ? nullptr : MWBase::Environment::get().getWorld()->getAnimation(ptr);
         Ragdoll::UnsupportedExtremityBones unsupportedBones;
         const auto surfaceVertices = animation
@@ -2032,9 +2031,8 @@ namespace MWPhysics
         animation->beginRagdollPose();
         try {
             const auto sample = mRagdollAnimation.find(ptr.mRef);
-            const Ragdoll::BoneMotion noMotion;
-            const auto& motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
-                ? sample->second.motion : noMotion;
+            const auto motion = !isPlayer && Settings::game().mRagdollEnhancement && sample != mRagdollAnimation.end()
+                ? sample->second.motion(rig) : Ragdoll::BoneMotion{};
             // beginRagdollPose restores the unadjusted pelvis. Put it back
             // at the hand before sampling the hand/foot hulls and the eye.
             if (playerThrow)
@@ -2926,6 +2924,27 @@ namespace MWPhysics
         return ragIt->second->applyCorpseImpulseAtPoint(hitPosition, localDeltaV, carryDeltaV, true, heldMask);
     }
 
+    void RagdollAnimationSample::commitPose(const osg::Vec3f& rootPosition, const CreatureRig* rig)
+    {
+        if (mRig != rig)
+            bones.clear();
+        mRig = rig;
+        bones.swap(previousBones);
+        mRootDelta = rootPosition - mRootPosition;
+        mRootPosition = rootPosition;
+        // A passive actor may skip frames after this pair was captured.
+        mPoseInterval = elapsed;
+        elapsed = 0.f;
+    }
+
+    Ragdoll::BoneMotion RagdollAnimationSample::motion(const CreatureRig* rig) const
+    {
+        if (previousBones.empty() || bones.empty() || mRig != rig)
+            return {};
+        return rig ? Ragdoll::sampleCreatureAnimationMotion(*rig, previousBones, bones, mRootDelta, mPoseInterval)
+                   : Ragdoll::sampleAnimationMotion(previousBones, bones, mRootDelta, mPoseInterval);
+    }
+
     void PhysicsSystem::sampleNpcRagdollAnimation(float duration)
     {
         if (!Settings::game().mRagdollEnhancement)
@@ -3030,7 +3049,8 @@ namespace MWPhysics
                     chain[--count]->computeLocalToWorldMatrix(matrix, nullptr);
                 return osg::Matrixf(matrix);
             };
-            auto& bones = sample.scratchBones;
+            // Overwrite the older pose, then rotate the pair only on success.
+            auto& bones = sample.previousBones;
             // NPCs always overwrite the same required bones. Creature rigs can change.
             if (rig)
                 bones.clear();
@@ -3054,15 +3074,7 @@ namespace MWPhysics
                 }
             }
             if (missingBone) { mRagdollAnimation.erase(ref); continue; }
-            sample.motion = sample.bones.empty() ? Ragdoll::BoneMotion{}
-                : (rig
-                    ? Ragdoll::sampleCreatureAnimationMotion(*rig, sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion))
-                    : Ragdoll::sampleAnimationMotion(sample.bones, bones,
-                        renderedRootPosition - sample.renderedRootPosition, sample.elapsed, std::move(sample.motion)));
-            sample.bones.swap(bones);
-            sample.renderedRootPosition = renderedRootPosition;
-            sample.elapsed = 0.f;
+            sample.commitPose(renderedRootPosition, rig);
         }
     }
 

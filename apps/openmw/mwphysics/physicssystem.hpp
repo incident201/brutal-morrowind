@@ -80,6 +80,7 @@ namespace MWPhysics
     class Object;
     class Actor;
     class Ragdoll;
+    struct CreatureRig;
     struct PendingEquipmentHull;
     struct WalkingFeet;
     struct SceneryShape;
@@ -97,6 +98,27 @@ namespace MWPhysics
         MWWorld::Ptr mObject;
         osg::Vec3f mPoint;
         osg::Vec3f mNormal;
+    };
+
+    // Keep the last two complete rendered poses. Only an actor entering
+    // ragdoll needs the per-bone linear and angular velocities.
+    struct RagdollAnimationSample
+    {
+        using BoneMotion = std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>>;
+        std::map<std::string, osg::Matrixf, std::less<>> bones;
+        std::map<std::string, osg::Matrixf, std::less<>> previousBones;
+        float deadAge = 0.f;
+        float elapsed = 0.f;
+        float passiveDelay = 0.f;
+
+        void commitPose(const osg::Vec3f& rootPosition, const CreatureRig* rig);
+        BoneMotion motion(const CreatureRig* rig) const;
+
+    private:
+        const CreatureRig* mRig = nullptr; // Identity in the model cache.
+        osg::Vec3f mRootPosition;
+        osg::Vec3f mRootDelta;
+        float mPoseInterval = 0.f;
     };
 
     struct ActorFrameData
@@ -689,16 +711,6 @@ namespace MWPhysics
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<Ragdoll>> mRagdolls;
 
         std::unordered_map<const MWWorld::LiveCellRefBase*, std::unique_ptr<WalkingFeet>> mWalkingFeet;
-        struct RagdollAnimationSample
-        {
-            std::map<std::string, osg::Matrixf, std::less<>> bones;
-            std::map<std::string, osg::Matrixf, std::less<>> scratchBones;
-            std::map<std::string, std::pair<osg::Vec3f, osg::Vec3f>, std::less<>> motion;
-            osg::Vec3f renderedRootPosition;
-            float deadAge = 0.f;
-            float elapsed = 0.f;
-            float passiveDelay = 0.f;
-        };
         unsigned mPassiveSampleSlot = 0;
         std::unordered_map<const MWWorld::LiveCellRefBase*, RagdollAnimationSample> mRagdollAnimation;
 

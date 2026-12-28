@@ -248,14 +248,12 @@ namespace MWRender
         // O(1) steady-state check: pointer change triggers full BatchStateUtil::hasDynamicCallbacks
         // via re-collection, while OSG's requiresUpdateTraversal/requiresEventTraversal flags
         // catch in-place callbacks attached to StateSet, StateAttribute, Uniform, or Texture.
-        bool stateSetChangedOrDynamic(
+        inline bool stateSetChangedOrDynamic(
             const osg::StateSet* ss, const osg::observer_ptr<const osg::StateSet>& cached) noexcept
         {
-            if (ss != cached.get())
-                return true;
             if (!ss)
-                return false;
-            return ss->requiresUpdateTraversal() || ss->requiresEventTraversal();
+                return cached.valid();
+            return ss != cached.get() || ss->requiresUpdateTraversal() || ss->requiresEventTraversal();
         }
 
         bool hasDynamicDrawableCallbacks(const osg::Drawable& drawable, bool allowUpdateCallback = false) noexcept
@@ -263,6 +261,19 @@ namespace MWRender
             return (!allowUpdateCallback && drawable.getUpdateCallback() != nullptr)
                 || drawable.getEventCallback() != nullptr || drawable.getCullCallback() != nullptr
                 || drawable.getDrawCallback() != nullptr;
+        }
+
+        inline bool rigidPieceChanged(const osg::Geometry* geom, const osg::Group* parent,
+            const osg::observer_ptr<const osg::StateSet>& stateSet)
+        {
+            if (!geom || geom->getNodeMask() == 0)
+                return true;
+            const auto numParents = geom->getNumParents();
+            // Blood replaces a parent edge with a derived drawable. Skip the
+            // downcast for plain Geometry but still verify its attachment below.
+            return numParents == 0 || (typeid(*geom) != typeid(osg::Geometry) && isRigidBloodSurface(geom))
+                || stateSetChangedOrDynamic(geom->getStateSet(), stateSet) || hasDynamicDrawableCallbacks(*geom)
+                || (parent && (numParents == 1 ? geom->getParent(0) != parent : !parent->containsNode(geom)));
         }
 
         void collectProtoSourceObjects(const osg::Geometry& geom, std::vector<const osg::Object*>& out)
@@ -1717,15 +1728,7 @@ namespace MWRender
                 {
                     for (const PropPiece& piece : entry.pieces)
                     {
-                        auto* geom = piece.sourceGeom.get();
-                        auto* parent = piece.directParent.get();
-                        if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
-                            || isRigidBloodSurface(geom)
-                            || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet)
-                            || hasDynamicDrawableCallbacks(*geom)
-                            || (parent
-                                && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
-                                                               : !parent->containsNode(geom))))
+                        if (rigidPieceChanged(piece.sourceGeom.get(), piece.directParent.get(), piece.stateSet))
                         {
                             dirty = true;
                             break;
@@ -1906,21 +1909,10 @@ namespace MWRender
                             break;
                         }
                     }
-                    else
+                    else if (rigidPieceChanged(piece.sourceGeom.get(), piece.directParent.get(), piece.stateSet))
                     {
-                        auto geom = piece.sourceGeom.get();
-                        auto parent = piece.directParent.get();
-                        if (!geom || geom->getNumParents() == 0 || geom->getNodeMask() == 0
-                            || isRigidBloodSurface(geom)
-                            || stateSetChangedOrDynamic(geom->getStateSet(), piece.stateSet)
-                            || hasDynamicDrawableCallbacks(*geom)
-                            || (parent
-                                && (geom->getNumParents() == 1 ? (geom->getParent(0) != parent)
-                                                               : !parent->containsNode(geom))))
-                        {
-                            dirty = true;
-                            break;
-                        }
+                        dirty = true;
+                        break;
                     }
                 }
             }
