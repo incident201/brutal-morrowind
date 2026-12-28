@@ -2279,7 +2279,7 @@ namespace MWWorld
 
         MWWorld::Ptr dropped = object.getClass().copyToCell(object, *cell, pos, count);
 
-        initObjectInCell(dropped, *cell, adjustPos);
+        dropped = initObjectInCell(dropped, *cell, adjustPos);
 
         return dropped;
     }
@@ -2297,13 +2297,14 @@ namespace MWWorld
 
         MWWorld::Ptr dropped = object.getClass().moveToCell(object, *cell, pos);
 
-        initObjectInCell(dropped, *cell, adjustPos);
+        dropped = initObjectInCell(dropped, *cell, adjustPos);
         releaseShieldProjectiles(dropped);
         return dropped;
     }
 
-    void World::initObjectInCell(const Ptr& object, CellStore& cell, bool adjustPos, bool notifyScripts)
+    Ptr World::initObjectInCell(const Ptr& object, CellStore& cell, bool adjustPos, bool notifyScripts)
     {
+        Ptr updated = object;
         if (mWorldScene->isCellActive(cell))
         {
             if (object.getRefData().isEnabled())
@@ -2403,19 +2404,20 @@ namespace MWWorld
                     }
                 }
 
-                moveObject(object, pos.asVec3());
+                updated = moveObject(object, pos.asVec3());
 
                 // On sloped/uneven surfaces where the dropped item had to be lifted clear
                 // of uphill ground, wake movable dynamic props so they settle flush onto
                 // the slope instead of floating horizontally.
                 if (slopedGroundLift && mPhysics && Settings::game().mBrutalEnabled
-                    && Settings::game().mBrutalDynamicProps && object.getType() != ESM::REC_STAT
-                    && object.getType() != ESM::REC_CONT)
+                    && Settings::game().mBrutalDynamicProps && updated.getType() != ESM::REC_STAT
+                    && updated.getType() != ESM::REC_CONT)
                 {
-                    mPhysics->wakeDynamicProp(object);
+                    mPhysics->wakeDynamicProp(updated);
                 }
             }
         }
+        return updated;
     }
 
     float selectGroundDropZ(float fallbackZ, std::optional<float> physicsHitZ, std::optional<float> renderHitZ)

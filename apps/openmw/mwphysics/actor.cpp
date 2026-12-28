@@ -443,8 +443,11 @@ namespace MWPhysics
             return;
         auto& bodies = mTaskScheduler->bodies();
         const JPH::RVec3 targetPos = Misc::Convert::toJolt<JPH::RVec3>(getScaledMeshTranslation() + mPosition);
+        const JPH::Quat rawRot = Misc::Convert::toJolt(mRotation);
+        const JPH::Quat safeRot
+            = (std::isfinite(rawRot.LengthSq()) && rawRot.LengthSq() > 1e-12f) ? rawRot.Normalized() : JPH::Quat::sIdentity();
         bodies.SetPositionAndRotationWhenChanged(
-            getPhysicsBody(), targetPos, Misc::Convert::toJolt(mRotation), JPH::EActivation::DontActivate);
+            getPhysicsBody(), targetPos, safeRot, JPH::EActivation::DontActivate);
         bodies.SetLinearAndAngularVelocity(getPhysicsBody(), JPH::Vec3::sZero(), JPH::Vec3::sZero());
         bodies.DeactivateBody(getPhysicsBody());
     }
