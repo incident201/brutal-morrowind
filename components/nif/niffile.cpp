@@ -591,7 +591,7 @@ namespace Nif
 
         const std::uint32_t recordsCount = nif.get<std::uint32_t>();
 
-        mRecords.reserve(recordsCount);
+        mRecords.reserve(std::min<std::size_t>(recordsCount, nif.getStreamSize()));
 
         // Bethesda stream header
         {
@@ -697,7 +697,7 @@ namespace Nif
 
         // Determine which records are roots
         const std::uint32_t rootsCount = nif.get<uint32_t>();
-        mRoots.reserve(rootsCount);
+        mRoots.reserve(std::min<std::size_t>(rootsCount, nif.getStreamSize() / sizeof(std::int32_t)));
         constexpr std::uint32_t maxDoesNotPointWarnings = 10;
         std::uint32_t doesNotPointWarnings = 0;
         for (std::size_t i = 0; i < rootsCount; i++)

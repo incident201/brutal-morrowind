@@ -84,8 +84,6 @@ namespace Nif
 
             nif->read(mInterpolationType);
 
-            mKeys.reserve(count);
-
             if (mInterpolationType == InterpolationType_Linear || mInterpolationType == InterpolationType_Constant)
             {
                 nif->readVectorOfRecords(count, readValuePair, mKeys);
@@ -99,6 +97,7 @@ namespace Nif
                 std::vector<TCBKey<T>> tcbKeys;
                 nif->readVectorOfRecords(count, readTCBKey, tcbKeys);
                 generateTCBTangents(tcbKeys);
+                mKeys.reserve(tcbKeys.size());
                 for (TCBKey<T>& tcbKey : tcbKeys)
                     mKeys.emplace_back(tcbKey.mTime,
                         KeyType{ std::move(tcbKey.mValue), std::move(tcbKey.mInTan), std::move(tcbKey.mOutTan) });

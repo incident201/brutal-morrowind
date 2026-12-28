@@ -395,14 +395,14 @@ namespace NifOsg
             case Nif::DecayType::None:
                 break;
             case Nif::DecayType::Linear:
-                decay = 1.f - distance / mRange;
+                decay = mRange > 0.f ? (1.f - distance / mRange) : 0.f;
                 break;
             case Nif::DecayType::Exponential:
-                decay = std::exp(-distance / mRange);
+                decay = mRange > 0.f ? std::exp(-distance / mRange) : 0.f;
                 break;
         }
 
-        if (decay <= 0.f)
+        if (!std::isfinite(decay) || decay <= 0.f)
             return;
 
         switch (mSymmetryType)
@@ -437,7 +437,9 @@ namespace NifOsg
         , mPlacer(copy.mPlacer)
         , mShooter(copy.mShooter)
         // need a deep copy because the remainder is stored in the object
-        , mCounter(static_cast<osgParticle::Counter*>(copy.mCounter->clone(osg::CopyOp::DEEP_COPY_ALL)))
+        , mCounter(copy.mCounter
+              ? static_cast<osgParticle::Counter*>(copy.mCounter->clone(osg::CopyOp::DEEP_COPY_ALL))
+              : nullptr)
         , mFlags(copy.mFlags)
         , mGeometryEmitterTarget(copy.mGeometryEmitterTarget)
         , mCachedGeometryEmitter(copy.mCachedGeometryEmitter)
@@ -453,6 +455,8 @@ namespace NifOsg
 
     void Emitter::emitParticles(double dt)
     {
+        if (!mCounter)
+            return;
         int n = mCounter->numParticlesToCreate(dt);
         if (n == 0)
             return;
@@ -490,6 +494,9 @@ namespace NifOsg
                 size_t randomIndex = Misc::Rng::rollDice(mTargets.size());
                 recordIndex = mTargets[randomIndex];
             }
+
+            if (getNumParents() == 0)
+                return;
 
             // we could use a map here for faster lookup
             FindGroupByRecordIndex visitor(recordIndex);
@@ -593,7 +600,7 @@ namespace NifOsg
         if (searchNode.getUserValue("recordIndex", recordIndex) && mRecordIndex == recordIndex)
         {
             osg::Group* group = searchNode.asGroup();
-            if (!group)
+            if (!group && searchNode.getNumParents() > 0)
                 group = searchNode.getParent(0);
 
             mFound = group;
@@ -711,17 +718,23 @@ namespace NifOsg
             || (cent * particle->getVelocity()
                 < 0.0f)) // if outside, make sure the particle is flying towards the sphere
         {
+            const float vel2 = particle->getVelocity().length2();
+            if (vel2 <= 1e-12f)
+                return;
+
             // Collision test (finding point of contact) is performed by solving a quadratic equation:
             // ||vec(cent) + vec(vel)*k|| = R      /^2
             // k^2 + 2*k*(vec(cent)*vec(vel))/||vec(vel)||^2 + (||vec(cent)||^2 - R^2)/||vec(vel)||^2 = 0
 
-            float b = -(cent * particle->getVelocity()) / particle->getVelocity().length2();
+            float b = -(cent * particle->getVelocity()) / vel2;
 
             osg::Vec3f u = cent + particle->getVelocity() * b;
 
             if (insideSphere || (u.length2() < mSphereInParticleSpace.radius2()))
             {
-                float d = (mSphereInParticleSpace.radius2() - u.length2()) / particle->getVelocity().length2();
+                float d = (mSphereInParticleSpace.radius2() - u.length2()) / vel2;
+                if (d < 0.f)
+                    return;
                 float k = insideSphere ? (std::sqrt(d) + b) : (b - std::sqrt(d));
 
                 if (k < dt)

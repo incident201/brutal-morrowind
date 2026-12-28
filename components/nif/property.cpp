@@ -75,7 +75,7 @@ namespace Nif
 
         const uint32_t texturesSize = nif->get<uint32_t>();
 
-        mTextures.reserve(texturesSize);
+        mTextures.reserve(std::min<std::size_t>(texturesSize, nif->getStreamSize()));
         for (size_t i = 0; i < texturesSize; i++)
         {
             mTextures.emplace_back().read(nif);
@@ -92,8 +92,9 @@ namespace Nif
         if (nif->getVersion() >= NIFStream::generateVersion(10, 0, 1, 0))
         {
             const uint32_t sharedTexturesSize = nif->get<uint32_t>();
-            mShaderTextures.reserve(sharedTexturesSize);
-            mShaderIds.reserve(sharedTexturesSize);
+            const std::size_t reserveShared = std::min<std::size_t>(sharedTexturesSize, nif->getStreamSize());
+            mShaderTextures.reserve(reserveShared);
+            mShaderIds.reserve(reserveShared);
             for (size_t i = 0; i < sharedTexturesSize; i++)
             {
                 mShaderTextures.emplace_back().read(nif);
@@ -354,7 +355,7 @@ namespace Nif
                 if (nif->get<uint8_t>() != 0)
                 {
                     const uint32_t size = nif->get<uint32_t>();
-                    mTextureArrays.reserve(size);
+                    mTextureArrays.reserve(std::min<std::size_t>(size, nif->getStreamSize() / 4));
                     for (uint32_t i = 0; i < size; ++i)
                         nif->getSizedStrings(mTextureArrays.emplace_back(), nif->get<uint32_t>());
                 }

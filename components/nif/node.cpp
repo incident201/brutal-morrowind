@@ -591,11 +591,11 @@ namespace Nif
 
         size_t numTriangleIndices;
         if (nif->getBethVersion() >= NIFFile::BethVersion::BETHVER_FO4)
-            numTriangleIndices = nif->get<uint32_t>() * 3;
+            numTriangleIndices = static_cast<std::size_t>(nif->get<uint32_t>()) * 3;
         else
-            numTriangleIndices = nif->get<uint16_t>() * 3;
+            numTriangleIndices = static_cast<std::size_t>(nif->get<uint16_t>()) * 3;
         nif->read(mNumVertices);
-        mVertData.reserve(mNumVertices);
+        mVertData.reserve(std::min<std::size_t>(mNumVertices, nif->getStreamSize()));
         nif->read(mDataSize);
         if (mDataSize > 0)
         {
@@ -609,8 +609,8 @@ namespace Nif
             nif->read(mParticleDataSize);
             if (mParticleDataSize > 0)
             {
-                nif->readVector(mParticleVerts, mNumVertices * 3);
-                nif->readVector(mParticleNormals, mNumVertices * 3);
+                nif->readVector(mParticleVerts, static_cast<std::size_t>(mNumVertices) * 3);
+                nif->readVector(mParticleNormals, static_cast<std::size_t>(mNumVertices) * 3);
                 nif->readVector(mParticleTriangles, numTriangleIndices);
             }
         }
@@ -793,7 +793,7 @@ namespace Nif
     void BSDistantObjectInstance::read(NIFStream* nif)
     {
         mResourceID.read(nif);
-        nif->skip(12 * nif->get<uint32_t>()); // Unknown data
+        nif->skip(static_cast<std::size_t>(12) * nif->get<uint32_t>()); // Unknown data
         nif->readVectorOfRecords<uint32_t>(readBSDistantObjectInstanceTransform, mTransforms);
     }
 
@@ -801,7 +801,7 @@ namespace Nif
     {
         nif->skip(1); // Unknown
         const uint32_t numArrays = nif->get<uint32_t>();
-        mTextureArrays.reserve(numArrays);
+        mTextureArrays.reserve(std::min<std::size_t>(numArrays, nif->getStreamSize() / 4));
         for (uint32_t i = 0; i < numArrays; ++i)
             nif->getSizedStrings(mTextureArrays.emplace_back(), nif->get<uint32_t>());
     }

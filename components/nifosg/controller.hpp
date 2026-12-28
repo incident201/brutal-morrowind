@@ -98,7 +98,7 @@ namespace NifOsg
 
         ValueT interpKey(float time) const
         {
-            if (empty())
+            if (empty() || !std::isfinite(time))
                 return mDefaultVal;
 
             const typename MapT::MapType& keys = mKeys->mKeys;
@@ -111,6 +111,8 @@ namespace NifOsg
             // now do the actual interpolation
             if (it != keys.end())
             {
+                if (it == keys.begin())
+                    return keys.front().second.mValue;
                 // cache for next time
                 mLastHighKey = it;
                 mLastLowKey = --it;

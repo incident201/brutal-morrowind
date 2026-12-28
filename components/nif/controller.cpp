@@ -409,13 +409,14 @@ namespace Nif
         {
             readRecordList(nif, mInterpolators);
             if (nif->getVersion() >= NIFStream::generateVersion(10, 2, 0, 0) && nif->getBethVersion() >= 10)
-                nif->skip(4 * nif->get<uint32_t>()); // Unknown
+                nif->skip(static_cast<std::size_t>(4) * nif->get<uint32_t>()); // Unknown
             return;
         }
 
         const uint32_t numInterpolators = nif->get<uint32_t>();
-        mInterpolators.reserve(numInterpolators);
-        mWeights.reserve(numInterpolators);
+        const std::size_t reserveCount = std::min<std::size_t>(numInterpolators, nif->getStreamSize() / 8);
+        mInterpolators.reserve(reserveCount);
+        mWeights.reserve(reserveCount);
         for (size_t i = 0; i < numInterpolators; ++i)
         {
             mInterpolators.emplace_back().read(nif);
@@ -496,7 +497,7 @@ namespace Nif
 
         nif->read(mLOD);
         const uint32_t nodeGroupsCount = nif->get<uint32_t>();
-        mNodeGroups.reserve(nodeGroupsCount);
+        mNodeGroups.reserve(std::min<std::size_t>(nodeGroupsCount, nif->getStreamSize() / 4));
         nif->read(mNumNodeGroups);
         for (uint32_t i = 0; i < nodeGroupsCount; ++i)
             readRecordList(nif, mNodeGroups.emplace_back());

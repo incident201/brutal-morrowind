@@ -32,6 +32,9 @@ namespace NifOsg
         float time = mFrequency * value + mPhase;
         if (time >= mStartTime && time <= mStopTime)
             return time;
+        if (!std::isfinite(time))
+            return mStartTime;
+
         switch (mExtrapolationMode)
         {
             case Nif::NiTimeController::ExtrapolationMode::Cycle:
@@ -53,7 +56,7 @@ namespace NifOsg
                 float remainder = (cycles - std::floor(cycles)) * delta;
 
                 // Even number of cycles?
-                if ((static_cast<int>(std::fabs(std::floor(cycles))) % 2) == 0)
+                if (std::fmod(std::fabs(std::floor(cycles)), 2.0f) < 1.0f)
                     return mStartTime + remainder;
 
                 return mStopTime - remainder;
@@ -486,6 +489,8 @@ namespace NifOsg
 
     void MaterialColorController::setDefaults(osg::StateSet* stateset)
     {
+        if (!mBaseMaterial)
+            return;
         stateset->setAttribute(static_cast<SceneUtil::Material*>(mBaseMaterial->clone(osg::CopyOp::DEEP_COPY_ALL)),
             osg::StateAttribute::ON);
     }
@@ -497,6 +502,8 @@ namespace NifOsg
             osg::Vec3f value = mData.interpKey(getInputValue(nv));
             SceneUtil::Material* mat
                 = static_cast<SceneUtil::Material*>(stateset->getAttribute(osg::StateAttribute::MATERIAL));
+            if (!mat)
+                return;
             using TargetColor = Nif::NiMaterialColorController::TargetColor;
             switch (mTargetColor)
             {
@@ -564,11 +571,15 @@ namespace NifOsg
     {
         if (hasInput() && !mTextures.empty())
         {
-            int curTexture = 0;
-            if (mDelta != 0)
-                curTexture = int(getInputValue(nv) / mDelta) % mTextures.size();
-            else
-                curTexture = int(mData.interpKey(getInputValue(nv))) % mTextures.size();
+            const float raw = (mDelta != 0) ? (getInputValue(nv) / mDelta) : mData.interpKey(getInputValue(nv));
+            std::size_t curTexture = 0;
+            if (std::isfinite(raw))
+            {
+                const double modVal = std::fmod(std::trunc(static_cast<double>(raw)), static_cast<double>(mTextures.size()));
+                const int idx = static_cast<int>(modVal);
+                const int count = static_cast<int>(mTextures.size());
+                curTexture = static_cast<std::size_t>(((idx % count) + count) % count);
+            }
             stateset->setTextureAttribute(mTexSlot, mTextures[curTexture]);
         }
     }

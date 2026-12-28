@@ -141,6 +141,8 @@ namespace Nif
             if (size == 0)
                 return;
 
+            if (size > mStreamSize / sizeof(T))
+                checkStreamSize(mStreamSize + 1);
             checkStreamSize(size * sizeof(T));
 
             vec.resize(size);

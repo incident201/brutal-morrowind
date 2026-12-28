@@ -231,28 +231,40 @@ namespace
 
     void handleExtraData(const std::string& data, osg::Group* node)
     {
-        YAML::Node root = YAML::Load(data);
-
-        for (const auto& it : root["shader"])
+        try
         {
-            std::string key = it.first.as<std::string>();
+            YAML::Node root = YAML::Load(data);
+            if (!root.IsMap())
+                return;
+            YAML::Node shaderNode = root["shader"];
+            if (!shaderNode || !shaderNode.IsMap())
+                return;
 
-            if (key == "soft_effect" && NifOsg::Loader::getSoftEffectEnabled())
+            for (const auto& it : shaderNode)
             {
-                SceneUtil::SoftEffectConfig config;
-                config.mSize = it.second["size"].as<float>(config.mSize);
-                config.mFalloff = it.second["falloff"].as<bool>(config.mFalloff);
-                config.mFalloffDepth = it.second["falloffDepth"].as<float>(config.mFalloffDepth);
+                std::string key = it.first.as<std::string>();
 
-                SceneUtil::setupSoftEffect(*node, config);
-            }
-            else if (key == "distortion")
-            {
-                SceneUtil::DistortionConfig config;
-                config.mStrength = it.second["strength"].as<float>(config.mStrength);
+                if (key == "soft_effect" && NifOsg::Loader::getSoftEffectEnabled() && it.second.IsMap())
+                {
+                    SceneUtil::SoftEffectConfig config;
+                    config.mSize = it.second["size"].as<float>(config.mSize);
+                    config.mFalloff = it.second["falloff"].as<bool>(config.mFalloff);
+                    config.mFalloffDepth = it.second["falloffDepth"].as<float>(config.mFalloffDepth);
 
-                SceneUtil::setupDistortion(*node, config);
+                    SceneUtil::setupSoftEffect(*node, config);
+                }
+                else if (key == "distortion" && it.second.IsMap())
+                {
+                    SceneUtil::DistortionConfig config;
+                    config.mStrength = it.second["strength"].as<float>(config.mStrength);
+
+                    SceneUtil::setupDistortion(*node, config);
+                }
             }
+        }
+        catch (const YAML::Exception& e)
+        {
+            Log(Debug::Warning) << "Failed to parse NIF extra data YAML: " << e.what();
         }
     }
 
@@ -1394,13 +1406,13 @@ namespace NifOsg
             osg::ref_ptr<Emitter> emitter = new Emitter(targets);
 
             osgParticle::ConstantRateCounter* counter = new osgParticle::ConstantRateCounter;
+            const float avgLife = partctrl->mLifetime + partctrl->mLifetimeVariation * 0.5f;
             if (partctrl->noAutoAdjust())
                 counter->setNumberOfParticlesPerSecondToCreate(partctrl->mBirthRate);
-            else if (partctrl->mLifetime == 0 && partctrl->mLifetimeVariation == 0)
+            else if (avgLife <= 0.f || !std::isfinite(avgLife))
                 counter->setNumberOfParticlesPerSecondToCreate(0);
             else
-                counter->setNumberOfParticlesPerSecondToCreate(
-                    partctrl->mParticles.size() / (partctrl->mLifetime + partctrl->mLifetimeVariation / 2));
+                counter->setNumberOfParticlesPerSecondToCreate(partctrl->mParticles.size() / avgLife);
 
             emitter->setCounter(counter);
 
@@ -1879,14 +1891,16 @@ namespace NifOsg
                 const Nif::BSSkinInstance* skin = static_cast<const Nif::BSSkinInstance*>(bsTriShape->mSkin.getPtr());
                 const Nif::BSSkinBoneData* data = skin->mData.getPtr();
                 const Nif::NiAVObjectList& bones = skin->mBones;
+                const std::size_t boneCount = data ? std::min(bones.size(), data->mBones.size()) : 0;
 
                 std::vector<SceneUtil::RigGeometry::BoneInfo> boneInfo;
                 std::vector<SceneUtil::RigGeometry::BoneWeights> influences;
-                boneInfo.resize(bones.size());
+                boneInfo.resize(boneCount);
                 influences.resize(vertices.size());
-                for (std::size_t i = 0; i < bones.size(); ++i)
+                for (std::size_t i = 0; i < boneCount; ++i)
                 {
-                    boneInfo[i].mName = Misc::StringUtils::lowerCase(bones[i].getPtr()->mName);
+                    if (const Nif::NiAVObject* bonePtr = bones[i].getPtr())
+                        boneInfo[i].mName = Misc::StringUtils::lowerCase(bonePtr->mName);
                     boneInfo[i].mInvBindMatrix = data->mBones[i].mTransform.toMatrix();
                     boneInfo[i].mBoundSphere = data->mBones[i].mBoundSphere;
                 }
@@ -1895,7 +1909,12 @@ namespace NifOsg
                 {
                     const Nif::BSVertexData& vertData = bsTriShape->mVertData[i];
                     for (int j = 0; j < 4; j++)
-                        influences[i].emplace_back(vertData.mBoneIndices[j], halfToFloat(vertData.mBoneWeights[j]));
+                    {
+                        const std::size_t boneIndex = static_cast<unsigned char>(vertData.mBoneIndices[j]);
+                        if (boneIndex < boneInfo.size())
+                            influences[i].emplace_back(
+                                boneIndex, halfToFloat(vertData.mBoneWeights[j]));
+                    }
                 }
                 rig->setBoneInfo(std::move(boneInfo));
                 rig->setInfluences(influences);
@@ -2087,7 +2106,7 @@ namespace NifOsg
 
                 size_t mipSize = osg::Image::computeImageSizeInBytes(
                     mip.mWidth, mip.mHeight, 1, pixelformat, GL_UNSIGNED_BYTE, packing);
-                if (mipSize + mip.mOffset > pixelData->mData.size())
+                if (mip.mOffset > pixelData->mData.size() || mipSize > pixelData->mData.size() - mip.mOffset)
                 {
                     Log(Debug::Info) << "Internal texture's mipmap data out of bounds, ignoring texture";
                     return nullptr;
