@@ -1166,7 +1166,13 @@ namespace MWMechanics
                 && characterController.hasPairedNpcAction(BrutalNpcAction::AttackLong);
             const bool chase = earlyLunge || (storage.mDmRetreatPursuit >= 1.25f && storage.mDmTargetAwaySpeed > 24.f);
             const bool specialBoss = characterController.usesCreatureSpecials() && isCreatureSpecialBoss(actor);
-            const float leapOdds = specialBoss ? .75f : .45f;
+            const float gap = getDistanceToBounds(actor, target);
+            // Open-ground leaps are primarily gap-closers; when already inside or within a
+            // short step of melee reach, keep them rare so fighters don't spam jump attacks up close.
+            const bool closeLeap = storage.mAttackRange > 0.f && gap <= storage.mAttackRange + 28.f;
+            const float leapOdds = closeLeap
+                ? (specialBoss ? .07f : .03f)
+                : (specialBoss ? .75f : .45f);
             const bool openLeap = !spear && !chase && advancing && storage.mLOS
                 && !isTargetMagicallyHidden(target)
                 && NpcApproach::canOpenGroundLeap(actor, *meleeWeapon)
@@ -1183,9 +1189,10 @@ namespace MWMechanics
             stopMovementForBrutalAction(actor);
             zTurn(actor, getZAngleToDir(plan.direction));
             storage.mDmRetreatPursuit = 0.f;
+            const bool closeOpenJump = plan.jump() && plan.openGround && closeLeap;
             actorStats.mBrutalNextApproach = simNow
-                + (specialBoss ? (4.5f + 2.5f * Misc::Rng::rollProbability(rng))
-                               : (5.5f + 3.5f * Misc::Rng::rollProbability(rng)));
+                + (specialBoss ? ((closeOpenJump ? 8.5f : 4.5f) + 2.5f * Misc::Rng::rollProbability(rng))
+                               : ((closeOpenJump ? 10.f : 5.5f) + 3.5f * Misc::Rng::rollProbability(rng)));
             // Cover windup, real flight, contact and a short margin.
             const float reserve = plan.jump() ? std::max(1.9f, plan.flight + .8f) : 1.f;
             receiver.mBrutalLeapReservedUntil = simNow + reserve;
@@ -1758,7 +1765,7 @@ namespace MWMechanics
         const ESM::Weapon* weapon = unarmed ? nullptr : weaponPtr.get<ESM::Weapon>()->mBase;
         bool ranged = false;
         storage.mAttackRange = ActionWeapon(weaponPtr).getCombatRange(ranged);
-        if (const float reach = characterController.getNpcPairedReach(); weapon && reach > 0.f)
+        if (const float reach = characterController.getNpcMeleeReach(); reach > 0.f)
             storage.mAttackRange = std::min(storage.mAttackRange, reach);
         if (ranged)
         {
@@ -2758,10 +2765,13 @@ namespace MWMechanics
             stats.setMovementFlag(CreatureStats::Flag_Run,
                 !walk && (!darkMessiahMelee(actor, isRangedCombat) || distToTarget > rangeAttack + DmYellowZone));
         }
-        else
+        if (isMeleeWeaponAction(currentAction.get(), isRangedCombat))
         {
-            if (const float reach = characterController.getNpcPairedReach(); weapon && reach > 0.f)
+            if (const float reach = characterController.getNpcMeleeReach(); reach > 0.f)
                 rangeAttack = std::min(rangeAttack, reach);
+        }
+        if (dmMelee)
+        {
             storage.mDmTimeToHit = characterController.getAIMeleeTimeToHit();
         }
 
@@ -3184,6 +3194,12 @@ namespace MWMechanics
                     mDmPreventiveTimer = DmDodgeDelay;
                 }
             }
+            const auto world = MWBase::Environment::get().getWorld();
+            const float hulls = world->getHalfExtents(actor).y() + world->getHalfExtents(target).y();
+            // DmRedZone (40 in ≈ 73.7u) is center-to-center in Dark Messiah; convert to bounds-to-bounds
+            // and cap against the attacker's own weapon reach so a short weapon never backsteps out of range.
+            const float redZoneGap = std::min(std::max(0.f, DmRedZone - hulls), rangeAttack * 0.55f);
+            const float targetBackGap = std::min(redZoneGap + 28.f, rangeAttack * 0.80f);
             if (chance > 0.f && Misc::Rng::rollClosedProbability(prng) < chance)
             {
                 mMovement.mPosition[0] = Misc::Rng::rollProbability(prng) < 0.5 ? 1.0f : -1.0f;
@@ -3191,14 +3207,15 @@ namespace MWMechanics
                 mCombatMove = true;
                 mDmDodgeCooldown = DmDodgeDelay;
             }
-            else if (!unarmed && distToTarget < DmRedZone && !mDmTargetWithdrawing && !mDmClosingForGuardBreak
+            else if (!unarmed && distToTarget < redZoneGap && targetBackGap - distToTarget >= 10.f
+                && !mDmTargetWithdrawing && !mDmClosingForGuardBreak
                 && mDmBackstepCooldown <= 0.f && mAttackCooldown > 0.35f
-                && (!mDmBerserk || distToTarget < DmRedZone * 0.72f))
+                && (!mDmBerserk || distToTarget < redZoneGap * 0.72f))
             {
                 // Inside the red zone: step back to the ideal distance if there is floor behind.
                 const int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
                     | MWPhysics::Layers::DOOR;
-                const osg::Vec3f half = MWBase::Environment::get().getWorld()->getHalfExtents(actor);
+                const osg::Vec3f half = world->getHalfExtents(actor);
                 const osg::Vec3f pos = actor.getRefData().getPosition().asVec3();
                 const auto* baseNode = actor.getRefData().getBaseNode();
                 const float yaw = actor.getRefData().getPosition().rot[2];
@@ -3206,13 +3223,14 @@ namespace MWMechanics
                     ? baseNode->getAttitude() * osg::Vec3f(0, -1, 0)
                     : osg::Vec3f(-std::sin(yaw), -std::cos(yaw), 0.f);
                 const osg::Vec3f source = pos + osg::Vec3f(0, 0, 0.75f * half.z());
-                const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
+                const auto* rays = world->getRayCasting();
                 const osg::Vec3f behind = source + back * (half.y() + 64);
                 if (!rays->castRay(source, behind, mask).mHit
                     && rays->castRay(behind, behind - osg::Vec3f(0, 0, 0.75f * half.z() + 96), mask).mHit)
                 {
+                    const float walkSpeed = std::max(60.f, actor.getClass().getWalkSpeed(actor));
                     mMovement.mPosition[1] = -1;
-                    mTimerCombatMove = 0.4f;
+                    mTimerCombatMove = std::clamp((targetBackGap - distToTarget) / walkSpeed, 0.16f, 0.4f);
                     mCombatMove = true;
                     mDmBackstep = true;
                     mDmBackstepCooldown = 2.2f;

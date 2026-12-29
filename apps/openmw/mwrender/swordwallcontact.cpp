@@ -183,6 +183,28 @@ namespace MWRender
         return mCachedParryWeaponMesh;
     }
 
+    float WeaponActorAnimation::getNpcMeleeWeaponTip(float* baseOut) const
+    {
+        if (!getWeaponsShown())
+            return 0.f;
+        if (osg::Node* node = getPartNode(ESM::PRT_Weapon))
+        {
+            const auto& mesh = getCachedParryWeaponMesh(node);
+            if (mesh.tip > 0.f)
+            {
+                if (baseOut)
+                    *baseOut = mesh.base;
+                return mesh.tip;
+            }
+        }
+        return getNpcWeaponTip();
+    }
+
+    bool WeaponActorAnimation::supportsNpcUnarmedSweep() const
+    {
+        return getSweepMountNode(0u, ESM::RefId()) != nullptr || getSweepMountNode(1u, ESM::RefId()) != nullptr;
+    }
+
     void WeaponActorAnimation::configureWeaponSweep(const WeaponSweepRequest& request)
     {
         if (mSweepRequest.swingId != request.swingId)

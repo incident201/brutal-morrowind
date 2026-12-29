@@ -1117,6 +1117,54 @@ namespace MWMechanics
         return NpcPairedCombat::reach(mPtr, *mAnimation);
     }
 
+    float CharacterController::getNpcMeleeReach() const
+    {
+        if (!mAnimation || mPtr == getPlayer())
+            return 0.f;
+        if (const float paired = getNpcPairedReach(); paired > 0.f)
+            return paired;
+        if (!Settings::game().mBrutalEnabled || !Settings::game().mBrutalMeleeGeometry)
+            return 0.f;
+        if (!mPtr.getClass().hasInventoryStore(mPtr))
+            return 0.f;
+
+        ESM::RefId weapType;
+        const auto weaponSlot = getActiveWeapon(mPtr, &weapType);
+        const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const bool unarmed = weapType == ESM::WeaponType::HandToHand;
+
+        const float factor = mPtr.getCellRef().getScale();
+        osg::Vec3f scale(factor, factor, factor);
+        mPtr.getClass().adjustScale(mPtr, scale, true);
+        const float radius = MWBase::Environment::get().getWorld()->getHalfExtents(mPtr).y();
+
+        if (unarmed)
+        {
+            if (!mAnimation->supportsNpcUnarmedSweep())
+                return 0.f;
+            // Match WeaponSweep unarmed collider (synthetic hand + tipExtension 8 + forwardBias 22)
+            // plus ordinary punching hand extension (~28u) relative to actor root.
+            const float gap = 64.f * scale.x() - radius;
+            return std::clamp(gap, 30.f, 70.f);
+        }
+
+        if (weaponSlot == inv.end() || !isWeaponType(weapType)
+            || getWeaponType(weapType)->mWeaponClass != ESM::WeaponType::Melee)
+            return 0.f;
+
+        float base = 0.f;
+        const float tip = mAnimation->getNpcMeleeWeaponTip(&base);
+        if (tip <= 0.f)
+            return 0.f;
+        const float rawLen = std::max(0.f, tip - base);
+        // Mirror computeWeaponColliderAdjust NPC tipExtension (weaponsweep.cpp) so AI stops
+        // within real physical sweep reach of short/medium/long 1H weapons rather than vanilla 128u.
+        const float tipExt = std::clamp(rawLen > 1.f ? rawLen * 0.36f : 45.f * 0.36f, 8.f, 24.f);
+        constexpr float handExtension = 30.f;
+        const float gap = (handExtension + tip + tipExt) * scale.x() - radius;
+        return std::clamp(gap, 34.f, 250.f);
+    }
+
     bool CharacterController::isBrutalNpcDodging() const
     {
         switch (mBrutalNpcAction)

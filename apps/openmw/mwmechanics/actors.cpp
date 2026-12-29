@@ -2527,8 +2527,9 @@ namespace MWMechanics
                         stats.mBrutalExternalControlLock = externalControlLock;
                         stats.mBrutalExternalMeleeRange = luaControls && luaControls->mBrutalExternalAiManaged
                                 && stats.getDrawState() == DrawState::Weapon
-                            ? ctrl.getNpcPairedReach() : 0.f;
-                        stats.mBrutalExternalPlantedStrike = stats.mBrutalExternalMeleeRange > 0.f
+                            ? ctrl.getNpcMeleeReach() : 0.f;
+                        stats.mBrutalExternalPlantedStrike = luaControls && luaControls->mBrutalExternalAiManaged
+                            && stats.getDrawState() == DrawState::Weapon && ctrl.getNpcPairedReach() > 0.f
                             && ctrl.isBrutalMeleeAttackActive() && !ctrl.isBrutalNpcActionActive();
                     }
 

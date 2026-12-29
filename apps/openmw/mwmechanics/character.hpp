@@ -707,6 +707,7 @@ namespace MWMechanics
         bool hasBrutalNpcAction(BrutalNpcAction action) const;
         bool hasPairedNpcAction(BrutalNpcAction action) const;
         float getNpcPairedReach() const;
+        float getNpcMeleeReach() const;
         bool startNpcApproach(
             const NpcApproach& plan, const MWWorld::Ptr& target, float retreatSpeed, bool forced = false);
         bool isApproaching() const { return mBrutalApproach.active(); }

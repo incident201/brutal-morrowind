@@ -540,6 +540,8 @@ namespace MWRender
         std::string_view getNpcPairedFamily() const { return mNpcPairedFamily; }
         float getNpcWeaponTip() const { return mNpcWeaponTip; }
         float getNpcWeaponButt() const { return mNpcWeaponButt; }
+        virtual float getNpcMeleeWeaponTip(float* baseOut = nullptr) const { return mNpcWeaponTip; }
+        virtual bool supportsNpcUnarmedSweep() const { return false; }
         bool hasNpcPairedFamily() const { return !mNpcPairedFamily.empty(); }
         bool hasNpcPairedGroup(std::string_view group) const
         {

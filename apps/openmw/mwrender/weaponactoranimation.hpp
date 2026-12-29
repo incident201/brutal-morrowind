@@ -201,6 +201,8 @@ namespace MWRender
         bool sampleActorWeaponSweep(float duration, const osg::FrameStamp& frameStamp);
         virtual float shieldViewmodelFov() const { return 0.f; }
         const WeaponMeshGeometry& getCachedParryWeaponMesh(osg::Node* weaponNode) const;
+        float getNpcMeleeWeaponTip(float* baseOut = nullptr) const override;
+        bool supportsNpcUnarmedSweep() const override;
 
         // Global registry of actors currently in an active melee/wall sweep (eliminates split-brain distance cap
         // and eliminates per-frame 2048u idle actor scans).
