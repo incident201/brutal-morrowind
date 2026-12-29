@@ -362,11 +362,11 @@ namespace MWRender
             const auto shaftAtHand
                 = clearance.center + clearance.axis * ((knuckles - clearance.center) * clearance.axis);
             const float outerRadius = std::max(thickness, clearance.radius);
+            const bool cylinderWrap = !clearance.surface && !clearance.plane && clearance.radius > 0.f
+                && !clearance.thumbTarget;
             const osg::Vec3f target = clearance.thumbTarget.value_or(
                 (clearance.plane ? knuckles + along * 2.f + normal * .45f
-                                 : (!clearance.surface && clearance.radius > thickness + .5f
-                                       ? shaftAtHand - normal * (outerRadius * .45f) + along * (outerRadius * 1.08f)
-                                       : shaftAtHand + normal * (thickness * .56f + .1f) + along * (thickness * .74f)))
+                                 : shaftAtHand + normal * (thickness * .56f + .1f) + along * (thickness * .74f))
                 + axis * (side * 1.45f));
             osg::Matrixf parent = hand;
             const std::array<std::string, 3> names{ std::string(prefix) + "0", std::string(prefix) + "01",
@@ -390,7 +390,14 @@ namespace MWRender
                     break;
                 const osg::Matrixf local = bone->second->getMatrix();
                 const osg::Matrixf world = local * parent;
-                auto desired = fitChain ? brace[joint] : target - world.getTrans();
+                const osg::Vec3f jointTarget = cylinderWrap
+                    ? (joint == 0
+                              ? shaftAtHand - normal * (outerRadius * 1.05f) + along * (outerRadius * .15f)
+                                  + axis * (side * 1.25f)
+                              : shaftAtHand - normal * (outerRadius * .35f) + along * (outerRadius * 1.35f)
+                                  + axis * (side * .85f))
+                    : target;
+                auto desired = fitChain ? brace[joint] : jointTarget - world.getTrans();
                 if (desired.normalize() < .001f)
                     break;
                 const auto child = joint + 1 < names.size() ? nodes.find(names[joint + 1]) : nodes.end();
@@ -695,8 +702,7 @@ namespace MWRender
         const auto& nodes = getNodeMap();
         const bool wrapsShaft = grip.narrowEnd || grip.shaft;
         const bool fists = grip.shaft || grip.shieldStraps;
-        const float shaftOffset = grip.shaft
-            ? grip.thickness + ((grip.uprightShaft && !grip.uprightLight) ? .65f : 1.25f) : 0.f;
+        const float shaftOffset = grip.shaft ? grip.thickness + (grip.uprightShaft ? .65f : 1.21f) : 0.f;
         const float shaftSign = grip.uprightShaft && !grip.uprightLight
             && grip.contact[grip.lengthAxis] > grip.center[grip.lengthAxis]
             ? -1.f : 1.f;
@@ -1308,7 +1314,7 @@ namespace MWRender
                     position = midpoint - rotation * pivot;
                 if (grip.shaft)
                     heldClearance = { midpoint, span,
-                        grip.thickness + (grip.uprightLight ? .85f : .32f), false };
+                        grip.thickness + (grip.uprightLight ? .38f : .32f), false };
             }
             else
                 soloPose(hands[0]);
@@ -1837,9 +1843,13 @@ namespace MWRender
                 }
                 if (wrapsShaft || grip.shield || grip.surface)
                 {
+                    float thumbTurn = (fists ? .84f : .65f) * graspWeight;
                     if (grip.uprightLight && grip.shaft && !clearance.surface && !clearance.plane)
-                        clearance.radius = grip.thickness + 1.05f;
-                    closeGripThumb(nodes, prefix, hand, palms[i], thickness, (fists ? .84f : .65f) * graspWeight,
+                    {
+                        clearance.radius = grip.thickness + .52f;
+                        thumbTurn = .92f * graspWeight;
+                    }
+                    closeGripThumb(nodes, prefix, hand, palms[i], thickness, thumbTurn,
                         clearance, setFinger);
                 }
             }
