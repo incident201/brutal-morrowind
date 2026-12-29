@@ -328,8 +328,9 @@ namespace MWPhysics
         struct FallingHit
         {
             JPH::BodyID actor, source;
-            osg::Vec3f point, velocity;
+            osg::Vec3f point, velocity, normal;
             float speed;
+            bool overhead;
         };
         std::vector<FallingHit> takeFallingHits() { return std::exchange(mFallingHits, {}); }
 

@@ -322,6 +322,120 @@ namespace MWPhysics
                 }
             }
         }
+        // Preserve the narrow central stem of tall floor candelabra and lamp stands.
+        // A single convex hull spans directly from the wide tripod base to the wide
+        // upper candle crown, creating a solid prism that falsely collides with the
+        // first-person camera sphere and nearby geometry along the slender pole.
+        if (!release && hull.mPoints.size() >= 12)
+        {
+            const JPH::Vec3 ext = bounds.GetExtent();
+            const float maxHoriz = std::max(ext.GetX(), ext.GetY());
+            const float height = bounds.mMax.GetZ() - bounds.mMin.GetZ();
+            if (height >= 40.f && maxHoriz >= 6.f && ext.GetZ() >= maxHoriz * 1.4f)
+            {
+                const float zMin = bounds.mMin.GetZ();
+                const float zMax = bounds.mMax.GetZ();
+                const JPH::Vec3 center = bounds.GetCenter();
+                const float baseCutZ = zMin + height * 0.24f;
+                const float crownCutZ = zMax - height * 0.24f;
+                float midMaxR = 0.f;
+                float baseMaxR = 0.f;
+                float crownMaxR = 0.f;
+                float stemSumX = 0.f, stemSumY = 0.f;
+                unsigned midCount = 0;
+                for (const auto& pt : hull.mPoints)
+                {
+                    const float r = std::hypot(pt.GetX() - center.GetX(), pt.GetY() - center.GetY());
+                    const float z = pt.GetZ();
+                    if (z <= baseCutZ)
+                        baseMaxR = std::max(baseMaxR, r);
+                    else if (z >= crownCutZ)
+                        crownMaxR = std::max(crownMaxR, r);
+                    else
+                    {
+                        midMaxR = std::max(midMaxR, r);
+                        stemSumX += pt.GetX();
+                        stemSumY += pt.GetY();
+                        ++midCount;
+                    }
+                }
+                const float stemLimit = maxHoriz * 0.48f;
+                const bool hasWideBase = baseMaxR >= maxHoriz * 0.65f;
+                const bool hasWideCrown = crownMaxR >= maxHoriz * 0.65f;
+                if ((hasWideBase || hasWideCrown) && midMaxR <= stemLimit)
+                {
+                    const float stemX = midCount > 0 ? (stemSumX / float(midCount)) : center.GetX();
+                    const float stemY = midCount > 0 ? (stemSumY / float(midCount)) : center.GetY();
+                    const float stemR = std::clamp(midMaxR > 0.f ? midMaxR : 2.f, 1.4f, stemLimit);
+                    const bool includeCrown = hasWideCrown || crownMaxR > stemR + 1.5f;
+                    const auto buildSection = [&](float zLo, float zHi, bool padUpward) -> JPH::ShapeRefC {
+                        JPH::ConvexHullShapeSettings sec;
+                        sec.mMaxConvexRadius = 0.05f;
+                        sec.mHullTolerance = 0.03f;
+                        float secMinZ = std::numeric_limits<float>::max();
+                        float secMaxZ = -std::numeric_limits<float>::max();
+                        for (const auto& pt : hull.mPoints)
+                        {
+                            if (pt.GetZ() >= zLo && pt.GetZ() <= zHi)
+                            {
+                                sec.mPoints.push_back(pt);
+                                secMinZ = std::min(secMinZ, pt.GetZ());
+                                secMaxZ = std::max(secMaxZ, pt.GetZ());
+                            }
+                        }
+                        if (sec.mPoints.size() < 4)
+                            return {};
+                        if (secMaxZ - secMinZ < 1.2f)
+                        {
+                            const float dz = (1.2f - (secMaxZ - secMinZ)) * (padUpward ? 1.f : -1.f);
+                            const std::size_t n = sec.mPoints.size();
+                            sec.mPoints.reserve(n * 2);
+                            for (std::size_t i = 0; i < n; ++i)
+                                sec.mPoints.push_back(sec.mPoints[i] + JPH::Vec3(0.f, 0.f, dz));
+                        }
+                        auto res = sec.Create();
+                        if (res.IsValid() && res.Get()->GetVolume() > 0.0001f)
+                            return res.Get();
+                        return {};
+                    };
+
+                    // Use an octagonal prism for the central stem so it stays
+                    // watertight even when the NIF shaft only has end-cap rings.
+                    const float stemLoZ = hasWideBase ? (zMin + height * 0.10f) : zMin;
+                    const float stemHiZ = includeCrown ? (zMax - height * 0.10f) : zMax;
+                    JPH::ConvexHullShapeSettings stemHull;
+                    stemHull.mMaxConvexRadius = 0.05f;
+                    stemHull.mHullTolerance = 0.03f;
+                    stemHull.mPoints.reserve(16);
+                    for (int k = 0; k < 8; ++k)
+                    {
+                        const float angle = float(k) * (2.f * 3.14159265f / 8.f);
+                        const float px = stemX + std::cos(angle) * stemR;
+                        const float py = stemY + std::sin(angle) * stemR;
+                        stemHull.mPoints.push_back(JPH::Vec3(px, py, stemLoZ));
+                        stemHull.mPoints.push_back(JPH::Vec3(px, py, stemHiZ));
+                    }
+                    auto stemRes = stemHull.Create();
+                    JPH::ShapeRefC baseShape
+                        = hasWideBase ? buildSection(zMin - 0.1f, baseCutZ, true) : JPH::ShapeRefC{};
+                    JPH::ShapeRefC crownShape
+                        = includeCrown ? buildSection(crownCutZ, zMax + 0.1f, false) : JPH::ShapeRefC{};
+                    if (stemRes.IsValid() && stemRes.Get()->GetVolume() > 0.0001f
+                        && (!hasWideBase || baseShape) && (!includeCrown || crownShape))
+                    {
+                        JPH::StaticCompoundShapeSettings compound;
+                        if (baseShape)
+                            compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), baseShape);
+                        compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), stemRes.Get());
+                        if (crownShape)
+                            compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), crownShape);
+                        auto compoundRes = compound.Create();
+                        if (compoundRes.IsValid() && compoundRes.Get()->GetVolume() > 0.0001f)
+                            return compoundRes.Get();
+                    }
+                }
+            }
+        }
         // Razor-thin blades, plates and parchment sheets can have a collision
         // half-thickness < 0.3u, allowing heavy contacts to push their COM across
         // a one-sided static floor triangle in a single solver step. Guarantee a

@@ -207,6 +207,7 @@ namespace MWPhysics
         mSuperKickVictims.clear();
         mPushRagdolls.clear();
         mKickWatches.clear();
+        mDynamicImpactCooldowns.clear();
         if (mTaskScheduler)
             mTaskScheduler->clearContainerMassCache();
     }
@@ -226,6 +227,7 @@ namespace MWPhysics
         mSuperKickSources.clear();
         mSuperKickVictims.clear();
         mKickWatches.clear();
+        mDynamicImpactCooldowns.clear();
         mWalkingFeet.clear();
         mRagdolls.clear();
         mActors.clear();
@@ -881,6 +883,7 @@ namespace MWPhysics
         for (auto& [ref, push] : mPushRagdolls)
             if (push.attacker == ptr) push.attacker = {};
         mKickWatches.erase(ptr.mRef);
+        mDynamicImpactCooldowns.erase(ptr.mRef);
         mRagdollAnimation.erase(ptr.mRef);
         if (auto foundObject = mObjects.find(ptr.mRef); foundObject != mObjects.end())
         {
@@ -925,6 +928,9 @@ namespace MWPhysics
             { sample.key() = updated.mRef; mRagdollAnimation.insert(std::move(sample)); }
         if (auto watch=mKickWatches.extract(old.mRef); !watch.empty())
         { watch.key()=updated.mRef; watch.mapped().actor=updated; mKickWatches.insert(std::move(watch)); }
+        if (old.mRef != updated.mRef)
+            if (auto cd = mDynamicImpactCooldowns.extract(old.mRef); !cd.empty())
+            { cd.key() = updated.mRef; mDynamicImpactCooldowns.insert(std::move(cd)); }
         if (auto found = mRagdolls.find(old.mRef); found != mRagdolls.end())
         {
             found->second->updatePtr(updated);
@@ -2303,17 +2309,18 @@ namespace MWPhysics
 
     namespace
     {
-        float fallingMass(const JPH::Body& source, float downSpeed, const Ragdoll* ragdoll)
+        float impactMass(const JPH::Body& source, const JPH::Vec3& impactDir, float impactSpeed, const Ragdoll* ragdoll)
         {
             const float inv = inverseMass(source);
-            if (!(inv > 0.f))
+            if (!(inv > 0.f) || !(impactSpeed > 0.f))
                 return 0.f;
             float mass = 1.f / inv;
             if (!ragdoll)
                 return mass;
 
-            // A foot often arrives first. Count the downward momentum still
-            // following it through the joints, never a severed or resting part.
+            // A limb often arrives first. Count the coherent momentum still
+            // following it through the joints along the impact direction, never
+            // a severed or resting part.
             const auto& links = ragdoll->getCollisionBodies();
             const auto hit = std::find(links.begin(), links.end(), &source);
             if (hit == links.end())
@@ -2325,7 +2332,7 @@ namespace MWPhysics
                 if (link == &source || !link->IsActive() || ragdoll->fragmentIndex(i) != fragment)
                     continue;
                 if (const float invMass = inverseMass(*link); invMass > 0.f)
-                    mass += std::clamp(-link->GetLinearVelocity().GetZ() / downSpeed, 0.f, 1.f) / invMass;
+                    mass += std::clamp(link->GetLinearVelocity().Dot(impactDir) / impactSpeed, 0.f, 1.f) / invMass;
             }
             return mass;
         }
@@ -2336,6 +2343,17 @@ namespace MWPhysics
         const auto hits = mTaskScheduler->takeFallingHits();
         if (hits.empty() || !Settings::game().mBrutalEnabled)
             return;
+
+        // Deduplicate multiple manifolds against the same target in one physics batch,
+        // keeping the strongest reaction (knockdown over stagger, then highest transfer).
+        struct ResolvedHit
+        {
+            MWWorld::Ptr ptr;
+            PhysicsTaskScheduler::FallingHit hit;
+            FallingImpact::Reaction reaction = FallingImpact::Reaction::None;
+            float transferred = 0.f;
+        };
+        std::unordered_map<const MWWorld::LiveCellRefBase*, ResolvedHit> strongest;
 
         // Jolt has finished this batch. Moving references or dropping equipment
         // can remove a body between hits, so resolve the generation each time.
@@ -2350,8 +2368,8 @@ namespace MWPhysics
             if (!holder)
                 continue;
             const auto ptr = holder->getPtr();
-            if (ptr.isEmpty() || ptr.getType() != ESM::REC_NPC_ || ptr == MWMechanics::getPlayer()
-                || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+            if (ptr.isEmpty() || (ptr.getType() != ESM::REC_NPC_ && ptr.getType() != ESM::REC_CREA)
+                || ptr == MWMechanics::getPlayer() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
                 continue;
             const auto* actor = getActor(ptr);
             const auto& stats = ptr.getClass().getCreatureStats(ptr);
@@ -2375,13 +2393,45 @@ namespace MWPhysics
             else if (Layers::group(source->GetObjectLayer()) != Layers::PROP)
                 continue;
 
-            const float mass = fallingMass(*source, -hit.velocity.z(), ragdoll);
-            const float speed = FallingImpact::transfer(mass, hit.speed);
-            if (speed <= 0.f)
+            const JPH::Vec3 impactDir = hit.overhead
+                ? JPH::Vec3(0.f, 0.f, -1.f)
+                : Misc::Convert::toJolt<JPH::Vec3>(hit.normal).NormalizedOr(JPH::Vec3(0.f, 0.f, -1.f));
+            const float mass = impactMass(*source, impactDir, hit.overhead ? -hit.velocity.z() : hit.speed, ragdoll);
+            float targetMass = FallingImpact::StandingMass;
+            if (ptr.getType() == ESM::REC_CREA)
+            {
+                if (const auto* rig = findCreatureRig(ptr))
+                {
+                    const auto* baseNode = ptr.getRefData().getBaseNode();
+                    const float kScale = std::clamp(
+                        rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f), 0.2f, 2.f);
+                    targetMass = FallingImpact::StandingMass / kScale;
+                }
+            }
+            const auto reaction = FallingImpact::evaluate(mass, hit.speed, hit.overhead, targetMass);
+            if (reaction == FallingImpact::Reaction::None)
+                continue;
+            const float transferred = FallingImpact::transfer(mass, hit.speed, targetMass);
+            auto [it, inserted] = strongest.try_emplace(ptr.mRef, ResolvedHit{ ptr, hit, reaction, transferred });
+            if (!inserted)
+            {
+                const bool better = static_cast<int>(reaction) > static_cast<int>(it->second.reaction)
+                    || (reaction == it->second.reaction && (hit.overhead && !it->second.hit.overhead))
+                    || (reaction == it->second.reaction && hit.overhead == it->second.hit.overhead
+                        && transferred > it->second.transferred);
+                if (better)
+                    it->second = ResolvedHit{ ptr, hit, reaction, transferred };
+            }
+        }
+
+        for (const auto& [ref, entry] : strongest)
+        {
+            const auto& ptr = entry.ptr;
+            const auto& hit = entry.hit;
+            const float speed = entry.transferred;
+            if (entry.reaction == FallingImpact::Reaction::Stagger && mDynamicImpactCooldowns.contains(ref))
                 continue;
 
-            // A vertical hit buckles the knees. Give it a small horizontal
-            // component away from the contact to start the fall.
             auto away = ptr.getRefData().getPosition().asVec3() - hit.point;
             away.z() = 0.f;
             if (away.normalize() < 1.f)
@@ -2389,13 +2439,44 @@ namespace MWPhysics
                 const float yaw = ptr.getRefData().getPosition().rot[2];
                 away.set(-std::sin(yaw), -std::cos(yaw), 0.f);
             }
-            osg::Vec3f sideways(hit.velocity.x(), hit.velocity.y(), 0.f);
-            sideways *= speed / std::max(-hit.velocity.z(), sideways.length());
-            sideways += away * 38.f;
-            if (sideways.length2() < 1.f)
-                sideways = away;
-            const osg::Vec3f velocity(sideways.x(), sideways.y(), -speed);
-            applyNpcKickImpl(ptr, velocity, {}, false, true, false, false, {}, &hit.point);
+
+            if (hit.overhead)
+            {
+                // A vertical hit buckles the knees. Give it a small horizontal
+                // component away from the contact to start the fall.
+                osg::Vec3f sideways(hit.velocity.x(), hit.velocity.y(), 0.f);
+                sideways *= speed / std::max(-hit.velocity.z(), sideways.length());
+                sideways += away * 38.f;
+                if (sideways.length2() < 1.f)
+                    sideways = away;
+                const osg::Vec3f velocity(sideways.x(), sideways.y(), -speed);
+                applyNpcKickImpl(ptr, velocity, {}, false, true, false, false, {}, &hit.point);
+                mDynamicImpactCooldowns[ref] = 0.35f;
+            }
+            else
+            {
+                osg::Vec3f horiz(hit.velocity.x(), hit.velocity.y(), 0.f);
+                if (horiz.normalize() < 1e-3f)
+                {
+                    horiz.set(hit.normal.x(), hit.normal.y(), 0.f);
+                    if (horiz.normalize() < 1e-3f)
+                        horiz = away;
+                }
+                if (entry.reaction == FallingImpact::Reaction::Knockdown)
+                {
+                    const float knockSpeed = std::clamp(speed * 2.6f, 175.f, 340.f);
+                    const osg::Vec3f velocity = horiz * knockSpeed + osg::Vec3f(0.f, 0.f, knockSpeed * 0.16f);
+                    applyNpcKickImpl(ptr, velocity, {}, false, true, false, false, {}, &hit.point);
+                    mDynamicImpactCooldowns[ref] = 0.35f;
+                }
+                else
+                {
+                    const float staggerSpeed = std::clamp(speed * 3.8f, 120.f, 260.f);
+                    const osg::Vec3f velocity = horiz * staggerSpeed + osg::Vec3f(0.f, 0.f, staggerSpeed * 0.22f);
+                    applyNpcKickImpl(ptr, velocity, {}, false, false, false, false, {}, &hit.point);
+                    mDynamicImpactCooldowns[ref] = 0.30f;
+                }
+            }
         }
     }
 
@@ -3195,6 +3276,7 @@ namespace MWPhysics
                 MWBase::Environment::get().getMechanicsManager()->forceStateUpdate(actor);
             }
             mKickWatches.clear();
+            mDynamicImpactCooldowns.clear();
             mWalkingFeet.clear();
             return;
         }
@@ -3235,6 +3317,14 @@ namespace MWPhysics
         // (alpha=1) or a newly completed batch (residual alpha), depending on
         // worker timing. Include bodies just created by a ledge watch, wait once
         // for the whole group, then select one deterministic residual clock.
+        for (auto it = mDynamicImpactCooldowns.begin(); it != mDynamicImpactCooldowns.end();)
+        {
+            it->second -= duration;
+            if (it->second <= 0.f)
+                it = mDynamicImpactCooldowns.erase(it);
+            else
+                ++it;
+        }
         processSuperKickContacts();
         processFallingHits();
         updateFootContacts();

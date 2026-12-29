@@ -717,6 +717,7 @@ namespace MWPhysics
         std::deque<std::uint64_t> mSuperKickIdOrder;
         struct KickWatch { MWWorld::Ptr actor, attacker; osg::Vec3f direction; float age=0.f; float lift=0.f; };
         std::unordered_map<const MWWorld::LiveCellRefBase*, KickWatch> mKickWatches;
+        std::unordered_map<const MWWorld::LiveCellRefBase*, float> mDynamicImpactCooldowns;
         ObjectMap mObjects;
         void initScenery(Object& object);
         std::map<std::string, std::shared_ptr<const SceneryShape>, std::less<>> mSceneryShapes;

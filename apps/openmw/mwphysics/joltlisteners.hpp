@@ -42,6 +42,8 @@ namespace MWPhysics
             float closingSpeed;
             float depth;
             bool fallingImpact;
+            bool directImpact;
+            float sourceIntoActor;
             float propNudge;
             std::uint64_t sequence;
         };
@@ -395,10 +397,13 @@ namespace MWPhysics
                 // Light furniture stays solid unless deeply overlapped so slides
                 // can still push sleeping crates; loose clutter yields and gets
                 // a small horizontal nudge after the step. Keep real thrown,
-                // incoming, underfoot, and overhead impacts.
+                // incoming (including fast kicked props that penetrate past the
+                // speculative margin in one step), underfoot, and overhead impacts.
                 const bool lateralContact = towardsProp.GetZ() >= -0.35f && towardsProp.GetZ() <= 0.35f;
                 const bool deepOverlap = manifold.mPenetrationDepth > mSpeculativeContactDistance;
-                const bool incoming = prop.GetLinearVelocity().Dot(towardsProp) < -1.f && !deepOverlap;
+                const float propIntoActor = -prop.GetLinearVelocity().Dot(towardsProp);
+                const bool fastIncoming = propIntoActor >= 60.f;
+                const bool incoming = fastIncoming || (propIntoActor > 1.f && !deepOverlap);
                 const bool isProp = prop.GetObjectLayer() == ObjectLayers::PROP;
                 const bool isFurniture = prop.GetObjectLayer() == ObjectLayers::FURNITURE;
                 const bool heavyFurniture = isFurniture && prop.IsDynamic()
@@ -415,6 +420,11 @@ namespace MWPhysics
                         propNudge = std::clamp(actor.GetLinearVelocity().Dot(lateral) * .25f, 0.f, 110.f);
                     }
                 }
+                else if (lateralContact && fastIncoming && deepOverlap)
+                {
+                    // Avoid an exaggerated elastic rebound off an infinite-mass kinematic hull.
+                    settings.mCombinedRestitution = std::min(settings.mCombinedRestitution, 0.1f);
+                }
                 // Keep props from sticking flat on top of an actor's bounding box crown.
                 else if (towardsProp.GetZ() > 0.35f || point.GetZ() > actor.GetCenterOfMassPosition().GetZ() + 24.f)
                 {
@@ -427,35 +437,43 @@ namespace MWPhysics
                 && (!added
                     || (a.GetObjectLayer() != ObjectLayers::RAGDOLL && b.GetObjectLayer() != ObjectLayers::RAGDOLL)))
                 return;
-            // Capture the incoming speed before the solver bounces a falling
-            // object off the kinematic actor. Do not enqueue ordinary leg or
-            // floor contacts from a pile of resting ragdolls.
+            // Capture the incoming speed before the solver bounces a falling or
+            // fast-moving body off the kinematic actor. Do not enqueue ordinary
+            // leg or floor contacts from a pile of resting ragdolls.
             const bool actorFirst = a.GetObjectLayer() == ObjectLayers::ACTOR;
+            const bool hasActor = actorFirst || b.GetObjectLayer() == ObjectLayers::ACTOR;
             const auto& source = actorFirst ? b : a;
             const auto layer = source.GetObjectLayer();
-            const bool overhead = (actorFirst || b.GetObjectLayer() == ObjectLayers::ACTOR) && !settings.mIsSensor
+            const auto normal = manifold.mWorldSpaceNormal;
+            const auto towardsActor = actorFirst ? -normal : normal;
+            const float sourceIntoActor = hasActor ? source.GetLinearVelocity().Dot(towardsActor) : 0.f;
+            const bool dynamicActorCandidate = hasActor && !settings.mIsSensor
                 && (layer == ObjectLayers::RAGDOLL || Layers::group(layer) == Layers::PROP)
                 && !ObjectLayers::isHeld(layer)
-                && source.IsDynamic() && source.GetLinearVelocity().GetZ() <= -FallingImpact::MinimumSpeed;
+                && source.IsDynamic()
+                && (source.GetLinearVelocity().GetZ() <= -FallingImpact::MinimumSpeed
+                    || sourceIntoActor >= FallingImpact::MinimumSpeed);
             const bool isFlying = !mFlyingBodyIds.empty() && (isFlyingBody(a.GetID()) || isFlyingBody(b.GetID()));
             const bool ordinary = foot || isFlying || Layers::group(a.GetObjectLayer()) == Layers::PROP
                 || Layers::group(b.GetObjectLayer()) == Layers::PROP;
-            if (!ordinary && !overhead)
+            if (!ordinary && !dynamicActorCandidate)
                 return;
             const auto point = manifold.GetWorldSpaceContactPointOn1(0);
-            const auto normal = manifold.mWorldSpaceNormal;
             const auto speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(normal);
             if (!foot && !isFlying && speed < 20.f)
                 return;
             bool falling = false;
-            if (overhead)
+            bool direct = false;
+            if (dynamicActorCandidate)
             {
                 const auto& bounds = (actorFirst ? a : b).GetWorldSpaceBounds();
                 falling = FallingImpact::fromAbove(actorFirst ? normal.GetZ() : -normal.GetZ(),
                     float(point.GetZ() - bounds.GetCenter().GetZ()), bounds.GetExtent().GetZ(),
                     -source.GetLinearVelocity().GetZ(), speed);
+                if (!falling)
+                    direct = FallingImpact::directImpact(sourceIntoActor, speed);
             }
-            if (!ordinary && !falling)
+            if (!ordinary && !falling && !direct)
                 return;
             const std::size_t shardIndex = (a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size();
             mStatsShards[shardIndex].queued.fetch_add(1, std::memory_order_relaxed);
@@ -463,7 +481,8 @@ namespace MWPhysics
             auto& queue = mQueues[shardIndex];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
-                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, propNudge, seq });
+                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, direct, sourceIntoActor, propNudge,
+                seq });
         }
 
         std::atomic<std::uint64_t> mSequence{ 0 };

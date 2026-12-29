@@ -1035,7 +1035,8 @@ namespace MWRender
             }
             if (!nearFloor)
             {
-                const auto lower = up * ((broad ? 14.f : 52.f) * (1.f - getHeldGripOpacity()) * (1.f - raiseWeight));
+                const auto lower = up
+                    * (((broad || grip.uprightLight) ? 14.f : 52.f) * (1.f - getHeldGripOpacity()) * (1.f - raiseWeight));
                 position -= lower;
                 center -= lower;
                 for (unsigned i = 0; i < (grip.dual ? 2u : 1u); ++i)
@@ -1102,10 +1103,21 @@ namespace MWRender
             // Keep the eye outside the prop's oriented render envelope. A
             // world-axis AABB grows as the player turns and can falsely reject
             // an unchanged grip, forcing a sudden switch to another pose.
-            const auto delta = rotation.inverse() * -position - grip.center;
+            // Tall stemmed lights use a compound base+stem+crown hull tested in
+            // clear(); check only the stem width here so wide tripod feet and
+            // upper candle arms do not falsely reject the carry pose at eye height.
+            const bool stemmedLight = grip.uprightLight && grip.uprightShaft;
+            const osg::Vec3f boxCenter = stemmedLight
+                ? osg::Vec3f(grip.contact.x(), grip.contact.y(), grip.center.z())
+                : grip.center;
+            const osg::Vec3f boxHalf = stemmedLight
+                ? osg::Vec3f(std::min(grip.half.x(), grip.thickness + 1.5f),
+                      std::min(grip.half.y(), grip.thickness + 1.5f), grip.half.z())
+                : grip.half;
+            const auto delta = rotation.inverse() * -position - boxCenter;
             osg::Vec3f outside;
             for (unsigned axis = 0; axis < 3; ++axis)
-                outside[axis] = delta[axis] - std::clamp(delta[axis], -grip.half[axis], grip.half[axis]);
+                outside[axis] = delta[axis] - std::clamp(delta[axis], -boxHalf[axis], boxHalf[axis]);
             if (outside.length2() >= 36.f)
                 return true;
             if (separation)
@@ -1219,7 +1231,7 @@ namespace MWRender
                     anchors[0] += right * shaftOffset;
                     // The supporting palm carries the shaft across the pad below the fingers.
                     anchors[1] += left * (shaftOffset + .52f);
-                    if ((right + left).length2() > .01f)
+                    if ((right + left).length2() > .01f && !(grip.uprightLight && grip.uprightShaft))
                         depth = right + left;
                 }
                 if (grip.shieldStraps)

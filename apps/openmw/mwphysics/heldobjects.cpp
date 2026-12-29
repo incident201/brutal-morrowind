@@ -651,19 +651,26 @@ namespace MWPhysics
                 }
                 return;
             }
-            if (contact.fallingImpact)
+            if (contact.fallingImpact || contact.directImpact)
             {
                 const bool firstActor = first == ObjectLayers::ACTOR;
                 const auto* source = firstActor ? contact.b : contact.a;
                 const auto* actor = firstActor ? contact.a : contact.b;
                 const auto velocity = firstActor ? contact.velocityB : contact.velocityA;
+                const auto towardsActor = firstActor ? -contact.normal : contact.normal;
                 // A deliberate throw already has a hit, damage and reaction
                 // path. Keep ownership even after another link has hit.
                 if (std::none_of(mFlyingObjects.begin(), mFlyingObjects.end(), [&](const auto& flight) {
                         return std::find(flight.parts.begin(), flight.parts.end(), source) != flight.parts.end();
                     }))
+                {
+                    const float impactSpeed = contact.fallingImpact
+                        ? std::min(-velocity.GetZ(), contact.closingSpeed)
+                        : std::min(contact.sourceIntoActor, contact.closingSpeed);
                     mFallingHits.push_back({ actor->GetID(), source->GetID(), Misc::Convert::toOsg(contact.point),
-                        Misc::Convert::toOsg(velocity), std::min(-velocity.GetZ(), contact.closingSpeed) });
+                        Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(towardsActor), impactSpeed,
+                        contact.fallingImpact });
+                }
             }
             impact(contact, false);
             impact(contact, true);
