@@ -1,8 +1,7 @@
 Brutal Morrowind 0.6.0-preview.3
 ---------------------------------
 
-    Charge-vs-charge sword clinches and clinch disarms (#139): two opposing charged melee swings can lock blades when both meet the swing, combat, and strength checks; winning rolls once to disarm non-shielded opponents, and metal blades throw sparks from their contact point.
-    Paused clinch grind audio cleanly on its OpenAL source across menus, faded it out on contest end, fell back to armour impact sounds when Dark Messiah contact audio is missing, stopped sparks on wooden hafts, and shared the wounded rule for clinch disarms.
+    Charge-vs-charge sword clinches, disarms, and blade-lock effects (#139): two opposing charged melee swings can lock blades when both meet the swing, combat, and strength checks; winning rolls once to disarm non-shielded opponents, metal blades throw sparks from their contact point, and the grind audio pauses across menus and fades out on contest end.
     Froze held-object grip poses while paused and preserved race bone scale during grip blending (#145).
     Handled CAMERA_ONLY contacts chronologically, bounded thrown-weapon probes, guarded thin cloth overlays over stone/metal, removed synthetic floor bounce floors, expanded wood/cloth materials, and allowed sharp thrown weapons to stick in doors, furniture, and soft objects with host transform tracking (#146).
     Added upright vertical pole fitting and world-vertical carry orientation for tall candelabra and lamp stands (#147).
