@@ -5,32 +5,22 @@ Brutal Morrowind **0.6.0-preview.3** includes the following changes since **0.6.
 
 ## Added
 
-- **Charge-vs-charge sword clinches, disarms, and blade-lock effects (#139):** Two opposing charged melee swings (at least 80% strength, facing each other, with the opponent already in combat with the player and in its active swing window) can now lock blades into a clinch. Winning a clinch rolls once to disarm a non-shielded opponent based on strength/weapon-skill difference (0% / 10% / 20%, or 30% when wounded). Metal blades throw sparks from their contact point while locked (wooden spear/halberd hafts do not), and the clinch grind sound pauses cleanly across menus and fades out when the contest ends.
-- **Upright candelabra and lamp-stand grips (#147):** Added vertical pole fitting and world-vertical carry orientation for tall candelabra and lamp stands.
-- **Open-basin platter and bowl shapes (#148):** Recessed platters, plates, and bowls now use open-basin compound collision shapes, with prop promotion on 120 Hz half-steps and widened support wake bounds.
-- **Sharp thrown-weapon sticking (#146):** Sharp thrown weapons can now stick into doors, furniture, and soft objects and track the host object's transform.
+- **Charge-vs-charge sword clinches and disarms (#139):** Two opposing charged melee swings (at least 80% strength, facing each other, with the opponent already in combat with the player and in its active swing window) can now lock blades into a clinch. Winning a clinch rolls once to disarm a non-shielded opponent based on strength and weapon-skill difference (0% / 10% / 20%, or 30% when wounded). Metal blades throw sparks from their contact point while locked (wooden spear and halberd hafts do not), and the clinch grind sound pauses across menus and fades out when the contest ends.
+- **Upright candelabra and lamp-stand grips (#147):** Tall candelabra and lamp stands now use vertical pole grip fitting and stay upright when carried.
+- **Open-basin platter and bowl collision shapes (#148):** Recessed platters, plates, and bowls now use open-basin compound shapes so items sit inside them properly. Props also wake and promote reliably during 120 Hz half-steps and over wider support bounds.
+- **Sharp thrown-weapon sticking (#146):** Sharp thrown weapons can now stick into doors, furniture, and soft objects and move with the object they are stuck in.
 
 ## Fixed
 
 - **Held objects, bow shots, kicks and thrown weapons (#138, #145, #146):**
-  - Froze held-object grip poses while paused and preserved race bone scale during grip blending (#145).
-  - Converged first-person bow shots on the reticle, tightened projectile contact silhouette checks, and let physical projectiles continue past empty humanoid capsule margins instead of bouncing off as loose props (#138).
-  - Bridged the mid-low kick pelvis/reach trough, ignored floor grazes in kick sphere sweeps, and relaxed 200 FPS late-extension kick speed gates (#138).
-  - Handled `CAMERA_ONLY` contacts chronologically, bounded thrown-weapon surface probes, guarded thin cloth overlays over stone/metal, removed synthetic floor bounce floors, and expanded wood/cloth material classification (#146).
-- **Terrain, navmesh and Jolt stability (#141):**
-  - Fixed the `HeightfieldSurface` use-after-free crash root cause by retaining `LandObject` ownership across background `RecastMeshBuilder` work and Jolt heightfields, and fixed the matching `navmeshtool` `WorldspaceData` teardown order.
-  - Enabled C++ exception unwinding in Jolt so temporary `TransformedShape` references are released if a collector throws, fixed `SpatialJobQueue::pop()` rtree removal order, fixed `AsyncNavMeshUpdater` use-after-move, locked `TileCachedRecastMeshManager::getLimitedObjectsRange`, and hardened Recast/LZ4 deserialization and non-finite `VHGT` offsets.
-  - Activated exterior cells only after terrain collision is ready, preserved updated `Ptr` returns across cell border crossings (`initObjectInCell`, `AiWander`, `AiTravel`, `ResetActorsVisitor`, `brutalwallpins`), and hardened Jolt body/ragdoll/projectile safety and invalid released-equipment hull recovery.
-- **Save reload, inventory, dialogue and script fixes:**
-  - Fixed a null `Ptr` crash in `InventoryPreview` when reloading a save during a running game and cleared stale `InventoryPreview` animations on empty `Ptr`.
-  - Fixed `moveInto()` and `HitAction` when a live target temporarily has `count == 0` during a same-frame `teleport()`, preserved the source stack and script when a queued `moveInto` loses its destination, and validated async event handles with `isValid()` in Brutal Lua scripts.
-  - Fixed `ContainerStore` tombstone UAF in `World::removeContainerScripts()`, `ScriptManager` rehash safety, dangling `AiAvoidDoor` door refs, `core.sound.say` subtitle timing, disabled projectile caster attribution, `fFightStealing` integer read, and `World::getPlayerPtr()` null guards.
-  - Fixed `StateManager::deleteGame` last-slot deletion, skipped `.protected` markers for nonexistent save paths, cleaned up `GlobalMap` cameras and modal dialogs (`Alchemy`, `Enchanting`, `Repair`, `Recharge`, `Soulgem`, `MessageBoxManager`, `ItemChargeView`), cleared `DialogueManager` actor/choice state, and stopped retrying broken `menu_background.bik` every frame.
-- **Rendering, audio and threading fixes:**
-  - Fixed OpenAL stream teardown races, pooled `stopTrack`, FFmpeg `AVIOContext` UAF, and `MenuVideo` / video player thread races.
-  - Synchronized `L10n` cache, `Engine` GMST miss tracking, `Groundcover` template `ref_ptr`, `NpcAnimation` sword clinch contacts, and `ShaderManager` hot-reload locking; guarded single-axis zero window resizes and viewer threading around `SDL_WINDOWEVENT_SIZE_CHANGED`.
-  - Hardened `mwrender` (`PostProcessor`, `MWShadowTechnique`, `CompositeMapRenderer`, `RigGeometry`, `CutSurface`, `CutRim`, `BloodDecalBinCallback`, `SkyManager`, `ObjectPaging`, `DynamicRigidBatcher`), `components/nif` & `nifosg` (bounded reserves, NaN/div-by-zero guards, YAML null shorthand), `resource`, `terrain`, `myguiplatform`, and `vfs` iterators.
-  - Consumed pending FBO invalidation on initial creation, reverted coarse preload mutexes so unrelated chunks preload in parallel, and restored `LoadingScreen` continuous framebuffer capture after first use (restoring throughput in Narsis on RTX 3060 laptops).
+  - Held-object grip poses now stay frozen while the game is paused and preserve race bone scale during grip blending (#145).
+  - First-person bow shots now converge on the reticle, projectile contact checks follow tighter actor silhouettes, and arrows/bolts continue past empty humanoid capsule margins instead of bouncing off as loose props (#138).
+  - Bridged the mid-low kick pelvis and reach trough, ignored floor grazes in kick sweeps, and relaxed late-extension kick speed gates at high frame rates (200 FPS) (#138).
+  - Fixed chronological `CAMERA_ONLY` contacts, bounded thrown-weapon surface probes, thin cloth overlays over stone/metal, artificial floor bounces, and expanded wood/cloth surface materials (#146).
+- **Terrain and navmesh crashes (#141):** Fixed a use-after-free crash in `HeightfieldSurface` (and the matching `navmeshtool` teardown order) when terrain chunks unload while background navmesh workers are running. Hardened navmesh caching, `SpatialJobQueue`, Recast/LZ4 deserialization, and enabled C++ exception unwinding in Jolt so temporary shape references are released if a collector throws.
+- **Exterior cell loading and world lifetimes:** Exterior cells now activate only after terrain collision is ready, `Ptr` updates are preserved across exterior cell border crossings, and dangling references in `ContainerStore` script cleanup, `ScriptManager`, and `AiAvoidDoor` are fixed.
+- **Save reload, UI and Lua safety:** Fixed a null `Ptr` crash in the inventory preview when reloading a save during a running game, preserved the source stack and script when a queued `moveInto` loses its destination, validated object handles in async Brutal Lua events, cleaned up global map cameras and modal dialogs on close/reload, and fixed `core.sound.say` subtitle timing and `menu_background.bik` retry loops.
+- **Audio, rendering and threading stability:** Fixed OpenAL stream teardown races, pooled `stopTrack`, FFmpeg `AVIOContext` UAF, and `MenuVideo` / video player thread races. Synchronized `L10n` caching, `Groundcover` template lifetimes, `ShaderManager` hot-reload locking, and window resize threading, and hardened `mwrender`, `mwphysics`, `components/nif`, `terrain`, `resource`, and `vfs` against invalid data, NaNs, and teardown races.
 
 ## Updating
 

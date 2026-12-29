@@ -2,17 +2,16 @@ Brutal Morrowind 0.6.0-preview.3
 ---------------------------------
 
     Charge-vs-charge sword clinches, disarms, and blade-lock effects (#139): two opposing charged melee swings can lock blades when both meet the swing, combat, and strength checks; winning rolls once to disarm non-shielded opponents, metal blades throw sparks from their contact point, and the grind audio pauses across menus and fades out on contest end.
-    Froze held-object grip poses while paused and preserved race bone scale during grip blending (#145).
-    Handled CAMERA_ONLY contacts chronologically, bounded thrown-weapon probes, guarded thin cloth overlays over stone/metal, removed synthetic floor bounce floors, expanded wood/cloth materials, and allowed sharp thrown weapons to stick in doors, furniture, and soft objects with host transform tracking (#146).
+    Held-object grip poses now stay frozen while paused and preserve race bone scale during grip blending (#145).
+    Handled CAMERA_ONLY contacts chronologically, bounded thrown-weapon probes, guarded thin cloth overlays over stone/metal, removed synthetic floor bounces, expanded wood/cloth materials, and allowed sharp thrown weapons to stick in doors, furniture, and soft objects while tracking the host transform (#146).
     Added upright vertical pole fitting and world-vertical carry orientation for tall candelabra and lamp stands (#147).
-    Built open-basin compound shapes for recessed platters, plates, and bowls, promoted props on 120 Hz half-steps, and widened support wake bounds (#148).
-    Converged first-person bow shots on the reticle, tightened projectile contact silhouette checks, continued physical projectiles past empty humanoid capsule margins, bridged the mid-low kick pelvis/reach trough, ignored floor grazes in kick sweeps, and relaxed 200 FPS late-extension kick speed gates (#138).
-    Fixed the HeightfieldSurface UAF crash root cause by retaining LandObject ownership across RecastMeshBuilder workers and Jolt heightfields (#141), fixed navmeshtool WorldspaceData destruction order, enabled C++ exception unwinding in Jolt, and hardened navmesh caching and SpatialJobQueue rtree removal.
-    Activated exterior cells only after terrain collision is ready, preserved updated Ptr returns across cell border crossings, and hardened Jolt/ragdoll/projectile teardown and invalid released-equipment hull recovery.
-    Fixed InventoryPreview null Ptr crash on save reload, moveInto()+teleport() same-frame regression, moveInto lost-destination preservation, ContainerStore tombstone UAF, ScriptManager rehash, dangling AiAvoidDoor refs, async Lua isValid() guards, and StateManager/modal dialog/GlobalMap cleanup.
-    Fixed OpenAL stream teardown races, pooled stopTrack, FFmpeg AVIOContext UAF, MenuVideo/video player thread races, and direct core.sound.say subtitles.
-    Synchronized L10n cache, GMST miss tracking, Groundcover template ref_ptr, sword clinch contacts, and ShaderManager hot-reload locking; guarded window resizes and hardened mwrender, nif/nifosg, terrain, resource, myguiplatform, and vfs safety.
-    Consumed pending FBO invalidation on initial creation, reverted coarse preload locks, and restored LoadingScreen continuous framebuffer capture after first use (recovering Narsis GPU throughput).
+    Built open-basin compound shapes for recessed platters, plates, and bowls, with prop promotion on 120 Hz half-steps and widened support wake bounds (#148).
+    Converged first-person bow shots on the reticle, tightened projectile contact silhouette checks, continued physical projectiles past empty humanoid capsule margins, bridged the mid-low kick pelvis/reach trough, ignored floor grazes in kick sweeps, and relaxed late-extension kick speed gates at high frame rates (#138).
+    Fixed the HeightfieldSurface UAF crash root cause (#141), navmeshtool WorldspaceData teardown order, Jolt C++ exception unwinding for temporary shapes, navmesh caching, and SpatialJobQueue rtree removal.
+    Activated exterior cells only after terrain collision is ready, preserved updated Ptr returns across exterior cell border crossings, and fixed dangling references in ContainerStore script cleanup, ScriptManager, and AiAvoidDoor.
+    Fixed InventoryPreview null Ptr crash on save reload, preserved source stack/script when a queued moveInto loses its destination, validated async Brutal Lua event handles, cleaned up global map cameras and modal dialogs, and fixed core.sound.say subtitle timing and broken menu_background.bik retries.
+    Fixed OpenAL stream teardown races, pooled stopTrack, FFmpeg AVIOContext UAF, and MenuVideo/video player thread races.
+    Synchronized L10n caching, Groundcover template lifetimes, ShaderManager hot-reload locking, and window resize threading, and hardened mwrender, mwphysics, components/nif, terrain, resource, and vfs safety.
     Dark Messiah import recipe 79 is unchanged from 0.6.0-preview.1 and 0.6.0-preview.2; no reimport is required when updating from preview.1 or preview.2. Updating from 0.5.2 or earlier requires Import and play once.
 
 Brutal Morrowind 0.6.0-preview.2
