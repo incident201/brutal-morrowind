@@ -114,43 +114,78 @@ namespace MWRender
                 const bool seat = surface->support == MWPhysics::GripSurface::Support::Seat;
                 const auto tip = seat ? inverse * (*thumbTarget - origin) : osg::Vec3f();
                 const float curl = std::clamp(lengths[1] / (radius + .5f), .22f, .62f);
-                for (float pitch : { 0.f, .33f, -.29f })
+                float bestPitch = 0.f, bestYaw = 0.f;
+                const auto evalArc = [&](float pitch, float yaw, std::array<osg::Vec3f, 3>& outTrial) {
+                    const float rise = pitch + (wrap ? -.19f : seat ? 0.f : .12f);
+                    const float angle = yaw + (seat ? .92f : .45f);
+                    const auto flat = across * std::cos(angle) + bend * std::sin(angle);
+                    const auto aim = flat * std::cos(rise) + above * std::sin(rise);
+                    float score = .4f * std::abs(yaw) + (seat ? .35f : .75f) * std::abs(pitch);
+                    auto p = start;
+                    for (unsigned j = 0; j < outTrial.size() && score < cost; ++j)
+                    {
+                        auto tangent = aim + (bend - above * .5f) * (.18f * (float(j) - 1.f));
+                        if (wrap)
+                        {
+                            // Oppose the fingers, sweeping around the
+                            // neck towards the index finger. Independent
+                            // projections can kink the tip away from it.
+                            const float a = yaw + curl * (float(j) - .6f);
+                            tangent = (inward * std::cos(a) + forward * std::sin(a)) * std::cos(rise)
+                                + above * std::sin(rise);
+                        }
+                        tangent.normalize();
+                        outTrial[j] = tangent;
+                        const float middle = surface->clearance(p + tangent * (.5f * lengths[j]));
+                        p += tangent * lengths[j];
+                        const float gap = std::min(middle, surface->clearance(p));
+                        score += seat
+                            ? 12.f * std::max(.42f - gap, 0.f) + 6.f * std::max(gap - .65f, 0.f)
+                            : 12.f * std::max(.88f - gap, 0.f) + .9f * std::max(gap - 1.05f, 0.f);
+                    }
+                    if (seat)
+                        score += 10.f * (p - tip).length();
+                    return score;
+                };
+                for (float pitch : (seat ? std::array<float, 3>{ -.70f, -.48f, -.25f } : std::array<float, 3>{ 0.f, .33f, -.29f }))
                     for (float yaw : { 0.f, -.21f, .22f, -.44f, .45f, -.68f, .67f, -.93f, -1.17f })
                     {
-                        const float rise = pitch + (wrap ? -.19f : seat ? .13f : .47f);
-                        const float angle = yaw + (seat ? .92f : .28f);
-                        const auto flat = across * std::cos(angle) + bend * std::sin(angle);
-                        const auto aim = flat * std::cos(rise) + above * std::sin(rise);
-                        float score = .4f * std::abs(yaw) + .75f * std::abs(pitch);
                         std::array<osg::Vec3f, 3> trial;
-                        auto p = start;
-                        for (unsigned j = 0; j < trial.size() && score < cost; ++j)
-                        {
-                            auto tangent = aim + (bend - above * .5f) * (.18f * (float(j) - 1.f));
-                            if (wrap)
-                            {
-                                // Oppose the fingers, sweeping around the
-                                // neck towards the index finger. Independent
-                                // projections can kink the tip away from it.
-                                const float a = yaw + curl * (float(j) - .6f);
-                                tangent = (inward * std::cos(a) + forward * std::sin(a)) * std::cos(rise)
-                                    + above * std::sin(rise);
-                            }
-                            tangent.normalize();
-                            trial[j] = tangent;
-                            const float middle = surface->clearance(p + tangent * (.5f * lengths[j]));
-                            p += tangent * lengths[j];
-                            const float gap = std::min(middle, surface->clearance(p));
-                            score += 12.f * std::max(.88f - gap, 0.f) + .32f * std::max(gap - 1.05f, 0.f);
-                        }
-                        if (seat)
-                            score += 2.f * (p - tip).length();
+                        const float score = evalArc(pitch, yaw, trial);
                         if (score < cost)
                         {
                             cost = score;
                             best = trial;
+                            bestPitch = pitch;
+                            bestYaw = yaw;
                         }
                     }
+                // Continuously refine the discrete grid winner so thumb bones never
+                // snap by 12-19 degrees across a single clearance threshold.
+                float pitchStep = .16f, yawStep = .11f;
+                for (int iter = 0; iter < 4; ++iter)
+                {
+                    const float cp = bestPitch, cy = bestYaw;
+                    for (float dp : { -pitchStep, 0.f, pitchStep })
+                        for (float dy : { -yawStep, 0.f, yawStep })
+                        {
+                            if (dp == 0.f && dy == 0.f)
+                                continue;
+                            const float tp = std::clamp(cp + dp, seat ? -.95f : -.55f, seat ? 0.f : .55f);
+                            const float ty = std::clamp(cy + dy, -1.35f, .85f);
+                            std::array<osg::Vec3f, 3> trial;
+                            const float score = evalArc(tp, ty, trial);
+                            if (score < cost)
+                            {
+                                cost = score;
+                                best = trial;
+                                bestPitch = tp;
+                                bestYaw = ty;
+                            }
+                        }
+                    pitchStep *= .5f;
+                    yawStep *= .5f;
+                }
                 for (auto& tangent : best)
                     tangent = inverse.inverse() * tangent;
                 return best;
@@ -230,6 +265,8 @@ namespace MWRender
                     u.normalize();
                     const auto v = original ^ u;
                     float score = std::min(gap(along), pad) + .25f * (along * original);
+                    float bestAngle = 0.f, bestPhi = 0.f;
+                    bool ringImproved = false;
                     for (int ring = 1; ring <= 4 && score < pad + .24f; ++ring)
                     {
                         const float angle = float(ring) * .28f;
@@ -243,7 +280,39 @@ namespace MWRender
                             {
                                 score = quality;
                                 along = trial;
+                                bestAngle = angle;
+                                bestPhi = phi;
+                                ringImproved = true;
                             }
+                        }
+                    }
+                    // Continuously refine the ring-search winner to prevent 16/45-degree flips.
+                    if (ringImproved)
+                    {
+                        float angleStep = .14f, phiStep = float(osg::PI_4) * .5f;
+                        for (int iter = 0; iter < 4; ++iter)
+                        {
+                            const float ca = bestAngle, cp = bestPhi;
+                            for (float da : { -angleStep, 0.f, angleStep })
+                                for (float dp : { -phiStep, 0.f, phiStep })
+                                {
+                                    if (da == 0.f && dp == 0.f)
+                                        continue;
+                                    const float ta = std::clamp(ca + da, 0.f, 1.25f);
+                                    const float tp = cp + dp;
+                                    const auto trial = reachable(
+                                        original * std::cos(ta) + (u * std::cos(tp) + v * std::sin(tp)) * std::sin(ta));
+                                    const float quality = std::min(gap(trial), pad) + .25f * (trial * original);
+                                    if (quality > score)
+                                    {
+                                        score = quality;
+                                        along = trial;
+                                        bestAngle = ta;
+                                        bestPhi = tp;
+                                    }
+                                }
+                            angleStep *= .5f;
+                            phiStep *= .5f;
                         }
                     }
                 }
@@ -307,27 +376,68 @@ namespace MWRender
                     const auto axis = direction(segment, world);
                     const float current = std::atan2(axis * normal, axis * forward);
                     const float target = osg::DegreesToRadians(open[joint] + (closed[joint] - open[joint]) * curl);
-                    const auto ideal = std::clamp(std::remainder(target - current, float(2 * osg::PI)), -.9f, .9f);
+                    const float maxDelta = (curl > .85f && !clearance.surface) ? 1.35f : .9f;
+                    const auto ideal = std::clamp(std::remainder(target - current, float(2 * osg::PI)), -.9f, maxDelta);
                     float delta = ideal;
                     if (clearance.radius > 0.f || clearance.plane || clearance.surface)
                     {
                         const float length = osg::Matrixf::transform3x3(segment, world).length() + .55f;
+                        const auto evalTrial = [&](float trial) {
+                            const auto along = osg::Quat(trial, lateral) * axis;
+                            const float ov = clearance.overlap(world.getTrans(), along, length);
+                            return std::pair{ std::abs(trial - ideal) + (clearance.surface ? 5.f : 12.f) * ov, ov };
+                        };
                         float bestScore = std::numeric_limits<float>::infinity();
                         const int steps = clearance.surface ? 10 : 12;
                         const float stepSize = clearance.surface ? .12f : .07f;
                         for (int i = 0; i <= 2 * steps; ++i)
                         {
                             const int step = clearance.surface ? (i % 2 ? -(i + 1) / 2 : i / 2) : i - steps;
-                            const float trial = std::clamp(ideal + float(step) * stepSize, -.9f, .9f);
-                            const auto along = osg::Quat(trial, lateral) * axis;
-                            const float score = std::abs(trial - ideal)
-                                + (clearance.surface ? 5.f : 12.f) * clearance.overlap(world.getTrans(), along, length);
+                            const float trial = std::clamp(ideal + float(step) * stepSize, -.9f, maxDelta);
+                            const auto [score, ov] = evalTrial(trial);
                             if (score < bestScore)
                             {
                                 bestScore = score;
                                 delta = trial;
                                 if (bestScore < .001f)
                                     break;
+                            }
+                        }
+                        // Refine discretely chosen angle with continuous bisection toward ideal
+                        // so fingers never staircase-jump by 0.07/0.12 rad across contact edges.
+                        if (std::abs(delta - ideal) > .001f)
+                        {
+                            const float dir = ideal > delta ? 1.f : -1.f;
+                            float lo = delta;
+                            float hi = std::clamp(delta + dir * stepSize, -.9f, maxDelta);
+                            if (dir > 0.f ? (hi > ideal) : (hi < ideal))
+                                hi = ideal;
+                            if (std::abs(hi - lo) > .001f)
+                            {
+                                float bestAngle = lo;
+                                float bestRefined = bestScore;
+                                const auto [hiScore, hiOv] = evalTrial(hi);
+                                if (hiScore < bestRefined)
+                                {
+                                    bestRefined = hiScore;
+                                    bestAngle = hi;
+                                }
+                                float a = lo, b = hi;
+                                for (int iter = 0; iter < 7; ++iter)
+                                {
+                                    const float mid = (a + b) * .5f;
+                                    const auto [mScore, mOv] = evalTrial(mid);
+                                    if (mScore < bestRefined)
+                                    {
+                                        bestRefined = mScore;
+                                        bestAngle = mid;
+                                    }
+                                    if (mOv <= .001f)
+                                        a = mid;
+                                    else
+                                        b = mid;
+                                }
+                                delta = bestAngle;
                             }
                         }
                     }
@@ -420,20 +530,42 @@ namespace MWRender
                 }
                 const float ideal = std::min(1.f, maxTurn / std::max(.001f, angle));
                 const float length = osg::Matrixf::transform3x3(segment, world).length() + .55f;
-                float bestScore = std::numeric_limits<float>::infinity(), weight = ideal;
-                const unsigned steps = clearance.surface ? 6u : 24u;
                 const float overlapWeight = clearance.surface ? 5.f : 12.f;
+                const auto evalWeight = [&](float trial) {
+                    osg::Quat sample;
+                    sample.slerp(trial, osg::Quat(), alignment);
+                    const float ov = clearance.overlap(world.getTrans(), sample * axisTurn, length);
+                    return std::pair{ (ideal - trial) * angle + overlapWeight * ov, ov };
+                };
+                float bestScore = std::numeric_limits<float>::infinity(), weight = ideal;
+                const unsigned steps = clearance.surface ? 10u : 24u;
                 for (unsigned step = 0; step <= steps; ++step)
                 {
                     const float trial = ideal * (1.f - float(step) / float(steps));
-                    osg::Quat sample;
-                    sample.slerp(trial, osg::Quat(), alignment);
-                    const float score = (ideal - trial) * angle
-                        + overlapWeight * clearance.overlap(world.getTrans(), sample * axisTurn, length);
+                    const auto [score, ov] = evalWeight(trial);
                     if (score < bestScore)
                     {
                         bestScore = score;
                         weight = trial;
+                    }
+                }
+                if (weight < ideal - .001f)
+                {
+                    float a = weight;
+                    float b = std::min(ideal, weight + ideal / float(steps));
+                    for (int iter = 0; iter < 7; ++iter)
+                    {
+                        const float mid = (a + b) * .5f;
+                        const auto [mScore, mOv] = evalWeight(mid);
+                        if (mScore < bestScore)
+                        {
+                            bestScore = mScore;
+                            weight = mid;
+                        }
+                        if (mOv <= .001f)
+                            a = mid;
+                        else
+                            b = mid;
                     }
                 }
                 turn.slerp(weight, osg::Quat(), alignment);
@@ -701,8 +833,9 @@ namespace MWRender
         }
         const auto& nodes = getNodeMap();
         const bool wrapsShaft = grip.narrowEnd || grip.shaft;
-        const bool fists = grip.shaft || grip.shieldStraps;
-        const float shaftOffset = grip.shaft ? grip.thickness + (grip.uprightShaft ? .65f : 1.21f) : 0.f;
+        const bool uprightPole = grip.uprightShaft && !grip.meleeWeapon;
+        const bool fists = grip.shaft || grip.shieldStraps || grip.firmGrip;
+        const float shaftOffset = grip.shaft ? grip.thickness + (grip.uprightShaft ? .38f : 1.0f) : 0.f;
         const float shaftSign = grip.uprightShaft && !grip.uprightLight
             && grip.contact[grip.lengthAxis] > grip.center[grip.lengthAxis]
             ? -1.f : 1.f;
@@ -751,20 +884,55 @@ namespace MWRender
             }
             const auto along = direction(palms[0].forward, hand);
             osg::Vec3f length = along;
+            if (grip.paperSheet)
+            {
+                // Sandwich the right edge between flat supporting fingers 100% BEHIND the sheet
+                // and the visible thumb pad pressing on TOP/FRONT (+normal).
+                rotation = alignObject(grip, along, normal);
+                position = palms[0].center * hand + along * 1.15f + normal * 2.20f - rotation * grip.contact;
+                return;
+            }
+            if (grip.throwingStar)
+            {
+                // Exact flat-pinch geometry proven on paperSheet: flat fingers 100% behind
+                // the steel back face, thumb pad pressing squarely onto the front face.
+                rotation = alignObject(grip, along, normal);
+                position = palms[0].center * hand + along * 1.15f + normal * 2.35f - rotation * grip.contact;
+                return;
+            }
             if (grip.narrowEnd)
             {
                 length = along ^ normal;
                 // Point the broad end above the fist. A bottle held by
                 // the neck is inverted, a goblet held by its stem stays
-                // upright. Keep that sign throughout the throw.
-                if (stem ? neck : grip.contact[grip.lengthAxis] < grip.center[grip.lengthAxis])
+                // upright. Arrows/bolts/tools orient strictly tip-upward.
+                if (grip.endUpSign != 0)
+                {
+                    if (length * up < 0.f)
+                        length = -length;
+                    if (grip.endUpSign < 0)
+                        length = -length;
+                }
+                else if (stem ? neck : grip.contact[grip.lengthAxis] < grip.center[grip.lengthAxis])
                     length = -length;
             }
             rotation = alignObject(grip, length, normal);
-            const float rest = grip.narrowEnd         ? grip.thickness + .35f
+            if (grip.pinchGrip)
+            {
+                // Seat thin projectile shafts well inside the closed fist pocket (-normal)
+                // so all four curled fingertips cleanly occlude the shaft from index to pinky.
+                position = palms[0].center * hand + along * .25f - normal * .15f - rotation * grip.contact;
+                return;
+            }
+            const bool thinShaft = grip.narrowEnd && grip.firmGrip && grip.thickness < .8f;
+            const float rest = grip.narrowEnd
+                ? (thinShaft ? .52f
+                    : grip.isCrossbow ? grip.thickness * .35f
+                    : grip.thickness + (grip.firmGrip ? .15f : .35f))
                 : grip.surface && grip.depthAxis == 2 ? grip.surface->pads[0].standOff
                                                       : .35f;
-            position = palms[0].center * hand + normal * rest - rotation * grip.contact;
+            const osg::Vec3f tuck = thinShaft ? (along * .35f) : osg::Vec3f();
+            position = palms[0].center * hand + normal * rest + tuck - rotation * grip.contact;
         };
 
         const auto poseMeleeWeapon = [&](const std::array<osg::Matrixf, 2>& handMats) {
@@ -892,11 +1060,10 @@ namespace MWRender
             if (grip.shaft)
             {
                 osg::Vec3f carryAxis;
-                if (grip.uprightLight)
+                if (uprightPole)
                 {
-                    // Keep floor candelabra and lamp stands upright in world space even
-                    // when pitching down toward the floor, rather than tilting horizontal
-                    // into the player's torso along camera-up.
+                    // Keep tall floor candelabra, lamp stands, brooms, and shovels upright in
+                    // world space even when pitching down, instead of tilting across the screen.
                     const osg::Vec3f worldUp(0.f, 0.f, 1.f);
                     osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
                     if (horizAhead.normalize() < .05f)
@@ -907,20 +1074,29 @@ namespace MWRender
                     carryAxis = worldUp * .96f + screenRight * .18f + horizAhead * .10f;
                     carryAxis.normalize();
                 }
+                else if (grip.isCrossbow)
+                {
+                    carryAxis = screenRight * .96f + up * .08f + ahead * .22f;
+                    carryAxis.normalize();
+                }
                 else
                 {
-                    carryAxis = grip.uprightShaft ? screenRight * .58f + up * .81f + ahead * .22f
-                                                  : screenRight + up * .26f + ahead * .16f;
+                    carryAxis = screenRight + up * .26f + ahead * .16f;
                 }
-                lateral += (carryAxis - lateral) * ((grip.uprightShaft ? .94f : .82f) * holdWeight);
+                lateral += (carryAxis - lateral) * ((uprightPole ? .94f : .82f) * holdWeight);
                 lateral.normalize();
             }
             depth = ahead;
-            if (grip.uprightLight && grip.uprightShaft)
+            if (uprightPole)
             {
                 osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
                 if (horizAhead.normalize() >= .05f)
                     depth = horizAhead;
+            }
+            else if (grip.isCrossbow)
+            {
+                // Keep flat crossbow limbs right-side-up and horizontal on both upturned open palms.
+                depth = osg::Vec3f(0.f, 0.f, 1.f);
             }
             if (overheadTilt && overheadWeight > 0.f)
             {
@@ -931,7 +1107,7 @@ namespace MWRender
                 depth = std::abs(lateral * up) > .94f ? ahead : up;
             if (grip.shieldStraps)
                 depth -= up * (.72f * holdWeight);
-            rotation = alignObject(grip, lateral * shaftSign, depth);
+            rotation = alignObject(grip, grip.isCrossbow ? -lateral : lateral * shaftSign, depth);
             const int widthAxis = 3 - grip.lengthAxis - grip.depthAxis;
             center = (right + left) * .5f;
             if (broad)
@@ -941,19 +1117,23 @@ namespace MWRender
                 const float rim = grip.center.z() + grip.half.z() - grip.contact.z();
                 // Pull wide loads in until both palms can actually straddle
                 // the corners without opening the proximal finger joints backwards.
-                const float reach = std::clamp(39.f - (grip.span - 26.f) * .75f, 30.f, 39.f);
-                const auto carry = ahead * (wide ? reach : sides ? 34.f : 35.f)
-                    - up * std::clamp(rim + 3.f, 9.f, bottom ? 18.f : 20.f);
+                // Wide baskets must clear eye level while keeping the outer handles/hands in view.
+                const float reach = grip.isBasket ? 40.f
+                    : std::clamp(39.f - (grip.span - 26.f) * .75f, 30.f, 39.f);
+                const float drop = grip.isBasket ? std::clamp(rim + 9.f, 19.f, 29.f)
+                    : std::clamp(rim + 3.f, 9.f, bottom ? 24.f : 20.f);
+                const auto carry = ahead * (grip.isBasket ? reach : (wide ? reach : sides ? 34.f : 35.f))
+                    - up * drop;
                 center += (carry - center) * holdWeight;
             }
-            else if (grip.uprightLight && grip.uprightShaft)
+            else if (uprightPole)
             {
                 osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
                 if (horizAhead.normalize() < .05f)
                     horizAhead = ahead;
                 const float pitchDown = std::clamp(-ahead.z(), 0.f, 1.f);
-                const osg::Vec3f standCarry = horizAhead * (26.f + 6.f * pitchDown)
-                    + screenRight * 6.5f + osg::Vec3f(0.f, 0.f, -14.f + 4.f * pitchDown);
+                const osg::Vec3f standCarry = horizAhead * (27.f + 5.f * pitchDown)
+                    + screenRight * 4.0f + osg::Vec3f(0.f, 0.f, -12.f + 3.f * pitchDown);
                 center += (standCarry - center) * holdWeight;
             }
             else if (grip.uprightShaft)
@@ -970,8 +1150,9 @@ namespace MWRender
         }
         else
         {
+            const float soloUp = grip.narrowEnd ? 1.f : -8.f;
             goals[0].setTrans(original[0].getTrans()
-                + (ahead * 15.f + screenRight * 10.f + up * (grip.narrowEnd ? 1.f : -8.f)) * holdWeight);
+                + (ahead * 15.f + screenRight * 10.f + up * soloUp) * holdWeight);
             if (grip.surface && holdWeight > 0.f)
             {
                 const auto wrist = goals[0].getTrans();
@@ -1119,7 +1300,7 @@ namespace MWRender
             // Tall stemmed lights use a compound base+stem+crown hull tested in
             // clear(); check only the stem width here so wide tripod feet and
             // upper candle arms do not falsely reject the carry pose at eye height.
-            const bool stemmedLight = grip.uprightLight && grip.uprightShaft;
+            const bool stemmedLight = uprightPole;
             const osg::Vec3f boxCenter = stemmedLight
                 ? osg::Vec3f(grip.contact.x(), grip.contact.y(), grip.center.z())
                 : grip.center;
@@ -1242,9 +1423,10 @@ namespace MWRender
                     const auto right = direction(palms[0].normal, hands[0]);
                     const auto left = direction(palms[1].normal, hands[1]);
                     anchors[0] += right * shaftOffset;
-                    // The supporting palm carries the shaft across the pad below the fingers.
-                    anchors[1] += left * (shaftOffset + .52f);
-                    if ((right + left).length2() > .01f && !(grip.uprightLight && grip.uprightShaft))
+                    // Both fists wrap snugly around the shaft without floating the left palm below it.
+                    anchors[1] += left * shaftOffset;
+                    if ((right + left).length2() > .01f && !uprightPole && !grip.isCrossbow
+                        && !(grip.depthAxis == 2 && !grip.uprightShaft))
                         depth = right + left;
                 }
                 if (grip.shieldStraps)
@@ -1266,7 +1448,7 @@ namespace MWRender
                     {
                         if ((span ^ depth).length2() < .01f)
                             depth = std::abs(span * up) < .9f ? up : ahead;
-                        rotation = alignObject(grip, span * shaftSign, depth);
+                        rotation = alignObject(grip, grip.isCrossbow ? -span : span * shaftSign, depth);
                     }
                 }
                 else
@@ -1314,7 +1496,7 @@ namespace MWRender
                     position = midpoint - rotation * pivot;
                 if (grip.shaft)
                     heldClearance = { midpoint, span,
-                        grip.thickness + (grip.uprightLight ? .38f : .32f), false };
+                        grip.thickness + (grip.uprightLight ? .22f : .18f), false };
             }
             else
                 soloPose(hands[0]);
@@ -1348,7 +1530,10 @@ namespace MWRender
                     }
                     if (penetration < .01f)
                         break;
-                    position += push * std::min(penetration, 1.65f);
+                    const float maxPush = (broad && !sides && !bottom && !seat) ? .55f : 1.65f;
+                    position += push * std::min(penetration, maxPush);
+                    if (broad && !sides && !bottom && !seat)
+                        break;
                 }
             }
             if (broad && !nearFloor && !throwing && !picking && !stowing && raiseWeight < .1f)
@@ -1402,7 +1587,9 @@ namespace MWRender
                             if (across.normalize() < .001f)
                                 across = up;
                         }
-                        const auto support = i == 0 ? ahead * .85f - across * .3f : across * .82f + ahead * .53f;
+                        const auto support = uprightPole
+                            ? (ahead * .85f + (i == 0 ? -across * .3f : across * .25f))
+                            : (ahead * .85f - across * .25f);
                         goals[i] = turnPalmAroundHandle(original[i], palms[i], lateral, support, ahead);
                     }
                     else
@@ -1410,7 +1597,9 @@ namespace MWRender
                         osg::Quat align, turn;
                         auto support = grip.shield
                             ? (ahead * (1.f - overheadWeight) - out * (.55f + .45f * overheadWeight))
-                            : -out;
+                            : grip.isCrossbow
+                                ? up
+                                : -out;
                         if (broad)
                         {
                             auto pad = grip.surface->pads[i];
@@ -1422,7 +1611,7 @@ namespace MWRender
                                 const float reach = dualSpan + (width - dualSpan) * holdWeight;
                                 pad = grip.surface->at(pivot.x() + (i == 0 ? reach : -reach));
                             }
-                            const auto forward = rotation * osg::Vec3f(0, 1, seat ? -.25f : 0.f);
+                            const auto forward = rotation * osg::Vec3f(0, 1, seat ? -.25f : (!sides && !bottom ? -.38f : 0.f));
                             support = sides ? -out : rotation * osg::Vec3f(0, 0, bottom ? 1.f : -1.f);
                             if (sides)
                             {
@@ -1518,7 +1707,7 @@ namespace MWRender
                 // penetration. Try lifting it and keeping the rim in reach.
                 // Against a wall, raising a tucked seat past the shoulders
                 // would reverse the retraction for just one frame.
-                if ((broad || grip.uprightLight) && (!seat || nearFloor))
+                if ((broad || uprightPole) && (!seat || nearFloor))
                 {
                     for (float height : { 4.f, 8.f, 14.f, 22.f, 32.f, 42.f })
                     {
@@ -1733,15 +1922,18 @@ namespace MWRender
                 const auto& hand = hands[i];
                 const float relativeThickness = grip.thickness / palms[i].width;
                 const float curl = fists ? 1.f
+                    : grip.paperSheet    ? 0.f
+                    : grip.throwingStar  ? 0.f
+                    : grip.pinchGrip     ? 1.f
                     : grip.shield        ? .24f
                     : seat               ? .52f
-                    : broad              ? (sides ? .14f : .45f)
-                    : grip.dual          ? .05f
+                    : broad              ? (sides ? .32f : (bottom ? .45f : 1.f))
+                    : grip.dual          ? (grip.firmGrip ? .92f : .05f)
                     : wrapsShaft         ? std::clamp(1.37f - relativeThickness * .65f, .60f, 1.f)
                                          : std::clamp(.80f - .20f * relativeThickness, .27f, .64f);
                 const char* prefix = i == 0 ? "Bip01 R Finger" : "Bip01 L Finger";
-                const bool steady
-                    = (grip.surface || grip.shaft) && history && !mHeldGripPose.picking && holdWeight == 1.f && !stowing;
+                const bool steady = (grip.surface || grip.shaft || grip.shield || grip.narrowEnd) && history
+                    && !mHeldGripPose.picking && holdWeight == 1.f && !stowing;
                 // Keep the solved finger chain while its contact patch stays
                 // put. In particular a tiny wrist correction must not switch
                 // a thumb between two valid sides of the same rim. Compare
@@ -1752,10 +1944,13 @@ namespace MWRender
                     osg::Matrixf contact = hand * osg::Matrixf::rotate(inverse);
                     contact.setTrans(inverse * (osg::Vec3f(hand.getTrans()) - position));
                     const auto& last = mHeldFingerContacts[i];
-                    // Tolerate 0.1 units of drift and about one degree of wrist rotation.
+                    // Tolerate 0.5 units of drift and ~4.5 degrees of wrist rotation.
+                    // On plumb-hanging bail grips (lanterns) and settled shaft grips, lock finger curl
+                    // so idle breathing never re-solves across a sharp polygon edge.
                     const bool fixed = last
-                        && (contact.getTrans() - last->getTrans()).length2() < .01f
-                        && std::abs(contact.getRotate().asVec4() * last->getRotate().asVec4()) > .99997;
+                        && ((grip.shaft || (grip.uprightLight && bottom))
+                            || ((contact.getTrans() - last->getTrans()).length2() < .60f
+                                && std::abs(contact.getRotate().asVec4() * last->getRotate().asVec4()) > .9978));
                     if (fixed)
                     {
                         bool restored = false;
@@ -1787,7 +1982,8 @@ namespace MWRender
                         return setPose(bone, pose);
                     // Keep phalanx lengths fixed while changing contact.
                     // Finish the transition before reusing a solved pose.
-                    mHeldFingerContacts[i].reset();
+                    if (!grip.shaft && !(grip.uprightLight && bottom))
+                        mHeldFingerContacts[i].reset();
                     osg::Quat local;
                     local.slerp(std::min(1. - std::exp(-24. * elapsed), 7. * elapsed / angle), from, to);
                     auto blended = osg::Matrixf::rotate(local);
@@ -1805,15 +2001,26 @@ namespace MWRender
                         ? grip.surface->pads[i]
                         : grip.surface->at((rotation.inverse() * (palms[i].center * hand - position)).x());
                     clearance = { position + rotation * pad.point, direction(palms[i].normal, hand), 0.f, true };
-                    if (sides || (bottom && !grip.scenery))
+                    if (sides || !bottom)
                         clearance.thumb = GripClearance::Thumb::Brace;
                     clearance.corner = corner;
                     osg::Vec3f target;
                     if (seat)
                     {
-                        target = pad.point + pad.inward * 2.5f;
+                        target = pad.point + pad.inward * 3.4f;
                         target.y() += .9f;
-                        target.z() = grip.center.z() + grip.half.z() + .86f;
+                        target.z() = grip.center.z() + grip.half.z() - .35f;
+                    }
+                    else if (!sides && !bottom)
+                    {
+                        // Rim/backrest rail: keep thumbs resting along the top/inner edge instead of dangling downward.
+                        target = pad.point + osg::Vec3f(i == 0 ? -2.8f : 2.8f, .3f, .45f);
+                    }
+                    else if (bottom && !grip.scenery && grip.half.z() < 1.5f)
+                    {
+                        // Thin flat sheets (parchment/notes): rest thumbs flat underneath the sheet (never stab through).
+                        target = pad.point + osg::Vec3f(i == 0 ? -2.4f : 2.4f, -1.8f, 0.f);
+                        target.z() = grip.center.z() - grip.half.z() - .8f;
                     }
                     else
                         target = pad.point + (cradle ? osg::Vec3f(i == 0 ? 2.15f : -2.15f, 2.8f, 4.65f)
@@ -1828,26 +2035,65 @@ namespace MWRender
                     if (neck)
                         clearance.thumb = GripClearance::Thumb::Wrap;
                 }
-                if (grip.surface && !grip.shaft)
+                if (grip.surface && !grip.shaft && !(grip.firmGrip && grip.narrowEnd))
                 {
                     clearance.surface = grip.surface.get();
                     clearance.origin = position;
                     clearance.inverse = rotation.inverse();
                 }
-                curlGripFingers(nodes, prefix, hand, palms[i], curl * graspWeight, clearance, setFinger);
+                const bool isChairRim = broad && !sides && !bottom && !seat && !grip.isBasket;
+                const bool isThinAmmo = grip.pinchGrip && !grip.paperSheet && !grip.throwingStar;
+                const GripClearance fingerClearance = (isChairRim || seat || isThinAmmo) ? GripClearance{} : clearance;
+                const float fingerCurl = isChairRim ? .68f : seat ? .82f : curl;
+                curlGripFingers(nodes, prefix, hand, palms[i], fingerCurl * graspWeight, fingerClearance, setFinger);
                 if (grip.surface && !wrapsShaft && !broad)
                 {
                     clearance.plane = true;
                     clearance.center = position + rotation * grip.contact;
                     clearance.axis = direction(palms[i].normal, hand);
                 }
-                if (wrapsShaft || grip.shield || grip.surface)
+                if (wrapsShaft || grip.shield || grip.surface || grip.paperSheet || grip.throwingStar)
                 {
-                    float thumbTurn = (fists ? .84f : .65f) * graspWeight;
-                    if (grip.uprightLight && grip.shaft && !clearance.surface && !clearance.plane)
+                    float thumbTurn = (fists ? .88f : .65f) * graspWeight;
+                    if (grip.pinchGrip)
+                    {
+                        // Pinch: keep thumb opposing tightly onto the index fingertip.
+                        clearance.surface = nullptr;
+                        clearance.plane = false;
+                        clearance.radius = (grip.paperSheet || grip.throwingStar) ? .18f : .22f;
+                        if (grip.paperSheet)
+                            clearance.thumbTarget = palms[i].center * hand
+                                + direction(palms[i].forward, hand) * .65f
+                                + direction(palms[i].normal, hand) * 2.75f;
+                        else if (grip.throwingStar)
+                            clearance.thumbTarget = palms[i].center * hand
+                                + direction(palms[i].forward, hand) * .65f
+                                + direction(palms[i].normal, hand) * 2.75f;
+                        thumbTurn = (grip.paperSheet || grip.throwingStar ? 1.f : .98f) * graspWeight;
+                    }
+                    else if (grip.firmGrip && grip.narrowEnd)
+                    {
+                        if (!clearance.surface && !clearance.plane)
+                            clearance.radius = grip.isCrossbow ? grip.thickness * .35f : (grip.thickness + .28f);
+                        thumbTurn = .96f * graspWeight;
+                    }
+                    else if (uprightPole && grip.shaft && !clearance.surface && !clearance.plane)
                     {
                         clearance.radius = grip.thickness + .52f;
                         thumbTurn = .92f * graspWeight;
+                    }
+                    if (seat)
+                    {
+                        clearance.surface = nullptr;
+                        clearance.plane = false;
+                        clearance.thumb = GripClearance::Thumb::Reach;
+                        thumbTurn = 1.f * graspWeight;
+                    }
+                    if (broad && bottom && !grip.scenery && grip.half.z() < 1.5f)
+                    {
+                        clearance.surface = nullptr;
+                        clearance.plane = false;
+                        thumbTurn = .95f * graspWeight;
                     }
                     closeGripThumb(nodes, prefix, hand, palms[i], thickness, thumbTurn,
                         clearance, setFinger);

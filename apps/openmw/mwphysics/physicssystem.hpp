@@ -240,6 +240,13 @@ namespace MWPhysics
         float weaponWeight = 5.f;
         bool head = false;
         bool narrowEnd = false;
+        bool firmGrip = false;
+        bool pinchGrip = false;
+        bool paperSheet = false;
+        bool throwingStar = false;
+        bool isCrossbow = false;
+        bool isBasket = false;
+        signed char endUpSign = 0; // +1: +lengthAxis points up; -1: -lengthAxis points up
         bool dual = false;
         bool shaft = false;
         bool uprightShaft = false;

@@ -18,6 +18,9 @@
 #include <osg/LOD>
 #include <osg/TriangleFunctor>
 #include <osg/Group>
+#include <osg/Image>
+#include <osg/StateSet>
+#include <osg/Texture>
 #include <osg/Transform>
 
 #include <Jolt/Jolt.h>
@@ -1293,6 +1296,101 @@ namespace MWPhysics
     namespace
     {
         osg::BoundingBox computeChildLocalBounds(const osg::Node* baseNode);
+        std::vector<osg::Vec3f> collectShieldStrapVertices(const osg::Node* baseNode)
+        {
+            struct StrapVisitor final : osg::NodeVisitor
+            {
+                osg::Matrixf mMatrix;
+                std::vector<osg::Vec3f> mVertices;
+
+                StrapVisitor()
+                    : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
+                {
+                }
+
+                static bool hasStrapTexture(const osg::StateSet* stateSet)
+                {
+                    if (!stateSet)
+                        return false;
+                    for (unsigned unit = 0; unit < stateSet->getNumTextureAttributeLists(); ++unit)
+                    {
+                        const auto* tex = dynamic_cast<const osg::Texture*>(
+                            stateSet->getTextureAttribute(unit, osg::StateAttribute::TEXTURE));
+                        if (!tex)
+                            continue;
+                        for (unsigned imgIdx = 0; imgIdx < tex->getNumImages(); ++imgIdx)
+                        {
+                            const osg::Image* img = tex->getImage(imgIdx);
+                            if (!img)
+                                continue;
+                            const auto file = Misc::StringUtils::lowerCase(img->getFileName());
+                            if (file.find("shieldgrip") != std::string::npos)
+                                return true;
+                        }
+                    }
+                    return false;
+                }
+
+                void collectGeometry(const osg::Geometry* geometry)
+                {
+                    if (!geometry)
+                        return;
+                    const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+                    if (!vertices || vertices->empty())
+                        return;
+                    for (const auto& v : *vertices)
+                        if (mVertices.size() < 4096)
+                            mVertices.push_back(v * mMatrix);
+                }
+
+                void apply(osg::Node& node) override
+                {
+                    if (node.getNodeMask() == 0)
+                        return;
+                    const bool pushed = hasStrapTexture(node.getStateSet());
+                    const int prevDepth = mDepth;
+                    if (pushed)
+                        ++mDepth;
+                    traverse(node);
+                    mDepth = prevDepth;
+                }
+
+                void apply(osg::Transform& transform) override
+                {
+                    if (transform.getNodeMask() == 0)
+                        return;
+                    const osg::Matrixf prev = mMatrix;
+                    osg::Matrix next(mMatrix);
+                    transform.computeLocalToWorldMatrix(next, this);
+                    mMatrix = osg::Matrixf(next);
+                    const bool pushed = hasStrapTexture(transform.getStateSet());
+                    const int prevDepth = mDepth;
+                    if (pushed)
+                        ++mDepth;
+                    traverse(transform);
+                    mDepth = prevDepth;
+                    mMatrix = prev;
+                }
+
+                void apply(osg::Geometry& geometry) override
+                {
+                    if (geometry.getNodeMask() == 0)
+                        return;
+                    if (mDepth > 0 || hasStrapTexture(geometry.getStateSet()))
+                        collectGeometry(&geometry);
+                }
+
+                int mDepth = 0;
+            };
+
+            StrapVisitor visitor;
+            if (const auto* group = baseNode ? baseNode->asGroup() : nullptr)
+                for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                    if (auto* child = const_cast<osg::Node*>(group->getChild(i)); child && child->getNodeMask() != 0)
+                        child->accept(visitor);
+            return std::move(visitor.mVertices);
+        }
+
         std::vector<osg::Vec3f> collectObjectVertices(const osg::Node* baseNode);
     }
 
@@ -5041,13 +5139,88 @@ namespace MWPhysics
                 || type == ESM::WeaponType::BluntTwoWide;
             isMeleeWeapon = isSharpWeapon || isBluntWeapon;
         }
-        const bool dualGrip = scenery || isMeleeWeapon || weight >= 6.f || radius >= 18.f;
+        bool isLightOneHand = false;
+        bool isRangedSmall = false;
+        bool isBow = false;
+        bool isCrossbow = false;
+        bool isSmallArmor = false;
+        bool isPainting = false;
+        bool isLute = false;
+        bool isSpipe = false;
+        bool isWelkynd = false;
+        bool isPaperSheet = false;
+        bool isHookah = false;
+        bool isBellows = false;
+        bool isBasketProp = false;
+        bool isAshStatue = false;
+        bool isDwrvArtifact50 = false;
+        if (ptr.getType() == ESM::REC_ARMO && weight < 15.f)
+        {
+            const auto armorType = ptr.get<ESM::Armor>()->mBase->mData.mType;
+            isSmallArmor = armorType == ESM::Armor::LGauntlet || armorType == ESM::Armor::RGauntlet
+                || armorType == ESM::Armor::LBracer || armorType == ESM::Armor::RBracer;
+        }
+        if (ptr.getType() == ESM::REC_APPA && !scenery)
+        {
+            const auto idTmp = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
+            const auto modelTmp = ptr.getClass().getModel(ptr);
+            const std::string_view mView = modelTmp.empty() ? std::string_view{} : modelTmp.value();
+            isSpipe = idTmp.find("spipe") != std::string::npos;
+            isHookah = idTmp.find("hookah") != std::string::npos || mView.find("hooka") != std::string_view::npos;
+        }
+        if (ptr.getType() == ESM::REC_BOOK && !scenery && weight < 3.f)
+        {
+            const auto modelTmp = ptr.getClass().getModel(ptr);
+            const std::string_view mView = modelTmp.empty() ? std::string_view{} : modelTmp.value();
+            if (Object::isPaperProp(ptr) && half.z() < 1.8f && mView.find("scroll") == std::string_view::npos)
+                isPaperSheet = true;
+        }
+        if (ptr.getType() == ESM::REC_WEAP && !isMeleeWeapon)
+        {
+            const auto type = ptr.get<ESM::Weapon>()->mBase->mData.mType;
+            isRangedSmall = type == ESM::WeaponType::Arrow || type == ESM::WeaponType::Bolt
+                || type == ESM::WeaponType::MarksmanThrown;
+            isBow = type == ESM::WeaponType::MarksmanBow;
+            isCrossbow = type == ESM::WeaponType::MarksmanCrossbow;
+        }
+        if ((ptr.getType() == ESM::REC_LIGH || ptr.getType() == ESM::REC_MISC) && !scenery)
+        {
+            const auto modelView = ptr.getClass().getModel(ptr);
+            const std::string_view model = modelView.empty() ? std::string_view{} : modelView.value();
+            if (ptr.getType() == ESM::REC_MISC)
+            {
+                isPainting = model.find("painting") != std::string_view::npos && half.z() < 4.f;
+                isLute = model.find("lute") != std::string_view::npos;
+                isBellows = model.find("bellow") != std::string_view::npos;
+                isBasketProp = model.find("basket") != std::string_view::npos;
+                isAshStatue = model.find("ash_statue") != std::string_view::npos;
+                isDwrvArtifact50 = model.find("dwrv_artifact50") != std::string_view::npos;
+                if (weight < 2.f && half.z() < 1.8f
+                    && (model.find("paper") != std::string_view::npos
+                        || model.find("parchment") != std::string_view::npos))
+                    isPaperSheet = true;
+            }
+            if (weight < 6.f && ptr.getType() == ESM::REC_LIGH)
+            {
+                const bool isLantern = model.find("lantern") != std::string_view::npos;
+                isWelkynd = model.find("welkynd") != std::string_view::npos || model.find("welkyd") != std::string_view::npos;
+                if (!isLantern && half.z() < 26.f && std::max(half.x(), half.y()) < 10.f)
+                    isLightOneHand = true;
+            }
+        }
+        // Arrows, bolts, thrown weapons, un-drawn bows, small gauntlets/bracers, skooma pipe,
+        // loose paper sheets, and compact non-lantern lights are carried in one hand.
+        const bool dualGrip = scenery || isMeleeWeapon
+            || (!isBow && !isCrossbow && !isSmallArmor && !isSpipe && !isPaperSheet && weight >= 6.f)
+            || (radius >= 18.f && !isRangedSmall && !isBow && !isCrossbow && !isLightOneHand
+                && !isSmallArmor && !isSpipe && !isPaperSheet);
         mHeldPoseReady = false;
         mHeldVelocity = {};
         mHeldGrip = {};
         auto& grip = mHeldGrip;
         grip.dual = dualGrip;
         grip.scenery = scenery;
+        grip.isBasket = isBasketProp || (scenery && object->getScenery()->type == Furnishing::Basket);
         grip.meleeWeapon = isMeleeWeapon;
         grip.sharpWeapon = isSharpWeapon;
         grip.pinWeapon = isPinWeapon;
@@ -5392,15 +5565,87 @@ namespace MWPhysics
                         osg::Vec3f(-11.38f, .40f, -2.25f) * scale };
                     grip.shieldGripRadii = { 1.18f * scale, 1.8f * scale };
                 }
+                else
+                {
+                    // Detect reused/re-transformed shieldgrip strap hardware (e.g. Tamriel Data shields)
+                    // directly from the sub-geometry textured with *shieldgrip*.
+                    bool matchedStrapShape = false;
+                    if (grip.depthAxis == 2 && grip.lengthAxis == 0)
+                    {
+                        const auto strapVerts = collectShieldStrapVertices(baseNode);
+                        if (strapVerts.size() >= 12)
+                        {
+                            osg::BoundingBox sBounds;
+                            for (const auto& v : strapVerts)
+                                sBounds.expandBy(v * scale);
+                            const float midX = sBounds.center().x();
+                            osg::BoundingBox rightBox, leftBox;
+                            for (const auto& v : strapVerts)
+                            {
+                                const osg::Vec3f p = v * scale;
+                                if (p.x() >= midX)
+                                    rightBox.expandBy(p);
+                                else
+                                    leftBox.expandBy(p);
+                            }
+                            if (rightBox.valid() && leftBox.valid())
+                            {
+                                const auto fitGrip = [&](const osg::BoundingBox& box, float minR, float maxR) {
+                                    // Find the protruding strap vertices closest to the wearer (lowest Z / rear side)
+                                    const float rearCut = box._min.z() + (box._max.z() - box._min.z()) * .42f;
+                                    osg::BoundingBox rear;
+                                    for (const auto& v : strapVerts)
+                                    {
+                                        const osg::Vec3f p = v * scale;
+                                        if (p.z() <= rearCut && ((&box == &rightBox) ? (p.x() >= midX) : (p.x() < midX)))
+                                            rear.expandBy(p);
+                                    }
+                                    const osg::BoundingBox& chosen = rear.valid() ? rear : box;
+                                    const float r = std::clamp((chosen._max.x() - chosen._min.x()) * .32f, minR, maxR);
+                                    return std::pair{ chosen.center(), r };
+                                };
+                                const auto [rCenter, rRad] = fitGrip(rightBox, 1.0f * scale, 1.8f * scale);
+                                const auto [lCenter, lRad] = fitGrip(leftBox, 1.2f * scale, 2.0f * scale);
+                                if ((rCenter - lCenter).length() >= 8.f * scale)
+                                {
+                                    grip.shieldStraps = true;
+                                    grip.shieldGrips = { rCenter, lCenter };
+                                    grip.shieldGripRadii = { rRad, lRad };
+                                    matchedStrapShape = true;
+                                }
+                            }
+                        }
+                    }
+                    // On tapered/teardrop/winged shields, clamp rim-grip span to the
+                    // actual shield width at hand height so fists never clench empty air.
+                    if (!matchedStrapShape)
+                    {
+                        const auto midSlice = section(width, 0.f, .18f);
+                        if (midSlice.valid())
+                        {
+                            const float sliceHalfLen = (midSlice._max[length] - midSlice._min[length]) * .5f;
+                            if (sliceHalfLen >= 5.f)
+                            {
+                                grip.span = std::min(grip.span, sliceHalfLen * .88f);
+                                grip.contact[length] = midSlice.center()[length];
+                            }
+                        }
+                    }
+                }
             }
-            if (ptr.getType() == ESM::REC_LIGH && !scenery && !grip.shield
-                && grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f)
-                grip.uprightLight = true;
+            if (ptr.getType() == ESM::REC_LIGH && !scenery && !grip.shield)
+            {
+                const auto lm = ptr.getClass().getModel(ptr);
+                const std::string_view lmv = lm.empty() ? std::string_view{} : lm.value();
+                if (grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f
+                    || lmv.find("candle") != std::string_view::npos)
+                    grip.uprightLight = true;
+            }
             // On a long prop, prefer the visibly narrower portion of its axis
             // rather than placing one hand on the heavy head.
             if (!scenery && !grip.shield && grip.span > grip.half[width] * 1.9f
                 && (grip.half[width] < 9.f || grip.span > grip.half[width] * 3.f || ptr.getType() == ESM::REC_WEAP
-                    || grip.uprightLight))
+                    || (grip.uprightLight && grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f)))
             {
                 float bestWidth = grip.half[width];
                 for (const float end : { -.48f, .48f })
@@ -5429,7 +5674,8 @@ namespace MWPhysics
                     grip.thickness = std::max(.65f, std::min(grip.half[width], grip.half[grip.depthAxis]));
                 }
             }
-            if (grip.uprightLight && grip.half.z() >= 20.f)
+            if (grip.uprightLight && grip.half.z() >= 20.f
+                && grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f)
             {
                 // Tall floor candelabra and lamp stands have wide tripod bases or top candle trays
                 // around a central vertical pole. Always route them to the upright pole fitter.
@@ -5441,10 +5687,99 @@ namespace MWPhysics
                 grip.span = std::min(grip.half.z() * .32f, 14.f);
                 grip.thickness = std::min(grip.half.x(), grip.half.y());
             }
+            else if (isHookah)
+            {
+                // Cradle the heavy red glass bulb directly near the bottom center (0,0),
+                // strictly ignoring the high-poly dangling mouthpiece hose off to the side.
+                float minZ = std::numeric_limits<float>::max();
+                for (const auto& v : vertices)
+                    minZ = std::min(minZ, (v * scale).z());
+                osg::BoundingBox baseBox;
+                for (const auto& v : vertices)
+                {
+                    const auto p = v * scale;
+                    if (p.z() <= minZ + 12.f * scale && std::hypot(p.x(), p.y()) <= 14.f * scale)
+                        baseBox.expandBy(p);
+                }
+                if (!baseBox.valid())
+                    for (const auto& v : vertices)
+                    {
+                        const auto p = v * scale;
+                        if (std::hypot(p.x(), p.y()) <= 14.f * scale)
+                            baseBox.expandBy(p);
+                    }
+                grip.lengthAxis = 0;
+                grip.depthAxis = 1;
+                grip.shaft = false;
+                grip.uprightShaft = false;
+                grip.contact = baseBox.valid() ? baseBox.center() : osg::Vec3f(0.f, 0.f, minZ + 6.f * scale);
+                grip.contact.z() = minZ + 5.f * scale;
+                grip.span = baseBox.valid() ? std::clamp((baseBox._max.x() - baseBox._min.x()) * .46f, 5.f, 9.5f)
+                                            : 7.5f;
+                grip.thickness = 1.4f;
+            }
+            else if (isBellows)
+            {
+                // Hold the bellows by its two opposite wooden handle boards (Z separation)
+                // rather than clutching the central pleated leather bag.
+                grip.lengthAxis = 2;
+                grip.depthAxis = 0;
+                grip.shaft = false;
+                grip.uprightShaft = false;
+                grip.contact = grip.center;
+                grip.contact.x() = grip.center.x() + grip.half.x() * .35f;
+                grip.span = std::clamp(grip.half.z() * .82f, 6.f, 14.f);
+                grip.thickness = 1.45f;
+                grip.firmGrip = true;
+            }
+            else if (isDwrvArtifact50)
+            {
+                // Cradle the heavy 40 lb Dwemer artifact flat under its solid stone base
+                // rather than clutching the slender angled outer pipes.
+                grip.lengthAxis = 0;
+                grip.depthAxis = 2;
+                grip.shaft = false;
+                grip.uprightShaft = false;
+                grip.contact = grip.center;
+                grip.contact.z() = grip.center.z() - grip.half.z();
+                grip.span = std::clamp(grip.half.x() * .65f, 6.f, 12.f);
+                grip.thickness = 1.5f;
+            }
+            else if (isLute)
+            {
+                // Place left hand solidly at the upper-body/neck heel and right hand mid-neck
+                // so the lute does not cantilever off one end or cramp against the tuning pegs.
+                const int neckAxis = grip.half.y() >= grip.half.x() ? 1 : 0;
+                grip.lengthAxis = neckAxis;
+                grip.depthAxis = 2;
+                grip.shaft = true;
+                grip.uprightShaft = false;
+                const auto neckSlice = section(neckAxis, .24f, .18f);
+                grip.contact = neckSlice.valid() ? neckSlice.center() : grip.center;
+                grip.contact[neckAxis] = grip.center[neckAxis] + grip.half[neckAxis] * .24f;
+                grip.span = std::clamp(grip.half[neckAxis] * .24f, 6.8f, 8.2f);
+                grip.thickness = 1.55f;
+            }
+            else if (isPainting)
+            {
+                // Keep framed paintings horizontally flat below the crosshair (vertical close-up blinded 85% of FOV).
+                grip.lengthAxis = grip.half.x() >= grip.half.y() ? 0 : 1;
+                grip.depthAxis = 2;
+                grip.shaft = false;
+                grip.contact = grip.center;
+                grip.span = std::clamp(grip.half[grip.lengthAxis] * .85f, 8.f, 18.f);
+                grip.thickness = std::max(.8f, grip.half.z());
+            }
             if (grip.shaft && ptr.getType() == ESM::REC_WEAP)
             {
                 const auto type = ptr.get<ESM::Weapon>()->mBase->mData.mType;
                 grip.uprightShaft = type == ESM::WeaponType::BluntTwoClose || type == ESM::WeaponType::BluntTwoWide;
+            }
+            else if (grip.shaft && !scenery && !grip.shield && grip.half[grip.lengthAxis] >= 35.f)
+            {
+                // Carry tall non-weapon poles (brooms, shovels) vertically like a staff/candelabrum
+                // instead of horizontally across the center of the screen.
+                grip.uprightShaft = true;
             }
         }
         else
@@ -5456,36 +5791,648 @@ namespace MWPhysics
             const int a = (axis + 1) % 3, b = (axis + 2) % 3;
             const float halfLength = grip.half[axis];
             grip.thickness = std::max(grip.half[a], grip.half[b]);
-            if (halfLength > std::max(4.f, grip.thickness * 1.35f))
+            if (isLightOneHand)
+                grip.firmGrip = true;
+            if (isPaperSheet)
             {
-                float bestFit = grip.thickness * .84f;
-                const bool lowLightStem = grip.uprightLight && axis == 2;
-                for (const float fraction : { -.85f, -.60f, .60f, .85f })
+                // Hold a loose sheet of paper/parchment cleanly by its outer right edge
+                // sandwiched between flat supporting fingers behind and the thumb in front.
+                const int longAx = grip.half.y() >= grip.half.x() ? 1 : 0;
+                const int wideAx = 1 - longAx;
+                grip.lengthAxis = longAx;
+                grip.depthAxis = 2;
+                grip.contact = grip.center;
+                grip.contact[longAx] = grip.center[longAx] - grip.half[longAx] * .90f;
+                grip.contact[wideAx] = grip.center[wideAx] + grip.half[wideAx] * .55f;
+                grip.contact.z() = grip.center.z() - grip.half.z();
+                grip.thickness = .25f;
+                grip.narrowEnd = false;
+                grip.firmGrip = false;
+                grip.pinchGrip = true;
+                grip.paperSheet = true;
+            }
+            else if (isCrossbow)
+            {
+                // Hold crossbows one-handed by the narrow wooden rear stock behind the trigger
+                // lever (same clean closed-fist pattern as bows/daggers; bow limbs stay clear).
+                const int stockAxis = grip.half.y() >= grip.half.x() ? 1 : 0;
+                const int altA = (stockAxis + 1) % 3, altB = (stockAxis + 2) % 3;
+                grip.lengthAxis = stockAxis;
+                grip.depthAxis = grip.half[altA] >= grip.half[altB] ? altA : altB;
+                grip.isCrossbow = true;
+                // Keep crossbows on the main upper wooden stock (ignoring any lower trigger lever).
+                const auto xbModel = ptr.getClass().getModel(ptr);
+                const bool isHuntsman = !xbModel.empty() && xbModel.value().find("huntsman") != std::string_view::npos;
+                if (isHuntsman)
                 {
-                    if (lowLightStem && fraction > 0.f)
-                        continue;
-                    const float along = grip.center[axis] + fraction * halfLength;
-                    const auto slice = section(axis, fraction, .25f);
-                    if (!slice.valid())
-                        continue;
-                    const auto size = slice._max - slice._min;
-                    const float width = std::max(size[a], size[b]) * .5f;
-                    // Leave room on either side of the palm instead of grabbing
-                    // the very end of a bottle or a narrow decorative cap.
-                    const float fit = width + (std::abs(fraction) > .8f ? .65f : 0.f);
-                    if (width >= .65f && fit < bestFit)
+                    // Huntsman crossbow has a vertex gap along its wooden rear stock where only
+                    // the hanging cocking lever exists. Interpolate between the butt end and the
+                    // center-plane front stock rail (ignoring outer bow limbs and lower lever).
+                    osg::BoundingBox buttBox, railBox;
+                    for (const auto& v : vertices)
                     {
-                        bestFit = fit;
-                        grip.contact = slice.center();
-                        grip.contact[axis] = std::clamp(along, slice._min[axis], slice._max[axis]);
-                        grip.thickness = width;
+                        const auto p = v * scale;
+                        if (std::abs(p.z() - grip.center.z()) > 2.5f)
+                            continue;
+                        const float t = (p[stockAxis] - grip.center[stockAxis]) / std::max(1.f, grip.half[stockAxis]);
+                        if (t <= -.78f)
+                            buttBox.expandBy(p);
+                        else if (t >= -.15f && t <= .20f)
+                            railBox.expandBy(p);
+                    }
+                    if (buttBox.valid() && railBox.valid())
+                    {
+                        grip.contact = buttBox.center() * .63f + railBox.center() * .37f;
+                        grip.thickness = 1.15f;
+                    }
+                    else
+                    {
+                        grip.contact = grip.center;
+                        grip.contact[stockAxis] = grip.center[stockAxis] - grip.half[stockAxis] * .45f;
+                        grip.thickness = 1.15f;
+                    }
+                }
+                else
+                {
+                    const float zFloor = grip.center.z() - grip.half.z() * .25f;
+                    osg::BoundingBox stockBox;
+                    const float targetAlong = grip.center[stockAxis] - grip.half[stockAxis] * .54f;
+                    for (const auto& v : vertices)
+                    {
+                        const auto p = v * scale;
+                        if (p.z() >= zFloor && std::abs(p[stockAxis] - targetAlong) <= grip.half[stockAxis] * .16f)
+                            stockBox.expandBy(p);
+                    }
+                    const auto stockSlice = stockBox.valid() ? stockBox : section(stockAxis, -.38f, .16f);
+                    grip.contact = stockSlice.valid() ? stockSlice.center() : grip.center;
+                    grip.contact[stockAxis] = targetAlong;
+                    const auto sz = stockSlice.valid() ? (stockSlice._max - stockSlice._min) : grip.half * .5f;
+                    grip.thickness = std::clamp(std::max(sz[altA], sz[altB]) * .5f, 1.0f, 1.6f);
+                }
+                grip.narrowEnd = true;
+                grip.firmGrip = true;
+                grip.endUpSign = 1;
+            }
+            else if (isAshStatue)
+            {
+                // Wrap fingers and thumb firmly around the slender waist of the 6th House figurine.
+                const auto waist = section(2, -.12f, .18f);
+                grip.lengthAxis = 2;
+                grip.contact = waist.valid() ? waist.center() : grip.center;
+                grip.contact.z() = grip.center.z() - grip.half.z() * .12f;
+                const auto sz = waist.valid() ? (waist._max - waist._min) : grip.half * 2.f;
+                grip.thickness = std::clamp(std::max(sz.x(), sz.y()) * .5f, 1.6f, 2.8f);
+                grip.narrowEnd = true;
+                grip.firmGrip = true;
+                grip.endUpSign = 1;
+            }
+            else if (isWelkynd)
+            {
+                // Support Welkynd stones upright from underneath in a clean cupped palm cradle
+                // so fingers remain clearly visible around the metal base cage.
+                grip.lengthAxis = largest(0, 1);
+                grip.depthAxis = 2;
+                grip.contact.set(grip.center.x(), grip.center.y(), grip.center.z() - grip.half.z());
+                grip.thickness = std::max(grip.half.x(), grip.half.y());
+                grip.narrowEnd = false;
+                grip.firmGrip = false;
+            }
+            else if (isSpipe)
+            {
+                // Cradle the skooma pipe upright from underneath its round wooden bowl.
+                grip.lengthAxis = largest(0, 1);
+                grip.depthAxis = 2;
+                grip.contact.set(grip.center.x(), grip.center.y(), grip.center.z() - grip.half.z());
+                grip.thickness = std::max(grip.half.x(), grip.half.y());
+                grip.narrowEnd = false;
+                grip.firmGrip = false;
+            }
+            else if (isBow)
+            {
+                // Carry an un-drawn bow by its central wooden riser/handle, NOT halfway to the bowstring.
+                // Within the central slice, find the densest vertex cluster along the wider transverse
+                // axis (the thick wooden grip has far more vertices than the thin bowstring).
+                const int ba = (grip.lengthAxis + 1) % 3, bb = (grip.lengthAxis + 2) % 3;
+                const float sliceHalf = grip.half[grip.lengthAxis] * .16f;
+                const float sliceCenter = grip.center[grip.lengthAxis];
+                std::vector<osg::Vec3f> slicePts;
+                osg::BoundingBox midSlice;
+                for (const auto& vertex : vertices)
+                {
+                    const auto p = vertex * scale;
+                    if (std::abs(p[grip.lengthAxis] - sliceCenter) <= sliceHalf)
+                    {
+                        slicePts.push_back(p);
+                        midSlice.expandBy(p);
+                    }
+                }
+                if (slicePts.size() >= 4 && midSlice.valid())
+                {
+                    const auto size = midSlice._max - midSlice._min;
+                    const int depthAx = size[ba] >= size[bb] ? ba : bb;
+                    const int widthAx = depthAx == ba ? bb : ba;
+                    float bestCenter = midSlice.center()[depthAx];
+                    std::size_t bestCount = 0;
+                    for (const auto& p : slicePts)
+                    {
+                        std::size_t cnt = 0;
+                        for (const auto& q : slicePts)
+                            if (std::abs(q[depthAx] - p[depthAx]) <= 2.4f * scale)
+                                ++cnt;
+                        if (cnt > bestCount)
+                        {
+                            bestCount = cnt;
+                            bestCenter = p[depthAx];
+                        }
+                    }
+                    osg::BoundingBox riserBox;
+                    osg::Vec3f riserSum;
+                    unsigned riserN = 0;
+                    for (const auto& p : slicePts)
+                    {
+                        if (std::abs(p[depthAx] - bestCenter) <= 2.8f * scale)
+                        {
+                            riserBox.expandBy(p);
+                            riserSum += p;
+                            ++riserN;
+                        }
+                    }
+                    if (riserN > 0 && riserBox.valid())
+                    {
+                        grip.contact = riserSum / static_cast<float>(riserN);
+                        grip.contact[grip.lengthAxis] = sliceCenter;
+                        const auto rsz = riserBox._max - riserBox._min;
+                        grip.thickness = std::clamp(std::max(rsz[widthAx], rsz[depthAx]) * .5f, .85f, 1.25f);
+                    }
+                    else
+                    {
+                        grip.contact = midSlice.center();
+                        grip.thickness = std::clamp(std::min(size[ba], size[bb]) * .5f, .85f, 1.25f);
+                    }
+                    grip.depthAxis = depthAx;
+                }
+                else
+                {
+                    grip.contact = grip.center;
+                    grip.thickness = 1.2f;
+                    grip.depthAxis = a;
+                }
+                grip.narrowEnd = true;
+                grip.firmGrip = true;
+            }
+            else if (isSmallArmor)
+            {
+                // Wrap gauntlets and bracers around their cylindrical wrist/cuff section
+                // rather than balancing them loosely on an open flat palm.
+                const auto midSlice = section(grip.lengthAxis, 0.f, .28f);
+                if (midSlice.valid())
+                {
+                    const auto size = midSlice._max - midSlice._min;
+                    grip.contact = midSlice.center();
+                    grip.thickness = std::clamp(std::max(size[a], size[b]) * .5f, 1.8f, 4.5f);
+                }
+                else
+                {
+                    grip.contact = grip.center;
+                    grip.thickness = std::clamp(grip.thickness, 1.8f, 4.5f);
+                }
+                grip.narrowEnd = true;
+            }
+            else if (isRangedSmall && (ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow
+                                          || ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt))
+            {
+                // Hold arrows and bolts firmly around the middle of the wooden shaft —
+                // clear of both the arrowhead and the fletching feathers.
+                // Orient arrowhead upward: the fletching flares much wider than the tapered tip.
+                const float loLim = grip.center[axis] - grip.half[axis] * .80f;
+                const float hiLim = grip.center[axis] + grip.half[axis] * .80f;
+                float loMaxR = 0.f, hiMaxR = 0.f;
+                unsigned loCount = 0, hiCount = 0;
+                for (const auto& v : vertices)
+                {
+                    const osg::Vec3f p = v * scale;
+                    const float c = p[axis];
+                    const float r = std::hypot(p[a] - grip.center[a], p[b] - grip.center[b]);
+                    if (c <= loLim)
+                    {
+                        loMaxR = std::max(loMaxR, r);
+                        ++loCount;
+                    }
+                    else if (c >= hiLim)
+                    {
+                        hiMaxR = std::max(hiMaxR, r);
+                        ++hiCount;
+                    }
+                }
+                const auto midSlice = section(grip.lengthAxis, 0.f, .18f);
+                if (midSlice.valid())
+                {
+                    const auto size = midSlice._max - midSlice._min;
+                    grip.contact = midSlice.center();
+                    grip.thickness = std::clamp(std::max(size[a], size[b]) * .5f, .45f, .95f);
+                }
+                else
+                {
+                    grip.contact = grip.center;
+                    grip.thickness = .55f;
+                }
+                grip.narrowEnd = true;
+                grip.firmGrip = true;
+                grip.pinchGrip = true;
+                // Fletched arrows/bolts flare wider at the tail; unfletched bolts (maxR < .55, e.g.
+                // bm_huntsmanbolt barbed head maxR=0.493) have far more vertices at the barbed tip.
+                if (std::max(loMaxR, hiMaxR) < .55f)
+                    grip.endUpSign = (hiCount >= loCount) ? 1 : -1;
+                else
+                    grip.endUpSign = (hiMaxR <= loMaxR) ? 1 : -1;
+            }
+            else if (halfLength > std::max(4.f, grip.thickness * 1.35f)
+                || (ptr.getType() == ESM::REC_WEAP
+                    && ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanThrown))
+            {
+                const bool isHandTool = ptr.getType() == ESM::REC_LOCK || ptr.getType() == ESM::REC_PROB
+                    || ptr.getType() == ESM::REC_REPA;
+                const auto idLower = Misc::StringUtils::lowerCase(ptr.getCellRef().getRefId().toString());
+                const auto modelViewTmp = ptr.getClass().getModel(ptr);
+                const std::string_view modelLower = modelViewTmp.empty() ? std::string_view{} : modelViewTmp.value();
+                const bool isKey = ptr.getType() == ESM::REC_MISC && idLower.find("key_") != std::string::npos;
+                const bool isQuill = ptr.getType() == ESM::REC_MISC && (idLower.find("quill") != std::string::npos || modelLower.find("quill") != std::string_view::npos);
+                const bool isRepairProngs = ptr.getType() == ESM::REC_REPA && modelLower.find("prong") != std::string_view::npos;
+                const bool isThrown = isRangedSmall
+                    && ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::MarksmanThrown;
+                if (isQuill)
+                {
+                    // Hold a quill by its bare lower writing stem, never the wide feather vane.
+                    const float loLim = grip.center[axis] - halfLength * .95f;
+                    const float hiLim = grip.center[axis] + halfLength * .95f;
+                    const float band = halfLength * .35f;
+                    float loMaxR = 0.f, hiMaxR = 0.f;
+                    for (const auto& v : vertices)
+                    {
+                        const osg::Vec3f p = v * scale;
+                        const float c = p[axis];
+                        const float r = std::hypot(p[a] - grip.center[a], p[b] - grip.center[b]);
+                        if (c <= loLim + band)
+                            loMaxR = std::max(loMaxR, r);
+                        else if (c >= hiLim - band)
+                            hiMaxR = std::max(hiMaxR, r);
+                    }
+                    const bool stemNeg = loMaxR <= hiMaxR;
+                    const auto stemSlice = section(axis, stemNeg ? -.55f : .55f, .16f);
+                    grip.contact = stemSlice.valid() ? stemSlice.center() : grip.center;
+                    grip.contact[axis] = grip.center[axis] + (stemNeg ? -.55f : .55f) * halfLength;
+                    grip.thickness = .40f;
+                    grip.narrowEnd = true;
+                    grip.firmGrip = true;
+                    grip.pinchGrip = true;
+                    grip.endUpSign = stemNeg ? 1 : -1;
+                }
+                else if (isThrown && halfLength <= grip.thickness * 1.4f)
+                {
+                    // Throwing stars: flat fingertip edge-pinch clear of the palm crease
+                    // so no sharp blade point slices across the wrist/thumb base.
+                    grip.contact = grip.center;
+                    grip.contact[axis] = grip.center[axis] - halfLength * .98f;
+                    grip.contact.z() = grip.center.z() - grip.half.z();
+                    grip.thickness = .25f;
+                    grip.narrowEnd = false;
+                    grip.firmGrip = false;
+                    grip.pinchGrip = true;
+                    grip.throwingStar = true;
+                    grip.depthAxis = 2;
+                }
+                else if (isKey)
+                {
+                    // Hold keys by their wider ring/bow end rather than the narrow teeth.
+                    const float midC = grip.center[axis];
+                    osg::BoundingBox negBox, posBox;
+                    std::size_t negN = 0, posN = 0;
+                    for (const auto& v : vertices)
+                    {
+                        const osg::Vec3f p = v * scale;
+                        if (p[axis] < midC)
+                        {
+                            negBox.expandBy(p);
+                            ++negN;
+                        }
+                        else
+                        {
+                            posBox.expandBy(p);
+                            ++posN;
+                        }
+                    }
+                    const bool usePos = posN >= negN;
+                    const osg::BoundingBox& box = usePos ? posBox : negBox;
+                    if (box.valid())
+                    {
+                        const auto sz = box._max - box._min;
+                        grip.contact = box.center();
+                        grip.contact[axis] = midC + (usePos ? .50f : -.50f) * halfLength;
+                        grip.thickness = std::clamp(std::max(sz[a], sz[b]) * .5f, .5f, 1.5f);
                         grip.narrowEnd = true;
+                        grip.firmGrip = true;
+                    }
+                }
+                else if (isHandTool)
+                {
+                    // On lockpicks & probes, choose the thicker/more uniform handle half rather than
+                    // the razor-thin working hook/teeth end; place the fist clear of the very end.
+                    const bool isPickOrProbe = ptr.getType() == ESM::REC_LOCK || ptr.getType() == ESM::REC_PROB;
+                    if (isPickOrProbe)
+                    {
+                        const float midC = grip.center[axis];
+                        osg::BoundingBox negBox, posBox;
+                        std::size_t negN = 0, posN = 0;
+                        for (const auto& v : vertices)
+                        {
+                            const osg::Vec3f p = v * scale;
+                            if (p[axis] <= midC - halfLength * .2f)
+                            {
+                                ++negN;
+                                negBox.expandBy(p);
+                            }
+                            else if (p[axis] >= midC + halfLength * .2f)
+                            {
+                                ++posN;
+                                posBox.expandBy(p);
+                            }
+                        }
+                        float negW = 0.f, posW = 0.f;
+                        const bool isSkelKey = idLower.find("skeleton") != std::string::npos;
+                        if (negBox.valid())
+                            negW = isSkelKey
+                                ? std::max(negBox._max[a] - negBox._min[a], negBox._max[b] - negBox._min[b])
+                                : std::min(negBox._max[a] - negBox._min[a], negBox._max[b] - negBox._min[b]);
+                        if (posBox.valid())
+                            posW = isSkelKey
+                                ? std::max(posBox._max[a] - posBox._min[a], posBox._max[b] - posBox._min[b])
+                                : std::min(posBox._max[a] - posBox._min[a], posBox._max[b] - posBox._min[b]);
+                        const bool useNeg = (std::abs(negW - posW) > .18f) ? (negW > posW) : (negN <= posN);
+                        const osg::BoundingBox& box = useNeg ? negBox : posBox;
+                        if (box.valid())
+                        {
+                            const auto sz = box._max - box._min;
+                            grip.contact = box.center();
+                            grip.contact[axis] = midC + (useNeg ? -.28f : .28f) * halfLength;
+                            grip.thickness = std::clamp(std::max(sz[a], sz[b]) * .5f, .45f, 1.2f);
+                            grip.narrowEnd = true;
+                            grip.firmGrip = true;
+                            // Orient working tip upward above the fist.
+                            grip.endUpSign = useNeg ? 1 : -1;
+                        }
+                    }
+                    else if (isRepairProngs)
+                    {
+                        // Grip the joined hinge/neck between the splayed V handles and jaws
+                        // rather than stuffing the fist between the two wooden handles.
+                        const auto neckSlice = section(axis, 0.f, .18f);
+                        if (neckSlice.valid())
+                        {
+                            const auto sz = neckSlice._max - neckSlice._min;
+                            grip.contact = neckSlice.center();
+                            grip.thickness = std::clamp(std::min(sz[a], sz[b]) * .5f, .7f, 1.8f);
+                        }
+                        else
+                        {
+                            grip.contact = grip.center;
+                            grip.thickness = 1.1f;
+                        }
+                        grip.narrowEnd = true;
+                        grip.firmGrip = true;
+                        grip.endUpSign = -1;
+                    }
+                    else
+                    {
+                        // Repair tongs/tools: pick the smoother handle side rather than the flared jaw/hinge.
+                        const auto measureHalf = [&](float startFrac, float endFrac) {
+                            osg::BoundingBox box;
+                            std::size_t cnt = 0;
+                            const float lo = grip.center[axis] + startFrac * halfLength;
+                            const float hi = grip.center[axis] + endFrac * halfLength;
+                            for (const auto& v : vertices)
+                            {
+                                const osg::Vec3f p = v * scale;
+                                if (p[axis] >= lo && p[axis] <= hi)
+                                {
+                                    box.expandBy(p);
+                                    ++cnt;
+                                }
+                            }
+                            if (!box.valid() || cnt < 4)
+                                return std::tuple{ false, osg::Vec3f(), 0.f, 999.f };
+                            const auto sz = box._max - box._min;
+                            const float w = std::max(sz[a], sz[b]) * .5f;
+                            auto c = box.center();
+                            c[axis] = (lo + hi) * .5f;
+                            return std::tuple{ true, c, std::clamp(w, .5f, 1.8f), static_cast<float>(cnt) };
+                        };
+                        const auto [negOk, negC, negW, negScore] = measureHalf(-.85f, -.25f);
+                        const auto [posOk, posC, posW, posScore] = measureHalf(.25f, .85f);
+                        if (negOk && (!posOk || negScore <= posScore))
+                        {
+                            grip.contact = negC;
+                            grip.thickness = negW;
+                            grip.narrowEnd = true;
+                            grip.firmGrip = true;
+                        }
+                        else if (posOk)
+                        {
+                            grip.contact = posC;
+                            grip.thickness = posW;
+                            grip.narrowEnd = true;
+                            grip.firmGrip = true;
+                        }
+                    }
+                }
+                else if (isThrown)
+                {
+                    // Thrown knives/darts: scan narrow slices avoiding wide crossguards/dragon wings
+                    // and feather fletching. Prefer handle ends for knives/centurion darts, mid-shaft for feathered darts.
+                    const bool isCenturionDart = idLower.find("centurion") != std::string::npos
+                        || modelLower.find("dwarvensphere") != std::string_view::npos;
+                    const bool isDart = (idLower.find("dart") != std::string::npos || modelLower.find("dart") != std::string_view::npos)
+                        && !isCenturionDart;
+                    if (isCenturionDart)
+                    {
+                        // Centurion dart has a wide ribbed emerald-pommel handle at one end and a tapered blade at the other.
+                        const float midC = grip.center[axis];
+                        osg::BoundingBox negBox, posBox;
+                        std::size_t negN = 0, posN = 0;
+                        for (const auto& v : vertices)
+                        {
+                            const osg::Vec3f p = v * scale;
+                            if (p[axis] <= midC - halfLength * .35f)
+                            {
+                                negBox.expandBy(p);
+                                ++negN;
+                            }
+                            else if (p[axis] >= midC + halfLength * .35f)
+                            {
+                                posBox.expandBy(p);
+                                ++posN;
+                            }
+                        }
+                        const bool useNeg = negN >= posN;
+                        const osg::BoundingBox& box = useNeg ? negBox : posBox;
+                        if (box.valid())
+                        {
+                            const auto sz = box._max - box._min;
+                            grip.contact = box.center();
+                            grip.contact[axis] = midC + (useNeg ? -.62f : .62f) * halfLength;
+                            grip.thickness = std::clamp(std::max(sz[a], sz[b]) * .5f, .55f, 1.35f);
+                            grip.narrowEnd = true;
+                            grip.firmGrip = true;
+                            grip.endUpSign = useNeg ? 1 : -1;
+                        }
+                    }
+                    else if (isDart)
+                    {
+                        // Keep feathered darts tip-upward by comparing end radii and hold the balance shaft.
+                        const float loLim = grip.center[axis] - halfLength * .75f;
+                        const float hiLim = grip.center[axis] + halfLength * .75f;
+                        float loMaxR = 0.f, hiMaxR = 0.f;
+                        for (const auto& v : vertices)
+                        {
+                            const osg::Vec3f p = v * scale;
+                            const float r = std::hypot(p[a] - grip.center[a], p[b] - grip.center[b]);
+                            if (p[axis] <= loLim)
+                                loMaxR = std::max(loMaxR, r);
+                            else if (p[axis] >= hiLim)
+                                hiMaxR = std::max(hiMaxR, r);
+                        }
+                        const auto midSlice = section(axis, 0.f, .16f);
+                        grip.contact = midSlice.valid() ? midSlice.center() : grip.center;
+                        grip.thickness = .50f;
+                        grip.narrowEnd = true;
+                        grip.firmGrip = true;
+                        grip.pinchGrip = true;
+                        grip.endUpSign = (hiMaxR <= loMaxR) ? 1 : -1;
+                    }
+                    else
+                    {
+                    const std::array<float, 5> fractions{ -.78f, -.65f, .65f, .78f, 0.f };
+                    float bestScore = std::numeric_limits<float>::max();
+                    for (const float fraction : fractions)
+                    {
+                        const float along = grip.center[axis] + fraction * halfLength;
+                        const auto slice = section(axis, fraction, .14f);
+                        if (!slice.valid())
+                            continue;
+                        const auto size = slice._max - slice._min;
+                        const float width = std::max(size[a], size[b]) * .5f;
+                        if (width < .30f || width > 2.2f)
+                            continue;
+                        const float score = width + (isDart ? std::abs(fraction) * .8f : 0.f);
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            grip.contact = slice.center();
+                            grip.contact[axis] = std::clamp(along, slice._min[axis], slice._max[axis]);
+                            grip.thickness = std::clamp(width, .45f, 1.4f);
+                            grip.narrowEnd = true;
+                            grip.firmGrip = true;
+                            if (isDart)
+                                grip.pinchGrip = true;
+                            // Orient blade/point upward when holding by the handle end.
+                            if (std::abs(fraction) >= .5f)
+                                grip.endUpSign = fraction < 0.f ? 1 : -1;
+                        }
+                    }
+                    }
+                }
+                else
+                {
+                    const bool lowLightStem = grip.uprightLight && axis == 2;
+                    const bool isCandleModel = lowLightStem && modelLower.find("candle") != std::string_view::npos;
+                    float bestFit = grip.thickness * (lowLightStem ? .95f : .84f);
+                    const std::array<float, 5> candleFracs{ -.72f, -.60f, -.48f, -.34f, -.22f };
+                    const std::array<float, 5> torchFracs{ -.65f, -.50f, -.35f, -.20f, -.05f };
+                    const std::array<float, 4> stdFracs{ -.85f, -.60f, .60f, .85f };
+                    const float band = isCandleModel ? .03f : (lowLightStem ? .05f : .25f);
+                    const auto testFraction = [&](float fraction) {
+                        const float along = grip.center[axis] + fraction * halfLength;
+                        const auto slice = section(axis, fraction, band);
+                        if (!slice.valid())
+                            return;
+                        const auto size = slice._max - slice._min;
+                        const float width = std::max(size[a], size[b]) * .5f;
+                        const float minWidth = .65f;
+                        if (isCandleModel && width >= 1.95f)
+                            return; // skip wide base/drip saucer/ornate mid-stem knop
+                        if (lowLightStem && !isCandleModel && width >= 3.0f)
+                            return;
+                        // Leave room on either side of the palm instead of grabbing
+                        // the very end of a bottle, base bevel, or decorative cap.
+                        const float fit = width
+                            + (isCandleModel ? std::abs(fraction + .58f) * 1.4f
+                                             : (!lowLightStem && std::abs(fraction) > .8f ? .65f : 0.f));
+                        if (width >= minWidth && fit < bestFit)
+                        {
+                            bestFit = fit;
+                            grip.contact = slice.center();
+                            grip.contact[axis] = std::clamp(along, slice._min[axis], slice._max[axis]);
+                            // Measure stem radius tightly so decorative mid-stem collars never bloat finger clearance.
+                            if (lowLightStem)
+                            {
+                                const auto tight = section(axis, fraction, isCandleModel ? .03f : .05f);
+                                if (tight.valid())
+                                {
+                                    const auto ts = tight._max - tight._min;
+                                    grip.thickness = std::clamp(std::max(ts[a], ts[b]) * .5f, .75f, 1.55f);
+                                }
+                                else
+                                    grip.thickness = std::clamp(width, .75f, 1.55f);
+                            }
+                            else
+                                grip.thickness = width;
+                            grip.narrowEnd = true;
+                        }
+                    };
+                    // Short flat-saucer pillar candlesticks (candle_01/05) have sparse single-segment stems;
+                    // always anchor cleanly on the bare lower stem below the drip saucer.
+                    if (isCandleModel && grip.half.z() >= 10.f && grip.half.z() <= 18.f)
+                    {
+                        grip.contact.set(grip.center.x(), grip.center.y(),
+                            grip.center.z() - grip.half.z() * .68f);
+                        grip.thickness = 1.05f;
+                        grip.narrowEnd = true;
+                        grip.firmGrip = true;
+                    }
+                    else if (isCandleModel)
+                        for (const float f : candleFracs) testFraction(f);
+                    else if (lowLightStem)
+                        for (const float f : torchFracs) testFraction(f);
+                    else
+                        for (const float f : stdFracs) testFraction(f);
+                    // Tall ornate candlesticks with protruding mid-stem knops (candle_03/08):
+                    // anchor squarely on the smooth lower stem below the knop.
+                    if (isCandleModel && !grip.narrowEnd && grip.half.z() > 18.f && grip.half.z() <= 30.f)
+                    {
+                        grip.contact.set(grip.center.x(), grip.center.y(),
+                            grip.center.z() - grip.half.z() * .64f);
+                        grip.thickness = 1.05f;
+                        grip.narrowEnd = true;
+                        grip.firmGrip = true;
+                    }
+                }
+                // If a narrow tool/thrown item has nearly uniform cross-section along its length,
+                // keep it firmly gripped near the handle instead of dropping onto an open palm.
+                if (!grip.narrowEnd && !grip.throwingStar && (isHandTool || isThrown))
+                {
+                    const auto midSlice = section(axis, -.25f, .25f);
+                    if (midSlice.valid())
+                    {
+                        const auto size = midSlice._max - midSlice._min;
+                        grip.contact = midSlice.center();
+                        grip.thickness = std::clamp(std::max(size[a], size[b]) * .5f, .45f, 1.5f);
+                        grip.narrowEnd = true;
+                        grip.firmGrip = true;
                     }
                 }
             }
-            if (grip.narrowEnd)
+            if (grip.narrowEnd && !isBow)
                 grip.depthAxis = a;
-            else
+            else if (!isBow && !isPaperSheet && !grip.throwingStar)
             {
                 grip.depthAxis = 2;
                 grip.lengthAxis = largest(0, 1);
@@ -5520,8 +6467,12 @@ namespace MWPhysics
                         bottle = BottleHint::NamedBottle;
                 }
             }
-            measureGripSurface(grip, collectObjectTriangles(baseNode), scale,
-                scenery ? object->getScenery()->type : Furnishing::Fixed, bottle);
+            const auto modelViewB = ptr.getClass().getModel(ptr);
+            const std::string_view modelB = modelViewB.empty() ? std::string_view{} : modelViewB.value();
+            const Furnishing resolvedFurnishing = scenery ? object->getScenery()->type
+                : (modelB.find("basket") != std::string_view::npos ? Furnishing::Basket : Furnishing::Fixed);
+            if (!isLute && !isWelkynd && !isSpipe && !isPaperSheet && !isHookah && !isBellows && !isDwrvArtifact50 && !isAshStatue && !isCrossbow && !grip.throwingStar)
+                measureGripSurface(grip, collectObjectTriangles(baseNode), scale, resolvedFurnishing, bottle);
         }
         if (info)
         {

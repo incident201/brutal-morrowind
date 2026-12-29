@@ -365,7 +365,7 @@ namespace MWPhysics
                 surface->pads[0].standOff
                     = std::clamp(fitPad<2>(*surface, grip.contact, normal, along, along ^ normal, -1.f), .35f, 1.55f);
             }
-            else if (grip.narrowEnd && grip.lengthAxis == 2 && grip.contact.z() < grip.center.z())
+            else if (grip.narrowEnd && grip.lengthAxis == 2 && grip.contact.z() < grip.center.z() && !grip.uprightLight)
             {
                 // Keep the little finger above a goblet's flared foot.
                 float lower = grip.contact.z(), upper = grip.center.z();
@@ -452,7 +452,7 @@ namespace MWPhysics
                     }
                     return true;
                 };
-                for (float candidateSpan : { 12.f, 9.5f, 7.5f })
+                for (float candidateSpan : { 6.8f, 5.5f, 4.5f })
                 {
                     const float loStart = zMinSafe + candidateSpan;
                     const float hiEnd = zMaxSafe - candidateSpan;
@@ -507,18 +507,63 @@ namespace MWPhysics
             else
             {
                 // A narrow neck does not mean that two fists can wrap around
-                // a bottle. Test the actual cross sections at both hand centres.
-                const auto fits = [&](float offset) {
-                    constexpr float maxRadius = 4.f;
-                    auto center = grip.contact;
-                    center[grip.lengthAxis] += offset;
-                    float radiusSq = 0.f;
-                    section(grip.lengthAxis, center[grip.lengthAxis], [&](auto a, auto b, const auto&) {
-                        radiusSq = std::max({ radiusSq, (a - center).length2(), (b - center).length2() });
+                // a bottle. Measure actual cross-section centroids and radii
+                // at both hand centres so off-axis broom bristles / shovel blades
+                // do not disqualify a clean wooden handle.
+                const int axis = grip.lengthAxis;
+                const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+                const auto measureAt = [&](float plane, osg::Vec3f& outCenter, float& outRadius) {
+                    float minU = std::numeric_limits<float>::max(), maxU = -std::numeric_limits<float>::max();
+                    float minV = std::numeric_limits<float>::max(), maxV = -std::numeric_limits<float>::max();
+                    unsigned count = 0;
+                    section(axis, plane, [&](auto a, auto b, const auto&) {
+                        for (const auto& p : { a, b })
+                        {
+                            minU = std::min(minU, p[u]);
+                            maxU = std::max(maxU, p[u]);
+                            minV = std::min(minV, p[v]);
+                            maxV = std::max(maxV, p[v]);
+                            ++count;
+                        }
                     });
-                    return radiusSq > 0.f && radiusSq <= maxRadius * maxRadius;
+                    if (!count)
+                        return false;
+                    outCenter = grip.contact;
+                    outCenter[axis] = plane;
+                    outCenter[u] = (minU + maxU) * .5f;
+                    outCenter[v] = (minV + maxV) * .5f;
+                    outRadius = std::max(maxU - minU, maxV - minV) * .5f;
+                    return outRadius > .25f;
                 };
-                if (fits(-grip.span) && fits(grip.span))
+                constexpr float maxRadius = 4.f;
+                const float baseAlong = grip.contact[axis];
+                const float halfLen = grip.half[axis];
+                bool fitted = false;
+                for (float shift : { 0.f, -.18f * halfLen, .18f * halfLen })
+                {
+                    if (fitted)
+                        break;
+                    const float cAlong = baseAlong + shift;
+                    for (float candSpan : { grip.span, std::min(grip.span, 10.f), std::min(grip.span, 7.5f) })
+                    {
+                        if (candSpan < 4.f)
+                            continue;
+                        osg::Vec3f cLo, cHi;
+                        float rLo = 0.f, rHi = 0.f;
+                        if (measureAt(cAlong - candSpan, cLo, rLo) && measureAt(cAlong + candSpan, cHi, rHi)
+                            && rLo <= maxRadius && rHi <= maxRadius)
+                        {
+                            grip.contact = (cLo + cHi) * .5f;
+                            grip.span = candSpan;
+                            grip.thickness = (grip.uprightShaft && !grip.uprightLight)
+                                ? std::min(std::max(rLo, rHi), 1.45f)
+                                : std::max(rLo, rHi);
+                            fitted = true;
+                            break;
+                        }
+                    }
+                }
+                if (fitted)
                     return;
                 grip.shaft = false;
                 grip.uprightShaft = false;
@@ -540,20 +585,26 @@ namespace MWPhysics
         const float top = grip.center.z() + grip.half.z();
         const bool wideSides = furnishing == Furnishing::Crate || furnishing == Furnishing::Barrel
             || furnishing == Furnishing::Basket || furnishing == Furnishing::Chest
-            || furnishing == Furnishing::OpenCrate;
+            || furnishing == Furnishing::OpenCrate || furnishing == Furnishing::Urn;
+        const bool isBasket = furnishing == Furnishing::Basket;
         const bool stool = furnishing == Furnishing::Stool;
-        const bool cradle = furnishing == Furnishing::Chest && grip.half.z() <= 10.f;
+        const bool cradle = furnishing == Furnishing::Chest && grip.half.z() <= 7.5f;
         // A shallow dish with a flared lip rests in the palms. Trying
         // to pinch its thin upper edge leaves the palms clear of the bowl.
         const bool dish = furnishing == Furnishing::Fixed && grip.half.z() < 8.f
             && std::min(grip.half.x(), grip.half.y()) > 1.8f * grip.half.z();
         // Splayed legs can be wider than the seat. Check reach against
         // the two actual edges before falling back to the front rim.
-        if (!cradle && !dish && (stool || grip.half.x() <= (wideSides ? 36.f : 23.f)) && grip.half.z() >= 3.f)
+        const bool wideBasket = isBasket && grip.half.x() > 26.f;
+        const float maxSideHalf = isBasket ? 52.f : (furnishing == Furnishing::Chest ? 44.f : (wideSides ? 36.f : 23.f));
+        if (!cradle && !dish && !wideBasket && (stool || grip.half.x() <= maxSideHalf)
+            && grip.half.z() >= (isBasket ? 2.f : 3.f))
         {
             float best = std::numeric_limits<float>::max();
             const bool large = grip.half.x() > 23.f;
             const auto prefer = stool ? 2.38f
+                : isBasket ? std::min(grip.half.z() * .55f, 6.f)
+                : furnishing == Furnishing::Urn ? std::clamp(grip.half.z() * .85f, 12.f, 26.f)
                 : furnishing == Furnishing::Fixed ? std::clamp(grip.half.z() + 1.f, 7.7f, 17.f)
                                                   : std::min(grip.half.z() + 1.7f, large ? 11.5f : 7.7f);
             // The outermost point can be a handle, knot or protruding hoop.
@@ -609,8 +660,9 @@ namespace MWPhysics
                     });
                     auto& [a, b] = pads;
                     const float width = (a.point.x() - b.point.x()) * .5f;
-                    if (std::min(-a.inward.x(), b.inward.x()) < .58f || width < 4.f
-                        || width > (stool ? 27.f : 34.5f))
+                    const float maxWidth = stool ? 27.f : (isBasket ? 50.f : (furnishing == Furnishing::Chest ? 42.f : 34.5f));
+                    if (std::min(-a.inward.x(), b.inward.x()) < (isBasket ? .42f : .58f) || width < 4.f
+                        || width > maxWidth)
                         continue;
                     float fit = (grip.half.z() > 21.f ? .7f : 1.1f) * (grip.half.x() - width) + .30f * offset
                         + (grip.half.z() > 21.f ? .95f : .65f) * std::abs(drop - prefer)
@@ -632,14 +684,14 @@ namespace MWPhysics
                         // Avoid reaching under an overhang into the frame
                         // of a chair, and avoid gripping a handle by its tip.
                         const float reach = std::max(a.standOff, b.standOff);
-                        if (reach > 3.8f)
+                        if (reach > (isBasket ? 5.5f : 3.8f))
                             continue;
                         score += 1.5f * std::max(0.f, reach - 1.95f);
                     }
                     if (score < best)
                     {
                         best = score;
-                        setPads(stool && drop == prefer ? Support::Seat : Support::Sides, a, b);
+                        setPads(stool && drop <= 5.f ? Support::Seat : Support::Sides, a, b);
                     }
                 }
             }
@@ -717,7 +769,10 @@ namespace MWPhysics
                 const float hand = pad.point.x() > grip.center.x() ? 1.f : -1.f;
                 const float z = fitPad<2>(*surface, pad.point - osg::Vec3f(0, .55f, 0), { 0, 0, -side }, { 0, 1, 0 },
                     { -hand * side, 0, 0 }, side);
-                pad.standOff = z < -4.f ? .85f : std::clamp(z, -3.6f, 3.8f);
+                const bool thinSheet = base && furnishing == Furnishing::Fixed && grip.half.z() < 1.5f;
+                const bool waxCluster = base && grip.uprightLight;
+                pad.standOff = waxCluster ? 2.65f
+                    : (z < -4.f ? .85f : std::clamp(z, thinSheet ? .65f : -3.6f, 3.8f));
             }
         }
     }
