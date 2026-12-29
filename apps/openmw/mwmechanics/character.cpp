@@ -4231,16 +4231,17 @@ namespace MWMechanics
             }
             else if (mMovementState != CharState_None && mAdjustMovementAnimSpeed)
             {
-                if (dmArmTailMove)
+                // Keep first-person DM sprint arms on the shared cadence (capped at 1.35x)
+                // even when high Fortify Speed exceeds the leg IK stride envelope.
+                if (dmArmTailMove
+                    || (mBrutalSprinting && kineticPlayer && isFirstPersonPlayer && brutalDmFirstPerson()))
                     mAnimation->adjustSpeedMult(mCurrentMovement, groundMotion.mCadence);
                 else
                 {
                     // Vanilla caps the played animation speed.
                     const float maxSpeedMult = 10.f;
-                    // The imported sprint uses a longer stride for magical speed.
                     // Only retime the movement track, never a competing combat action.
-                    const float stride = isFirstPersonPlayer && brutalDmFirstPerson() ? groundMotion.mStride : 1.f;
-                    const float speedMult = speed / (mMovementAnimSpeed * stride);
+                    const float speedMult = speed / mMovementAnimSpeed;
                     mAnimation->adjustSpeedMult(mCurrentMovement, std::min(maxSpeedMult, speedMult));
                     // Make sure the actual speed is the "expected" speed even though the animation is slower
                     if (isMovementAnimationControlled())

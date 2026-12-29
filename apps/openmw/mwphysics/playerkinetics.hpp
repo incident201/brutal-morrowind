@@ -76,40 +76,34 @@ namespace MWPhysics::PlayerKinetics
         return { RunSpeed * rate, rate };
     }
 
-    inline constexpr GroundMotion sprintMotion(float speed)
+    inline constexpr float magicalSpeedBonus(float speed)
     {
         // Square in double so even extreme finite Fortify effects stay bounded.
         const double excess = std::max(0.f, speed - 100.f);
-        const float bonus = static_cast<float>(excess * excess / (excess * excess + 160. * 160.));
-        const float natural = 1.f + .15f * speedResponse(speed);
-        const float pace = natural + .65f * bonus;
-        const float cadence = natural + .20f * bonus;
-        return { SprintSpeed * pace, cadence, pace / cadence };
+        return static_cast<float>(excess * excess / (excess * excess + 160. * 160.));
     }
 
-    // Relative to a six-second bar at Athletics 50. Interpolate the cost
-    // anchors with matching slopes (multiplier per point of Speed).
+    inline constexpr GroundMotion sprintMotion(float speed)
+    {
+        const float bonus = magicalSpeedBonus(speed);
+        const float natural = 1.f + .15f * speedResponse(speed);
+        const float pace = natural + 1.15f * bonus;
+        const float cadence = natural + .20f * bonus;
+        // Keep the leg IK stride extension within the proven anatomical envelope
+        // (up to 1.8 / 1.35 = 1.333x) so extreme Fortify Speed never over-extends
+        // human or beast-race legs.
+        const float stride = (natural + .65f * bonus) / cadence;
+        return { SprintSpeed * pace, cadence, stride };
+    }
+
+    // Relative to a six-second bar at Athletics 50. Cost grows strictly slower
+    // than sprint pace above Speed 100 so total sprint distance on a full bar
+    // never drops as Speed increases.
     inline constexpr float sprintFatigueMultiplier(float speed)
     {
         if (speed <= 100.f)
             return 1.f + .06f * speedResponse(speed);
-        // Cubic Hermite segments. Round once at the end so the nearly flat
-        // ends of the curve stay monotone for fractional magic effects.
-        const auto segment = [speed](double x0, double x1, double y0, double y1, double slope0, double slope1) {
-            const double t = (speed - x0) / (x1 - x0);
-            const double u = 1. - t;
-            return static_cast<float>(
-                y0 + (y1 - y0) * t * t * (3. - 2. * t) + (x1 - x0) * t * u * (u * slope0 - t * slope1));
-        };
-        // Full-strength Boots of Blinding Speed on a 50 / 100 Speed player
-        // cost 20% / 25% of the bar per second, before the Athletics modifier.
-        if (speed < 250.f)
-            return segment(100, 250, 1.06, 1.2, 0., .0028);
-        if (speed < 300.f)
-            return segment(250, 300, 1.2, 1.5, .0028, .006);
-        if (speed < 1000.f)
-            return segment(300, 1000, 1.5, 3., .006, 0.);
-        return 3.f;
+        return 1.06f + .34f * magicalSpeedBonus(speed);
     }
 
     inline constexpr bool sprintDirection(float x, float y)

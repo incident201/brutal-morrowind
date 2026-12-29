@@ -195,27 +195,30 @@ the unscaled lateral component by vector addition. Walking, backing up,
 sneaking, swimming and flying keep their own rules. Overload forces a walk.
 
 Only forward sprinting gains the extra speed above 100. Its maximum approaches
-896 units/s. The first-person movement tracks, camera motion and footstep
+1144 units/s. The first-person movement tracks, camera motion and footstep
 events share a cadence capped at 135%. The visible body and shadow extend the
-stride within the reach of the legs. Attacks, kicks and blocks keep their own
-timing. Finishing the last step after input stops has no sprint cost.
+stride within the reach of the legs (capped at 133% extension so extreme Speed
+buffs never over-extend human or beast legs). Attacks, kicks and blocks keep
+their own timing. Finishing the last step after input stops has no sprint cost.
 
 With sprint costs enabled, Speed 50 and Athletics 50 spend a full fatigue bar
-in six seconds. The table keeps Athletics at 50. The 250 and 300 rows include
-the full +200 effect of the Boots of Blinding Speed on a character with 50
-and 100 natural Speed respectively.
+in six seconds. The cost rises more slowly than sprint speed above 100, so
+higher Speed always covers more ground on a full bar. The table keeps Athletics
+at 50. The 250 and 300 rows include the full +200 effect of the Boots of
+Blinding Speed on a character with 50 and 100 natural Speed respectively.
 
 | Modified Speed | Run (units/s) | Sprint (units/s) | Fatigue per second | Full bar |
 | --- | ---: | ---: | ---: | ---: |
 | 100 | 371 | 572 | 17.67% | 5.66 s |
-| 250 | 371 | 723 | 20% | 5 s |
-| 300 | 371 | 769 | 25% | 4 s |
-| 1000 | 371 | 886 | 50% | 2 s |
+| 250 | 371 | 840 | 20.32% | 4.92 s |
+| 300 | 371 | 921 | 21.12% | 4.73 s |
+| 1000 | 371 | 1127 | 23.16% | 4.32 s |
 
-The sprint cost curve levels off at 1000. Athletics multiplies the cost by
-`1.2 - 0.004 * clamp(Athletics, 0, 100)`. At 100 Athletics, sprinting at
-250 Speed takes 16% per second, giving 6.25 seconds on a full bar. After
-exhaustion, recover at least 20% and press sprint again.
+The sprint cost curve approaches 23.33% per second (4.29 s per bar at Athletics
+50). Athletics multiplies the cost by `1.2 - 0.004 * clamp(Athletics, 0, 100)`.
+At 100 Athletics, sprinting at 250 Speed takes 16.25% per second, giving 6.15
+seconds on a full bar. After exhaustion, recover at least 20% and press sprint
+again.
 
 ## Jump magic and levitation
 
