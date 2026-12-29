@@ -6,13 +6,13 @@ Brutal Morrowind **0.6.0-preview.3** includes the following changes since **0.6.
 ## Added
 
 - **Charge-vs-charge sword clinches and disarms (#139):** Two opposing charged melee swings (at least 80% strength, facing each other, with the opponent already in combat with the player and in its active swing window) can now lock blades into a clinch. Winning a clinch rolls once to disarm a non-shielded opponent based on strength and weapon-skill difference (0% / 10% / 20%, or 30% when wounded). Metal blades throw sparks from their contact point while locked (wooden spear and halberd hafts do not), and the clinch grind sound pauses across menus and fades out when the contest ends.
-- **Upright candelabra and lamp-stand grips (#147):** Tall candelabra and lamp stands now use vertical pole grip fitting and stay upright when carried.
-- **Open-basin platter and bowl collision shapes (#148):** Recessed platters, plates, and bowls now use open-basin compound shapes so items sit inside them properly. Props also wake and promote reliably during 120 Hz half-steps and over wider support bounds.
 - **Sharp thrown-weapon sticking (#146):** Sharp thrown weapons can now stick into doors, furniture, and soft objects and move with the object they are stuck in.
 
 ## Fixed
 
-- **Held objects, bow shots, kicks and thrown weapons (#138, #145, #146):**
+- **Held objects, candelabra, platters, bow shots, kicks and thrown weapons (#138, #145, #146, #147, #148):**
+  - Tall candelabra and lamp stands now use vertical pole grip fitting and stay upright when carried (#147).
+  - Recessed platters, plates, and bowls now use open-basin compound shapes so items sit inside them properly, with reliable prop wake/promotion on 120 Hz half-steps and wider support bounds (#148).
   - Held-object grip poses now stay frozen while the game is paused and preserve race bone scale during grip blending (#145).
   - First-person bow shots now converge on the reticle, projectile contact checks follow tighter actor silhouettes, and arrows/bolts continue past empty humanoid capsule margins instead of bouncing off as loose props (#138).
   - Bridged the mid-low kick pelvis and reach trough, ignored floor grazes in kick sweeps, and relaxed late-extension kick speed gates at high frame rates (200 FPS) (#138).
