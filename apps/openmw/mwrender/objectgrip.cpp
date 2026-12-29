@@ -313,14 +313,15 @@ namespace MWRender
                     {
                         const float length = osg::Matrixf::transform3x3(segment, world).length() + .55f;
                         float bestScore = std::numeric_limits<float>::infinity();
-                        const int steps = clearance.surface ? 10 : 6;
+                        const int steps = clearance.surface ? 10 : 12;
+                        const float stepSize = clearance.surface ? .12f : .07f;
                         for (int i = 0; i <= 2 * steps; ++i)
                         {
                             const int step = clearance.surface ? (i % 2 ? -(i + 1) / 2 : i / 2) : i - steps;
-                            const float trial = std::clamp(ideal + float(step) * .12f, -.9f, .9f);
+                            const float trial = std::clamp(ideal + float(step) * stepSize, -.9f, .9f);
                             const auto along = osg::Quat(trial, lateral) * axis;
                             const float score = std::abs(trial - ideal)
-                                + 5.f * clearance.overlap(world.getTrans(), along, length);
+                                + (clearance.surface ? 5.f : 12.f) * clearance.overlap(world.getTrans(), along, length);
                             if (score < bestScore)
                             {
                                 bestScore = score;
@@ -360,9 +361,12 @@ namespace MWRender
             const auto knuckles = palm.center * hand;
             const auto shaftAtHand
                 = clearance.center + clearance.axis * ((knuckles - clearance.center) * clearance.axis);
+            const float outerRadius = std::max(thickness, clearance.radius);
             const osg::Vec3f target = clearance.thumbTarget.value_or(
                 (clearance.plane ? knuckles + along * 2.f + normal * .45f
-                                 : shaftAtHand + normal * (thickness * .56f + .1f) + along * (thickness * .74f))
+                                 : (!clearance.surface && clearance.radius > thickness + .5f
+                                       ? shaftAtHand - normal * (outerRadius * .45f) + along * (outerRadius * 1.08f)
+                                       : shaftAtHand + normal * (thickness * .56f + .1f) + along * (thickness * .74f)))
                 + axis * (side * 1.45f));
             osg::Matrixf parent = hand;
             const std::array<std::string, 3> names{ std::string(prefix) + "0", std::string(prefix) + "01",
@@ -410,13 +414,15 @@ namespace MWRender
                 const float ideal = std::min(1.f, maxTurn / std::max(.001f, angle));
                 const float length = osg::Matrixf::transform3x3(segment, world).length() + .55f;
                 float bestScore = std::numeric_limits<float>::infinity(), weight = ideal;
-                for (unsigned step = 0; step <= 6; ++step)
+                const unsigned steps = clearance.surface ? 6u : 24u;
+                const float overlapWeight = clearance.surface ? 5.f : 12.f;
+                for (unsigned step = 0; step <= steps; ++step)
                 {
-                    const float trial = ideal * (1.f - float(step) / 6.f);
+                    const float trial = ideal * (1.f - float(step) / float(steps));
                     osg::Quat sample;
                     sample.slerp(trial, osg::Quat(), alignment);
                     const float score = (ideal - trial) * angle
-                        + 5.f * clearance.overlap(world.getTrans(), sample * axisTurn, length);
+                        + overlapWeight * clearance.overlap(world.getTrans(), sample * axisTurn, length);
                     if (score < bestScore)
                     {
                         bestScore = score;
@@ -689,7 +695,8 @@ namespace MWRender
         const auto& nodes = getNodeMap();
         const bool wrapsShaft = grip.narrowEnd || grip.shaft;
         const bool fists = grip.shaft || grip.shieldStraps;
-        const float shaftOffset = grip.shaft ? grip.thickness + (grip.uprightShaft ? .65f : 1.21f) : 0.f;
+        const float shaftOffset = grip.shaft
+            ? grip.thickness + ((grip.uprightShaft && !grip.uprightLight) ? .65f : 1.25f) : 0.f;
         const float shaftSign = grip.uprightShaft && !grip.uprightLight
             && grip.contact[grip.lengthAxis] > grip.center[grip.lengthAxis]
             ? -1.f : 1.f;
@@ -1300,7 +1307,8 @@ namespace MWRender
                 else
                     position = midpoint - rotation * pivot;
                 if (grip.shaft)
-                    heldClearance = { midpoint, span, grip.thickness + .32f, false };
+                    heldClearance = { midpoint, span,
+                        grip.thickness + (grip.uprightLight ? .85f : .32f), false };
             }
             else
                 soloPose(hands[0]);
@@ -1726,7 +1734,8 @@ namespace MWRender
                     : wrapsShaft         ? std::clamp(1.37f - relativeThickness * .65f, .60f, 1.f)
                                          : std::clamp(.80f - .20f * relativeThickness, .27f, .64f);
                 const char* prefix = i == 0 ? "Bip01 R Finger" : "Bip01 L Finger";
-                const bool steady = grip.surface && history && !mHeldGripPose.picking && holdWeight == 1.f && !stowing;
+                const bool steady
+                    = (grip.surface || grip.shaft) && history && !mHeldGripPose.picking && holdWeight == 1.f && !stowing;
                 // Keep the solved finger chain while its contact patch stays
                 // put. In particular a tiny wrist correction must not switch
                 // a thumb between two valid sides of the same rim. Compare
@@ -1813,7 +1822,7 @@ namespace MWRender
                     if (neck)
                         clearance.thumb = GripClearance::Thumb::Wrap;
                 }
-                if (grip.surface)
+                if (grip.surface && !grip.shaft)
                 {
                     clearance.surface = grip.surface.get();
                     clearance.origin = position;
@@ -1827,8 +1836,12 @@ namespace MWRender
                     clearance.axis = direction(palms[i].normal, hand);
                 }
                 if (wrapsShaft || grip.shield || grip.surface)
+                {
+                    if (grip.uprightLight && grip.shaft && !clearance.surface && !clearance.plane)
+                        clearance.radius = grip.thickness + 1.05f;
                     closeGripThumb(nodes, prefix, hand, palms[i], thickness, (fists ? .84f : .65f) * graspWeight,
                         clearance, setFinger);
+                }
             }
         if (picking)
         {

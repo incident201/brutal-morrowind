@@ -439,27 +439,40 @@ namespace MWPhysics
                 float bestSpan = 0.f;
                 float bestRadius = 0.f;
                 osg::Vec2f bestXY(grip.center.x(), grip.center.y());
-                const float preferredZ = zBottom + height * (height >= 60.f ? .64f : .52f);
+                const float preferredZ = zBottom + height * (height >= 60.f ? .56f : .50f);
+                const auto measureBand = [&](float zCenter, osg::Vec2f& centerXY, float& maxR) {
+                    if (!measureSlice(zCenter, centerXY, maxR))
+                        return false;
+                    for (float dz : { -3.5f, 3.5f })
+                    {
+                        osg::Vec2f c;
+                        float r = 0.f;
+                        if (measureSlice(zCenter + dz, c, r))
+                            maxR = std::max(maxR, r);
+                    }
+                    return true;
+                };
                 for (float candidateSpan : { 12.f, 9.5f, 7.5f })
                 {
                     const float loStart = zMinSafe + candidateSpan;
                     const float hiEnd = zMaxSafe - candidateSpan;
                     if (loStart > hiEnd)
                         continue;
-                    constexpr int steps = 12;
+                    constexpr int steps = 16;
                     for (int i = 0; i <= steps; ++i)
                     {
                         const float midZ = loStart + (hiEnd - loStart) * (float(i) / float(steps));
                         osg::Vec2f cLo, cMid, cHi;
                         float rLo = 0.f, rMid = 0.f, rHi = 0.f;
-                        if (!measureSlice(midZ - candidateSpan, cLo, rLo)
+                        if (!measureBand(midZ - candidateSpan, cLo, rLo)
                             || !measureSlice(midZ, cMid, rMid)
-                            || !measureSlice(midZ + candidateSpan, cHi, rHi))
+                            || !measureBand(midZ + candidateSpan, cHi, rHi))
                             continue;
                         const float worstR = std::max({ rLo, rMid, rHi });
                         if (worstR > maxPoleRadius)
                             continue;
-                        // Prefer a slim continuous stem close to comfortable chest-carry height.
+                        // Prefer a slim continuous stem close to comfortable chest-carry height,
+                        // avoiding decorative collars/flares across the full palm width.
                         const float score = worstR * 4.f + std::abs(midZ - preferredZ) * .12f
                             + (cHi - cLo).length() * 2.f - candidateSpan * .35f;
                         if (score < bestScore)
