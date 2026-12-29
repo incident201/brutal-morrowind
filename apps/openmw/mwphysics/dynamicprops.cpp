@@ -823,8 +823,8 @@ namespace MWPhysics
         if (mDynamicTransforms.size() < 2)
             return;
         auto box = body.GetWorldSpaceBounds();
-        box.mMin.SetZ(box.GetCenter().GetZ());
-        box.mMax.SetZ(box.mMax.GetZ() + 1.f);
+        box.mMin.SetZ(box.mMin.GetZ() - 0.5f);
+        box.mMax.SetZ(box.mMax.GetZ() + 3.5f);
         JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
         mWorld.GetBroadPhaseQuery().CollideAABox(box, hits, {}, MaskedObjectLayerFilter(Layers::DYNAMIC_WORLD));
         for (const auto id : hits.mHits)

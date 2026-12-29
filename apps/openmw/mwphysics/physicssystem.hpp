@@ -243,6 +243,7 @@ namespace MWPhysics
         bool dual = false;
         bool shaft = false;
         bool uprightShaft = false;
+        bool uprightLight = false;
         bool shield = false;
         bool shieldStraps = false;
         bool scenery = false;
@@ -277,6 +278,9 @@ namespace MWPhysics
         osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
         osg::Vec3f shaftOffset{};
         osg::Vec3f pinAim{};
+        MWWorld::Ptr worldTarget;
+        int targetLayer = 0;
+        bool targetDynamic = false;
     };
 
     struct DynamicObjectImpact
@@ -418,6 +422,8 @@ namespace MWPhysics
         bool setDynamicObjectKinematicForPin(const MWWorld::Ptr& ptr);
         void setPinnedWeaponPose(const MWWorld::Ptr& ptr, const osg::Vec3f& origin, const osg::Quat& rotation);
         void excludeMissileFromActor(const MWWorld::Ptr& missile, const MWWorld::Ptr& victim);
+        void excludeObjectCollision(const MWWorld::Ptr& a, const MWWorld::Ptr& b,
+            float minimumTime = std::numeric_limits<float>::infinity());
         void excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim);
         bool isDynamicObject(const MWWorld::ConstPtr& ptr) const;
         std::optional<osg::Matrixd> getObjectTransform(const MWWorld::ConstPtr& ptr) const;
@@ -463,6 +469,7 @@ namespace MWPhysics
 
         /// Determine new position based on all queued movements, then clear the list.
         bool willStepSimulation(float dt) const { return mTimeAccum + dt >= mPhysicsDt; }
+        bool willStepDynamics(float dt) const;
         void stepSimulation(float dt, bool skipSimulation, Misc::FrameClock::time_point statsEpoch,
             unsigned int frameNumber, Misc::FrameStats& stats);
 
@@ -577,6 +584,12 @@ namespace MWPhysics
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff,
             std::span<const MWWorld::ConstPtr> ignore = {}) const override;
+
+        /// Cast a sphere and return the earliest hit that is not a walkable floor/terrain surface,
+        /// so low kicks grazing the floor never occlude crates, props, or walls behind the graze.
+        RayCastingResult castSphereIgnoringFloor(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+            int mask = CollisionMask_Default, int group = 0xff,
+            std::span<const MWWorld::ConstPtr> ignore = {}) const;
         // Something below the shoulders right behind a kicked actor that it trips over.
         bool tripObstacleBehind(
             const osg::Vec3f& position, const osg::Vec3f& direction, const osg::Vec3f& half, float units) const;

@@ -39,6 +39,9 @@ namespace MWWorld
         // Hard materials first: they win when a name has both.
         constexpr std::string_view metalExact[] = { "metal", "metallic", "iron", "steel", "bronze", "silver",
             "silverware", "gold", "golden", "gilded", "brass", "copper", "pewter" };
+        constexpr std::string_view decorativeMetalExact[] = { "gold", "golden", "gilded" };
+        constexpr std::string_view structuralMetalExact[] = { "metal", "metallic", "iron", "steel", "bronze", "silver",
+            "silverware", "brass", "copper", "pewter" };
         constexpr std::string_view metalPrefixes[] = { "dwrv", "dwem" };
 
         constexpr std::string_view ceramicExact[] = { "glass", "glassware", "crystal", "crystalline" };
@@ -46,24 +49,32 @@ namespace MWWorld
         constexpr std::string_view stoneExact[] = { "stone", "stones", "rock", "rocks", "rocky", "brick", "bricks",
             "marble", "granite", "slate", "tile", "tiles", "tiled", "tiling", "plaster", "stucco", "chitin", "bone",
             "bones", "shell", "shells", "pave", "paved", "paving", "pavement", "ice", "icy", "lava", "velothi", "ruin",
-            "ruins", "ruined" };
+            "ruins", "ruined", "dae" };
+        constexpr std::string_view structuralStoneExact[] = { "stone", "stones", "rock", "rocks", "rocky", "brick",
+            "bricks", "marble", "granite", "slate", "tile", "tiles", "tiled", "tiling", "plaster", "stucco", "chitin",
+            "bone", "bones", "shell", "shells", "pave", "paved", "paving", "pavement", "ice", "icy", "lava", "ruin",
+            "ruins", "ruined", "dae" };
         constexpr std::string_view stonePrefixes[] = { "daed", "cobble" };
 
         constexpr std::string_view woodExact[] = { "wood", "woods", "wooden", "woodwork", "ironwood", "driftwood",
             "hardwood", "firewood", "wd", "bark", "tree", "trees", "log", "logs", "plank", "planks", "board", "boards",
             "timber", "timbers", "branch", "branches", "root", "roots", "crate", "crates", "barrel", "barrels",
             "basket", "baskets", "wicker", "mushroom", "mushrooms", "shroom", "shrooms", "table", "tables", "chair",
-            "chairs", "stool", "stools", "bench", "benches", "bookshelf", "bookshelves", "desk", "desks", "cabinet",
-            "cabinets", "chest", "chests", "door", "doors", "bed", "beds", "bunkbed", "dock", "docks", "ship",
-            "ships", "shack", "shacks", "pier", "piers", "fence", "fences", "beam", "beams", "rafter", "rafters",
-            "rafterboards", "woodpillar", "carvedwood" };
-        constexpr std::string_view woodPrefixes[] = { "fung" };
+            "chairs", "stool", "stools", "bench", "benches", "shelf", "shelves", "bookshelf", "bookshelves",
+            "bookcase", "bookcases", "desk", "desks", "cabinet", "cabinets", "drawer", "drawers", "counter",
+            "counters", "bar", "rack", "racks", "hutch", "wardrobe", "dresser", "cupboard", "commode", "pew", "keg",
+            "cask", "tub", "bucket", "chest", "chests", "door", "doors", "doorway", "bed", "beds", "bunkbed", "dock",
+            "docks", "ship", "ships", "shack", "shacks", "pier", "piers", "fence", "fences", "beam", "beams", "rafter",
+            "rafters", "rafterboards", "woodpillar", "carvedwood" };
+        constexpr std::string_view woodPrefixes[] = { "fung", "wood" };
 
         constexpr std::string_view clothExact[] = { "straw", "thatch", "thatched", "hay", "fabric", "cloth", "textile",
-            "textiles", "banner", "banners", "rug", "rugs", "carpet", "carpets", "tapestry", "tapestries", "rope",
-            "ropes", "leather", "hide", "hides", "fur", "furs", "furry", "sack", "sacks", "burlap", "canvas", "grain",
-            "pillow", "pillows", "cushion", "cushions", "bedroll", "bedrolls", "blanket", "blankets", "linen", "wool",
-            "woolen", "silk", "silken" };
+            "textiles", "banner", "banners", "rug", "rugs", "carpet", "carpets", "tapestry", "tapestries", "curtain",
+            "curtains", "drape", "drapes", "drapery", "rope", "ropes", "leather", "hide", "hides", "fur", "furs",
+            "furry", "sack", "sacks", "burlap", "canvas", "grain", "pillow", "pillows", "cushion", "cushions",
+            "mattress", "bale", "bales", "hammock", "tent", "awning", "bedroll", "bedrolls", "blanket", "blankets",
+            "quilt", "linen", "wool", "woolen", "silk", "silken", "velvet", "felt", "towel", "bag", "bags", "pouch",
+            "pouches" };
 
         // Surface overlays (moss/ivy/vine/fern/kelp) and generic herb/berry/leaf words
         // come after hard materials so mossy stone/metal stays stone/metal.
@@ -87,10 +98,27 @@ namespace MWWorld
                 return SurfaceMaterial::Unknown;
             const bool isFloraSpecies = hasSurfaceToken(file, floraSpeciesExact);
             const bool isContainerOrFurn = hasSurfaceToken(file, containerOrFurnishingExact);
+            const bool isExplicitWoodOrCloth
+                = hasSurfaceToken(file, woodExact, woodPrefixes) || hasSurfaceToken(file, clothExact);
             for (const auto& set : keywords)
             {
-                if (set.material == SurfaceMaterial::Metal && isFloraSpecies && !isContainerOrFurn)
+                if (set.material == SurfaceMaterial::Metal)
+                {
+                    if (isFloraSpecies && !isContainerOrFurn)
+                        continue;
+                    // Decorative gilding/gold trim on wooden doors, furniture or cloth
+                    // should not turn wood/cloth into solid metal unless structural metal is named.
+                    if (isExplicitWoodOrCloth && !hasSurfaceToken(file, structuralMetalExact, metalPrefixes)
+                        && hasSurfaceToken(file, decorativeMetalExact))
+                        continue;
+                }
+                if (set.material == SurfaceMaterial::Stone && isExplicitWoodOrCloth
+                    && !hasSurfaceToken(file, structuralStoneExact, stonePrefixes))
+                {
+                    // Regional style token ("velothi") on wooden doors/furniture/banners
+                    // should not override explicit wood/cloth material.
                     continue;
+                }
                 if (hasSurfaceToken(file, set.exact, set.prefixes))
                     return set.material;
             }

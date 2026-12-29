@@ -226,6 +226,16 @@ namespace MWWorld
             bool adrenaline = false;
         };
         std::vector<WallPinRecord> mWallPins;
+        struct StuckSurfaceWeapon
+        {
+            SafePtr weapon;
+            SafePtr surface;
+            osg::Vec3f weaponOrigin;
+            osg::Quat weaponRot;
+            osg::Matrixd surfaceLastTransform;
+            bool hasSurfaceTransform = false;
+        };
+        std::vector<StuckSurfaceWeapon> mStuckSurfaceWeapons;
         bool isPinAttachment(const Ptr& item) const;
         std::unordered_set<ESM::RefNum> mAttachedShieldProjectileRefs;
         bool mAttachedShieldProjectilesDirty = false;

@@ -561,7 +561,8 @@ namespace MWPhysics
             const auto targetLayer = Layers::group(target->GetObjectLayer());
             const bool isActorTarget = targetLayer == Layers::ACTOR || targetLayer == Layers::RAGDOLL;
             const bool isWorldTarget = targetLayer == Layers::WORLD || targetLayer == Layers::HEIGHTMAP
-                || targetLayer == Layers::DOOR || targetLayer == Layers::PROP;
+                || targetLayer == Layers::DOOR || targetLayer == Layers::PROP
+                || targetLayer == Layers::CAMERA_ONLY;
             bool handledSpear = false;
             for (auto& flight : mFlyingObjects)
             {
@@ -577,7 +578,7 @@ namespace MWPhysics
                     !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
                     flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength,
                     flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat, flight.spear.shaftOffset,
-                    flight.spear.pinAim });
+                    flight.spear.pinAim, targetLayer, target->IsDynamic() });
                 if (isActorTarget)
                 {
                     // Preserve the forward component on a glancing flesh hit. If the

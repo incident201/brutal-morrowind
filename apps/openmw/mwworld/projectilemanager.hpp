@@ -173,6 +173,7 @@ namespace MWWorld
             bool mDropPending = false;
             bool mFinisherResisted = false;
             bool mFinisherCounterChecked = false;
+            int mSkippedActors = 0;
             MWWorld::SafePtr mResistedTarget;
             std::uint64_t mFinisherAttackId = 0;
             std::optional<Finisher> mFinisher;

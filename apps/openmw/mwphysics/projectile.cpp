@@ -276,6 +276,38 @@ namespace MWPhysics
         mActive.store(false, std::memory_order_release);
     }
 
+    void Projectile::addIgnoredActor(const MWWorld::Ptr& actor)
+    {
+        if (actor.isEmpty())
+            return;
+        std::scoped_lock lock(mMutex);
+        const ESM::RefNum refNum = actor.getCellRef().getRefNum();
+        if (std::find(mIgnoredActorRefs.begin(), mIgnoredActorRefs.end(), refNum) == mIgnoredActorRefs.end())
+            mIgnoredActorRefs.push_back(refNum);
+        if (const auto* physicActor = mPhysics->getActor(actor))
+            if (const auto* body = physicActor->getCollisionObject())
+            {
+                const JPH::BodyID id = body->GetID();
+                if (std::find(mIgnoredActors.begin(), mIgnoredActors.end(), id) == mIgnoredActors.end())
+                    mIgnoredActors.push_back(id);
+            }
+    }
+
+    void Projectile::resumeAfterMiss(const osg::Vec3f& position)
+    {
+        {
+            std::scoped_lock lock(mMutex);
+            mHitTarget = ESM::RefNum{};
+            mHitType = ProjectileHitType::World;
+            mHitPosition = position;
+            mPosition = position;
+            mSimulationPosition = position;
+            mPreviousPosition = position;
+            mActive.store(true, std::memory_order_release);
+        }
+        updateCollisionObjectPosition();
+    }
+
     MWWorld::Ptr Projectile::getTarget() const
     {
         assert(!isActive());
@@ -334,6 +366,8 @@ namespace MWPhysics
         std::scoped_lock lock(mMutex);
         if (!mCasterColObj.IsInvalid() && mCasterColObj == targetId)
             return false;
+        if (std::find(mIgnoredActors.begin(), mIgnoredActors.end(), targetId) != mIgnoredActors.end())
+            return false;
 
         if (mValidTargets.empty() && mValidTargetRefs.empty())
             return true;
@@ -352,11 +386,13 @@ namespace MWPhysics
         std::scoped_lock lock(mMutex);
         if (target.isEmpty() || target == mCaster)
             return false;
+        const ESM::RefNum refNum = target.getCellRef().getRefNum();
+        if (std::find(mIgnoredActorRefs.begin(), mIgnoredActorRefs.end(), refNum) != mIgnoredActorRefs.end())
+            return false;
 
         if (mValidTargetRefs.empty())
             return true;
 
-        const ESM::RefNum refNum = target.getCellRef().getRefNum();
         return std::any_of(
             mValidTargetRefs.begin(), mValidTargetRefs.end(), [refNum](ESM::RefNum ref) { return ref == refNum; });
     }

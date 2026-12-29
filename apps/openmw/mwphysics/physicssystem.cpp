@@ -581,6 +581,63 @@ namespace MWPhysics
             Misc::Convert::toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero())) });
     }
 
+    RayCastingResult PhysicsSystem::castSphereIgnoringFloor(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
+        int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
+    {
+        if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z())
+            || !std::isfinite(to.x()) || !std::isfinite(to.y()) || !std::isfinite(to.z())
+            || !std::isfinite(radius))
+            return {};
+        const auto& world = mTaskScheduler->world();
+        if (radius <= 0.f)
+            return makeRayResult(traceSurface(world, from, to, mask, group, RayFilter(ignore, {}, group)));
+        JPH::SphereShape shape(radius);
+        shape.SetEmbedded();
+        const auto start = Misc::Convert::toJolt<JPH::RVec3>(from);
+        JPH::RShapeCast cast(&shape, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(start),
+            Misc::Convert::toJolt<JPH::Vec3>(to - from));
+        JPH::ShapeCastSettings settings;
+        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        settings.mReturnDeepestPoint = true;
+        JPH::AllHitCollisionCollector<JPH::CastShapeCollector> collector;
+        const auto layers = MaskedObjectLayerFilter(mask, group);
+        const auto bpLayers = MaskedBroadPhaseLayerFilter(mask, group);
+        if (ignore.empty())
+            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers);
+        else
+            world.GetNarrowPhaseQuery().CastShape(
+                cast, settings, start, collector, bpLayers, layers, RayFilter(ignore, {}, group));
+        if (!collector.HadHit())
+            return {};
+        collector.Sort();
+        for (const auto& hit : collector.mHits)
+        {
+            JPH::BodyLockRead lock(world.GetBodyLockInterface(), hit.mBodyID2);
+            if (!lock.Succeeded())
+                continue;
+            const auto& body = lock.GetBody();
+            const auto colGroup = Layers::group(body.GetObjectLayer());
+            MWWorld::Ptr hitObject;
+            if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData()))
+                hitObject = holder->getPtr();
+            const osg::Vec3f normal = Misc::Convert::toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()));
+            const bool isDynamicOrProp = (colGroup & Layers::DYNAMIC_WORLD) != 0
+                || (!hitObject.isEmpty()
+                    && (hitObject.getClass().isItem(hitObject) || hitObject.getType() == ESM::REC_LIGH
+                        || hitObject.getType() == ESM::REC_DOOR || hitObject.getType() == ESM::REC_CONT
+                        || canHoldObject(hitObject)));
+            if (!isDynamicOrProp)
+            {
+                const bool isWalkableTerrain = (colGroup & Layers::HEIGHTMAP) != 0 && normal.z() >= 0.45f;
+                if (isWalkableTerrain || normal.z() >= 0.75f)
+                    continue;
+            }
+            return makeRayResult({ true, &body, colGroup, hitObject, hit.mFraction,
+                from + Misc::Convert::toOsg(hit.mContactPointOn2), normal });
+        }
+        return {};
+    }
+
     bool PhysicsSystem::getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const
     {
         if (actor1 == actor2)
@@ -5243,10 +5300,14 @@ namespace MWPhysics
                     grip.shieldGripRadii = { 1.18f * scale, 1.8f * scale };
                 }
             }
+            if (ptr.getType() == ESM::REC_LIGH && !scenery && !grip.shield
+                && grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f)
+                grip.uprightLight = true;
             // On a long prop, prefer the visibly narrower portion of its axis
             // rather than placing one hand on the heavy head.
             if (!scenery && !grip.shield && grip.span > grip.half[width] * 1.9f
-                && (grip.half[width] < 9.f || grip.span > grip.half[width] * 3.f || ptr.getType() == ESM::REC_WEAP))
+                && (grip.half[width] < 9.f || grip.span > grip.half[width] * 3.f || ptr.getType() == ESM::REC_WEAP
+                    || grip.uprightLight))
             {
                 float bestWidth = grip.half[width];
                 for (const float end : { -.48f, .48f })
@@ -5275,6 +5336,18 @@ namespace MWPhysics
                     grip.thickness = std::max(.65f, std::min(grip.half[width], grip.half[grip.depthAxis]));
                 }
             }
+            if (grip.uprightLight && grip.half.z() >= 20.f)
+            {
+                // Tall floor candelabra and lamp stands have wide tripod bases or top candle trays
+                // around a central vertical pole. Always route them to the upright pole fitter.
+                grip.lengthAxis = 2;
+                grip.depthAxis = 1;
+                grip.shaft = true;
+                grip.uprightShaft = true;
+                grip.contact = grip.center;
+                grip.span = std::min(grip.half.z() * .32f, 14.f);
+                grip.thickness = std::min(grip.half.x(), grip.half.y());
+            }
             if (grip.shaft && ptr.getType() == ESM::REC_WEAP)
             {
                 const auto type = ptr.get<ESM::Weapon>()->mBase->mData.mType;
@@ -5283,6 +5356,9 @@ namespace MWPhysics
         }
         else
         {
+            if (ptr.getType() == ESM::REC_LIGH && !scenery && !grip.shield
+                && grip.half.z() > std::max(grip.half.x(), grip.half.y()) * 1.15f)
+                grip.uprightLight = true;
             const int axis = grip.lengthAxis;
             const int a = (axis + 1) % 3, b = (axis + 2) % 3;
             const float halfLength = grip.half[axis];
@@ -5290,8 +5366,11 @@ namespace MWPhysics
             if (halfLength > std::max(4.f, grip.thickness * 1.35f))
             {
                 float bestFit = grip.thickness * .84f;
+                const bool lowLightStem = grip.uprightLight && axis == 2;
                 for (const float fraction : { -.85f, -.60f, .60f, .85f })
                 {
+                    if (lowLightStem && fraction > 0.f)
+                        continue;
                     const float along = grip.center[axis] + fraction * halfLength;
                     const auto slice = section(axis, fraction, .25f);
                     if (!slice.valid())
@@ -5775,11 +5854,28 @@ namespace MWPhysics
             return;
         if (const auto* actor = getActor(victim))
             if (const auto* capsule = actor->getCollisionObject())
-                mTaskScheduler->excludeBodyCollision(*body, *capsule);
+                mTaskScheduler->excludeBodyCollision(*body, *capsule, 0.35f);
         if (const auto rag = mRagdolls.find(victim.mRef); rag != mRagdolls.end())
             for (const auto* part : rag->second->getCollisionBodies())
                 if (part)
-                    mTaskScheduler->excludeBodyCollision(*body, *part);
+                    mTaskScheduler->excludeBodyCollision(*body, *part, 0.35f);
+    }
+
+    void PhysicsSystem::excludeObjectCollision(const MWWorld::Ptr& a, const MWWorld::Ptr& b, float minimumTime)
+    {
+        const auto* objA = getObject(a);
+        const auto* objB = getObject(b);
+        if (!objA || !objB)
+            return;
+        const auto* bodyA = objA->getCollisionObject();
+        const auto* bodyB = objB->getCollisionObject();
+        if (bodyA && bodyB)
+            mTaskScheduler->excludeBodyCollision(*bodyA, *bodyB, minimumTime);
+    }
+
+    bool PhysicsSystem::willStepDynamics(float dt) const
+    {
+        return mTaskScheduler && mTaskScheduler->willStepDynamics(dt);
     }
 
     void PhysicsSystem::excludeWeaponFromRagdoll(const MWWorld::Ptr& weapon, const MWWorld::Ptr& victim)
@@ -6159,6 +6255,12 @@ namespace MWPhysics
                         hit.ragdollPart = static_cast<int>(std::distance(bodies.begin(), foundBody));
                     }
                 }
+                else if (entry.worldHit)
+                {
+                    if (const auto foundObj = mObjects.find(victimPtr.mRef);
+                        foundObj != mObjects.end() && foundObj->second->getCollisionObject() == entry.actor)
+                        hit.worldTarget = foundObj->second->getPtr();
+                }
             }
             if (hit.victim.isEmpty() && !(entry.worldHit && !hit.item.isEmpty()))
                 continue;
@@ -6171,6 +6273,8 @@ namespace MWPhysics
             hit.spearWeapon = entry.spearWeapon;
             hit.sharpWeapon = entry.sharpWeapon;
             hit.pinWeapon = entry.pinWeapon;
+            hit.targetLayer = entry.targetLayer;
+            hit.targetDynamic = entry.targetDynamic;
             hit.weaponWeight = entry.weaponWeight;
             hit.weaponTipY = entry.weaponTipY;
             hit.weaponLength = entry.weaponLength;

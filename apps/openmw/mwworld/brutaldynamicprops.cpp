@@ -1087,12 +1087,11 @@ namespace MWWorld
                 const bool restingAbove = b._min.z() >= a._min.z() + minStep && b._min.z() <= a._max.z() + 3.5f;
                 const float bCenterX = 0.5f * (b._min.x() + b._max.x());
                 const float bCenterY = 0.5f * (b._min.y() + b._max.y());
-                const float bCenterZ = 0.5f * (b._min.z() + b._max.z());
                 const bool nestedInside = bCenterX >= a._min.x() && bCenterX <= a._max.x()
                     && bCenterY >= a._min.y() && bCenterY <= a._max.y()
                     && bWidthX * bWidthY < aWidthX * aWidthY * 0.85f
                     && b._min.z() >= a._min.z() - 3.f && b._min.z() <= a._max.z() + 3.5f
-                    && bCenterZ > a._min.z() + 0.25f && b._max.z() > a._min.z() + 0.5f;
+                    && b._max.z() > a._min.z() + 0.25f;
                 if (!restingAbove && !nestedInside)
                     continue;
                 c.woken = true;
@@ -1147,13 +1146,17 @@ namespace MWWorld
         if (animation)
         {
             animation->advanceHeldGripFade(realDuration);
-            animation->setHeldGripHidden(false);
+            if (!paused)
+                animation->setHeldGripHidden(false);
         }
         const Ptr item = mPhysics->getHeldObject();
         if (item.isEmpty())
         {
             if (animation)
+            {
+                animation->setHeldGripHidden(false);
                 animation->clearHeldGripPocketStow();
+            }
             clearHeldVisual();
             resolveHeldThrow(false);
             if (mHadHeldObject)
@@ -1195,6 +1198,16 @@ namespace MWWorld
         mHadHeldObject = true;
         if (animation)
         {
+            // While paused (any menu open), freeze the already-solved first-person
+            // grip pose instead of re-running IK and smoothing with dt == 0.
+            // If the display pose was cleared (e.g. armor equipped in inventory),
+            // fall through once to rebuild it cleanly.
+            if (paused && animation->reapplyHeldGripPose(frameStamp))
+            {
+                if (corpse)
+                    mPhysics->poseHeldFragment(*corpse);
+                return;
+            }
             const bool coasted = !paused && duration > 0.f && mPhysics->advanceHeldPickupCoast(duration);
             osg::Vec3f position;
             osg::Quat rotation;
@@ -1210,8 +1223,7 @@ namespace MWWorld
             const auto result = animation->fitHeldObjectGrip(mPhysics->getHeldGrip(), mPhysics->getHeldPickupTransform(),
                 eye, camera->getOrient(), sweep, clear, frameStamp, position, rotation, lifted, realDuration);
             // Failed visual fitting changes visibility, never ownership of the item.
-            if (result == MWRender::NpcAnimation::HeldGripResult::Occluded)
-                animation->setHeldGripHidden(true);
+            animation->setHeldGripHidden(result == MWRender::NpcAnimation::HeldGripResult::Occluded);
             if (result != MWRender::NpcAnimation::HeldGripResult::Waiting)
             {
                 if (lifted)

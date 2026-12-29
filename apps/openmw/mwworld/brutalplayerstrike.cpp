@@ -669,7 +669,8 @@ namespace MWWorld
     {
         osg::Vec3f mFrom, mTo;
         osg::Vec3f mVelocity; // World-space motion of the boot or shield, without sweep padding.
-        osg::Vec3f mActorExtension{}; // Forward allowance at full leg extension, without moving props.
+        osg::Vec3f mActorExtension{}; // Forward allowance at full leg extension for actors.
+        osg::Vec3f mPropExtension{}; // Forward allowance at full leg extension for crates/furniture/props/ragdolls.
         float mSoleDrop = 0.f; // Extra downward sole reach for prone bodies/low actors on slopes (never hits floor).
     };
 
@@ -682,6 +683,7 @@ namespace MWWorld
         bool mReady = false;
         bool mCheckActors = true;
         osg::Vec3f mActorExtension{};
+        osg::Vec3f mPropExtension{};
         float mSoleDrop = 0.f;
     };
 
@@ -698,9 +700,6 @@ namespace MWWorld
             // the sphere at impact to compare it with the other sweeps.
             const osg::Vec3f center = hit.mHitPos + hit.mHitNormal * radius;
             return ((center - from) * rawDelta) / std::max(rawDelta.length2(), 1e-8f);
-        };
-        const auto fractionAlong = [&](const MWPhysics::RayCastingResult& hit) {
-            return std::clamp(fractionAlongRaw(hit), 0.f, 1.f);
         };
 
         const auto hasStaticLos = [&](const osg::Vec3f& targetPt, const Ptr& targetObj) {
@@ -762,12 +761,13 @@ namespace MWWorld
         bool ragdollHead = false;
         if (ragdolls && items.mCheckActors)
         {
-            float frac = mPhysics->sweepKickRagdoll(origin, from, to, radius,
+            const osg::Vec3f ragTo = to + items.mPropExtension;
+            float frac = mPhysics->sweepKickRagdoll(origin, from, ragTo, radius,
                 ragdollTarget, ragdollPart, ragdollContact, ragdollHead);
             if (frac < 0.f && items.mSoleDrop > 0.f)
             {
                 const osg::Vec3f drop(0.f, 0.f, -items.mSoleDrop);
-                frac = mPhysics->sweepKickRagdoll(origin, from + drop, to + drop, radius,
+                frac = mPhysics->sweepKickRagdoll(origin, from + drop, ragTo + drop, radius,
                     ragdollTarget, ragdollPart, ragdollContact, ragdollHead);
             }
             if (frac >= 0.f && !ragdollTarget.isEmpty())
@@ -789,11 +789,12 @@ namespace MWWorld
         osg::Vec3f wallContact;
 
         {
-            const auto hit = mPhysics->castSphere(from, to, radius,
+            const osg::Vec3f propTo = to + items.mPropExtension;
+            const auto hit = mPhysics->castSphereIgnoringFloor(from, propTo, radius,
                 MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD, 0xff, items.mIgnore);
             if (hit.mHit)
             {
-                const float frac = fractionAlong(hit);
+                const float rawFrac = std::max(0.f, fractionAlongRaw(hit));
                 const Ptr obj = hit.mHitObject;
                 const bool isDynamicItem = !obj.isEmpty() && obj != held && props
                     && (obj.getClass().isItem(obj) || obj.getType() == ESM::REC_LIGH) && mPhysics->canHoldObject(obj);
@@ -802,12 +803,12 @@ namespace MWWorld
                 if (isDynamicItem || isMovableScenery)
                 {
                     hasSceneryProp = true;
-                    fracSceneryProp = frac;
+                    fracSceneryProp = rawFrac;
                     sceneryPropTarget = obj;
                     sceneryPropContact = hit.mHitPos;
                     sceneryPropIsFurniture = isMovableScenery;
                 }
-                else
+                else if (rawFrac <= 1.05f)
                 {
                     const bool isDoorOrCont = !obj.isEmpty()
                         && (obj.getType() == ESM::REC_DOOR || obj.getType() == ESM::REC_CONT);
@@ -816,7 +817,7 @@ namespace MWWorld
                     if (isDoorOrCont || (!isWalkableTerrain && hit.mHitNormal.z() < 0.75f))
                     {
                         hasWall = true;
-                        fracWall = frac;
+                        fracWall = std::min(rawFrac, 1.f);
                         wallContact = hit.mHitPos;
                     }
                 }
@@ -995,12 +996,12 @@ namespace MWWorld
         const float totalSpeed = rawDelta.length() / dt;
 
         // The leg decelerates just before full extension. Keep the last
-        // outward sample without turning the return stroke, apex jitter, or
-        // sideways mouse-turns into another hit.
-        const bool extending = input.mKickTime >= .22f && input.mKickTime <= .36f;
-        const float minExtendingForward = std::max(8.f, totalSpeed * 0.25f);
+        // outward sample (including high-FPS frames up to the 0.375s brutal_kick peak)
+        // without turning the return stroke, apex jitter, or sideways turns into a hit.
+        const bool extending = input.mKickTime >= .22f && input.mKickTime <= .38f;
+        const float minExtendingForward = std::max(2.f, totalSpeed * 0.20f);
         if (speedAlong <= 0.f || (!extending && speedAlong < 35.f)
-            || (extending && (totalSpeed < 15.f || speedAlong < minExtendingForward)))
+            || (extending && (totalSpeed < 3.f || speedAlong < minExtendingForward)))
             return false;
 
         // Near the floor, lowering the heel is still part of the windup.
@@ -1027,19 +1028,23 @@ namespace MWWorld
         // anatomy, while keeping lateral width tight enough to miss beside-boot props.
         const float extension = std::clamp((input.mKickTime - 0.18f) / 0.09f, 0.f, 1.f);
         const float downward = std::clamp(
-            (-input.mKickElevRad - osg::DegreesToRadians(35.f)) / osg::DegreesToRadians(20.f), 0.f, 1.f);
+            (-input.mKickElevRad - osg::DegreesToRadians(15.f)) / osg::DegreesToRadians(35.f), 0.f, 1.f);
         const float groundExtra = std::clamp(
             (-input.mKickElevRad - osg::DegreesToRadians(40.f)) / osg::DegreesToRadians(12.f), 0.f, 1.f);
         const float bootRadius = 8.5f * heightScale;
         const float toeReach = (8.f + 4.f * downward + 11.f * groundExtra) * heightScale * extension;
         const float soleDrop = 10.f * groundExtra * heightScale;
         // Phase in the last part of the toe only as the knee straightens.
-        // Leave the narrow floor sweep, lateral radius and prop reach alone.
+        // Keep level actor reach and steep ground sweeps bounded while bridging
+        // the mid-low crate/furniture angle band (-30..-48 deg).
         const float drive = std::clamp((input.mKickTime - .23f) / .065f, 0.f, 1.f);
-        const float level = std::clamp((input.mKickElevRad + osg::DegreesToRadians(35.f))
-            / osg::DegreesToRadians(35.f), 0.f, 1.f);
+        const float level = std::clamp((input.mKickElevRad + osg::DegreesToRadians(48.f))
+            / osg::DegreesToRadians(48.f), 0.f, 1.f);
+        const float propLevel = std::clamp((input.mKickElevRad + osg::DegreesToRadians(52.f))
+            / osg::DegreesToRadians(22.f), 0.f, 1.f);
         const osg::Vec3f extra = aimHoriz * (12.f * heightScale * drive * level);
-        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, extra, soleDrop };
+        const osg::Vec3f propExtra = aimHoriz * (10.f * heightScale * drive * propLevel);
+        const StrikePath path{ input.mPrevBoot, input.mCurrBoot + aimHoriz * toeReach, rawDelta / dt, extra, propExtra, soleDrop };
         return processPlayerStrike(player, input.mHipWorld, std::span(&path, 1), bootRadius, input,
             false, checkActors);
     }
@@ -1066,6 +1071,7 @@ namespace MWWorld
             {
                 items.mSoleDrop = path.mSoleDrop;
                 items.mActorExtension = path.mActorExtension;
+                items.mPropExtension = path.mPropExtension;
                 const auto hit = sweepPlayerStrike(player, origin, path.mFrom, path.mTo, radius,
                     input.mRagdollEnabled, input.mDynamicProps, items);
                 if (contacts.mResolved && hit.mKind == Kind::Wall)
@@ -1238,7 +1244,8 @@ namespace MWWorld
         // Preserve the measured direction. Limit velocity spikes from long
         // frames and soften the effect of shield rotation on actor launches.
         const float impactSpeed = std::min(speed, 600.f);
-        const float strength = bash ? 1.8f * impactSpeed / (impactSpeed + 100.f) : impactSpeed / 400.f;
+        const float effectiveImpact = !bash ? std::max(impactSpeed, 240.f) : impactSpeed;
+        const float strength = bash ? 1.8f * impactSpeed / (impactSpeed + 100.f) : effectiveImpact / 400.f;
 
         if (winner == Winner::Wall)
         {
@@ -1347,7 +1354,7 @@ namespace MWWorld
             constexpr float restitution = 0.25f;
             // A late contact near full extension still transfers the momentum
             // of the driver's body. Strength raises both effective mass and speed.
-            const float strikeSpeed = furniture && !bash ? std::max(impactSpeed, 460.f) : impactSpeed;
+            const float strikeSpeed = !bash ? std::max(impactSpeed, furniture ? 460.f : 260.f) : impactSpeed;
             const float impulse = (1.f + restitution) * reducedMass * strikeSpeed * std::sqrt(effort);
             osg::Vec3f kickDir = direction;
             const float minKickZ = furniture ? 0.20f : 0.14f;

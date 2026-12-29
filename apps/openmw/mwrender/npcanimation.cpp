@@ -5301,10 +5301,10 @@ namespace MWRender
             // the floor without over-lunging the pelvis or breaking anatomy.
             const float lowAdvance = ground * 7.f * heightScale * kickSmoothstep((kickTime - 0.22f) / 0.10f)
                 * (1.f - kickSmoothstep((kickTime - 0.39f) / 0.14f));
-            // Let the pelvis follow the drive at chest height too. Keep the
-            // existing floor stride and the full high-kick advance unchanged.
-            const float drive = kickSmoothstep((currentElevRad + osg::DegreesToRadians(26.f))
-                / osg::DegreesToRadians(35.f));
+            // Let the pelvis follow the drive across chest and crate height too,
+            // bridging the trough between -26 and -40 degrees where lowAdvance starts.
+            const float drive = kickSmoothstep((currentElevRad + osg::DegreesToRadians(42.f))
+                / osg::DegreesToRadians(51.f));
             const float advance = (drive * 7.f - deep * 5.f) * heightScale * dropEnv;
             return osg::Vec3f(0.f, advance + lowAdvance, -pelvisDrop);
         }

@@ -121,6 +121,8 @@ namespace MWPhysics
 
         void hit(const JPH::Body* target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type);
         void hit(ESM::RefNum target, osg::Vec3f pos, osg::Vec3f normal, ProjectileHitType type);
+        void addIgnoredActor(const MWWorld::Ptr& actor);
+        void resumeAfterMiss(const osg::Vec3f& position);
 
         void setValidTargets(const std::vector<MWWorld::Ptr>& targets);
         bool isValidTarget(JPH::BodyID targetId) const;
@@ -143,6 +145,8 @@ namespace MWPhysics
 
         std::vector<JPH::BodyID> mValidTargets;
         std::vector<ESM::RefNum> mValidTargetRefs;
+        std::vector<JPH::BodyID> mIgnoredActors;
+        std::vector<ESM::RefNum> mIgnoredActorRefs;
 
         mutable std::mutex mMutex;
 

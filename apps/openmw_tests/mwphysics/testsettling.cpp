@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Collision/CollidePointResult.h>
+
 #include <algorithm>
 
 #include <apps/openmw/mwphysics/ragdoll.hpp>
@@ -186,6 +189,59 @@ namespace
         EXPECT_TRUE(hasMetalSurfaceToken("tr/m/tr_dwemer_chest_01.nif"));
         EXPECT_TRUE(hasMetalSurfaceToken("m/misc_silver_urn.nif"));
         EXPECT_FALSE(hasMetalSurfaceToken("m/ironwood_01.nif"));
+
+        // Wooden furniture, doors with regional/gilded tokens, compound wood* names, and soft furnishings.
+        EXPECT_EQ(classifySurface("", "furn_de_shelf_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_counter_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_drawer_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_woodpanel_01.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "in_velothi_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("tx_wood_gold_trim.dds", "", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_curtain_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("", "furn_de_mattress_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
+        EXPECT_EQ(classifySurface("", "in_dwrv_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Metal);
+        EXPECT_EQ(classifySurface("", "in_dae_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+    }
+
+    TEST(ItemHull, RecessedPlatterKeepsInteriorBasinOpen)
+    {
+        // Construct a platter geometry modeled after misc_redware_platter.nif:
+        // flat floor z in [-4.0, -2.8], raised rim/handles up to z=+3.7.
+        std::vector<osg::Vec3f> verts;
+        for (int i = 0; i < 24; ++i)
+        {
+            const float a = float(i) * (2.f * 3.14159265f / 24.f);
+            const float ca = std::cos(a), sa = std::sin(a);
+            // Inner floor ring
+            verts.emplace_back(ca * 10.f, sa * 6.f, -4.0f);
+            verts.emplace_back(ca * 10.f, sa * 6.f, -2.8f);
+            // Mid floor ring
+            verts.emplace_back(ca * 22.f, sa * 12.f, -4.0f);
+            verts.emplace_back(ca * 22.f, sa * 12.f, -2.8f);
+            // Outer rim (elevated)
+            verts.emplace_back(ca * 31.f, sa * 17.5f, -2.2f);
+            verts.emplace_back(ca * 31.f, sa * 17.5f, 3.7f);
+            verts.emplace_back(ca * 27.f, sa * 15.f, 3.4f);
+        }
+        verts.emplace_back(0.f, 0.f, -4.0f);
+        verts.emplace_back(0.f, 0.f, -2.8f);
+
+        JPH::AABox bounds;
+        const JPH::ShapeRefC shape = MWPhysics::Object::itemHull(verts, 1.f, false, bounds);
+        ASSERT_NE(shape.GetPtr(), nullptr);
+        EXPECT_EQ(shape->GetSubType(), JPH::EShapeSubType::StaticCompound);
+
+        auto pointInside = [&](const JPH::Vec3& p) {
+            JPH::AllHitCollisionCollector<JPH::CollidePointCollector> collector;
+            shape->CollidePoint(p - shape->GetCenterOfMass(), JPH::SubShapeIDCreator(), collector);
+            return !collector.mHits.empty();
+        };
+        // Seated small item inside the basin (z = -1.0) must NOT penetrate the platter.
+        EXPECT_FALSE(pointInside(JPH::Vec3(0.f, 0.f, -1.0f)));
+        EXPECT_FALSE(pointInside(JPH::Vec3(12.f, 4.f, -0.5f)));
+        // Solid platter floor (z = -3.4) and raised rim must still collide.
+        EXPECT_TRUE(pointInside(JPH::Vec3(0.f, 0.f, -3.4f)));
+        EXPECT_TRUE(pointInside(JPH::Vec3(29.f, 0.f, 1.5f)));
     }
 
     TEST(SuperKick, TransferGuardsNonFiniteVelocitiesAndClamps)

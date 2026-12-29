@@ -3788,6 +3788,23 @@ namespace MWRender
             return std::nullopt;
         };
         auto surface = trace(hitPosition);
+        if (!surface && within == nullptr)
+        {
+            // Physical projectiles sweep a 1u sphere; probe a tight 1.5u ring around the
+            // center ray so arrows grazing a shoulder/limb silhouette still connect cleanly.
+            osg::Vec3f u = flight ^ osg::Z_AXIS;
+            if (u.normalize() < 1e-4f)
+                u = flight ^ osg::X_AXIS;
+            u.normalize();
+            const osg::Vec3f v = flight ^ u;
+            constexpr float edgeRadius = 1.5f;
+            for (const osg::Vec3f& offset : { u * edgeRadius, -u * edgeRadius, v * edgeRadius, -v * edgeRadius })
+            {
+                surface = trace(hitPosition + offset);
+                if (surface)
+                    break;
+            }
+        }
         if (!surface && within != nullptr && mPtr == MWBase::Environment::get().getWorld()->getPlayerPtr())
         {
             // The raised player shield has a gameplay volume in front of the body. Its first-person mesh

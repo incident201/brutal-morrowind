@@ -43,6 +43,7 @@ namespace MWPhysics
             float depth;
             bool fallingImpact;
             float propNudge;
+            std::uint64_t sequence;
         };
 
         float mSpeculativeContactDistance = 0.f;
@@ -198,12 +199,37 @@ namespace MWPhysics
         template <class F>
         void consume(F&& callback)
         {
-            for (auto& queue : mQueues)
+            std::size_t nonEmptyShards = 0;
+            std::size_t total = 0;
+            for (const auto& queue : mQueues)
             {
-                for (const auto& contact : queue.contacts)
-                    callback(contact);
-                queue.contacts.clear();
+                if (!queue.contacts.empty())
+                {
+                    ++nonEmptyShards;
+                    total += queue.contacts.size();
+                }
             }
+            if (nonEmptyShards <= 1)
+            {
+                for (auto& queue : mQueues)
+                {
+                    for (const auto& contact : queue.contacts)
+                        callback(contact);
+                    queue.contacts.clear();
+                }
+                return;
+            }
+            std::vector<const Contact*> ordered;
+            ordered.reserve(total);
+            for (const auto& queue : mQueues)
+                for (const auto& contact : queue.contacts)
+                    ordered.push_back(&contact);
+            std::sort(ordered.begin(), ordered.end(),
+                [](const Contact* lhs, const Contact* rhs) { return lhs->sequence < rhs->sequence; });
+            for (const Contact* contact : ordered)
+                callback(*contact);
+            for (auto& queue : mQueues)
+                queue.contacts.clear();
         }
 
     private:
@@ -433,11 +459,14 @@ namespace MWPhysics
                 return;
             const std::size_t shardIndex = (a.GetID().GetIndex() ^ b.GetID().GetIndex()) % mQueues.size();
             mStatsShards[shardIndex].queued.fetch_add(1, std::memory_order_relaxed);
+            const std::uint64_t seq = mSequence.fetch_add(1, std::memory_order_relaxed);
             auto& queue = mQueues[shardIndex];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
-                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, propNudge });
+                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, propNudge, seq });
         }
+
+        std::atomic<std::uint64_t> mSequence{ 0 };
     };
 
     // O(1) active-body tracking via Jolt's native BodyActivationListener.

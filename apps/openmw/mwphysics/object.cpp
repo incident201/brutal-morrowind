@@ -22,6 +22,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
 #include <cmath>
 #include <stdexcept>
@@ -215,6 +216,111 @@ namespace MWPhysics
                 if (seen.insert(pt).second)
                     hull.mPoints[count++] = pt;
             hull.mPoints.resize(count);
+        }
+        // Preserve the open interior basin of recessed platters, plates and bowls.
+        // A single convex hull spans across the raised rim and seals the cavity,
+        // causing small items seated inside the basin to interpenetrate deeply and
+        // eject the platter straight over/through them on impact.
+        if (!release && hull.mPoints.size() >= 16)
+        {
+            const JPH::Vec3 ext = bounds.GetExtent();
+            const float minHoriz = std::min(ext.GetX(), ext.GetY());
+            const float height = bounds.mMax.GetZ() - bounds.mMin.GetZ();
+            if (minHoriz >= 4.f && ext.GetZ() >= 1.2f && ext.GetZ() <= 12.f && minHoriz >= ext.GetZ() * 1.15f)
+            {
+                const JPH::Vec3 center = bounds.GetCenter();
+                const float invX = 1.f / ext.GetX();
+                const float invY = 1.f / ext.GetY();
+                float coreMaxZ = -std::numeric_limits<float>::max();
+                unsigned coreCount = 0;
+                for (const auto& pt : hull.mPoints)
+                {
+                    const float nx = (pt.GetX() - center.GetX()) * invX;
+                    const float ny = (pt.GetY() - center.GetY()) * invY;
+                    if (nx * nx + ny * ny <= 0.45f * 0.45f)
+                    {
+                        coreMaxZ = std::max(coreMaxZ, pt.GetZ());
+                        ++coreCount;
+                    }
+                }
+                const float cavityDepth = bounds.mMax.GetZ() - coreMaxZ;
+                if (coreCount >= 3 && cavityDepth >= 1.5f
+                    && (coreMaxZ - bounds.mMin.GetZ()) <= height * 0.55f)
+                {
+                    const float baseTop = coreMaxZ + 0.35f;
+                    JPH::ConvexHullShapeSettings baseSettings;
+                    baseSettings.mMaxConvexRadius = 0.05f;
+                    baseSettings.mHullTolerance = 0.03f;
+                    for (const auto& pt : hull.mPoints)
+                        if (pt.GetZ() <= baseTop)
+                            baseSettings.mPoints.push_back(pt);
+                    const float baseThick = baseTop - bounds.mMin.GetZ();
+                    if (baseSettings.mPoints.size() >= 4 && baseThick < 0.9f)
+                    {
+                        const float lift = std::min(0.9f, cavityDepth * 0.35f + baseThick) - baseThick;
+                        if (lift > 0.02f)
+                        {
+                            const std::size_t n = baseSettings.mPoints.size();
+                            baseSettings.mPoints.reserve(n * 2);
+                            for (std::size_t i = 0; i < n; ++i)
+                                baseSettings.mPoints.push_back(baseSettings.mPoints[i] + JPH::Vec3(0.f, 0.f, lift));
+                        }
+                    }
+                    auto baseShape = baseSettings.mPoints.size() >= 4 ? baseSettings.Create()
+                                                                      : JPH::Shape::ShapeResult{};
+                    if (baseShape.IsValid() && baseShape.Get()->GetVolume() > 0.0001f)
+                    {
+                        JPH::StaticCompoundShapeSettings compound;
+                        compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), baseShape.Get());
+                        constexpr int sectors = 8;
+                        constexpr float sectorSpan = (2.f * 3.14159265f) / float(sectors);
+                        constexpr float sectorPad = 0.14f;
+                        int addedRims = 0;
+                        for (int s = 0; s < sectors; ++s)
+                        {
+                            const float a0 = -3.14159265f + sectorSpan * float(s);
+                            const float aMid = a0 + sectorSpan * 0.5f;
+                            JPH::ConvexHullShapeSettings rim;
+                            rim.mMaxConvexRadius = 0.05f;
+                            rim.mHullTolerance = 0.03f;
+                            unsigned highPts = 0;
+                            for (const auto& pt : hull.mPoints)
+                            {
+                                const float nx = (pt.GetX() - center.GetX()) * invX;
+                                const float ny = (pt.GetY() - center.GetY()) * invY;
+                                const float r2 = nx * nx + ny * ny;
+                                if (r2 < 0.40f * 0.40f)
+                                    continue;
+                                float diff = std::atan2(ny, nx) - aMid;
+                                while (diff > 3.14159265f)
+                                    diff -= 2.f * 3.14159265f;
+                                while (diff < -3.14159265f)
+                                    diff += 2.f * 3.14159265f;
+                                if (std::abs(diff) <= sectorSpan * 0.5f + sectorPad)
+                                {
+                                    rim.mPoints.push_back(pt);
+                                    if (pt.GetZ() > baseTop - 0.1f)
+                                        ++highPts;
+                                }
+                            }
+                            if (highPts < 2 || rim.mPoints.size() < 4)
+                                continue;
+                            auto rimRes = rim.Create();
+                            if (rimRes.IsValid() && rimRes.Get()->GetVolume() > 0.0001f)
+                            {
+                                compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), rimRes.Get());
+                                ++addedRims;
+                            }
+                        }
+                        if (addedRims >= 3)
+                        {
+                            auto compoundRes = compound.Create();
+                            if (compoundRes.IsValid() && compoundRes.Get()->GetVolume() > 0.0001f)
+                                return compoundRes.Get();
+                        }
+                    }
+                }
+            }
         }
         // Razor-thin blades, plates and parchment sheets can have a collision
         // half-thickness < 0.3u, allowing heavy contacts to push their COM across

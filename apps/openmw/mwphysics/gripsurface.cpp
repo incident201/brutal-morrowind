@@ -404,24 +404,115 @@ namespace MWPhysics
         };
         if (grip.shaft)
         {
-            // A narrow neck does not mean that two fists can wrap around
-            // a bottle. Test the actual cross sections at both hand centres.
-            const auto fits = [&](float offset) {
-                constexpr float maxRadius = 4.f;
-                auto center = grip.contact;
-                center[grip.lengthAxis] += offset;
-                float radiusSq = 0.f;
-                section(grip.lengthAxis, center[grip.lengthAxis], [&](auto a, auto b, const auto&) {
-                    radiusSq = std::max({ radiusSq, (a - center).length2(), (b - center).length2() });
-                });
-                return radiusSq > 0.f && radiusSq <= maxRadius * maxRadius;
-            };
-            if (fits(-grip.span) && fits(grip.span))
-                return;
-            grip.shaft = false;
-            grip.contact = grip.center;
-            grip.thickness = 0.f;
-            grip.span = grip.half.x();
+            if (grip.uprightLight && grip.lengthAxis == 2)
+            {
+                // Tall floor candelabra and lamp stands have a narrow central stem between
+                // a wide tripod base and burning candles/trays at the top. Find a clean
+                // two-hand vertical pole segment well below the flame zone.
+                const float height = grip.half.z() * 2.f;
+                const float zBottom = grip.center.z() - grip.half.z();
+                const float zMinSafe = zBottom + height * .16f;
+                const float zMaxSafe = zBottom + height * .78f;
+                const auto measureSlice = [&](float z, osg::Vec2f& centerXY, float& radius) {
+                    float minX = std::numeric_limits<float>::max(), maxX = -std::numeric_limits<float>::max();
+                    float minY = std::numeric_limits<float>::max(), maxY = -std::numeric_limits<float>::max();
+                    unsigned count = 0;
+                    section(2, z, [&](auto a, auto b, const auto&) {
+                        for (const auto& p : { a, b })
+                        {
+                            minX = std::min(minX, p.x());
+                            maxX = std::max(maxX, p.x());
+                            minY = std::min(minY, p.y());
+                            maxY = std::max(maxY, p.y());
+                            ++count;
+                        }
+                    });
+                    if (count == 0)
+                        return false;
+                    centerXY.set((minX + maxX) * .5f, (minY + maxY) * .5f);
+                    radius = std::max(maxX - minX, maxY - minY) * .5f;
+                    return radius > .25f;
+                };
+                constexpr float maxPoleRadius = 5.5f;
+                float bestScore = std::numeric_limits<float>::max();
+                float bestMidZ = grip.center.z();
+                float bestSpan = 0.f;
+                float bestRadius = 0.f;
+                osg::Vec2f bestXY(grip.center.x(), grip.center.y());
+                const float preferredZ = zBottom + height * (height >= 60.f ? .64f : .52f);
+                for (float candidateSpan : { 12.f, 9.5f, 7.5f })
+                {
+                    const float loStart = zMinSafe + candidateSpan;
+                    const float hiEnd = zMaxSafe - candidateSpan;
+                    if (loStart > hiEnd)
+                        continue;
+                    constexpr int steps = 12;
+                    for (int i = 0; i <= steps; ++i)
+                    {
+                        const float midZ = loStart + (hiEnd - loStart) * (float(i) / float(steps));
+                        osg::Vec2f cLo, cMid, cHi;
+                        float rLo = 0.f, rMid = 0.f, rHi = 0.f;
+                        if (!measureSlice(midZ - candidateSpan, cLo, rLo)
+                            || !measureSlice(midZ, cMid, rMid)
+                            || !measureSlice(midZ + candidateSpan, cHi, rHi))
+                            continue;
+                        const float worstR = std::max({ rLo, rMid, rHi });
+                        if (worstR > maxPoleRadius)
+                            continue;
+                        // Prefer a slim continuous stem close to comfortable chest-carry height.
+                        const float score = worstR * 4.f + std::abs(midZ - preferredZ) * .12f
+                            + (cHi - cLo).length() * 2.f - candidateSpan * .35f;
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            bestMidZ = midZ;
+                            bestSpan = candidateSpan;
+                            bestRadius = worstR;
+                            bestXY = cMid;
+                        }
+                    }
+                    if (bestSpan > 0.f)
+                        break;
+                }
+                if (bestSpan > 0.f)
+                {
+                    grip.contact.set(bestXY.x(), bestXY.y(), bestMidZ);
+                    grip.span = bestSpan;
+                    grip.thickness = std::clamp(bestRadius, .8f, 4.5f);
+                    grip.shaft = true;
+                    grip.uprightShaft = true;
+                    grip.lengthAxis = 2;
+                    grip.depthAxis = 1;
+                    return;
+                }
+                grip.shaft = false;
+                grip.uprightShaft = false;
+                grip.contact = grip.center;
+                grip.thickness = 0.f;
+                grip.span = grip.half.x();
+            }
+            else
+            {
+                // A narrow neck does not mean that two fists can wrap around
+                // a bottle. Test the actual cross sections at both hand centres.
+                const auto fits = [&](float offset) {
+                    constexpr float maxRadius = 4.f;
+                    auto center = grip.contact;
+                    center[grip.lengthAxis] += offset;
+                    float radiusSq = 0.f;
+                    section(grip.lengthAxis, center[grip.lengthAxis], [&](auto a, auto b, const auto&) {
+                        radiusSq = std::max({ radiusSq, (a - center).length2(), (b - center).length2() });
+                    });
+                    return radiusSq > 0.f && radiusSq <= maxRadius * maxRadius;
+                };
+                if (fits(-grip.span) && fits(grip.span))
+                    return;
+                grip.shaft = false;
+                grip.uprightShaft = false;
+                grip.contact = grip.center;
+                grip.thickness = 0.f;
+                grip.span = grip.half.x();
+            }
         }
         grip.lengthAxis = 0;
         grip.depthAxis = 1;
@@ -563,8 +654,9 @@ namespace MWPhysics
         }
 
         // Wide pieces are carried by a reachable edge. A thin parcel is
-        // supported from below. For tall pieces keep fingers over the rim.
-        const bool base = cradle || drink || grip.half.z() < 8.f
+        // supported from below. For tall pieces keep fingers over the rim,
+        // except upright lights whose top carries burning candles/flames.
+        const bool base = cradle || drink || grip.uprightLight || grip.half.z() < 8.f
             || (furnishing == Furnishing::Fixed && grip.half.z() <= std::max(grip.half.x(), grip.half.y()));
         float best = std::numeric_limits<float>::max();
         GripSurface slice;

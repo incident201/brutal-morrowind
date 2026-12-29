@@ -690,7 +690,8 @@ namespace MWRender
         const bool wrapsShaft = grip.narrowEnd || grip.shaft;
         const bool fists = grip.shaft || grip.shieldStraps;
         const float shaftOffset = grip.shaft ? grip.thickness + (grip.uprightShaft ? .65f : 1.21f) : 0.f;
-        const float shaftSign = grip.uprightShaft && grip.contact[grip.lengthAxis] > grip.center[grip.lengthAxis]
+        const float shaftSign = grip.uprightShaft && !grip.uprightLight
+            && grip.contact[grip.lengthAxis] > grip.center[grip.lengthAxis]
             ? -1.f : 1.f;
         const float shieldOffset = grip.shield && !grip.shieldStraps ? grip.shieldDepth + 1.65f : 0.f;
         const auto& strapRadius = grip.shieldGripRadii;
@@ -877,12 +878,37 @@ namespace MWRender
                 lateral = screenRight;
             if (grip.shaft)
             {
-                const auto carryAxis = grip.uprightShaft ? screenRight * .58f + up * .81f + ahead * .22f
-                                                        : screenRight + up * .26f + ahead * .16f;
+                osg::Vec3f carryAxis;
+                if (grip.uprightLight)
+                {
+                    // Keep floor candelabra and lamp stands upright in world space even
+                    // when pitching down toward the floor, rather than tilting horizontal
+                    // into the player's torso along camera-up.
+                    const osg::Vec3f worldUp(0.f, 0.f, 1.f);
+                    osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
+                    if (horizAhead.normalize() < .05f)
+                    {
+                        horizAhead = screenRight ^ worldUp;
+                        horizAhead.normalize();
+                    }
+                    carryAxis = worldUp * .96f + screenRight * .18f + horizAhead * .10f;
+                    carryAxis.normalize();
+                }
+                else
+                {
+                    carryAxis = grip.uprightShaft ? screenRight * .58f + up * .81f + ahead * .22f
+                                                  : screenRight + up * .26f + ahead * .16f;
+                }
                 lateral += (carryAxis - lateral) * ((grip.uprightShaft ? .94f : .82f) * holdWeight);
                 lateral.normalize();
             }
             depth = ahead;
+            if (grip.uprightLight && grip.uprightShaft)
+            {
+                osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
+                if (horizAhead.normalize() >= .05f)
+                    depth = horizAhead;
+            }
             if (overheadTilt && overheadWeight > 0.f)
             {
                 const float tilt = overheadWeight * float(osg::PI_2);
@@ -906,6 +932,16 @@ namespace MWRender
                 const auto carry = ahead * (wide ? reach : sides ? 34.f : 35.f)
                     - up * std::clamp(rim + 3.f, 9.f, bottom ? 18.f : 20.f);
                 center += (carry - center) * holdWeight;
+            }
+            else if (grip.uprightLight && grip.uprightShaft)
+            {
+                osg::Vec3f horizAhead(ahead.x(), ahead.y(), 0.f);
+                if (horizAhead.normalize() < .05f)
+                    horizAhead = ahead;
+                const float pitchDown = std::clamp(-ahead.z(), 0.f, 1.f);
+                const osg::Vec3f standCarry = horizAhead * (26.f + 6.f * pitchDown)
+                    + screenRight * 6.5f + osg::Vec3f(0.f, 0.f, -14.f + 4.f * pitchDown);
+                center += (standCarry - center) * holdWeight;
             }
             else if (grip.uprightShaft)
                 center += (ahead * 12.f + screenRight * 2.5f - up * 1.8f) * holdWeight;
@@ -986,7 +1022,7 @@ namespace MWRender
                                             : std::clamp((1.f - fraction) / .65f, 0.f, 1.f);
             mHeldGripVisibilityTarget = 1.f - obstruction;
             mHeldGripHidden = obstruction >= .999f;
-            if (broad && raiseWeight == 0.f)
+            if ((broad || grip.uprightLight) && raiseWeight == 0.f)
             {
                 const auto adjust = stepOffset(grip, eye + position, rotation, ahead,
                     mPtr.getRefData().getPosition().pos[2], sweep);
@@ -1456,7 +1492,7 @@ namespace MWRender
                 // penetration. Try lifting it and keeping the rim in reach.
                 // Against a wall, raising a tucked seat past the shoulders
                 // would reverse the retraction for just one frame.
-                if (broad && (!seat || nearFloor))
+                if ((broad || grip.uprightLight) && (!seat || nearFloor))
                 {
                     for (float height : { 4.f, 8.f, 14.f, 22.f, 32.f, 42.f })
                     {
@@ -1521,7 +1557,7 @@ namespace MWRender
             return HeldGripResult::Occluded;
         }
 
-        if (history && !throwing)
+        if (history && !throwing && elapsed > 0.)
         {
             // Smooth the solved hand goals, not the prop transform. Retraction
             // and collision-search branches can change even after refining an
@@ -1546,11 +1582,15 @@ namespace MWRender
                 depth = targetDepth;
                 for (unsigned i = 0; i < count; ++i)
                 {
+                    osg::Vec3f prevTrans, targetTrans, prevScale, targetScale;
+                    osg::Quat prevRot, targetRot, prevSo, targetSo;
+                    previousHands[i].decompose(prevTrans, prevRot, prevScale, prevSo);
+                    target[i].decompose(targetTrans, targetRot, targetScale, targetSo);
                     osg::Quat orientation;
-                    orientation.slerp(weight, previousHands[i].getRotate(), target[i].getRotate());
-                    goals[i] = osg::Matrixf::rotate(orientation);
-                    goals[i].setTrans(previousHands[i].getTrans() * (1.f - weight)
-                        + target[i].getTrans() * weight + offset);
+                    orientation.slerp(weight, prevRot, targetRot);
+                    const osg::Vec3f scale = prevScale * (1.f - weight) + targetScale * weight;
+                    goals[i] = osg::Matrixf::scale(scale) * osg::Matrixf::rotate(orientation);
+                    goals[i].setTrans(prevTrans * (1.f - weight) + targetTrans * weight + offset);
                 }
                 return fitGoals(separation);
             };

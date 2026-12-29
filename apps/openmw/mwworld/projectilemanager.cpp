@@ -625,17 +625,18 @@ namespace MWWorld
 
         bool converged = false;
         const bool bolt = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt;
+        const bool arrow = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow;
         if (!selected && speed > 0.f && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && (bolt || Settings::game().mBrutalDynamicProps) && MWMechanics::physicalProjectiles()
+            && (bolt || arrow || Settings::game().mBrutalDynamicProps) && MWMechanics::physicalProjectiles()
             && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
-            // The first-person crossbow rail is to the right of the sight.
-            // Converge once on the exact visible point under the reticle,
-            // never a capsule or a tracked target. Gravity and cover still apply.
+            // The first-person bow arrow and crossbow rail sit offset from the camera sight.
+            // Converge once on the exact visible point under the reticle so close-range shots
+            // aimed at an enemy do not drift sideways into empty capsule space.
             const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, Settings::game().mActorsProcessingRange, true);
             if (aim.mHit && !aim.mHitObject.isEmpty()
-                && ((bolt && aim.mHitObject.getClass().isActor())
+                && (((bolt || arrow) && aim.mHitObject.getClass().isActor())
                     || (Settings::game().mBrutalDynamicProps && mPhysics->canHoldObject(aim.mHitObject)
                         && aim.mHitObject != mPhysics->getHeldObject())))
             {
@@ -1831,6 +1832,44 @@ namespace MWWorld
             assert(target.isEmpty() || target != originalCaster);
 
             const auto hitPosition = projectile->getHitPosition();
+
+            // When a physical missile clips only the empty air margin of a humanoid's
+            // broad collision capsule (no visible body mesh or shield contact), let the
+            // real projectile keep flying past that actor instead of killing it mid-air
+            // and spawning a tumbling/bouncing dynamic prop on their shoulder.
+            if (physical && !target.isEmpty() && target.getClass().isActor() && target != MWMechanics::getPlayer()
+                && projectile->getHitType() == MWPhysics::ProjectileHitType::World
+                && !target.getClass().getCreatureStats(target).isDead()
+                && !MWMechanics::isPairedHitProtected(target)
+                && MWMechanics::usesNpcMelee(target)
+                && projectileState.mSkippedActors < 4)
+            {
+                osg::Vec3f flight = projectileState.mVelocity;
+                if (flight.normalize() > 0.01f)
+                {
+                    auto world = MWBase::Environment::get().getWorld();
+                    auto* animation = world->getAnimation(target);
+                    if (animation != nullptr && !animation->findProjectileContact(hitPosition, flight))
+                    {
+                        bool hitShield = false;
+                        if (MWMechanics::canInterceptProjectileWithShield(target))
+                        {
+                            if (const auto shield = collectActorProjectileShield(target))
+                                hitShield = shield->intersect(hitPosition - flight * 140.f, hitPosition + flight * 80.f, 1.f).has_value();
+                        }
+                        if (!hitShield)
+                        {
+                            const osg::Vec3f nextPos = hitPosition + flight * 1.5f;
+                            projectile->addIgnoredActor(target);
+                            projectile->resumeAfterMiss(nextPos);
+                            projectileState.mLastPosition = nextPos;
+                            projectileState.mNode->setPosition(nextPos);
+                            ++projectileState.mSkippedActors;
+                            continue;
+                        }
+                    }
+                }
+            }
 
             if (projectile->getHitType() == MWPhysics::ProjectileHitType::Water)
                 mRendering->emitWaterRipple(hitPosition);

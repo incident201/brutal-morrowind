@@ -243,6 +243,8 @@ namespace MWPhysics
             osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
             osg::Vec3f shaftOffset{};
             osg::Vec3f pinAim{};
+            int targetLayer = 0;
+            bool targetDynamic = false;
         };
         bool releaseHeldObject(const JPH::Body* owner, const osg::Vec3f& linearVelocity,
             const osg::Vec3f& angularVelocity, bool thrown, bool adrenaline, float mass,
@@ -261,6 +263,12 @@ namespace MWPhysics
         void clearHeldState();
         void discardHeldState();
         bool hasHeldObject() const;
+        bool willStepDynamics(float dt) const
+        {
+            const float targetDt = mDefaultPhysicsDt * 0.5f;
+            return (hasActiveDynamics() || mHasUnsettledHistory)
+                && (mDynamicsTimeAccum + dt >= targetDt);
+        }
         osg::Vec3f getHeldCenter() const;
         osg::Quat getHeldRotation() const;
         struct FlyingObjectHit
@@ -286,6 +294,8 @@ namespace MWPhysics
             osg::Vec3f weaponFlat = osg::Vec3f(0.f, 0.f, 1.f);
             osg::Vec3f shaftOffset{};
             osg::Vec3f pinAim{};
+            int targetLayer = 0;
+            bool targetDynamic = false;
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
 

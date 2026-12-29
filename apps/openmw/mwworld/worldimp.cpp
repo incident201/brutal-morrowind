@@ -398,6 +398,7 @@ namespace MWWorld
         if (mPhysics)
             mPhysics->clearHeldObject();
         mWallPins.clear();
+        mStuckSurfaceWeapons.clear();
         mAttachedShieldProjectileRefs.clear();
         mAttachedShieldProjectilesDirty = false;
         mPropPromotionMergedBoxes.clear();
@@ -1578,7 +1579,7 @@ namespace MWWorld
         processDoors(duration);
         mProjectileManager->update(duration);
         const auto tPromote0 = Misc::FrameClock::now();
-        if (mPhysics->willStepSimulation(duration) || mPhysics->hasHeldObject())
+        if (mPhysics->willStepSimulation(duration) || mPhysics->willStepDynamics(duration) || mPhysics->hasHeldObject())
             promoteNearbyUntouchedProps(duration);
         const auto tStep0 = Misc::FrameClock::now();
         mPhysics->stepSimulation(duration, mDiscardMovements, statsEpoch, frameNumber, stats);
@@ -3478,9 +3479,25 @@ namespace MWWorld
         const int launchMask = physical
             ? ((0xff & ~MWPhysics::Layers::WATER) | MWPhysics::Layers::DYNAMIC_WORLD)
             : 0xff;
-        MWPhysics::RayCastingResult result = mPhysics->castRay(
-            sourcePos, worldPos, { actor }, targetActors, launchMask, MWPhysics::Layers::PROJECTILE);
-        const bool shieldHit = mProjectileManager->checkLaunchShield(actor, sourcePos, worldPos, targetActors, result);
+        std::vector<MWWorld::ConstPtr> launchIgnore{ actor };
+        MWPhysics::RayCastingResult result;
+        bool shieldHit = false;
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            result = mPhysics->castRay(
+                sourcePos, worldPos, launchIgnore, targetActors, launchMask, MWPhysics::Layers::PROJECTILE);
+            shieldHit = mProjectileManager->checkLaunchShield(actor, sourcePos, worldPos, targetActors, result);
+            if (!physical || !result.mHit || shieldHit || result.mHitObject.isEmpty()
+                || !result.mHitObject.getClass().isActor() || result.mHitObject == MWMechanics::getPlayer()
+                || result.mHitObject.getClass().getCreatureStats(result.mHitObject).isDead()
+                || MWMechanics::isPairedHitProtected(result.mHitObject)
+                || !MWMechanics::usesNpcMelee(result.mHitObject))
+                break;
+            auto* victimAnim = getAnimation(result.mHitObject);
+            if (!victimAnim || victimAnim->findProjectileContact(result.mHitPos, forward))
+                break;
+            launchIgnore.push_back(result.mHitObject);
+        }
 
         bool crossedWater = false;
         if (physical && waterHeight)
