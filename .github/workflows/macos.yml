@@ -8,9 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       runner:
+        # macos-26 installs Homebrew bottles with minos 26.0, which fails the macOS 15.0 package check.
         description: Apple Silicon runner image
         type: choice
-        options: [macos-15, macos-26]
+        options: [macos-15]
         default: macos-15
       source-ref:
         description: Source tag or commit (empty uses the workflow ref)
@@ -98,7 +99,6 @@ jobs:
         key: ccache-${{ inputs.runner || 'macos-15' }}-${{ github.sha }}
         restore-keys: |
           ccache-${{ inputs.runner || 'macos-15' }}-
-          ccache-macos-26-
           ccache-macos-
 
     - name: Restore a compiler checkpoint if the Actions cache was evicted
