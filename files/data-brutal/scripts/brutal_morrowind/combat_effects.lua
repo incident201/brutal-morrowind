@@ -2,10 +2,87 @@ local settings=require('scripts.brutal_morrowind.settings')
 local materialUtil=require('scripts.brutal_morrowind.material_util')
 -- Observe the completed ordinary Combat path; never apply a second damage event.
 local self = require('openmw.self')
+local async = require('openmw.async')
 local core = require('openmw.core')
+local nearby = require('openmw.nearby')
+local storage = require('openmw.storage')
 local types = require('openmw.types')
 local util = require('openmw.util')
 local I = require('openmw.interfaces')
+
+local ttkBridgeSection = storage.globalSection('BrutalMorrowindTTKBridge')
+local ttkBridge = ttkBridgeSection and ttkBridgeSection:get('values') or nil
+if ttkBridgeSection then
+    ttkBridgeSection:subscribe(async:callback(function()
+        ttkBridge = ttkBridgeSection:get('values')
+    end))
+end
+local ttkActorName = nil
+local function getTtkActorName(actor)
+    if actor == self and ttkActorName then return ttkActorName end
+    local name
+    for _, fn in ipairs({ types.Player.record, types.NPC.record, types.Creature.record }) do
+        local ok, rec = pcall(fn, actor)
+        if ok and rec and rec.name and rec.name ~= '' then
+            name = rec.name
+            break
+        end
+    end
+    name = name or tostring(actor.recordId or 'Unknown')
+    if actor == self then ttkActorName = name end
+    return name
+end
+local function reportTtkDamage(actor, kind, original, result)
+    if not ttkBridge or not ttkBridge.debug then return end
+    local player = types.Player.objectIsInstance(actor) and actor or nearby.players[1]
+    if not player then return end
+    player:sendEvent('TTK_Damage', {
+        name = getTtkActorName(actor),
+        kind = kind,
+        original = original,
+        result = result,
+    })
+end
+local function applyTtkToAttack(attack, target)
+    if not ttkBridge or not ttkBridge.active or not settings.get('enabled') then return end
+    if not attack or not attack.damage or not target or not target:isValid() then return end
+    local isPlayer = types.Player.objectIsInstance(target)
+    local mult
+    if isPlayer then
+        mult = ttkBridge.playerMult or 3
+    else
+        local hp = types.Actor.stats.dynamic.health(target)
+        if ttkBridge.bossHandling and hp and hp.base >= 1000 then
+            mult = ttkBridge.bossMult or 3
+        elseif types.NPC.objectIsInstance(target) then
+            mult = ttkBridge.npcMult or 3
+        else
+            mult = ttkBridge.creatureMult or 3
+        end
+    end
+    if type(mult) ~= 'number' or mult == 1 then return end
+    if ttkBridge.health and type(attack.damage.health) == 'number' and attack.damage.health > 0 then
+        local orig = attack.damage.health
+        local scaled = orig * mult
+        if ttkBridge.minDamage and scaled < 1 then scaled = 1 end
+        attack.damage.health = scaled
+        reportTtkDamage(target, 'health', orig, scaled)
+    end
+    if ttkBridge.fatigue and type(attack.damage.fatigue) == 'number' and attack.damage.fatigue > 0 then
+        -- Keep ordinary/hand-to-hand fatigue scaling while exempting Brutal kicks,
+        -- shield bashes, slides, and wall impacts so high multipliers don't turn them
+        -- into instant knockouts.
+        local exemptFatigue = attack.brutalKick == true or attack.brutalBash ~= nil
+            or attack.brutalSlide == true or attack.brutalSuperKick == true
+            or attack.sourceType == 'unspecified'
+        if not exemptFatigue then
+            local orig = attack.damage.fatigue
+            local scaled = orig * mult
+            attack.damage.fatigue = scaled
+            reportTtkDamage(target, 'fatigue', orig, scaled)
+        end
+    end
+end
 local previous = I.Combat
 local interface = require('openmw_aux.util').shallowCopy(previous)
 local available, requestAvailability = false, true
@@ -272,6 +349,7 @@ interface.adjustDamageForDifficulty = function(attack, defendant)
             end
         end
     end
+    applyTtkToAttack(attack, target)
     -- Apply lethal damage after armor and difficulty so the normal hit owns the
     -- kill, including attribution, ragdoll, and the equipment drop.
     local ground = attack.brutalGroundFinisher and settings.get('groundFinisherEnabled')

@@ -58,6 +58,35 @@ namespace MWMechanics::BrutalDifficulty
     float aiStaminaRegenScale();
 }
 
+namespace MWMechanics::BrutalTtk
+{
+    constexpr float MinMult = 0.1f;
+    constexpr float MaxMult = 10.f;
+    constexpr float BossHealthThreshold = 1000.f;
+
+    // Ephemeral runtime configuration synced from external TTK mod settings via Lua.
+    // Never persisted into saves; inactive by default with zero gameplay effect.
+    struct Config
+    {
+        bool active = false;
+        bool health = true;
+        bool fatigue = true;
+        bool exemptFall = true;
+        bool minDamage = false;
+        bool bossHandling = false;
+        bool debug = false;
+        float playerMult = 3.f;
+        float npcMult = 3.f;
+        float creatureMult = 3.f;
+        float bossMult = 3.f;
+    };
+
+    void setConfig(const Config& cfg);
+    Config getConfig();
+    float healthMultiplier(const MWWorld::Ptr& victim);
+    float scaleHealthDamage(float damage, const MWWorld::Ptr& victim, bool isFall = false);
+}
+
 /// Scales damage dealt to an actor based on difficulty setting
 float scaleDamage(float damage, const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim);
 

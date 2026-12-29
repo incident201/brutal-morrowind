@@ -29,6 +29,7 @@
 #include "apps/openmw/mwmechanics/actorutil.hpp"
 #include "apps/openmw/mwmechanics/brutaloptions.hpp"
 #include "apps/openmw/mwmechanics/combat.hpp"
+#include "apps/openmw/mwmechanics/difficultyscaling.hpp"
 #include "apps/openmw/mwmechanics/weapontype.hpp"
 #include "apps/openmw/mwmechanics/creaturestats.hpp"
 #include "apps/openmw/mwmechanics/drawstate.hpp"
@@ -946,6 +947,23 @@ namespace MWLua
             const int clamped = std::clamp(percentage, 0, 100);
             context.mLuaManager->addAction(
                 [clamped] { Settings::game().mBrutalGroundFinisherHealth.set(clamped); });
+        };
+        actor["setBrutalTtkConfig"] = [context](const SelfObject& self, const sol::table& options) {
+            if (self.ptr() != MWMechanics::getPlayer())
+                throw std::runtime_error("Brutal options require player SELF");
+            MWMechanics::BrutalTtk::Config cfg;
+            cfg.active = options.get_or("active", false);
+            cfg.health = options.get_or("health", true);
+            cfg.fatigue = options.get_or("fatigue", true);
+            cfg.exemptFall = options.get_or("exemptFall", true);
+            cfg.minDamage = options.get_or("minDamage", false);
+            cfg.bossHandling = options.get_or("bossHandling", false);
+            cfg.debug = options.get_or("debug", false);
+            cfg.playerMult = options.get_or("playerMult", 3.f);
+            cfg.npcMult = options.get_or("npcMult", 3.f);
+            cfg.creatureMult = options.get_or("creatureMult", 3.f);
+            cfg.bossMult = options.get_or("bossMult", 3.f);
+            context.mLuaManager->addAction([cfg] { MWMechanics::BrutalTtk::setConfig(cfg); });
         };
         actor["setBrutalStaminaJump"] = [context](const SelfObject& self, int mode) {
             if (self.ptr() != MWMechanics::getPlayer())

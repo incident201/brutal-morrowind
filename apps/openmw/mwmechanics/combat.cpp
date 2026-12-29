@@ -303,6 +303,7 @@ namespace MWMechanics
                     }
 
                     float dmgRate = 0.f;
+                    float absorbHealRate = 0.f;
                     if (effect.mEffectId == ESM::MagicEffect::FireDamage
                         || effect.mEffectId == ESM::MagicEffect::ShockDamage
                         || effect.mEffectId == ESM::MagicEffect::FrostDamage
@@ -313,10 +314,15 @@ namespace MWMechanics
                         const bool scale = canScaleCaster
                             && shouldScaleLethalMagicDamage(effect.mEffectId, affectsBase);
                         dmgRate = scale ? scaleDamage(magnitude, spellCaster, target) : magnitude;
+                        absorbHealRate = dmgRate;
+                        if (scaleDamageEnabled && shouldScaleLethalMagicDamage(effect.mEffectId, affectsBase))
+                            dmgRate = BrutalTtk::scaleHealthDamage(dmgRate, target);
                     }
                     else if (effect.mEffectId == ESM::MagicEffect::SunDamage)
                     {
                         dmgRate = magnitude * sunDamageScale;
+                        if (scaleDamageEnabled)
+                            dmgRate = BrutalTtk::scaleHealthDamage(dmgRate, target);
                     }
                     if (dmgRate <= 0.f)
                         continue;
@@ -330,7 +336,7 @@ namespace MWMechanics
 
                     out.mRates.emplace_back(-dmgRate, end);
                     if (effect.mEffectId == ESM::MagicEffect::AbsorbHealth && spell.getCaster().isSet())
-                        out.mAbsorbs.push_back({ -dmgRate, end, spell.getCaster() });
+                        out.mAbsorbs.push_back({ -absorbHealRate, end, spell.getCaster() });
                 }
             }
             return true;
@@ -534,6 +540,16 @@ namespace MWMechanics
                     physicalDamage *= skillMult;
                 }
             }
+            if (settings.mBrutalEnabled)
+            {
+                const float ttkMult = BrutalTtk::healthMultiplier(victim);
+                if (ttkMult != 1.f)
+                {
+                    physicalDamage *= ttkMult;
+                    if (BrutalTtk::getConfig().minDamage && physicalDamage > 0.f && physicalDamage < 1.f)
+                        physicalDamage = 1.f;
+                }
+            }
         }
 
         // OpenMW kills actors as soon as current health drops below 1.0.
@@ -645,6 +661,8 @@ namespace MWMechanics
                     dmg *= sunDamageScale;
                 else if (settings.mBrutalEnabled && attacker != victim)
                     dmg = scaleDamage(dmg, attacker, victim);
+                if (settings.mBrutalEnabled)
+                    dmg = BrutalTtk::scaleHealthDamage(dmg, victim);
                 if (dmg <= 0.f)
                     continue;
 
@@ -3005,6 +3023,8 @@ namespace MWMechanics
 
             // Note swapped victim and attacker, since the attacker takes the damage here.
             x = scaleDamage(x, victim, attacker);
+            if (Settings::game().mBrutalEnabled)
+                x = BrutalTtk::scaleHealthDamage(x, attacker);
 
             MWMechanics::DynamicStat<float> health = attackerStats.getHealth();
             health.setCurrent(health.getCurrent() - x);

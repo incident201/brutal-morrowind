@@ -22,6 +22,7 @@
 
 #include "brutalfootsteps.hpp"
 #include "brutaloptions.hpp"
+#include "difficultyscaling.hpp"
 #include "../mwphysics/playerkinetics.hpp"
 
 #include <algorithm>
@@ -3979,6 +3980,8 @@ namespace MWMechanics
                         {
                             DynamicStat<float> health = cls.getCreatureStats(mPtr).getHealth();
                             float realHealthLost = healthLost * (1.0f - 0.25f * fatigueTerm);
+                            if (Settings::game().mBrutalEnabled)
+                                realHealthLost = BrutalTtk::scaleHealthDamage(realHealthLost, mPtr, true);
                             health.setCurrent(health.getCurrent() - realHealthLost);
                             cls.getCreatureStats(mPtr).setHealth(health);
                             sndMgr->playSound3D(mPtr, ESM::RefId::stringRefId("Health Damage"), 1.0f, 1.0f);

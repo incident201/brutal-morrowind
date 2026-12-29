@@ -127,6 +127,7 @@ Ordinary content and graphics mods for OpenMW generally work without issues, whi
 | **Mercy: CAO** | 🟢 Compatible | Works via built-in engine tactical overlay and compatibility bridge (no Mercy fork or patch required). |
 | **Take Cover** | 🟢 Compatible | Works standalone and alongside Mercy: CAO; engine control locks prevent steering/evasion conflicts with Brutal moves. |
 | **Fair Care** | 🟢 Compatible | Works standalone and alongside Mercy: CAO & Take Cover; engine stance/control locks protect active Brutal moves. |
+| **TTK — Time to Kill (1.1)** | 🟢 Compatible | Built-in compatibility bridge applies TTK's health, boss, minimum-damage, magic, fall, and melee/hand-to-hand fatigue multipliers natively inside Brutal's pipeline while keeping dismemberment, wrist wounds, finishers, adrenaline, and kick/bash fatigue balance intact. |
 | **N'Garde — Active Block and Parry** | 🔴 Incompatible | Direct combat conflict. Conflicting Lua hooks are **auto-paused** while Brutal block, parry, or NPC AI is enabled, and restored when disabled. |
 | **Hit Reactions Animated (HRA 2.0.7)** | 🔴 Incompatible | Conflicts with hit/death animations and stagger. Actor scripts are **auto-paused** while Brutal is enabled (menu and Max Yari's Script Services remain active). |
 | **ReAnimation v3 (3.3.2)** | 🔴 Incompatible | Conflicts with FP/NPC animation handlers (even with classic FP selected). Handlers and Core/FBA FP clips are **auto-paused** while Brutal is enabled; the API and separate thrown-weapon mesh patches remain active. |

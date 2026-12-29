@@ -738,9 +738,12 @@ namespace MWMechanics
                     else
                     {
                         float magnitude = effect.mMagnitude;
-                        if (targetStat == Stats::Health && Settings::game().mBrutalEnabled
-                            && !caster.isEmpty() && caster != target && caster.getClass().isActor())
-                            magnitude = scaleDamage(magnitude, caster, target);
+                        if (targetStat == Stats::Health && Settings::game().mBrutalEnabled)
+                        {
+                            if (!caster.isEmpty() && caster != target && caster.getClass().isActor())
+                                magnitude = scaleDamage(magnitude, caster, target);
+                            magnitude = BrutalTtk::scaleHealthDamage(magnitude, target);
+                        }
                         adjustDynamicStat(target, targetStat, -magnitude,
                             targetStat == Stats::Fatigue && Settings::game().mUncappedDamageFatigue);
                         if (targetStat == Stats::Health)
@@ -818,6 +821,8 @@ namespace MWMechanics
                     const float damageScale = std::clamp(
                         std::max(world->getSunVisibility() * sunRisen, fMagicSunBlockedMult * sunRisen), 0.f, 1.f);
                     float damage = effect.mMagnitude * damageScale;
+                    if (Settings::game().mBrutalEnabled)
+                        damage = BrutalTtk::scaleHealthDamage(damage, target);
                     adjustDynamicStat(target, 0, -damage);
                     if (damage > 0.f)
                         receivedMagicDamage = affectedHealth = true;
@@ -933,7 +938,10 @@ namespace MWMechanics
                     if (Settings::game().mBrutalEnabled && !caster.isEmpty() && caster != target
                         && caster.getClass().isActor())
                         magnitude = scaleDamage(magnitude, caster, target);
-                    adjustDynamicStat(target, Stats::Health, -magnitude);
+                    const float targetDamage = Settings::game().mBrutalEnabled
+                        ? BrutalTtk::scaleHealthDamage(magnitude, target)
+                        : magnitude;
+                    adjustDynamicStat(target, Stats::Health, -targetDamage);
                     if (!caster.isEmpty())
                     {
                         adjustDynamicStat(caster, Stats::Health, magnitude);

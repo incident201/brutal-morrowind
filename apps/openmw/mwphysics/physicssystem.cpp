@@ -2,6 +2,7 @@
 #include "scenery.hpp"
 #include "sceneryshape.hpp"
 #include "../mwworld/separatedcorpse.hpp"
+#include "../mwmechanics/difficultyscaling.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3357,7 +3358,9 @@ namespace MWPhysics
                     push.landed=true;
                     applyThrowLandingExhaustion();
                     const float height=std::max(0.f,push.peakZ-z);
-                    const float damage=MWMechanics::calculateRagdollFallDamage(ptr,height);
+                    float damage=MWMechanics::calculateRagdollFallDamage(ptr,height);
+                    if (Settings::game().mBrutalEnabled)
+                        damage=MWMechanics::BrutalTtk::scaleHealthDamage(damage,ptr,true);
                     ragdoll->recordLanding(height,damage);
                     if (damage > 0.f && !stats.isDead())
                         pendingHits.push_back({ MWWorld::SafePtr(ptr),
