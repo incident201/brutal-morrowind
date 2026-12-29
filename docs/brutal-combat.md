@@ -4,7 +4,7 @@ This document tracks detailed engine and Lua combat mechanics (stamina,
 weak/exhausted strikes, block costs, sprint/jump attacks, ground finishers,
 clinch, throws, and AI pursuit) introduced since 0.3.4.
 
-The 0.6.0-preview.3 engine and launcher expect **Dark Messiah recipe 79**. For
+The 0.6.0-preview.4 engine and launcher expect **Dark Messiah recipe 79**. For
 older imports, select **Import and play** once to generate the new animations.
 Check the installed package with
 `brutalmorrowind-import --recipe`. The [importer](../tools/dm-import/dm_import.py)

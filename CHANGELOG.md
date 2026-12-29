@@ -1,3 +1,13 @@
+Brutal Morrowind 0.6.0-preview.4
+---------------------------------
+
+    Added a native compatibility bridge for TTK (Time to Kill).
+    High-Speed sprinting (#149): above Speed 100, forward sprint pace now scales toward 2.3x (1144 units/s) with a smooth fatigue-cost cap at 1.4x so distance per stamina bar increases monotonically, fixing the stamina inversion above Speed 250 (e.g. Sotha Sil's Dome of Kasia trap) while keeping first-person sprint arms and leg IK synchronized.
+    Unified dynamic prop-NPC impacts: prevented fast incoming props from turning into ghost sensors on deep actor overlap, and handled lateral/oblique prop and ragdoll impacts uniformly by mass and speed (stagger vs knockdown) with deduplication and cooldown.
+    Fixed G-grab poses across ranged weapons, paper sheets, misc items, upright lights, and furniture (crossbows, throwing stars, arrows/bolts/darts, bellows, dwrv_artifact50, lute, ash statue, welkynd, pipes, hookah, stool seats, chair backrests, sacks, baskets, lanterns, and urn_01), added a 3-section compound hull and stable cylinder finger/thumb wrapping for tall candelabra/lamp stands, and fixed curlGripFingers clamping and grip jitter.
+    Clamped 1H/unarmed NPC melee reach, fixed red-zone backstepping, and throttled point-blank leaps.
+    Dark Messiah import recipe 79 is unchanged from 0.6.0-preview.1-0.6.0-preview.3; no reimport is required when updating from an earlier preview. Updating from 0.5.2 or earlier requires Import and play once.
+
 Brutal Morrowind 0.6.0-preview.3
 ---------------------------------
 

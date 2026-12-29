@@ -1,30 +1,27 @@
 > [!WARNING]
-> **Preview release:** Brutal Morrowind **0.6.0-preview.3** is the third preview build of the next-generation branch (OpenMW 0.52.0, Jolt Physics 5.7.0). It may still contain bugs and regressions — please back up your saves before upgrading and report any issues you encounter.
+> **Preview release:** Brutal Morrowind **0.6.0-preview.4** is the fourth preview build of the next-generation branch (OpenMW 0.52.0, Jolt Physics 5.7.0). It may still contain bugs and regressions — please back up your saves before upgrading and report any issues you encounter.
 
-Brutal Morrowind **0.6.0-preview.3** includes the following changes since **0.6.0-preview.2**.
+Brutal Morrowind **0.6.0-preview.4** includes the following changes since **0.6.0-preview.3**.
 
 ## Added
 
-- **Charge-vs-charge sword clinches and disarms (#139):** Two opposing charged melee swings (at least 80% strength, facing each other, with the opponent already in combat with the player and in its active swing window) can now lock blades into a clinch. Winning a clinch rolls once to disarm a non-shielded opponent based on strength and weapon-skill difference (0% / 10% / 20%, or 30% when wounded). Metal blades throw sparks from their contact point while locked (wooden spear and halberd hafts do not), and the clinch grind sound pauses across menus and fades out when the contest ends.
+- **TTK (Time to Kill) compatibility bridge:** Added a native compatibility bridge for **TTK (Time to Kill)** covering melee/spell difficulty scaling, combat effects, and global/player integration.
 
 ## Fixed
 
-- **Held objects, candelabra, platters, bow shots, kicks and thrown weapons (#138, #145, #146, #147, #148):**
-  - Tall candelabra and lamp stands now use vertical pole grip fitting and stay upright when carried (#147).
-  - Recessed platters, plates, and bowls now use open-basin compound shapes so items sit inside them properly, with reliable prop wake/promotion on 120 Hz half-steps and wider support bounds (#148).
-  - Held-object grip poses now stay frozen while the game is paused and preserve race bone scale during grip blending (#145).
-  - First-person bow shots now converge on the reticle, projectile contact checks follow tighter actor silhouettes, and arrows/bolts continue past empty humanoid capsule margins instead of bouncing off as loose props (#138).
-  - Bridged the mid-low kick pelvis and reach trough, ignored floor grazes in kick sweeps, and relaxed late-extension kick speed gates at high frame rates (200 FPS) (#138).
-  - Fixed chronological `CAMERA_ONLY` contacts, bounded thrown-weapon surface probes, thin cloth overlays over stone/metal, artificial floor bounces, expanded wood/cloth surface materials, and allowed sharp thrown weapons to stick into doors, furniture, and soft objects while moving with them (#146).
-- **Terrain and navmesh crashes (#141):** Fixed a use-after-free crash in `HeightfieldSurface` (and the matching `navmeshtool` teardown order) when terrain chunks unload while background navmesh workers are running. Hardened navmesh caching, `SpatialJobQueue`, Recast/LZ4 deserialization, and enabled C++ exception unwinding in Jolt so temporary shape references are released if a collector throws.
-- **Exterior cell loading and world lifetimes:** Exterior cells now activate only after terrain collision is ready, `Ptr` updates are preserved across exterior cell border crossings, and dangling references in `ContainerStore` script cleanup, `ScriptManager`, and `AiAvoidDoor` are fixed.
-- **Save reload, UI and Lua safety:** Fixed a null `Ptr` crash in the inventory preview when reloading a save during a running game, preserved the source stack and script when a queued `moveInto` loses its destination, validated object handles in async Brutal Lua events, cleaned up global map cameras and modal dialogs on close/reload, and fixed `core.sound.say` subtitle timing and `menu_background.bik` retry loops.
-- **Audio, rendering and threading stability:** Fixed OpenAL stream teardown races, pooled `stopTrack`, FFmpeg `AVIOContext` UAF, and `MenuVideo` / video player thread races. Synchronized `L10n` caching, `Groundcover` template lifetimes, `ShaderManager` hot-reload locking, and window resize threading, and hardened `mwrender`, `mwphysics`, `components/nif`, `terrain`, `resource`, and `vfs` against invalid data, NaNs, and teardown races.
+- **High-Speed sprinting (#149):** Above Speed 100, forward sprint pace now scales toward `2.3x` (`1144 units/s`) with a smooth fatigue-cost curve capped at `1.4x` (4.29 s per full bar at Athletics 50), so total distance per stamina bar increases monotonically with Speed. This fixes the stamina inversion above Speed 250 that blocked Sotha Sil's Dome of Kasia trap while keeping ordinary running unchanged. First-person Dark Messiah sprint arms and leg IK stride extension stay bounded and synchronized at extreme Speed for both human and beast races.
+- **Dynamic prop-NPC impacts:** Fast incoming props no longer turn into ghost sensors on deep actor overlap. Lateral and oblique prop and ragdoll impacts now trigger stagger or living ragdoll knockdowns uniformly based on mass and speed, with per-batch deduplication and stagger cooldown.
+- **G-grab poses and object hulls:**
+  - Fixed crossbow rear-stock and Huntsman crossbow grips, throwing-star flat pinch, arrow/bolt/dart finger seating inside the fist pocket, stool-seat thumb/finger placement, chair backrest wrap, sack cradle, basket framing, lantern 2H side-cradle, and `urn_01` side grip.
+  - Added clean dedicated grips for loose paper sheets, bellows, `dwrv_artifact50`, lute, ash statue, darts, upright candles, welkynd stones, pipes, and hookah.
+  - Tall stemmed candelabra and lamp stands now use a 3-section compound collision hull (base, stem, crown), bounded stem-width camera clearance, analytical cylinder finger/thumb wrapping avoiding decorative collars, and steady carry depth without vertical pose snapping.
+  - Fixed `curlGripFingers` clamping and eliminated thumb/finger jitter during continuous grip refinement.
+- **NPC combat AI:** Clamped 1H and unarmed NPC melee reach, fixed red-zone backstepping, and throttled point-blank leaps.
 
 ## Updating
 
 Replace the Linux package, run the Windows installer, or drag the updated macOS app (experimental, Apple Silicon, macOS 15 or newer) to Applications.
 
-Dark Messiah import recipe **79** is unchanged from **0.6.0-preview.1** and **0.6.0-preview.2**. Updating from **0.6.0-preview.1** or **0.6.0-preview.2** requires **no reimport**; updating from **0.5.2** or older still requires **Import and play** once in the launcher to build recipe **79**.
+Dark Messiah import recipe **79** is unchanged from **0.6.0-preview.1**–**0.6.0-preview.3**. Updating from any **0.6.0-preview.x** build requires **no reimport**; updating from **0.5.2** or older still requires **Import and play** once in the launcher to build recipe **79**.
 
-Existing **0.6.0-preview.1**, **0.6.0-preview.2**, and **0.5.2** saves remain compatible. Keep a separate save if you plan to return to **0.5.2**, as it cannot load saves written by **0.6.0-preview.x**.
+Existing **0.6.0-preview.x** and **0.5.2** saves remain compatible. Keep a separate save if you plan to return to **0.5.2**, as it cannot load saves written by **0.6.0-preview.x**.
