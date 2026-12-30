@@ -2271,8 +2271,7 @@ namespace MWRender
         if (args == "on")
         {
             if (!mLiquid)
-                mLiquid = std::make_unique<LiquidSystem>(
-                    *mSceneRoot, mResourceSystem->getSceneManager()->getShaderManager());
+                mLiquid = std::make_unique<LiquidSystem>(*mSceneRoot, *mResourceSystem->getSceneManager());
             return "Liquid on";
         }
         if (!mLiquid)

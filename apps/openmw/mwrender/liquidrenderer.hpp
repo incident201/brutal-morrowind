@@ -14,9 +14,9 @@ namespace osg
     class Program;
     class Texture2D;
 }
-namespace Shader
+namespace Resource
 {
-    class ShaderManager;
+    class SceneManager;
 }
 namespace Liquid
 {
@@ -40,7 +40,7 @@ namespace MWRender
     class LiquidRenderer
     {
     public:
-        LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders);
+        LiquidRenderer(osg::Group& parent, Resource::SceneManager& scene);
         ~LiquidRenderer();
         void hide();
         void publish(const Liquid::Simulation& sim, const Liquid::Projection& projection, const Liquid::Aim& aim);

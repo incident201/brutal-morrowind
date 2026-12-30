@@ -13,10 +13,12 @@
 #include <osg/Program>
 #include <osg/Texture2D>
 #include <osg/VertexAttribDivisor>
+#include <osgUtil/IncrementalCompileOperation>
 
 #include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
 #include <components/misc/constants.hpp>
+#include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/glextensions.hpp>
 #include <components/sceneutil/lightmanager.hpp>
@@ -735,13 +737,14 @@ namespace MWRender
             stats.sortMs = elapsed(start);
         }
     };
-    LiquidRenderer::LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders)
+    LiquidRenderer::LiquidRenderer(osg::Group& parent, Resource::SceneManager& scene)
         : mParent(&parent)
         , mMask(makeMask())
     {
         const auto& gl = SceneUtil::getGLExtensions();
         mStats.instanced
             = gl.glVertexAttribDivisor && gl.glDrawElementsInstanced && !std::getenv("BRUTAL_LIQUID_FORCE_QUADS");
+        auto& shaders = scene.getShaderManager();
         auto layout = shaders.getProgramTemplate() ? Shader::ShaderManager::cloneProgram(shaders.getProgramTemplate())
                                                    : osg::ref_ptr<osg::Program>(new osg::Program);
         layout->addBindAttribLocation("liquidOffset", 6);
@@ -760,6 +763,21 @@ namespace MWRender
         mSprayProgram = program("2");
         mWetProgram = program("4");
         mDebugProgram = program("5");
+
+        // Let OSG link the passes while the console is still open. Provide
+        // the exact state list so the compile operation never walks the
+        // scene or touches frame buffers being filled by the update thread.
+        if (auto* ico = scene.getIncrementalCompileOperation(); ico && ico->isActive())
+        {
+            osgUtil::StateToCompile state(0, nullptr);
+            for (auto* p : { mDropProgram.get(), mSheetProgram.get(), mSprayProgram.get(), mWetProgram.get() })
+                if (p)
+                    state._programs.insert(p);
+            state._textures.insert(mMask);
+            auto* set = new osgUtil::IncrementalCompileOperation::CompileSet(&parent);
+            set->buildCompileMap(ico->getContextSet(), state);
+            ico->add(set, false);
+        }
     }
 
     LiquidRenderer::~LiquidRenderer()

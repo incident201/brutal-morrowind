@@ -20,7 +20,7 @@ namespace MWRender
     class LiquidSystem
     {
     public:
-        LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders);
+        LiquidSystem(osg::Group& parent, Resource::SceneManager& scene);
         void clear();
         void removeCell(const MWWorld::CellStore& store);
         std::string command(std::string_view args, const Camera& camera, float nearClip);

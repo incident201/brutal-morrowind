@@ -157,8 +157,8 @@ namespace MWRender
         }
     }
 
-    LiquidSystem::LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders)
-        : mRenderer(parent, shaders)
+    LiquidSystem::LiquidSystem(osg::Group& parent, Resource::SceneManager& scene)
+        : mRenderer(parent, scene)
     {
         mDiagnostics.activated();
     }
