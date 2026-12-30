@@ -25,7 +25,6 @@ local ADRENALINE_KEYS={
     finisherEnabled=true,
     superKickEnabled=true,
     superKickSpeed=true,
-    slowMotionEnabled=true,
     adrenalineHudEnabled=true,
     adrenalineFxEnabled=true,
 }
@@ -85,7 +84,6 @@ local DEFAULTS={
     backstabEnabled=true,
     groundFinisherHealth=30,
     superKickEnabled=true,
-    slowMotionEnabled=true,
     dismemberment=true,
     normalDismembermentChance=50,
     fastAttackDismembermentChance=30,

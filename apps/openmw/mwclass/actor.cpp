@@ -113,6 +113,14 @@ namespace MWClass
         struct Receipt { std::function<void()> send; ~Receipt() { send(); } } receipt{ [&] {
             if (!brutalToken.empty() && getCreatureStats(ptr).mBrutalPowerCounter.token == brutalToken)
                 getCreatureStats(ptr).mBrutalPowerCounter = {};
+            if (ptr == MWMechanics::getPlayer() && !brutalToken.empty())
+            {
+                const bool clinched = brutalBlocked
+                    && ((!victim.isEmpty() && MWMechanics::isPairedHitProtected(victim))
+                        || !getCreatureStats(ptr).mBrutalClinchOpponent.ptrOrEmpty().isEmpty());
+                MWMechanics::endBrutalAdrenalineClash(
+                    ptr, clinched ? "clinch" : (brutalBlocked ? "blocked" : (brutalSuccessful ? "hit_resolve" : "miss")));
+            }
             MWBase::Environment::get().getLuaManager()->meleeResolved(ptr, victim, weapon, brutalAttackId,
                 brutalToken, brutalPowered, brutalSuccessful, brutalBlocked, damage, attackStrength, hitPosition);
         } };
@@ -221,47 +229,13 @@ namespace MWClass
 
         MWMechanics::WeaponGuardContact guard;
         osg::Vec3f contactPos = hitPosition;
-        // Resolve any pre-committed in-flight adrenaline counter (or fallback for an
-        // unpredicted target) BEFORE guard-contact handling so a countering defender's
-        // advancing shield/weapon is never guard-broken or disarmed by the blow it is countering.
+        // Strong enemies above their execution threshold resist unconditional one-shot overrides
+        // (receiving an empowered 2.5x hit instead).
         bool brutalPoweredResisted = false;
-        bool adrenalineCountered = false;
-        MWMechanics::BrutalAdrenalineCounterKind counterKind = MWMechanics::BrutalAdrenalineCounterKind::None;
         if (!groundFinisher && brutalPowered && ptr == MWMechanics::getPlayer()
             && victim != MWMechanics::getPlayer())
         {
-            MWMechanics::BrutalAdrenalineCounterOutcome counter = MWMechanics::BrutalAdrenalineCounterOutcome::None;
-            auto& attackerStats = getCreatureStats(ptr);
-            auto& pending = attackerStats.mBrutalPowerCounter;
-            if (!brutalToken.empty() && pending.token == brutalToken && pending.target.ptrOrEmpty() == victim
-                && pending.weapon.ptrOrEmpty() == weapon
-                && pending.outcome != MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Unchecked)
-            {
-                const auto outcome = pending.outcome;
-                const auto kind = pending.kind;
-                pending = {};
-                if (outcome == MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Countered)
-                {
-                    if (MWMechanics::isBrutalAdrenalineCounterActive(victim, kind))
-                    {
-                        counter = MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
-                        counterKind = kind;
-                    }
-                    else
-                        counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
-                }
-                else if (outcome == MWMechanics::CreatureStats::BrutalPowerCounter::Outcome::Resisted)
-                    counter = MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
-            }
-            else
-            {
-                if (!brutalToken.empty() && pending.token == brutalToken)
-                    pending = {};
-                counter = MWMechanics::tryCounterBrutalAdrenalineMelee(
-                    ptr, victim, weapon, hitPosition, false, false, &counterKind);
-            }
-            adrenalineCountered = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered;
-            brutalPoweredResisted = counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted;
+            brutalPoweredResisted = MWMechanics::isBrutalAdrenalineExecutionResisted(victim, ptr);
         }
 
         if (!bodyInReach)
@@ -269,15 +243,8 @@ namespace MWClass
             // The extended blade/shield can receive an impact while its owner
             // remains beyond body reach. Opening that guard cannot damage the
             // distant body or apply on-strike enchantments through the item.
-            if (adrenalineCountered)
-            {
-                MWMechanics::applyBrutalAdrenalineCounterContact(
-                    ptr, victim, weapon, contactPos, guard, counterKind);
-                brutalBlocked = true;
-            }
-            else
-                brutalBlocked = MWMechanics::blockMeleeAttack(
-                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
+            brutalBlocked = MWMechanics::blockMeleeAttack(
+                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
             damage = 0.f;
             brutalSuccessful = true;
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
@@ -317,16 +284,9 @@ namespace MWClass
             damage *= store.find("fCombatKODamageMult")->mValue.getFloat();
 
         const bool hadWeaponParry = othercls.getCreatureStats(victim).mBrutalParry;
-        if (adrenalineCountered)
-        {
-            MWMechanics::applyBrutalAdrenalineCounterContact(
-                ptr, victim, weapon, contactPos, guard, counterKind);
-            brutalBlocked = true;
-        }
-        else
-            brutalBlocked = !groundFinisher
-                && MWMechanics::blockMeleeAttack(
-                    ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
+        brutalBlocked = !groundFinisher
+            && MWMechanics::blockMeleeAttack(
+                ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
         if (brutalBlocked)
         {
             damage = 0.f;
@@ -338,7 +298,7 @@ namespace MWClass
         // Weapon parries and sword clinches deflect blade-to-blade before flesh/armor contact:
         // do not fire on-strike enchantments or elemental shields (vanilla shield blocks still trigger them).
         const bool bladeDeflected = brutalBlocked
-            && (adrenalineCountered || hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
+            && (hadWeaponParry || othercls.getCreatureStats(victim).mBrutalParry
                 || MWMechanics::isPairedHitProtected(victim));
 
         // Apply "On hit" enchanted weapons

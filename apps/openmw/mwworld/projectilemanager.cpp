@@ -1749,17 +1749,20 @@ namespace MWWorld
         {
             finisher.mCounterChecked = true;
             state.mFinisherCounterChecked = true;
+            if (MWMechanics::isBrutalAdrenalineExecutionResisted(target, player))
+            {
+                state.mFinisherResisted = true;
+                state.mResistedTarget = finisher.mTarget;
+            }
             const float counterChance = MWMechanics::getBrutalAdrenalineCounterChance(target, player);
             auto world = MWBase::Environment::get().getWorld();
             if (counterChance > 0.f
                 && (counterChance >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < counterChance))
             {
-                state.mFinisherResisted = true;
-                state.mResistedTarget = finisher.mTarget;
                 if (MWMechanics::tryCounterBrutalAdrenalineRanged(player, target, position, direction))
                 {
                     // Strong target raised a shield or dodged aside: break homing so the missile
-                    // continues straight instead of tracking them through the evade.
+                    // continues straight instead of tracking their head through the evade.
                     state.mFinisher.reset();
                     return false;
                 }

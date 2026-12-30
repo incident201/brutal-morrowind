@@ -1699,6 +1699,51 @@ namespace MWLua
         });
     }
 
+    void LuaManager::adrenalineInterrupted(const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty)
+    {
+        if (player.isEmpty())
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["penalty"] = penalty;
+            if (!defender.isEmpty())
+                data["defender"] = LObject(defender);
+            sendLocalEvent(player, "BrutalAdrenalineInterrupted", data);
+        });
+    }
+
+    void LuaManager::adrenalineClashStart(
+        const MWWorld::Ptr& player, const MWWorld::Ptr& target, uint64_t clashId, float factor, float duration)
+    {
+        if (player.isEmpty() || clashId == 0)
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["player"] = LObject(player);
+            if (!target.isEmpty())
+                data["target"] = LObject(target);
+            data["clashId"] = clashId;
+            data["factor"] = factor;
+            data["duration"] = duration;
+            mLuaEvents.addGlobalEvent(
+                { "BrutalAdrenalineClashStart", LuaUtil::serialize(data, mLocalSerializer.get()) });
+        });
+    }
+
+    void LuaManager::adrenalineClashEnd(const MWWorld::Ptr& player, uint64_t clashId, std::string_view reason)
+    {
+        if (player.isEmpty() || clashId == 0)
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["player"] = LObject(player);
+            data["clashId"] = clashId;
+            data["reason"] = std::string(reason);
+            mLuaEvents.addGlobalEvent(
+                { "BrutalAdrenalineClashEnd", LuaUtil::serialize(data, mLocalSerializer.get()) });
+        });
+    }
+
     void LuaManager::actorExternalImpact(const MWWorld::Ptr& actor, const MWWorld::Ptr& hitObject,
         const osg::Vec3f& position, const osg::Vec3f& normal, float speed)
     {

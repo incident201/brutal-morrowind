@@ -770,15 +770,21 @@ namespace MWMechanics
         return ptr.getClass().isActor() && mActors.staggerActor(ptr, group);
     }
 
-    bool MechanicsManager::tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player)
+    bool MechanicsManager::tryStartAdrenalineCounterGrab(
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& player, float targetContact)
     {
-        return mActors.tryStartAdrenalineCounterGrab(npc, player);
+        return mActors.tryStartAdrenalineCounterGrab(npc, player, targetContact);
     }
 
     bool MechanicsManager::tryStartBrutalNpcCounterAction(
-        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action)
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action, float targetContact)
     {
-        return mActors.tryStartBrutalNpcCounterAction(npc, target, action);
+        return mActors.tryStartBrutalNpcCounterAction(npc, target, action, targetContact);
+    }
+
+    bool MechanicsManager::tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile)
+    {
+        return mActors.tryRaiseBrutalNpcGuard(npc, duration, missile);
     }
 
     bool MechanicsManager::tryForceBrutalNpcMove(

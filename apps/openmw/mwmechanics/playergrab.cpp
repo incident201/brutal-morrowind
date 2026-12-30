@@ -106,7 +106,6 @@ namespace MWMechanics
             const auto& stats = attacker.getClass().getCreatureStats(attacker);
             const auto& ai = stats.getAiSequence();
             MWWorld::Ptr target;
-            const bool relaxed = counterGrab || forced;
             const bool validDraw = forced || stats.getDrawState() == DrawState::Weapon
                 || (counterGrab && stats.getDrawState() == DrawState::Nothing);
             const float strength = stats.getAttribute(ESM::Attribute::Strength).getModified();
@@ -114,7 +113,7 @@ namespace MWMechanics
                 : counterGrab            ? (strength >= BrutalGrab::MinimumStrength && stats.getFatigue().getCurrent() > 0.f)
                                          : BrutalGrab::able(strength, stats.getFatigue().getCurrent(), stats.getFatigue().getBase());
             if ((!forced && (!ai.getCombatTarget(target) || target != player)) || ai.isFleeing() || ai.isBrutalFleeing()
-                || !validDraw || (!relaxed && (stats.getHitRecovery() || ctrl.isRecovery()))
+                || !validDraw || (!forced && (stats.getHitRecovery() || ctrl.isRecovery()))
                 || !ready(attacker, ctrl) || stats.mBrutalPickupPhase || (!forced && stats.mBrutalGuardBrokenUntil > now)
                 || !ableGrab || !meleeHandFree(attacker))
                 return false;
@@ -141,7 +140,10 @@ namespace MWMechanics
                 return false;
             // Once a grab animation has started, minor flinches, fatigue dips,
             // flee thresholds, or external AI ticks must not snap it off mid-motion.
-            // Keep explicit hit-recovery cancellation during an unforced lift.
+            // Keep explicit hit-recovery cancellation during an unforced lift, and let a
+            // real staggering blow interrupt an incoming counter-grab before hand contact.
+            if (!forced && !holding && counterGrab && (stats.getHitRecovery() || ctrl.isRecovery()))
+                return false;
             if (holding && !relaxed && stats.getHitRecovery())
                 return false;
             return true;
@@ -324,7 +326,7 @@ namespace MWMechanics
 
     void Actors::beginPlayerGrabReach(const MWWorld::Ptr& player, const MWWorld::Ptr& npc, CharacterController& ctrl,
         const osg::Vec3f& attackerStart, float yaw, float turn, float contact, float release, double now,
-        float speed, float stepDistance, float stepSpeed, bool counterGrab, bool forced)
+        float speed, float stepDistance, float stepSpeed, bool counterGrab, bool forced, float startPoint)
     {
         auto& g = mPlayerGrab.emplace();
         g.player = player;
@@ -344,7 +346,7 @@ namespace MWMechanics
         player.getClass().getCreatureStats(player).mBrutalStamina.mGrabAttempted = true;
         mNextGrabCheck = now + BrutalGrab::Cooldown;
         npc.getClass().getCreatureStats(npc).mBrutalGrab = Phase::Reach;
-        ctrl.playPairedAnimation(grabGroup, speed);
+        ctrl.playPairedAnimation(grabGroup, speed, startPoint);
     }
 
     void Actors::updatePlayerGrab(float duration)
@@ -557,7 +559,7 @@ namespace MWMechanics
             if (stats.mBrutalCarryingObject)
                 world->forceDropHeldObject();
             animation->adjustSpeedMult(std::string(grabGroup), 1.f);
-            consumeInterruptedAdrenalineCounter(player, npc);
+            interruptPlayerAdrenalineStrike(player, npc, 20.f);
             MWBase::Environment::get().getMechanicsManager()->cancelPlayerAttackForKick();
             body->preparePlayerDeathPose();
             if (!body->hasAnimation(heldGroup))
@@ -606,7 +608,8 @@ namespace MWMechanics
         }
     }
 
-    bool Actors::tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player)
+    bool Actors::tryStartAdrenalineCounterGrab(
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& player, float targetContact)
     {
         const auto& game = Settings::game();
         auto world = MWBase::Environment::get().getWorld();
@@ -633,9 +636,8 @@ namespace MWMechanics
         const double now = world->getTimeManager()->getSimulationTime();
         if (now < mNextGrabCheck)
             return false;
-        const bool interruptDodge = ctrl.isBrutalNpcDodging();
         if (!hasGrabRig(npc, ctrl) || !canGrab(npc, player, ctrl, now, true)
-            || (ctrl.isBrutalNpcActionActive() && !interruptDodge) || ctrl.isCastingSpell()
+            || ctrl.isBrutalNpcActionActive() || ctrl.isCastingSpell()
             || ctrl.isBrutalBowKicking() || world->isFlying(npc) || world->isSwimming(npc)
             || !world->isOnGround(npc) || !world->getLOS(npc, player))
             return false;
@@ -654,8 +656,8 @@ namespace MWMechanics
 
         const auto delta = pos - npcBase;
         const float horizDist = std::hypot(delta.x(), delta.y());
-        constexpr float maxStep = 68.f;
-        if (horizDist < 18.f || horizDist > grabArm * 1.65f + maxStep || std::abs(delta.z()) > 44.f)
+        constexpr float maxStep = 56.f;
+        if (horizDist < 18.f || horizDist > grabArm * 1.45f + maxStep || std::abs(delta.z()) > 44.f)
             return false;
 
         const float yaw = yawOf(delta);
@@ -686,23 +688,32 @@ namespace MWMechanics
         if (!plan)
             return false;
 
-        if (interruptDodge)
-            ctrl.cancelBrutalNpcAction();
         auto& attackerStats = npc.getClass().getCreatureStats(npc);
         attackerStats.mBrutalNpcGuardRequested = false;
         attackerStats.mBrutalBlockRaised = false;
         attackerStats.mBrutalParry = false;
         attackerStats.setAttackingOrSpell(false);
-        attackerStats.setHitRecovery(false);
         attackerStats.mBrutalGrabVelocity = {};
 
         world->rotateObject(npc, { 0.f, 0.f, yaw });
 
-        const float grabSpeed = plan->contact > 0.34f ? std::clamp(plan->contact / 0.34f, 1.f, 1.50f) : 1.f;
-        const float reachTime = plan->contact / grabSpeed;
-        const float stepSpeed = stepDist > 1.f ? std::min(stepDist / std::max(reachTime * 0.85f, 0.12f), 260.f) : 0.f;
+        const float startT = animation->getTextKeyTime(std::string(grabGroup) + ": start");
+        const float stopT = animation->getTextKeyTime(std::string(grabGroup) + ": stop");
+        const float length = stopT - startT;
+        // Trim only the initial idle-shift pre-roll (~0.14s) so the counter-grab matches
+        // bash/kick timing inside full 0.10x slow-mo while staying gently capped at <= 1.95x.
+        const float preTrim = plan->contact > 0.25f ? 0.14f : 0.f;
+        const float startPoint = (preTrim > 0.f && length > preTrim) ? std::clamp(preTrim / length, 0.f, 0.10f) : 0.f;
+        const float actualTrim = startPoint > 0.f ? startPoint * length : 0.f;
+        const float remaining = std::max(0.10f, plan->contact - actualTrim);
+        const float aimContact = targetContact > 0.05f ? targetContact : 0.20f;
+        const float grabSpeed = remaining > aimContact
+            ? std::clamp(remaining / aimContact, 1.35f, 1.95f)
+            : 1.35f;
+        const float reachTime = remaining / grabSpeed;
+        const float stepSpeed = stepDist > 1.f ? std::min(stepDist / std::max(reachTime * 0.85f, 0.10f), 320.f) : 0.f;
         beginPlayerGrabReach(player, npc, ctrl, npcBase, yaw, plan->turn, plan->contact, plan->release, now,
-            grabSpeed, stepDist, stepSpeed, true, false);
+            grabSpeed, stepDist, stepSpeed, true, false, startPoint);
         return true;
     }
 

@@ -3028,12 +3028,19 @@ namespace MWMechanics
     }
 
     bool Actors::tryStartBrutalNpcCounterAction(
-        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) const
+        const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action, float targetContact) const
     {
         const auto iter = mIndex.find(npc.mRef);
         return iter != mIndex.end()
             && iter->second->getCharacterController().startBrutalNpcAction(
-                action, target, BrutalNpcCombat::Intent::AdrenalineCounter);
+                action, target, BrutalNpcCombat::Intent::AdrenalineCounter, nullptr, false, targetContact);
+    }
+
+    bool Actors::tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile) const
+    {
+        const auto iter = mIndex.find(npc.mRef);
+        return iter != mIndex.end()
+            && iter->second->getCharacterController().tryRaiseBrutalNpcGuard(duration, missile);
     }
 
     bool Actors::tryForceBrutalNpcMove(

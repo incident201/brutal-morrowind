@@ -1255,6 +1255,28 @@ namespace MWMechanics
         return armor && isMetalShieldName(armor->mId.getRefIdString(), armor->mModel.getOriginal());
     }
 
+    bool isMetalWeapon(const MWWorld::ConstPtr& weapon)
+    {
+        if (weapon.isEmpty() || weapon.getType() != ESM::Weapon::sRecordId)
+            return false;
+        const auto* w = weapon.get<ESM::Weapon>()->mBase;
+        if (!w)
+            return false;
+        if (w->mData.mType == ESM::WeaponType::BluntTwoWide)
+            return false;
+        return isMetalShieldName(w->mId.getRefIdString(), w->mModel.getOriginal());
+    }
+
+    void spawnBrutalClashSparks(
+        const osg::Vec3f& position, const osg::Vec3f& outward, std::string_view woundKind, float intensity)
+    {
+        const auto& game = Settings::game();
+        if (!game.mBrutalEnabled || !game.mBrutalImpactEffects || !game.mBrutalSparkEffects)
+            return;
+        MWBase::Environment::get().getWorld()->spawnBrutalImpact(
+            "sparks", position, outward, intensity, true, -1, woundKind);
+    }
+
     bool blockVanillaMeleeAttack(const MWWorld::Ptr& attacker, const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon,
         float damage, float attackStrength)
     {
@@ -1496,7 +1518,8 @@ namespace MWMechanics
             }
         }
         bool carriesShield = false;
-        MWWorld::ConstPtr carriedShieldPtr;
+        bool carriedShieldMetal = false;
+        bool defenderWeaponMetal = false;
         bool twoHandGuard = false;
         if (blocker.getClass().hasInventoryStore(blocker))
         {
@@ -1509,7 +1532,9 @@ namespace MWMechanics
             twoHandGuard = handsOccupied;
             carriesShield = left != inventory.end() && isShieldArmor(*left) && !handsOccupied;
             if (carriesShield)
-                carriedShieldPtr = *left;
+                carriedShieldMetal = isMetalShield(*left);
+            if (right != inventory.end() && right->getType() == ESM::Weapon::sRecordId)
+                defenderWeaponMetal = isMetalWeapon(*right);
         }
         const bool blockAttackBrace = adaptiveNpc && blockerStats.mBrutalBlockAttackBracing && carriesShield;
         const bool npcGuard = adaptiveNpc
@@ -1600,8 +1625,30 @@ namespace MWMechanics
                     if (disarmed && world->isOnGround(blocker))
                         world->addActorExternalVelocity(blocker, away * (adrenalineStopsOnGuard ? 120.f : 90.f));
                 }
+                bool shieldDisarmed = false;
                 if (adrenalineStopsOnGuard && !disarmed)
+                {
                     applyAdrenalineShieldStopImpact(blocker, away, damage, carriesShield);
+                    if (carriesShield && blocker.getClass().hasInventoryStore(blocker))
+                    {
+                        const auto& invAfter = blocker.getClass().getInventoryStore(blocker);
+                        shieldDisarmed = invAfter.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == invAfter.end();
+                    }
+                }
+                if (adrenalineStopsOnGuard && attacker == getPlayer())
+                    attacker.getClass().getCreatureStats(attacker).mBrutalDeflectRecoil = true;
+                // When a metal shield or weapon is knocked out of the blocker's hand before Lua onHit runs,
+                // combat_effects.lua can no longer inspect the emptied slot; emit the clash sparks directly.
+                // (For weapon guards, guard.mWeapon + guard.mPoint carry the exact blade contact to Lua.)
+                if ((shieldDisarmed && carriedShieldMetal)
+                    || (disarmed && guard.mWeapon.empty() && (isMetalWeapon(weapon) || defenderWeaponMetal)))
+                {
+                    const osg::Vec3f sparkOut = -away;
+                    const osg::Vec3f sparkBase
+                        = hitPosition.length2() > 1e-4f ? hitPosition : getMeleeTorsoPosition(blocker);
+                    spawnBrutalClashSparks(sparkBase + sparkOut * 8.f, sparkOut,
+                        disarmed ? "weapon_block" : "shield_block", 2.5f);
+                }
                 spendBrutalBlockStamina(attacker, blocker, true);
                 openBrutalGuard(blocker);
                 if (adrenalineStopsOnGuard)
@@ -1614,11 +1661,11 @@ namespace MWMechanics
                 }
                 if (Settings::game().mBrutalCombatSounds)
                 {
-                    if (carriesShield && !carriedShieldPtr.isEmpty() && !blockerStats.mBrutalParry)
+                    if (carriesShield && !blockerStats.mBrutalParry)
                     {
-                        const bool metal = isMetalShield(carriedShieldPtr);
                         MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
-                            ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 1.f);
+                            ESM::RefId::stringRefId(carriedShieldMetal ? "Brutal Shield Metal" : "Brutal Shield Wood"),
+                            1.f, 1.f);
                     }
                     else
                         MWBase::Environment::get().getSoundManager()->playSound3D(
@@ -1686,13 +1733,27 @@ namespace MWMechanics
                 if (away.normalize() < 1e-4f)
                     away.set(0.f, 1.f, 0.f);
                 applyAdrenalineShieldStopImpact(blocker, away, damage, true);
+                attacker.getClass().getCreatureStats(attacker).mBrutalDeflectRecoil = true;
+                bool shieldDisarmed = false;
+                if (blocker.getClass().hasInventoryStore(blocker))
+                {
+                    const auto& invAfter = blocker.getClass().getInventoryStore(blocker);
+                    shieldDisarmed = invAfter.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == invAfter.end();
+                }
+                if (shieldDisarmed && carriedShieldMetal)
+                {
+                    const osg::Vec3f sparkOut = -away;
+                    const osg::Vec3f sparkBase
+                        = hitPosition.length2() > 1e-4f ? hitPosition : getMeleeTorsoPosition(blocker);
+                    spawnBrutalClashSparks(sparkBase + sparkOut * 8.f, sparkOut, "shield_block", 2.5f);
+                }
                 if (Settings::game().mBrutalCombatSounds)
                 {
-                    if (carriesShield && !carriedShieldPtr.isEmpty() && !blockerStats.mBrutalParry)
+                    if (carriesShield && !blockerStats.mBrutalParry)
                     {
-                        const bool metal = isMetalShield(carriedShieldPtr);
                         MWBase::Environment::get().getSoundManager()->playSound3D(blocker,
-                            ESM::RefId::stringRefId(metal ? "Brutal Shield Metal" : "Brutal Shield Wood"), 1.f, 1.f);
+                            ESM::RefId::stringRefId(carriedShieldMetal ? "Brutal Shield Metal" : "Brutal Shield Wood"),
+                            1.f, 1.f);
                     }
                     else
                         MWBase::Environment::get().getSoundManager()->playSound3D(
@@ -1919,19 +1980,55 @@ namespace MWMechanics
         return std::max(absTier, overTier);
     }
 
-    float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)
+    float computeBrutalAdrenalineExecThreshold(float strongEnemyTier)
+    {
+        const float tier = clamp01(strongEnemyTier);
+        // Full strong enemies (tier 1.0) resist unconditional one-shot executions above 30% HP
+        // (receiving an empowered 2.5x strike instead); borderline strong enemies transition smoothly up to 80% HP.
+        return 0.30f + (1.f - tier) * 0.50f;
+    }
+
+    float computeBrutalAdrenalineCounterHpFactor(float hpFrac)
+    {
+        // 100% of tier at >= 95% HP, decaying linearly to 0% at <= 30% HP (wounded finisher threshold).
+        return clamp01((clamp01(hpFrac) - 0.30f) / 0.65f);
+    }
+
+    bool isBrutalAdrenalineExecutionResisted(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)
     {
         const float tier = getBrutalStrongEnemyTier(target, attacker);
-        if (tier <= 0.f || actorAiDisabled(target))
+        if (tier <= 0.f)
+            return false;
+        const auto& stats = target.getClass().getCreatureStats(target);
+        const auto& hp = stats.getHealth();
+        const float maxHP = hp.getModified();
+        if (maxHP <= 0.f)
+            return false;
+        const float hpFrac = clamp01(hp.getCurrent() / maxHP);
+        return hpFrac > computeBrutalAdrenalineExecThreshold(tier);
+    }
+
+    float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)
+    {
+        if (!isBrutalAdrenalineExecutionResisted(target, attacker) || actorAiDisabled(target))
+            return 0.f;
+
+        const float tier = getBrutalStrongEnemyTier(target, attacker);
+        if (tier <= 0.f)
             return 0.f;
 
         const auto& stats = target.getClass().getCreatureStats(target);
         auto world = MWBase::Environment::get().getWorld();
         const double now = world->getTimeManager()->getSimulationTime();
         if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.inPairedAnimation()
+            || stats.getHitRecovery() || stats.mBrutalFullBodyRecovery
             || stats.getDrawState() == DrawState::Spell
             || stats.mWristWound.active() || now < stats.mBrutalGuardBrokenUntil
             || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty())
+            return 0.f;
+        if (isBrutalMeleeExhausted(target) || stats.getFatigue().getCurrent() <= 0.f)
+            return 0.f;
+        if (!attacker.isEmpty() && !isInFrontalGuard(attacker, target))
             return 0.f;
         if (const auto* anim = world->getAnimation(target); anim && anim->isRagdollPose())
             return 0.f;
@@ -1939,230 +2036,206 @@ namespace MWMechanics
         const auto& hp = stats.getHealth();
         const float maxHP = hp.getModified();
         const float hpFrac = maxHP > 0.f ? clamp01(hp.getCurrent() / maxHP) : 0.f;
-        // 100% of tier at >= 95% HP, decaying linearly to 0% at <= 30% HP (wounded finisher threshold).
-        const float hpFactor = clamp01((hpFrac - 0.30f) / 0.65f);
+        const float hpFactor = computeBrutalAdrenalineCounterHpFactor(hpFrac);
         if (hpFactor <= 0.f)
             return 0.f;
 
-        const float fatigueMult = stats.getFatigue().getCurrent() <= 0.f ? 0.5f : 1.f;
-        return clamp01(tier * hpFactor * fatigueMult);
+        return clamp01(tier * hpFactor);
     }
 
-    BrutalAdrenalineCounterOutcome tryCounterBrutalAdrenalineMelee(const MWWorld::Ptr& attacker,
-        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& /*hitPosition*/, bool pairedFinisher,
-        bool inFlight, BrutalAdrenalineCounterKind* outKind)
+    namespace
     {
-        if (outKind)
-            *outKind = BrutalAdrenalineCounterKind::None;
+        bool canAttemptActiveAdrenalineCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
+        {
+            auto world = MWBase::Environment::get().getWorld();
+            const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
+            const bool detected = isPlayerDetectedForCounter(attacker, victim);
+            const auto* victimAnim = world->getAnimation(victim);
+            const bool specialBoss = victimAnim && victimAnim->usesCreatureSpecials();
+            return detected && (usesNpcMelee(victim) || specialBoss) && (!wasInCombat || !externalAiSuppressed(victim))
+                && Settings::game().mDarkMessiahNpcCombat
+                && !(victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
+                && !world->isSwimming(victim) && !world->isFlying(victim) && world->isOnGround(victim);
+        }
+
+        bool tryStartAdrenalineDodge(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool allowBack)
+        {
+            auto world = MWBase::Environment::get().getWorld();
+            auto mech = MWBase::Environment::get().getMechanicsManager();
+            const osg::Vec3f base = victim.getRefData().getPosition().asVec3();
+            osg::Vec3f toAttacker = attacker.getRefData().getPosition().asVec3() - base;
+            toAttacker.z() = 0.f;
+            if (toAttacker.normalize() < 1e-4f)
+                return false;
+            const osg::Vec3f half = world->getHalfExtents(victim, true);
+            const float radius = std::clamp(half.x(), 14.f, 22.f);
+            const float halfHeight = std::max(36.f, half.z());
+            const auto* rays = world->getRayCasting();
+            const int wallMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR
+                | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
+            const int floorMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+            const std::array<MWWorld::ConstPtr, 1> ignore{ victim };
+            const auto clear = [&](const osg::Vec3f& dir, float dist) {
+                const osg::Vec3f from = base + osg::Vec3f(0.f, 0.f, halfHeight);
+                const osg::Vec3f to = from + dir * dist;
+                if (rays->castSphere(from, to, radius, wallMask, 0xff, ignore).mHit)
+                    return false;
+                const auto floor = rays->castRay(to, to - osg::Vec3f(0.f, 0.f, halfHeight + 96.f), floorMask);
+                return floor.mHit && floor.mHitNormal.z() >= 0.55f;
+            };
+            const osg::Vec3f leftDir(-toAttacker.y(), toAttacker.x(), 0.f);
+            const osg::Vec3f rightDir(toAttacker.y(), -toAttacker.x(), 0.f);
+            const bool leftOk = clear(leftDir, 84.f);
+            const bool rightOk = clear(rightDir, 84.f);
+            const bool backOk = allowBack && clear(-toAttacker, 74.f);
+            const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
+            const bool wideSlash = attackerStats.mBrutalAttackKind == ESM::Weapon::AT_Slash;
+            if (backOk && wideSlash && Misc::Rng::rollProbability(world->getPrng()) < 0.40f
+                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
+                return true;
+            if (leftOk || rightOk)
+            {
+                // Against a right-to-left horizontal slash, stepping to the defender's left (behind
+                // the blade's entry) or back clears the arc fastest without moving along the sweep.
+                const float leftBias = wideSlash ? (attackerStats.mBrutalSlashRight ? 0.70f : 0.30f) : 0.50f;
+                const bool pickLeft = leftOk && (!rightOk || Misc::Rng::rollProbability(world->getPrng()) < leftBias);
+                const BrutalNpcAction act = pickLeft ? BrutalNpcAction::DodgeLeft : BrutalNpcAction::DodgeRight;
+                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, act))
+                    return true;
+            }
+            if (backOk
+                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
+                return true;
+            return false;
+        }
+    }
+
+    void beginBrutalAdrenalineClash(const MWWorld::Ptr& player, const MWWorld::Ptr& target)
+    {
+        if (player != getPlayer() || player.isEmpty() || target.isEmpty())
+            return;
+        auto& stats = player.getClass().getCreatureStats(player);
+        if (stats.isDead() || stats.mPowerStrike.token.empty())
+            return;
+        const uint64_t clashId = nextCombatAttackId();
+        stats.mBrutalAdrenalineClashId = clashId;
+        stats.mBrutalAdrenalineClashCountered = false;
+        MWBase::Environment::get().getLuaManager()->adrenalineClashStart(player, target, clashId, 0.10f, 3.2f);
+    }
+
+    void endBrutalAdrenalineClash(const MWWorld::Ptr& player, std::string_view reason)
+    {
+        if (player != getPlayer() || player.isEmpty() || !player.getRefData().getCustomData())
+            return;
+        auto& stats = player.getClass().getCreatureStats(player);
+        stats.mBrutalAdrenalineClashCountered = false;
+        const uint64_t clashId = std::exchange(stats.mBrutalAdrenalineClashId, 0);
+        if (clashId != 0)
+            MWBase::Environment::get().getLuaManager()->adrenalineClashEnd(player, clashId, reason);
+    }
+
+    bool tryBeginBrutalAdrenalineReleaseCounter(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit)
+    {
         const float chance = getBrutalAdrenalineCounterChance(victim, attacker);
         if (chance <= 0.f)
-            return BrutalAdrenalineCounterOutcome::None;
+            return false;
         auto world = MWBase::Environment::get().getWorld();
-        if (chance < 1.f && Misc::Rng::rollProbability(world->getPrng()) >= chance)
-            return BrutalAdrenalineCounterOutcome::None;
-
-        const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
-        const bool detected = isPlayerDetectedForCounter(attacker, victim);
-        const auto* victimAnim = world->getAnimation(victim);
-        const bool specialBoss = victimAnim && victimAnim->usesCreatureSpecials();
-        if (!detected || (!usesNpcMelee(victim) && !specialBoss) || (wasInCombat && externalAiSuppressed(victim))
-            || !Settings::game().mDarkMessiahNpcCombat
-            || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
-            || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))
-        {
-            return BrutalAdrenalineCounterOutcome::Resisted;
-        }
+        const float releaseChance = std::min(0.85f, chance);
+        if (Misc::Rng::rollProbability(world->getPrng()) >= releaseChance)
+            return false;
+        if (!canAttemptActiveAdrenalineCounter(attacker, victim))
+            return false;
 
         auto mech = MWBase::Environment::get().getMechanicsManager();
         auto& victimStats = victim.getClass().getCreatureStats(victim);
-        const bool wasHolstered = victimStats.getDrawState() != DrawState::Weapon;
-        if (!wasInCombat)
-            mech->actorAttacked(victim, attacker);
-
-        // Prefer a concrete response with the equipped weapon or a grab-and-throw
-        // for high-strength defenders with a free offhand. Launch immediately
-        // while the player's strike is in flight, without snapping the player's
-        // weapon back to idle or playing a premature contact clang; blade contact
-        // feedback runs when the swing meets the countering defender, and the
-        // counter's own contact key owns damage, guard break, throw and knockback.
+        const bool drawn = victimStats.getDrawState() == DrawState::Weapon;
         bool carriesShield = false, twoHanded = false;
         inspectVictimHands(victim, carriesShield, twoHanded);
+
+        // Inside full 0.10x slow-motion, pace the counter gently (~0.15-0.195x real time) so
+        // both player and defender visibly move in slow-mo while the counter still arrives first.
+        const float targetContact = std::clamp((playerTimeToHit / 0.72f) * 0.76f, 0.19f, 0.25f);
         const float victimStr = victimStats.getAttribute(ESM::Attribute::Strength).getModified();
         const bool canTryGrab = !carriesShield && victimStr >= BrutalGrab::MinimumStrength;
-        const auto tryGrab = [&]() {
-            if (!canTryGrab || !mech->tryStartAdrenalineCounterGrab(victim, attacker))
-                return false;
-            if (outKind)
-                *outKind = BrutalAdrenalineCounterKind::Grab;
-            return true;
-        };
-
         const bool unarmed = !victim.getClass().hasInventoryStore(victim)
             || victim.getClass().getInventoryStore(victim).getSlot(MWWorld::InventoryStore::Slot_CarriedRight)
                 == victim.getClass().getInventoryStore(victim).end();
-        const float grabPref = (wasHolstered || unarmed) ? 1.f : (specialBoss ? 0.45f : 0.35f);
-        if (canTryGrab && (grabPref >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < grabPref) && tryGrab())
-            return BrutalAdrenalineCounterOutcome::Countered;
 
-        if (!wasHolstered)
+        const float roll = Misc::Rng::rollProbability(world->getPrng());
+
+        // High-strength shieldless fighter: occasional grab (~25% armed, ~55% unarmed/sheathed).
+        const float grabPref = (!drawn || unarmed) ? 0.55f : 0.25f;
+        if (canTryGrab && roll < grabPref && mech->tryStartAdrenalineCounterGrab(victim, attacker, targetContact))
+            return true;
+
+        if (drawn)
         {
-            const auto start = [&](BrutalNpcAction action, BrutalAdrenalineCounterKind kind) {
-                if (!mech->tryStartBrutalNpcCounterAction(victim, attacker, action))
-                    return false;
-                if (outKind)
-                    *outKind = kind;
-                return true;
-            };
-            if ((carriesShield && start(BrutalNpcAction::ShieldBash, BrutalAdrenalineCounterKind::ShieldBash))
-                || (twoHanded && start(BrutalNpcAction::WeaponCheck, BrutalAdrenalineCounterKind::WeaponCheck))
-                || start(BrutalNpcAction::MeleeKick, BrutalAdrenalineCounterKind::MeleeKick))
+            if (carriesShield)
             {
-                return BrutalAdrenalineCounterOutcome::Countered;
+                // Shield-bearer: balanced mix of shield bash, genuine shield raise, and rare sidestep.
+                if (roll < 0.45f
+                    && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShieldBash, targetContact))
+                    return true;
+                if (roll < 0.88f && !victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShieldBash, targetContact))
+                    return true;
+                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                return tryStartAdrenalineDodge(attacker, victim, true);
+            }
+
+            // Shieldless armed fighter: mix IK weapon guard (2H/1H blade parry with real
+            // blade-on-blade WeaponSweep contact), melee kick, and slow-mo dodge.
+            if (twoHanded)
+            {
+                if (roll < 0.55f && !victimStats.mBrutalBlockRaised
+                    && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                if (roll < 0.80f
+                    && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                    return true;
+                if (tryStartAdrenalineDodge(attacker, victim, true))
+                    return true;
+                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                    return true;
+            }
+            else
+            {
+                if (roll >= 0.72f && tryStartAdrenalineDodge(attacker, victim, true))
+                    return true;
+                if (roll >= 0.48f && !victimStats.mBrutalBlockRaised
+                    && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                    return true;
+                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                    return true;
+                if (tryStartAdrenalineDodge(attacker, victim, true))
+                    return true;
             }
         }
-
-        if (tryGrab())
-            return BrutalAdrenalineCounterOutcome::Countered;
-        if (!inFlight && !wasHolstered && !pairedFinisher && !weapon.isEmpty()
-            && mech->requestSwordClinch(attacker, victim))
-        {
-            if (outKind)
-                *outKind = BrutalAdrenalineCounterKind::SwordClinch;
-            return BrutalAdrenalineCounterOutcome::Countered;
-        }
-        // Keep resistance to execution, but never report a counter that
-        // could not start. Resolve the powered hit (including guard) instead.
-        if (wasHolstered)
-            victimStats.setDrawState(DrawState::Weapon);
-        return BrutalAdrenalineCounterOutcome::Resisted;
+        if (canTryGrab && mech->tryStartAdrenalineCounterGrab(victim, attacker, targetContact))
+            return true;
+        return false;
     }
 
-    bool isBrutalAdrenalineCounterActive(const MWWorld::Ptr& victim, BrutalAdrenalineCounterKind kind)
+    void interruptPlayerAdrenalineStrike(const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty)
     {
-        if (victim.isEmpty() || !victim.getClass().isActor() || kind == BrutalAdrenalineCounterKind::None)
-            return false;
-        const auto& stats = victim.getClass().getCreatureStats(victim);
-        auto world = MWBase::Environment::get().getWorld();
-        if (stats.isDead() || stats.isParalyzed() || stats.getKnockedDown())
-            return false;
-        if (const auto* anim = world->getAnimation(victim); anim && anim->isRagdollPose())
-            return false;
-        if (kind == BrutalAdrenalineCounterKind::Grab)
-            return stats.mBrutalGrab == CreatureStats::GrabPhase::Reach
-                || stats.mBrutalGrab == CreatureStats::GrabPhase::Lift;
-        if (kind == BrutalAdrenalineCounterKind::SwordClinch)
-            return !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty();
-        const double now = world->getTimeManager()->getSimulationTime();
-        return stats.mBrutalHitReaction.mCounterUntil > 0. && now <= stats.mBrutalHitReaction.mCounterUntil + 0.20;
-    }
-
-    void applyBrutalAdrenalineCounterContact(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
-        const MWWorld::Ptr& /*weapon*/, osg::Vec3f& contactPosition, WeaponGuardContact& guard,
-        BrutalAdrenalineCounterKind kind)
-    {
-        auto& env = MWBase::Environment::get();
-        auto sndMgr = env.getSoundManager();
-        const auto* victimAnim = env.getWorld()->getAnimation(victim);
-        const bool sounds = Settings::game().mBrutalCombatSounds;
-
-        if (attacker == getPlayer())
-        {
-            // Keep the released swing's authored recovery instead of snapping back to idle,
-            // while cancelling queued combo clicks and follow-through sweep contacts.
-            attacker.getClass().getCreatureStats(attacker).mBrutalInterruptMelee = true;
-        }
-        ++victim.getClass().getCreatureStats(victim).mBrutalLastBlockSerial;
-
-        if (kind == BrutalAdrenalineCounterKind::ShieldBash)
-        {
-            if (victimAnim)
-            {
-                if (const auto shieldMat = victimAnim->getBoneWorldMatrix("Shield Bone"))
-                {
-                    osg::Vec3f shieldPos = osg::Vec3f(shieldMat->getTrans());
-                    osg::Vec3f toward = attacker.getRefData().getPosition().asVec3() - shieldPos;
-                    toward.z() = 0.f;
-                    if (toward.normalize() > 1e-3f)
-                        shieldPos += toward * 8.f;
-                    contactPosition = shieldPos;
-                }
-            }
-            if (sounds)
-            {
-                const char* soundId = "Brutal Shield Wood";
-                if (victim.getClass().hasInventoryStore(victim))
-                {
-                    const auto& inv = victim.getClass().getInventoryStore(victim);
-                    const auto shield = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                    if (shield != inv.end() && isShieldArmor(*shield) && isMetalShield(*shield))
-                        soundId = "Brutal Shield Metal";
-                }
-                sndMgr->playSound3D(contactPosition, ESM::RefId::stringRefId(soundId), 1.f, 1.f);
-            }
-            return;
-        }
-
-        MWWorld::ConstPtr defenderWeapon;
-        if (victim.getClass().hasInventoryStore(victim))
-        {
-            const auto& inv = victim.getClass().getInventoryStore(victim);
-            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
-            if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
-                defenderWeapon = *right;
-        }
-
-        if (!defenderWeapon.isEmpty()
-            && (kind == BrutalAdrenalineCounterKind::WeaponCheck
-                || kind == BrutalAdrenalineCounterKind::SwordClinch
-                || kind == BrutalAdrenalineCounterKind::MeleeKick
-                || kind == BrutalAdrenalineCounterKind::Grab))
-        {
-            osg::Vec3f weaponPoint = contactPosition;
-            if (const auto* npcAnim = dynamic_cast<const MWRender::NpcAnimation*>(victimAnim))
-            {
-                if (const auto blade = npcAnim->getWeaponBladeForBlood())
-                    weaponPoint = blade->first + (blade->second - blade->first) * 0.45f;
-                else if (const auto weaponMat = victimAnim->getBoneWorldMatrix("Weapon Bone"))
-                    weaponPoint = osg::Vec3f(weaponMat->getTrans());
-            }
-            else if (victimAnim)
-            {
-                if (const auto weaponMat = victimAnim->getBoneWorldMatrix("Weapon Bone"))
-                    weaponPoint = osg::Vec3f(weaponMat->getTrans());
-            }
-            guard.mWeapon = defenderWeapon.getCellRef().getRefId();
-            guard.mPoint = weaponPoint;
-            contactPosition = weaponPoint;
-            if (sounds)
-                sndMgr->playSound3D(contactPosition, ESM::RefId::stringRefId("Brutal Sword Contact"), 1.f,
-                    kind == BrutalAdrenalineCounterKind::Grab ? .92f : 1.f);
-            return;
-        }
-
-        // Unarmed counter (e.g. unarmed boss kick or grab): never play a fake blade clash.
-        if (sounds)
-            sndMgr->playSound3D(contactPosition, ESM::RefId::stringRefId("Hand To Hand Hit"), .85f, .90f);
-    }
-
-    void consumeInterruptedAdrenalineCounter(const MWWorld::Ptr& player, const MWWorld::Ptr& defender)
-    {
-        if (player != getPlayer() || player.isEmpty() || defender.isEmpty())
+        if (player != getPlayer() || player.isEmpty() || defender.isEmpty() || penalty <= 0.f)
             return;
         auto& stats = player.getClass().getCreatureStats(player);
-        auto& armed = stats.mPowerStrike;
-        auto& pending = stats.mBrutalPowerCounter;
-        if (armed.token.empty()
-            || pending.outcome != CreatureStats::BrutalPowerCounter::Outcome::Countered
-            || pending.token != armed.token || pending.target.ptrOrEmpty() != defender)
+        if (!stats.mBrutalAdrenalineStrikeActive || stats.mPowerStrike.token.empty())
             return;
-        const std::string token = armed.token;
-        const MWWorld::Ptr weapon = armed.weapon.ptrOrEmpty();
-        stats.mLastConsumedPowerStrikeToken = token;
-        armed = {};
-        pending = {};
-        const uint64_t attackId = nextCombatAttackId();
-        MWBase::Environment::get().getLuaManager()->meleeResolved(player, defender, weapon, attackId, token,
-            true, false, true, 0.f, 1.f, getMeleeTorsoPosition(defender));
+        stats.mBrutalInterruptMelee = true;
+        stats.mBrutalAdrenalineStrikeActive = false;
+        stats.mPowerStrike = {};
+        stats.mBrutalPowerCounter = {};
+        endBrutalAdrenalineClash(player, "interrupted");
+        MWBase::Environment::get().getLuaManager()->adrenalineInterrupted(player, defender, penalty);
     }
 
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
@@ -2199,15 +2272,10 @@ namespace MWMechanics
         bool twoHanded = false;
         inspectVictimHands(victim, carriesShield, twoHanded);
 
-        const double now = world->getTimeManager()->getSimulationTime();
-        if (carriesShield && victimStats.getDrawState() == DrawState::Weapon)
+        if (carriesShield && victimStats.getDrawState() == DrawState::Weapon
+            && mech->tryRaiseBrutalNpcGuard(victim, 1.35, true))
         {
-            // Raise shield immediately to intercept the incoming adrenaline arrow.
-            victimStats.mBrutalNpcGuardRequested = true;
-            victimStats.mBrutalBlockRaised = true;
-            victimStats.mBrutalBlockRaisedAt = now;
-            victimStats.mBrutalGuardUntil = std::max(victimStats.mBrutalGuardUntil, now + 1.35);
-            victimStats.mBrutalParry = false;
+            // Shield legitimately raised by the controller to intercept the incoming adrenaline arrow.
             return true;
         }
 
@@ -2368,14 +2436,63 @@ namespace MWMechanics
 
         if (isPlayer && !godmode)
         {
+            targetStats.mBrutalDeflectRecoil = true;
             targetStats.mBrutalInterruptMelee = true;
-            consumeInterruptedAdrenalineCounter(target, attacker);
+            interruptPlayerAdrenalineStrike(target, attacker, 20.f);
         }
+
+        auto emitGuardBreakerClashSparks = [&]() {
+            if (!isBash || !isPlayer || !targetGuarding || godmode)
+                return;
+            bool attackerMetal = false;
+            if (attacker.getClass().hasInventoryStore(attacker))
+            {
+                const auto& aInv = attacker.getClass().getInventoryStore(attacker);
+                if (impact == GuardImpact::Shield)
+                {
+                    const auto aLeft = aInv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                    attackerMetal = aLeft != aInv.end() && isMetalShield(*aLeft);
+                }
+                else
+                {
+                    const auto aRight = aInv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                    attackerMetal = aRight != aInv.end() && isMetalWeapon(*aRight);
+                }
+            }
+            bool targetMetal = false;
+            if (target.getClass().hasInventoryStore(target))
+            {
+                const auto& tInv = target.getClass().getInventoryStore(target);
+                if (targetStats.mBrutalParry)
+                {
+                    const auto tRight = tInv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                    targetMetal = tRight != tInv.end() && isMetalWeapon(*tRight);
+                }
+                else if (carriesShield)
+                {
+                    const auto tLeft = tInv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                    targetMetal = tLeft != tInv.end() && isMetalShield(*tLeft);
+                }
+            }
+            if (!attackerMetal && !targetMetal)
+                return;
+            const auto* targetAnim = world->getAnimation(target);
+            const auto guardMat = targetAnim
+                ? targetAnim->getBoneWorldMatrix(targetStats.mBrutalParry ? "Weapon Bone" : "Shield Bone")
+                : std::nullopt;
+            if (!guardMat)
+                return;
+            const auto [eyePos, aimDir] = getMeleeAim(target);
+            const osg::Vec3f clashPos = guardMat->getTrans() + aimDir * 4.f;
+            spawnBrutalClashSparks(clashPos, -aimDir,
+                (impact == GuardImpact::Haft || targetStats.mBrutalParry) ? "weapon_block" : "shield_block", 2.2f);
+        };
 
         if (targetGuarding)
         {
             // Passive held shield block or weapon parry: bash/kick knocks the guard open,
             // drains heavy stamina, pushes the player back strongly, and deals small HP impact (no clinch).
+            emitGuardBreakerClashSparks();
             if (Settings::game().mBrutalCombatSounds)
             {
                 if (isBash)
@@ -2863,17 +2980,20 @@ namespace MWMechanics
             if (physicalProjectiles())
                 damage *= std::clamp(kineticEnergyScale, 0.f, 1.f);
 
-            if (finisherHit && !finisherResisted && !counterAlreadyChecked && attacker == getPlayer()
-                && victim != getPlayer())
+            if (finisherHit && attacker == getPlayer() && victim != getPlayer())
             {
-                const float counterChance = getBrutalAdrenalineCounterChance(victim, attacker);
-                if (counterChance > 0.f
-                    && (counterChance >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < counterChance))
-                {
+                if (!finisherResisted && isBrutalAdrenalineExecutionResisted(victim, attacker))
                     finisherResisted = true;
-                    const osg::Vec3f dir = flight ? (flight->second - flight->first)
-                                                  : (hitPosition - attacker.getRefData().getPosition().asVec3());
-                    tryCounterBrutalAdrenalineRanged(attacker, victim, hitPosition, dir);
+                if (!counterAlreadyChecked)
+                {
+                    const float counterChance = getBrutalAdrenalineCounterChance(victim, attacker);
+                    if (counterChance > 0.f
+                        && (counterChance >= 1.f || Misc::Rng::rollProbability(world->getPrng()) < counterChance))
+                    {
+                        const osg::Vec3f dir = flight ? (flight->second - flight->first)
+                                                      : (hitPosition - attacker.getRefData().getPosition().asVec3());
+                        tryCounterBrutalAdrenalineRanged(attacker, victim, hitPosition, dir);
+                    }
                 }
             }
 

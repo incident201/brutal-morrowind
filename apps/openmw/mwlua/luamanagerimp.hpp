@@ -126,6 +126,11 @@ namespace MWLua
         void meleeResolved(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon,
             uint64_t attackId, const std::string& token, bool powered, bool successful, bool blocked,
             float damage, float strength, const osg::Vec3f& hitPos) override;
+        void adrenalineInterrupted(
+            const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty) override;
+        void adrenalineClashStart(const MWWorld::Ptr& player, const MWWorld::Ptr& target, uint64_t clashId,
+            float factor = 0.10f, float duration = 3.2f) override;
+        void adrenalineClashEnd(const MWWorld::Ptr& player, uint64_t clashId, std::string_view reason) override;
         void swordClinchResolved(const MWWorld::Ptr& player, const MWWorld::Ptr& opponent,
             uint64_t id, std::string_view result, std::string_view reason, int clicks, int requiredClicks) override;
         void actorExternalImpact(const MWWorld::Ptr& actor, const MWWorld::Ptr& hitObject,

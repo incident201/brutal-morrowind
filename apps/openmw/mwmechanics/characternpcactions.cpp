@@ -549,7 +549,7 @@ namespace MWMechanics
             && mAnimation->hasAnimation("brutal_clinch_lose");
     }
 
-    void CharacterController::playPairedAnimation(std::string_view group, float speed)
+    void CharacterController::playPairedAnimation(std::string_view group, float speed, float startPoint)
     {
         if (!mAnimation)
             return;
@@ -599,7 +599,7 @@ namespace MWMechanics
         // armed idle for one frame between a completed clip and the next phase.
         const bool npcRecovery = mPtr != getPlayer() && (group == "brutal_clinch_lose" || group == "brutal_npc_grab");
         mAnimation->play(mPairedGroup, Priority_Knockdown, MWRender::BlendMask_All,
-            npcRecovery, speed, "start", "stop", 0.f, 0);
+            npcRecovery, speed, "start", "stop", startPoint, 0);
         mAnimation->enableHeadAnimation(false);
     }
 
@@ -1457,21 +1457,17 @@ namespace MWMechanics
     }
 
     bool CharacterController::startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
-        BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers, bool forced)
+        BrutalNpcCombat::Intent intent, const BrutalNpcCombat::Group* attackers, bool forced,
+        float counterContactOverride)
     {
         const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
-        // A dodge that still took the hit can flow into a counter.
-        // Leave committed strikes and airborne actions alone.
-        const bool interruptDodge = adrenalineCounter && isBrutalNpcDodging() && !mBrutalNpcActionHit1Done
-            && (action == BrutalNpcAction::ShieldBash || action == BrutalNpcAction::MeleeKick
-                || action == BrutalNpcAction::WeaponCheck);
         if (action == BrutalNpcAction::None || !Settings::game().mBrutalEnabled || !Settings::game().mDarkMessiahNpcCombat
             || (!usesNpcMeleeRig() && !(usesCreatureSpecials()
                 && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick
                     || action == BrutalNpcAction::ShieldBash || isShove(action))))
             || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
-            || (mBrutalNpcAction != BrutalNpcAction::None && !interruptDodge && !forced))
+            || (mBrutalNpcAction != BrutalNpcAction::None && !forced))
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
@@ -1654,7 +1650,7 @@ namespace MWMechanics
             stride = std::max(1.f, std::min(advance, maxStep) / travel);
         }
 
-        if (interruptDodge || (forced && mBrutalNpcAction != BrutalNpcAction::None))
+        if (forced && mBrutalNpcAction != BrutalNpcAction::None)
             cancelBrutalNpcAction();
         finalizeMeleeStroke(true);
         mBrutalCounterStride = stride;
@@ -1751,14 +1747,33 @@ namespace MWMechanics
                 stats.mBrutalNpcCombat.mLowReserveCounterUsed = true;
         }
         float actionSpeed = 1.f;
+        float actionStartPoint = 0.f;
         if (adrenalineCounter && breaker)
         {
-            const float contact
-                = mAnimation->getTextKeyTime(group, "hit") - mAnimation->getTextKeyTime(group, "start");
-            // Accelerate only the windup into the incoming adrenaline swing (~0.335s to impact);
-            // handleBrutalNpcActionKey restores 1.0x at the hit key for natural recovery.
-            if (contact > 0.335f)
-                actionSpeed = std::clamp(contact / 0.335f, 1.f, 1.55f);
+            const float startT = mAnimation->getTextKeyTime(group, "start");
+            const float hitT = mAnimation->getTextKeyTime(group, "hit");
+            const float stopT = mAnimation->getTextKeyTime(group, "stop");
+            const float contact = hitT - startT;
+            const float length = stopT - startT;
+            // Inside full 0.10x adrenaline slow-motion, trim only the initial ~0.08s idle-shift
+            // pre-roll and keep speed gently bounded (<= 1.95x, i.e. <= 0.195x real time) so
+            // the counter looks genuinely slow-mo while still reaching impact ahead of the blade.
+            const float preTrim = contact > 0.25f ? 0.08f : 0.f;
+            if (preTrim > 0.f && length > preTrim)
+                actionStartPoint = std::clamp(preTrim / length, 0.f, 0.12f);
+            const float actualTrim = actionStartPoint > 0.f ? actionStartPoint * length : 0.f;
+            const float remaining = std::max(0.10f, contact - actualTrim);
+            const float aimContact = counterContactOverride > 0.05f ? counterContactOverride : 0.22f;
+            if (remaining > aimContact)
+                actionSpeed = std::clamp(remaining / aimContact, 1.35f, 1.95f);
+            else
+                actionSpeed = 1.35f;
+        }
+        else if (adrenalineCounter && dodge)
+        {
+            // Smooth slow-motion sidestep/backstep inside 0.10x slow-mo (~0.185x real time)
+            // so the defender actively clears the swing arc in visible slow motion as the blade passes.
+            actionSpeed = 1.85f;
         }
         if ((intent == BrutalNpcCombat::Intent::Counter || intent == BrutalNpcCombat::Intent::KickDodge
                 || adrenalineCounter) && !dodge)
@@ -1773,7 +1788,7 @@ namespace MWMechanics
         const int mask = twoHandedKick ? MWRender::BlendMask_LowerBody | MWRender::BlendMask_Torso
                                        : MWRender::BlendMask_All;
         playBlendedAnimation(mBrutalNpcActionGroup, Priority_Weapon, mask,
-            true, actionSpeed, "start", "stop", 0.f, 0);
+            true, actionSpeed, "start", "stop", actionStartPoint, 0);
 
         if (canUseWeaponSweep() && !mWeapon.isEmpty() && !spellShove && !dodge
             && (!breaker || action == BrutalNpcAction::KickSwing))
@@ -1840,6 +1855,16 @@ namespace MWMechanics
         }
         else
             stats.mBrutalBlockAttackBracing = false;
+        if (mBrutalNpcActionAdrenalineCounter && isBrutalNpcDodging())
+        {
+            const float startT = mAnimation->getTextKeyTime(mBrutalNpcActionGroup, "start");
+            const float curT = mAnimation->getCurrentTime(mBrutalNpcActionGroup);
+            if (startT >= 0.f && curT - startT >= 0.35f)
+            {
+                mAnimation->adjustSpeedMult(mBrutalNpcActionGroup, 1.f);
+                mBrutalNpcActionAdrenalineCounter = false;
+            }
+        }
         // Keep the shoulder-check hitbox active through peak forward torso extension
         // (0.44..0.56s) if the initial hit-key frame narrowly missed while closing.
         if (mBrutalNpcAction == BrutalNpcAction::ShoulderBash && mBrutalNpcActionHit1Done && !mBrutalNpcActionHit2Done)
@@ -3117,5 +3142,29 @@ namespace MWMechanics
             : "brutal_weapon_guard";
         return mAnimation->hasAnimation(group)
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
+    }
+
+    bool CharacterController::tryRaiseBrutalNpcGuard(double duration, bool missile)
+    {
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const double now = CharacterBrutal::brutalSimulationTime();
+        if (now < stats.mBrutalGuardCooldownUntil || now < stats.mBrutalGuardBrokenUntil)
+            return false;
+        if (!readyToStartBrutalGuard())
+            return false;
+        const auto& game = Settings::game();
+        if (game.mBrutalEnabled && game.mBrutalStamina && game.mBrutalStaminaCombat)
+        {
+            const float current = stats.getFatigue().getCurrent();
+            if (current <= 0.f
+                || (!stats.mBrutalBlockRaised && !missile
+                    && current < stats.getFatigue().getBase() * BrutalNpcCombat::GuardReserve))
+                return false;
+        }
+        stats.mBrutalNpcGuardRequested = true;
+        stats.mBrutalMissileGuard = missile;
+        stats.mBrutalGuardUntil = std::max(stats.mBrutalGuardUntil, now + duration);
+        updateBrutalNpcGuard(0.f);
+        return stats.mBrutalBlockRaised;
     }
 }

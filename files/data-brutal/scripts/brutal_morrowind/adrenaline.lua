@@ -70,6 +70,7 @@ local S={
 local meter,serial,gains,spent=0,0,0,0
 local targetHistory,targetOrder={},{}
 local slowAttackId
+local clashActive=false
 local slowActive,slowStarted,slowEnded=false,0,0
 local reservation,reservedWeapon=nil,nil
 local reservedProjectile=false
@@ -260,7 +261,7 @@ local function hudVisible()
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
 end
 local function syncArrestEffect(show)
-    local active=show and (meter>=C.CAPACITY or fx.isVisible() or slowAttackId~=nil)
+    local active=show and (meter>=C.CAPACITY or fx.isVisible() or slowAttackId~=nil or clashActive)
     if setEffectActive and active~=arrestEffectState then
         setEffectActive(self,active)
         arrestEffectState=active
@@ -276,11 +277,11 @@ local function clearReservation(force)
     reservation,reservedWeapon,reservedProjectile=nil,nil,false
 end
 local function cancelSlowMotion(reason)
-    if slowAttackId then
+    if slowAttackId or clashActive then
         core.sendGlobalEvent('BrutalAdrenalineSlowMotionCancel',
             {player=self,attackId=slowAttackId,reason=reason})
     end
-    slowAttackId,slowActive=nil,false
+    slowAttackId,slowActive,clashActive=nil,false,false
 end
 local function disable()
     meter,S.decayElapsed,S.outOfCombatElapsed,S.actionPauseElapsed,pendingKick,pendingThrow=0,0,0,0,nil,nil
@@ -365,7 +366,7 @@ local function update(dt)
     -- before saving has already been handled, and an unlaunched prop is gone.
     if loadingThrow then pendingThrow,loadingThrow=nil,false end
     if not settings.get('adrenalineEnabled') then disable();return end
-    if not settings.get('slowMotionEnabled') or not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
+    if not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
     applyGameTimeSkip()
     local now=core.getSimulationTime()
     local aggressive=isAggressive()
@@ -689,10 +690,12 @@ local function beginSlowMotion(attackId)
         {player=self,attackId=attackId,duration=C.SLOW_DURATION,factor=C.SLOW_FACTOR})
 end
 local function confirmedFinisher(e)
-    if not settings.get('finisherEnabled') or not settings.get('adrenalineEnabled') or not settings.get('slowMotionEnabled') then return end
+    if not settings.get('finisherEnabled') or not settings.get('adrenalineEnabled') then return end
+    local validMelee = e.sourceType=='melee' and melee(e.weapon)
+    local validRanged = e.sourceType=='ranged' and e.resisted==true
     if not e.powered or not (e.deadAfter or e.wristsSevered) or not e.successful or not e.targetWasAlive
-        or e.sourceType~='melee' or not e.target or not e.target:isValid()
-        or not types.Actor.objectIsInstance(e.target) or not melee(e.weapon)
+        or not (validMelee or validRanged) or not e.target or not e.target:isValid()
+        or not types.Actor.objectIsInstance(e.target)
         or (not e.wristsSevered and (type(e.healthDamage)~='number' or e.healthDamage<=0))
         or not e.attackId or e.attackId==0 or seenFinishers[e.attackId] then return end
     seenFinishers[e.attackId]=true;finisherOrder[#finisherOrder+1]=e.attackId
@@ -731,7 +734,7 @@ local function projectileFinisher(e)
         resolved(e,true)
     elseif (e.phase=='daggerApproach' or e.phase=='objectApproach'
         or (e.phase=='approach' and settings.get('dynamicProps')))
-        and settings.get('finisherEnabled') and settings.get('slowMotionEnabled') then
+        and settings.get('finisherEnabled') then
         beginSlowMotion(e.attackId)
     end
 end
@@ -768,9 +771,10 @@ end
 return {
     interfaceName='BrutalAdrenaline',
     interface={version=10,bonus=function() self:sendEvent('BrutalAdrenalineBonus',{}) end,fill=fill,
-        isReady=isReady,isActive=function() return slowActive or slowAttackId~=nil end,
+        isReady=isReady,isActive=function() return slowActive or slowAttackId~=nil or clashActive end,
         getPhase=function()
             if slowActive then return 'slow'
+            elseif clashActive then return 'clash'
             elseif slowAttackId~=nil then return 'slow_pending'
             elseif isReady() then return 'ready'
             else return 'charging' end
@@ -838,13 +842,30 @@ return {
             S.actionPauseElapsed=0
         end,
         BrutalPerfectShieldBlock=perfectBlock,
+        BrutalAdrenalineInterrupted=function(e)
+            if not settings.get('adrenalineEnabled') or types.Actor.isDead(self) then return end
+            local amount=type(e)=='table' and type(e.penalty)=='number' and e.penalty or 20
+            if amount>0 then
+                deduct(amount)
+                clearReservation()
+                syncArrestEffect(visible())
+            end
+        end,
         BrutalFinisherConfirmed=confirmedFinisher,
         BrutalAdrenalineSlowMotionStarted=function(e)
-            if not settings.get('adrenalineEnabled') or not settings.get('slowMotionEnabled') then cancelSlowMotion('disabled');return end
-            if e.attackId==slowAttackId then slowActive=true;slowStarted=slowStarted+1 end
+            if not settings.get('adrenalineEnabled') or not settings.get('finisherEnabled') then
+                cancelSlowMotion('disabled')
+                return
+            end
+            if e and e.mode=='clash' then clashActive=true;return end
+            if e and e.attackId==slowAttackId then
+                clashActive=false
+                slowActive=true;slowStarted=slowStarted+1
+            end
         end,
         BrutalAdrenalineSlowMotionEnded=function(e)
-            if e.attackId==slowAttackId then slowAttackId,slowActive=nil,false;slowEnded=slowEnded+1 end
+            if e and e.mode=='clash' then clashActive=false;return end
+            if e and e.attackId==slowAttackId then slowAttackId,slowActive=nil,false;slowEnded=slowEnded+1 end
         end,
         BrutalAdrenalineSlowMotionRejected=function(e)
             if e.attackId==slowAttackId then slowAttackId,slowActive=nil,false end
@@ -869,7 +890,7 @@ return {
             if not settings.get('adrenalineEnabled') then disable();return end
             if not settings.get('finisherEnabled') then clearReservation() end
             if not settings.get('superKickEnabled') then pendingKick=nil end
-            if not settings.get('slowMotionEnabled') or not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
+            if not settings.get('finisherEnabled') then cancelSlowMotion('disabled') end
             applyGameTimeSkip()
             -- Menus may pause simulation updates, so cancel and hide here too.
             local show=visible()

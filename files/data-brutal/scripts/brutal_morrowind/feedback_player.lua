@@ -121,14 +121,19 @@ return {interfaceName='BrutalPlayerFeedback',interface={count=function(category)
     BrutalRagdollKickLanded = function() cue('kick_hit', 0.4) end,
     BrutalAdrenalineReady = function() cue('adrenaline_ready', 0.6) end,
     BrutalAdrenalineSpent = function() cue('critical_voice', 0.5,math.random(90,105)/100) end,
-    BrutalAdrenalineSlowMotionStarted = function()
+    BrutalAdrenalineSlowMotionStarted = function(e)
+        if e and e.upgraded then return end
         if not I.UI.getMode() and not types.Actor.isDead(self)
             and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting) then
             cue('slow_motion_in',0.4)
         end
     end,
     BrutalAdrenalineSlowMotionEnded = function(e)
-        if e.reason=='expired' then cue('slow_motion_out',0.2) end
+        if not e or types.Actor.isDead(self) or I.UI.getMode() then return end
+        local naturalClash = e.mode == 'clash' and (e.reason == 'blocked' or e.reason == 'interrupted'
+            or e.reason == 'hit_resolve' or e.reason == 'miss' or e.reason == 'clinch'
+            or e.reason == 'wall' or e.reason == 'expired')
+        if e.reason == 'expired' or naturalClash then cue('slow_motion_out', 0.2) end
     end,
     BrutalObjectGrabSound = function(e)
         if type(e)~='table' then return end

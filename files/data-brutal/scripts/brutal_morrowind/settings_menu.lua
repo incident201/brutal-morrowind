@@ -263,7 +263,6 @@ local adrenalineChildren={
     {key='finisherEnabled',renderer='checkbox',sectionHeader='SectionAdrenalineAbilities'},
     {key='superKickEnabled',renderer='checkbox'},
     {key='superKickSpeed',renderer='number',options={integer=true,min=460,max=1000},indent=1},
-    {key='slowMotionEnabled',renderer='checkbox'},
     {key='adrenalineHudEnabled',renderer='checkbox',sectionHeader='SectionAdrenalineHud'},
     {key='adrenalineFxEnabled',renderer='checkbox'},
 }

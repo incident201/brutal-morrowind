@@ -98,24 +98,30 @@ namespace MWMechanics
         const std::string_view swing = mAttackType == "slash" || mAttackType == "chop" || mAttackType == "thrust"
             ? std::string_view(mAttackType) : std::string_view("any");
         int contactPart = -1;
-        const auto [victim, hitPos] = getHitContact(mPtr, reach + 24.f, &contactPart, swing);
+        const auto [victim, hitPos] = getHitContact(mPtr, reach + 42.f, &contactPart, swing);
         if (victim.isEmpty() || victim == mPtr || !victim.getClass().isActor()
             || victim.getClass().getCreatureStats(victim).isDead())
             return;
 
-        BrutalAdrenalineCounterKind kind = BrutalAdrenalineCounterKind::None;
-        const auto outcome = tryCounterBrutalAdrenalineMelee(
-            mPtr, victim, mWeapon, hitPos, false, true, &kind);
+        float playerTimeToHit = 0.22f;
+        if (mAnimation && !mCurrentWeapon.empty())
+        {
+            const std::string prefix = mCurrentWeapon + ": " + getAttackAnimationType();
+            const float maxAtk = mAnimation->getTextKeyTime(prefix + " max attack");
+            const float hitT = mAnimation->getTextKeyTime(prefix + " hit");
+            if (maxAtk >= 0.f && hitT > maxAtk)
+                playerTimeToHit = std::clamp(hitT - maxAtk, 0.14f, 0.45f);
+        }
+
+        // Enter release slow-motion clash immediately for any adrenaline melee strike aimed at
+        // an enemy in range, and give eligible strong enemies a fair physical counter window.
         stats.mBrutalPowerCounter = {};
         stats.mBrutalPowerCounter.token = armed.token;
         stats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
         stats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(mWeapon);
-        stats.mBrutalPowerCounter.kind = kind;
-        stats.mBrutalPowerCounter.outcome = outcome == BrutalAdrenalineCounterOutcome::Countered
-            ? CreatureStats::BrutalPowerCounter::Outcome::Countered
-            : outcome == BrutalAdrenalineCounterOutcome::Resisted
-                ? CreatureStats::BrutalPowerCounter::Outcome::Resisted
-                : CreatureStats::BrutalPowerCounter::Outcome::None;
+        beginBrutalAdrenalineClash(mPtr, victim);
+        stats.mBrutalAdrenalineClashCountered
+            = tryBeginBrutalAdrenalineReleaseCounter(mPtr, victim, playerTimeToHit);
     }
 
     void CharacterController::resolveMeleeHit()
@@ -1087,12 +1093,9 @@ namespace MWMechanics
                             && powerStats.mBrutalPowerCounter.token != powerStats.mPowerStrike.token)
                             tryBeginInFlightAdrenalineCounter();
                     }
-                    const auto& releasePowerCounter = mPtr.getClass().getCreatureStats(mPtr).mBrutalPowerCounter;
-                    const bool pendingAdrenalineCounter = mPtr == getPlayer()
-                        && releasePowerCounter.outcome == CreatureStats::BrutalPowerCounter::Outcome::Countered
-                        && !releasePowerCounter.token.empty()
-                        && releasePowerCounter.token == mPtr.getClass().getCreatureStats(mPtr).mPowerStrike.token;
-                    if (mBrutalFast == BrutalFast::TransitionHold && !pendingAdrenalineCounter && startBrutalRush())
+                    const bool counteredAdrenalineClash
+                        = mPtr == getPlayer() && mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineClashCountered;
+                    if (mBrutalFast == BrutalFast::TransitionHold && !counteredAdrenalineClash && startBrutalRush())
                     {
                         refresh();
                         return;
@@ -1341,26 +1344,8 @@ namespace MWMechanics
             }
         };
         const MWWorld::Ptr strokeWeapon = stroke.mWeapon.ptrOrEmpty();
-        if (!cancelled && mPtr == getPlayer() && stroke.mUseSweep && !stroke.mFinalized && !stroke.mWallBlocked
-            && !stroke.mPrimaryHitDone && !stroke.mFast && !stroke.mOffhand && mPtr.getRefData().getCustomData())
-        {
-            auto& stats = mPtr.getClass().getCreatureStats(mPtr);
-            auto& armed = stats.mPowerStrike;
-            auto& counter = stats.mBrutalPowerCounter;
-            if (!armed.token.empty() && counter.token == armed.token
-                && counter.outcome == CreatureStats::BrutalPowerCounter::Outcome::Countered)
-            {
-                const std::string token = armed.token;
-                const MWWorld::Ptr target = counter.target.ptrOrEmpty();
-                stats.mLastConsumedPowerStrikeToken = token;
-                armed = {};
-                counter = {};
-                MWBase::Environment::get().getLuaManager()->meleeResolved(mPtr, target, strokeWeapon,
-                    nextCombatAttackId(), token, true, false, true, 0.f, stroke.mStrength,
-                    mPtr.getRefData().getPosition().asVec3());
-                return;
-            }
-        }
+        if (mPtr == getPlayer() && (!stroke.mPrimaryHitDone || cancelled || stroke.mWallBlocked))
+            endBrutalAdrenalineClash(mPtr, cancelled ? "cancelled" : (stroke.mWallBlocked ? "wall" : "miss"));
         if (!stroke.mUseSweep || stroke.mFinalized || stroke.mPrimaryHitDone || stroke.mWallBlocked || cancelled)
         {
             queueDeferredAttackFastSecond();
@@ -2176,6 +2161,91 @@ namespace MWMechanics
         return true;
     }
 
+    bool CharacterController::startBrutalDeflectBounce()
+    {
+        if (mPtr != getPlayer() || !mAnimation || !brutalDmFirstPerson() || isScriptedAnimPlaying())
+            return false;
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (stats.isDead() || stats.inPairedAnimation() || stats.mBrutalSlidePhase != 0 || stats.mBrutalSlideAttack)
+            return false;
+
+        const bool fast = mBrutalFast == BrutalFast::Attack;
+        const bool rush = mBrutalCombo == BrutalCombo::Rush;
+        const bool falling = mBrutalCombo == BrutalCombo::FallStrike;
+        const bool pairedRush = rush && brutalPairedWeapon(mWeaponTypeId);
+        const bool strikes = usesBrutalStrikeSet();
+
+        std::string key;
+        if (pairedRush)
+            key = "bouncerush";
+        else if (falling)
+            key = "bounce";
+        else
+        {
+            const std::string attack = fast ? mBrutalFastClip : getAttackAnimationType();
+            const bool fastRight = attack == "faststrafeleft" || (attack != "faststraferight" && mBrutalFastIndex % 2 != 0);
+            const bool tagged = fast && strikes;
+            const bool right = fast ? (tagged ? brutalActiveKey(attack + " slashright hit") : fastRight)
+                                    : (attack == "slashright" || (attack == "neutral" && stats.mBrutalSlashRight));
+            const bool left = fast ? (tagged ? brutalActiveKey(attack + " slash hit") : !fastRight)
+                                   : attack == "slash";
+            const bool halberd = isBrutalHalberd();
+            const bool fromRight = halberd && (fast ? brutalActiveKey(attack + " thrust hit")
+                                                    : (attack == "thrust" || attack == "chop"));
+            key = (right || fromRight) ? "bouncer" : left ? "bouncel" : "bounce";
+            const bool jab = mWeaponTypeId == ESM::WeaponType::SpearTwoWide && brutalActiveKey("brutal spear grip")
+                && (fast ? brutalActiveKey(attack + " thrust hit") : attack == "thrust");
+            if (jab)
+                key = !fast || brutalActiveKey(attack + " lift") ? "bouncehigh" : "bouncejab";
+        }
+
+        auto hasBounceKey = [&](const std::string& candidate) {
+            return brutalActiveKey(candidate + " start")
+                || (strikes && mAnimation->activeSourceHasTextKey(
+                        mCurrentWeapon + ": " + candidate + " start", mCurrentWeapon + ": " + candidate + " stop"));
+        };
+        if (!hasBounceKey(key))
+            key = hasBounceKey("bounce") ? "bounce" : std::string();
+
+        const bool useParryBreak = key.empty() && mAnimation->hasAnimation("brutal_parrybreak");
+        if (key.empty() && !useParryBreak)
+            return false;
+
+        MWRender::Animation::ScopedDeferActiveGroupReset deferReset(*mAnimation);
+        if (mBrutalCombo != BrutalCombo::None)
+            cancelBrutalCombo();
+        mPendingSwordMiss.reset();
+        mReadyToHit = false;
+        mAttackStrength = mAttackWindUp = -1.f;
+        mBrutalOffhandType = -1;
+        mBrutalFast = BrutalFast::None;
+        mBrutalFastQueued = 0;
+        mBrutalFastIndex = 0;
+        mBrutalFastHeld = 0.f;
+        resetBrutalFastContinuation();
+        stats.mBrutalSlashRight = false;
+        mBrutalNeutralAttack = false;
+        mBrutalWallBodyHit = true;
+        mBrutalStrokeInterrupted = false;
+        mAnimation->disable(mCurrentWeapon);
+        finalizeMeleeStroke(true);
+        if (useParryBreak)
+        {
+            mUpperBodyState = UpperBodyState::WeaponEquipped;
+            playBlendedAnimation("brutal_parrybreak", Priority_Knockdown, MWRender::BlendMask_UpperBody, true, 1.f,
+                "start", "stop", 0.f, 0);
+        }
+        else
+        {
+            mUpperBodyState = UpperBodyState::AttackEnd;
+            MWRender::Animation::AnimPriority priority(Priority_Weapon);
+            priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
+            playBlendedAnimation(mCurrentWeapon, priority, MWRender::BlendMask_All, false, 1.f,
+                key + " start", key + " stop", 0.f, 0);
+        }
+        return true;
+    }
+
     void CharacterController::brutalGuardAttack()
     {
         // Sword guard: a short click does nothing (with a shield the bash is
@@ -2302,6 +2372,8 @@ namespace MWMechanics
             mAnimation->disable("brutal_fallattack");
         if (mBrutalCombo == BrutalCombo::None)
             return;
+        if (mPtr == getPlayer())
+            endBrutalAdrenalineClash(mPtr, "cancelled");
         if (mActiveStroke.mActive
             && (mActiveStroke.mRush || mActiveStroke.mFalling || mActiveStroke.mGroup == "brutal_fallattack"))
             finalizeMeleeStroke(true);
@@ -2588,6 +2660,8 @@ namespace MWMechanics
 
     void CharacterController::cancelBrutalAttackForBlock()
     {
+        if (mPtr == getPlayer())
+            endBrutalAdrenalineClash(mPtr, "cancelled");
         finalizeMeleeStroke(true);
         if (mBrutalFallPreview)
             cancelBrutalCombo();

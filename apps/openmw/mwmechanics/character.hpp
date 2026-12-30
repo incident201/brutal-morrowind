@@ -715,7 +715,8 @@ namespace MWMechanics
         BrutalNpcCombat::Group getBrutalNpcGroup(const MWWorld::Ptr& target) const;
         bool startBrutalNpcAction(BrutalNpcAction action, const MWWorld::Ptr& target,
             BrutalNpcCombat::Intent intent = BrutalNpcCombat::Intent::Ordinary,
-            const BrutalNpcCombat::Group* attackers = nullptr, bool forced = false);
+            const BrutalNpcCombat::Group* attackers = nullptr, bool forced = false,
+            float counterContactOverride = 0.f);
         bool readyToDodgeBrutalKick() const;
         void cancelBrutalNpcAction();
         bool isBrutalNpcActionActive() const { return mBrutalNpcAction != BrutalNpcAction::None; }
@@ -732,7 +733,7 @@ namespace MWMechanics
         /// A full-strength swing of either hand, already swinging but not landed and not at its hit moment yet.
         bool isBrutalChargedStrokeActive() const;
         bool hasPhysicalDeath() const;
-        void playPairedAnimation(std::string_view group, float speed = 1.f);
+        void playPairedAnimation(std::string_view group, float speed = 1.f, float startPoint = 0.f);
         void finishPairedAnimation(bool preserveRecovery);
         bool updatePairedAnimation(float duration);
 
@@ -793,6 +794,7 @@ namespace MWMechanics
         void finalizeMeleeStroke(bool cancelled);
         void applyBrutalComboPush(const MWWorld::Ptr& victim, float push, bool falling) const;
         bool brutalBounce();
+        bool startBrutalDeflectBounce();
         void updateBrutalWallSweep(float duration);
         void brutalGuardAttack();
         void brutalComboHit(float ratio, float push, bool falling, bool slashRight = false);
@@ -824,6 +826,7 @@ namespace MWMechanics
         bool isBrutalMeleeAttackActive() const;
         // Adaptive defence may replace a small upper-body flinch, never a full stagger.
         bool readyToStartBrutalGuard() const;
+        bool tryRaiseBrutalNpcGuard(double duration, bool missile = false);
 
         float calculateWindUp() const;
         /// Longest full melee swing of the currently selected animation set, in seconds.

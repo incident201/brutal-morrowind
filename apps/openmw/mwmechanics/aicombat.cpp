@@ -4004,8 +4004,13 @@ namespace MWMechanics
         const bool allowBackDodge = !(hazardGuardReady && hazardBehind >= 1);
 
         bool dodged = false;
+        // Never fire pre-release windup dodges or charge-punishes while the player has an
+        // armed adrenaline strike (or is already inside an adrenaline release slow-mo clash);
+        // defenders react honestly on release inside the slow-mo clash instead.
+        const bool targetAdrenalineArmed = target == getPlayer()
+            && (!targetStats.mPowerStrike.token.empty() || targetStats.mBrutalAdrenalineClashId != 0);
         // Punish repetitive charged windups early across all melee archetypes (shield, 1H, 2H, spear, unarmed).
-        if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
+        if (able && !targetAdrenalineArmed && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
             && !mDmSawEarlyCharge && mDmTargetAttackHoldTime >= .14f
             && stats.mBrutalHeavyPressure >= 2 && now - stats.mBrutalLastHeavyPressureAt <= 4.5
             && characterController.readyToStartAttack() && (!wounded || !policy.mWoundedEscapeUsed)
@@ -4177,7 +4182,7 @@ namespace MWMechanics
                 }
             }
         }
-        else if (able && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
+        else if (able && !targetAdrenalineArmed && !mDmCounter.active() && !stats.mBrutalNpcGuardRequested && holdingMelee
             && mDmTargetAttackHoldTime >= (hazardGuardReady && hazardBehind >= 2
                 ? std::min(mDmChargeReactThreshold, 0.24f) : mDmChargeReactThreshold)
             && !mDmSawTargetCharge
@@ -4340,7 +4345,7 @@ namespace MWMechanics
                 }
             }
         }
-        else if (!targetKick && canMeleeDodge && meleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
+        else if (!targetKick && !targetAdrenalineArmed && canMeleeDodge && meleeAttack && !mDmSawTargetAttack && mDmDodgeCooldown <= 0.f
             && distToBounds <= targetMeleeRange + 64.f && threatened(.15f))
         {
             const float skillScale = npcDodgeSkillScale(actor);

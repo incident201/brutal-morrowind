@@ -689,12 +689,14 @@ namespace MWMechanics
         mBrutalGrabVelocity = {};
         mBrutalAdrenalineArrestCombat = false;
         mBrutalActiveHealed = 0.0;
-        mBrutalStrikeCommitted = mBrutalCombatAction = false;
+        mBrutalStrikeCommitted = mBrutalAdrenalineStrikeActive = mBrutalCombatAction = false;
+        mBrutalAdrenalineClashId = 0;
+        mBrutalAdrenalineClashCountered = false;
         mBrutalCarryingObject = false;
         mBrutalThrowWindup = false;
         mBrutalBlockRequested = mBrutalBlockRaised = mBrutalBlockImpact = false;
         mBrutalPerfectShieldBlock = mBrutalParry = mBrutalParried = false;
-        mBrutalGuardBreakRecoil = mBrutalInterruptMelee = false;
+        mBrutalGuardBreakRecoil = mBrutalInterruptMelee = mBrutalDeflectRecoil = false;
         mBrutalDeferredDeathVoiceTicks = 0;
         mBrutalBlockRaisedAt = -1.;
         mBrutalBlockLoweredAt = -1e9;

@@ -213,8 +213,6 @@ superKickEnabled: Super kick
 superKickEnabledDescription: "Stronger kick at full charge (requires kick, adrenaline and ragdoll)."
 superKickSpeed: Super kick impulse
 superKickSpeedDescription: "Launch speed in units/s (ordinary kicks use 460)."
-slowMotionEnabled: Finisher slow motion
-slowMotionEnabledDescription: "Brief slow motion on a lethal adrenaline strike."
 adrenalineHudEnabled: Adrenaline gauge
 adrenalineHudEnabledDescription: "Charge bar beside the native status bars."
 adrenalineFxEnabled: Screen effect

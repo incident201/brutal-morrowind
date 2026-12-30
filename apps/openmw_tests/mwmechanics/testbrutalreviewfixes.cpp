@@ -1512,6 +1512,24 @@ namespace
         }
     }
 
+    TEST(BrutalAdrenalineCounter, ExecutionThresholdAndHpFactor)
+    {
+        // Full strong enemy (tier 1.0) resists unconditional one-shot execution above 30% HP;
+        // borderline strong enemies transition smoothly up to 80% HP.
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineExecThreshold(1.0f), 0.30f, 1e-5f);
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineExecThreshold(0.5f), 0.55f, 1e-5f);
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineExecThreshold(0.0f), 0.80f, 1e-5f);
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineExecThreshold(2.0f), 0.30f, 1e-5f);
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineExecThreshold(-1.0f), 0.80f, 1e-5f);
+
+        // Active counter HP factor: 0% at or below 30% HP, 100% at or above 95% HP, linear in between.
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineCounterHpFactor(0.0f), 0.f);
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineCounterHpFactor(0.30f), 0.f);
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineCounterHpFactor(0.625f), 0.50f, 1e-5f);
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineCounterHpFactor(0.95f), 1.f);
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineCounterHpFactor(1.0f), 1.f);
+    }
+
     TEST(BrutalGroundFinisher, WeaknessClassificationAndDeduplication)
     {
         EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToMagicka));

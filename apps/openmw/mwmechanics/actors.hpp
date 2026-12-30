@@ -124,10 +124,12 @@ namespace MWMechanics
         void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason);
 
         bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) const;
-        bool tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player);
+        bool tryStartAdrenalineCounterGrab(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& player, float targetContact = 0.f);
         bool tryForcePlayerGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player, std::string& reason);
-        bool tryStartBrutalNpcCounterAction(
-            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action) const;
+        bool tryStartBrutalNpcCounterAction(const MWWorld::Ptr& npc, const MWWorld::Ptr& target,
+            BrutalNpcAction action, float targetContact = 0.f) const;
+        bool tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile = false) const;
         bool tryForceBrutalNpcMove(
             const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason);
         void cancelPlayerAttackForKick(const MWWorld::Ptr& player) const;
@@ -214,7 +216,7 @@ namespace MWMechanics
         void beginPlayerGrabReach(const MWWorld::Ptr& player, const MWWorld::Ptr& npc, CharacterController& ctrl,
             const osg::Vec3f& attackerStart, float yaw, float turn, float contact, float release, double now,
             float speed = 1.f, float stepDistance = 0.f, float stepSpeed = 0.f, bool counterGrab = false,
-            bool forced = false);
+            bool forced = false, float startPoint = 0.f);
         void updatePlayerGrab(float duration);
         void dropHeldPlayer();
         void finishPlayerGrab(std::optional<osg::Vec3f> launch = std::nullopt);

@@ -117,25 +117,16 @@ namespace MWMechanics
     bool isMetalShield(const MWWorld::ConstPtr& shield);
 
     bool isWeaknessMagicEffect(ESM::RefId effectId);
-    enum class BrutalAdrenalineCounterKind : std::uint8_t;
-
-    enum class BrutalAdrenalineCounterOutcome
-    {
-        None,
-        Countered,
-        Resisted,
-    };
-
+    float computeBrutalAdrenalineExecThreshold(float strongEnemyTier);
+    float computeBrutalAdrenalineCounterHpFactor(float hpFrac);
     float getBrutalStrongEnemyTier(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
+    bool isBrutalAdrenalineExecutionResisted(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
-    BrutalAdrenalineCounterOutcome tryCounterBrutalAdrenalineMelee(const MWWorld::Ptr& attacker,
-        const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon, const osg::Vec3f& hitPosition, bool pairedFinisher,
-        bool inFlight = false, BrutalAdrenalineCounterKind* outKind = nullptr);
-    bool isBrutalAdrenalineCounterActive(const MWWorld::Ptr& victim, BrutalAdrenalineCounterKind kind);
-    void applyBrutalAdrenalineCounterContact(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
-        const MWWorld::Ptr& weapon, osg::Vec3f& contactPosition, WeaponGuardContact& guard,
-        BrutalAdrenalineCounterKind kind);
-    void consumeInterruptedAdrenalineCounter(const MWWorld::Ptr& player, const MWWorld::Ptr& defender);
+    void beginBrutalAdrenalineClash(const MWWorld::Ptr& player, const MWWorld::Ptr& target);
+    void endBrutalAdrenalineClash(const MWWorld::Ptr& player, std::string_view reason);
+    bool tryBeginBrutalAdrenalineReleaseCounter(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit = 0.22f);
+    void interruptPlayerAdrenalineStrike(const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty = 20.f);
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
         const osg::Vec3f& projectilePos, const osg::Vec3f& projectileDir);
 

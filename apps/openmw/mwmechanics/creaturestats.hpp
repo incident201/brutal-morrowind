@@ -42,16 +42,6 @@ namespace MWMechanics
         MWWorld::TimeStamp mNextWorsening;
     };
 
-    enum class BrutalAdrenalineCounterKind : std::uint8_t
-    {
-        None,
-        ShieldBash,
-        WeaponCheck,
-        MeleeKick,
-        Grab,
-        SwordClinch,
-    };
-
     /// \brief Common creature stats
     ///
     ///
@@ -132,18 +122,9 @@ namespace MWMechanics
         std::string mLastConsumedPowerStrikeToken;
         struct BrutalPowerCounter
         {
-            enum class Outcome : std::uint8_t
-            {
-                Unchecked,
-                None,
-                Resisted,
-                Countered,
-            };
             std::string token;
             MWWorld::SafePtr target;
             MWWorld::SafePtr weapon;
-            Outcome outcome = Outcome::Unchecked;
-            BrutalAdrenalineCounterKind kind = BrutalAdrenalineCounterKind::None;
         };
         BrutalPowerCounter mBrutalPowerCounter;
         // Transient Lua presentation state: defer automatic arrest while adrenaline is visible.
@@ -158,6 +139,9 @@ namespace MWMechanics
         // Transient: player is actively winding up / delivering a weapon strike or special move,
         // or performing a combat action (attack, block/parry, kick, slide, clinch).
         bool mBrutalStrikeCommitted = false;
+        bool mBrutalAdrenalineStrikeActive = false;
+        uint64_t mBrutalAdrenalineClashId = 0;
+        bool mBrutalAdrenalineClashCountered = false;
         bool mBrutalCombatAction = false;
         bool mBrutalCarryingObject = false; // Player is gripping/throwing a physics world object.
         bool mBrutalThrowWindup = false; // Player is winding up a held-object throw (RMB cancels instead of inventory).
@@ -246,6 +230,7 @@ namespace MWMechanics
         bool mBrutalParried = false; // NPC: the player timed a parry of this actor's blow; recoil next update.
         bool mBrutalGuardBreakRecoil = false; // Short NPC guard break, separate from a timed parry punish.
         bool mBrutalInterruptMelee = false; // Authenticated NPC kick/bash contact, consumed by the player controller.
+        bool mBrutalDeflectRecoil = false; // Deflected/blocked released swing should recoil instead of finishing follow-through.
         std::uint64_t mBrutalKickAttempt = 0;
         std::uint64_t mBrutalMeleeStrokeId = 0; // Monotonic per-swing stroke ID shared across sweep follow-throughs.
         std::uint64_t mBrutalPoweredStrokeId = 0; // Stroke that spent an adrenaline charge; its follow-throughs share the ID.

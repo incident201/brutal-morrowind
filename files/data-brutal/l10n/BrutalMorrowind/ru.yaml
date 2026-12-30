@@ -213,8 +213,6 @@ superKickEnabled: Сверхпинок
 superKickEnabledDescription: "Усиленный пинок за полный заряд (нужны пинок, адреналин и ragdoll)."
 superKickSpeed: Импульс сверхпинка
 superKickSpeedDescription: "Скорость отбрасывания в ед/с (обычный пинок — 460)."
-slowMotionEnabled: Замедление при добивании
-slowMotionEnabledDescription: "Краткое замедление после смертельного адреналинового удара."
 adrenalineHudEnabled: Шкала адреналина
 adrenalineHudEnabledDescription: "Индикатор заряда рядом со стандартными шкалами."
 adrenalineFxEnabled: Экранный эффект

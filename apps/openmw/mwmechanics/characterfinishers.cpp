@@ -1477,40 +1477,15 @@ namespace MWMechanics
         osg::Vec3f outward = -forward;
         const osg::Vec3f reportPos = adrenalineFinisherContact(
             victim, kind == BrutalAdrenalineFinisherKind::DaggerThrow ? "Bip01 Neck" : "Bip01 Spine1", outward);
-        MWMechanics::BrutalAdrenalineCounterKind counterKind = MWMechanics::BrutalAdrenalineCounterKind::None;
-        // Beyond melee contact, resistance turns the execution into a
-        // defendable projectile. Roll once, before locking either participant.
+        // Strong enemies above their execution threshold resist instant-kill cutscenes:
+        // ranged throws become defendable empowered projectiles, while melee falls through
+        // cleanly to an ordinary charged adrenaline strike (2.5x or real physical defense).
         const bool ranged = kind == BrutalAdrenalineFinisherKind::DaggerThrow
             && distance > getMeleeWeaponReach(mPtr, rightWeapon) + world->getHalfExtents(victim).y();
-        const float chance = ranged ? getBrutalAdrenalineCounterChance(victim, mPtr) : 0.f;
-        const bool resisted = chance >= 1.f || (chance > 0.f && Misc::Rng::rollProbability(world->getPrng()) < chance);
-        const auto counter = ranged ? BrutalAdrenalineCounterOutcome::None
-            : tryCounterBrutalAdrenalineMelee(mPtr, victim, rightWeapon, reportPos, true, true, &counterKind);
-        if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Countered)
-        {
-            // Let the player's charged swing actually release and fly straight
-            // into the already-countering defender so clash and counter feel
-            // like one continuous combat event rather than a vanished attack.
-            playerStats.mBrutalPowerCounter = {};
-            playerStats.mBrutalPowerCounter.token = token;
-            playerStats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
-            playerStats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(rightWeapon);
-            playerStats.mBrutalPowerCounter.kind = counterKind;
-            playerStats.mBrutalPowerCounter.outcome = CreatureStats::BrutalPowerCounter::Outcome::Countered;
+        const bool executionResisted = isBrutalAdrenalineExecutionResisted(victim, mPtr);
+        if (!ranged && executionResisted)
             return false;
-        }
-        if (counter == MWMechanics::BrutalAdrenalineCounterOutcome::Resisted)
-        {
-            // Strong target resists the cutscene instant-kill (e.g. undetected stealth or
-            // external-AI suppression): fall through to an ordinary powered melee hit and
-            // preserve this roll so Actor::hit applies the empowered critical without re-rolling.
-            playerStats.mBrutalPowerCounter = {};
-            playerStats.mBrutalPowerCounter.token = token;
-            playerStats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
-            playerStats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(rightWeapon);
-            playerStats.mBrutalPowerCounter.outcome = CreatureStats::BrutalPowerCounter::Outcome::Resisted;
-            return false;
-        }
+        const bool resisted = ranged && executionResisted;
 
         // Commit the charge once. A resisted throw can still miss, so do not
         // report a melee block before the projectile has even reached its target.

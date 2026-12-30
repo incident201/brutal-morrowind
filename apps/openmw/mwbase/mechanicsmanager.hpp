@@ -178,9 +178,17 @@ namespace MWBase
         virtual void swordClinchInput(bool pressed) = 0;
         virtual void cancelSwordClinch(const MWWorld::Ptr& participant, std::string_view reason) = 0;
         virtual bool staggerActor(const MWWorld::Ptr& ptr, std::string_view group = {}) = 0;
-        virtual bool tryStartAdrenalineCounterGrab(const MWWorld::Ptr& npc, const MWWorld::Ptr& player) { return false; }
-        virtual bool tryStartBrutalNpcCounterAction(
-            const MWWorld::Ptr& npc, const MWWorld::Ptr& target, MWMechanics::BrutalNpcAction action)
+        virtual bool tryStartAdrenalineCounterGrab(
+            const MWWorld::Ptr& npc, const MWWorld::Ptr& player, float targetContact = 0.f)
+        {
+            return false;
+        }
+        virtual bool tryStartBrutalNpcCounterAction(const MWWorld::Ptr& npc, const MWWorld::Ptr& target,
+            MWMechanics::BrutalNpcAction action, float targetContact = 0.f)
+        {
+            return false;
+        }
+        virtual bool tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile = false)
         {
             return false;
         }
