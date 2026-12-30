@@ -27,6 +27,7 @@ varying vec4 footprint;
 varying vec4 coverA;
 varying vec4 coverB;
 varying vec4 drainage;
+varying vec3 runoff;
 
 // All vertices of a footprint share these clocks. A covering footprint
 // keeps its own birth and last wetting, even when the stream moves away.
@@ -135,6 +136,7 @@ void main()
     drainage.y = drain(liquidJoins.z, liquidFilm.x);
     drainage.z = drain(liquidJoins.w, liquidFilm.y);
     drainage.w = smoothstep(0.08, 0.92, liquidFilm.z);
+    runoff = vec3(liquidTime - liquidOffset.z, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)));
     bool tip = liquidAgeing.w >= 0.0;
     if (liquidAxis.w > 0.0)
     {
@@ -142,7 +144,10 @@ void main()
         optics.zw = previous.yz;
         drainage.x = liquidFilm.w;
         wetState = vec4(surface.xy, liquidJoins.x, abs(liquidAgeing.w));
-        footprint = vec4(liquidAxis.w, smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, liquidJoins.y);
+        // Interpolate over the measured travel time of this step. A fixed
+        // easing duration makes a slow front pause at every support sample.
+        float transit = clamp(liquidOffset.w - liquidOffset.z, 0.008, 0.36);
+        footprint = vec4(liquidAxis.w, clamp(age / transit, 0.0, 1.0), tip ? 1.0 : 0.0, liquidJoins.y);
     }
     else
     {
