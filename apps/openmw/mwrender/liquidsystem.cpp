@@ -8,6 +8,7 @@
 #include <SDL_keyboard.h>
 #include <stdexcept>
 
+#include <components/esm/defs.hpp>
 #include <components/esm/util.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/strings/algorithm.hpp>
@@ -77,6 +78,17 @@ namespace MWRender
                 if (raw.mHit)
                 {
                     hit = { classify(raw.mCollisionGroup), raw.mHitPos, raw.mHitNormal };
+                    if (hit.surface == Surface::Static)
+                    {
+                        // WORLD also contains items and scenery awaiting
+                        // promotion. Their pose can change after the impact.
+                        // Only fixed architecture may own world-space film.
+                        const auto& object = raw.mHitObject;
+                        if (object.isEmpty()
+                            || (object.getType() != ESM::REC_STAT && object.getType() != ESM::REC_STAT4)
+                            || mWorld.getSceneryMass(object) > 0)
+                            hit.surface = Surface::Prop;
+                    }
                     if (!raw.mHitObject.isEmpty())
                     {
                         const auto ref = raw.mHitObject.getCellRef().getRefNum();
