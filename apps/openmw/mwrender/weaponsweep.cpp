@@ -637,6 +637,81 @@ namespace MWRender
         return adj;
     }
 
+    bool segmentIntersectsSolidCylinder(const osg::Vec3f& a, const osg::Vec3f& b, const osg::Vec3f& basePos,
+        float radius, float height, const osg::Vec3f& sweepDir, float& outRatio, osg::Vec3f& outPos,
+        osg::Vec3f& outNormal)
+    {
+        if (!std::isfinite(radius) || !std::isfinite(height) || radius <= 0.f || height <= 0.f
+            || !a.valid() || !b.valid() || !basePos.valid())
+            return false;
+        const osg::Vec3f d = b - a;
+        const float zMin = basePos.z();
+        const float zMax = basePos.z() + height;
+        float tzMin = 0.f;
+        float tzMax = 1.f;
+        if (std::abs(d.z()) < 1e-6f)
+        {
+            if (a.z() < zMin || a.z() > zMax)
+                return false;
+        }
+        else
+        {
+            float t0 = (zMin - a.z()) / d.z();
+            float t1 = (zMax - a.z()) / d.z();
+            if (t0 > t1)
+                std::swap(t0, t1);
+            tzMin = t0;
+            tzMax = t1;
+        }
+
+        const float mx = a.x() - basePos.x();
+        const float my = a.y() - basePos.y();
+        const float coeffA = d.x() * d.x() + d.y() * d.y();
+        const float coeffB = mx * d.x() + my * d.y();
+        const float coeffC = mx * mx + my * my - radius * radius;
+        float tcMin = 0.f;
+        float tcMax = 1.f;
+        if (coeffA < 1e-8f)
+        {
+            if (coeffC > 0.f)
+                return false;
+        }
+        else
+        {
+            const float disc = coeffB * coeffB - coeffA * coeffC;
+            if (disc < 0.f)
+                return false;
+            const float root = std::sqrt(disc);
+            tcMin = (-coeffB - root) / coeffA;
+            tcMax = (-coeffB + root) / coeffA;
+        }
+
+        const float tEnter = std::max({ 0.f, tzMin, tcMin });
+        const float tExit = std::min({ 1.f, tzMax, tcMax });
+        if (tEnter > tExit)
+            return false;
+
+        outRatio = tEnter;
+        outPos = a + d * tEnter;
+        if (tEnter <= 1e-4f)
+        {
+            outNormal = -sweepDir;
+            if (outNormal.normalize() < 1e-4f)
+                outNormal = osg::Vec3f(0.f, 0.f, 1.f);
+        }
+        else if (tzMin > tcMin)
+        {
+            outNormal = osg::Vec3f(0.f, 0.f, d.z() > 0.f ? -1.f : 1.f);
+        }
+        else
+        {
+            outNormal = osg::Vec3f(outPos.x() - basePos.x(), outPos.y() - basePos.y(), 0.f);
+            if (outNormal.normalize() < 1e-4f)
+                outNormal = -sweepDir;
+        }
+        return true;
+    }
+
     void mergeActorContact(
         std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop)
     {
@@ -957,7 +1032,11 @@ namespace MWRender
             const float tip = state.mesh.tip;
             const float base = state.mesh.base;
             const float extTip = tip + std::max(colliderAdjust.tipExtension, 0.f);
-            const float midY = base + (tip - base) * 0.55f;
+            // Cover the full blade (from just above the grip to the extended tip) on single-ended
+            // weapons so point-blank swings where the lower blade crosses the target never miss.
+            const float midY = colliderAdjust.baseExtension > 0.1f
+                ? base + (tip - base) * 0.55f
+                : base + (tip - base) * 0.20f;
             const float w = std::max(colliderAdjust.halfWidth, 0.f);
             // 0: mesh tip, 1: extended tip
             combatVerts.push_back({ 0.f, tip, 0.f });
@@ -966,7 +1045,7 @@ namespace MWRender
                 combatEdges.emplace_back(0, 1);
             if (w > 0.1f)
             {
-                // Side band along upper blade + extended tip cross
+                // Symmetric ±w band along blade (X and Z) + extended tip cross
                 const std::size_t baseIdx = combatVerts.size();
                 combatVerts.push_back({ w, midY, 0.f });
                 combatVerts.push_back({ -w, midY, 0.f });
@@ -974,10 +1053,14 @@ namespace MWRender
                 combatVerts.push_back({ -w, extTip, 0.f });
                 combatVerts.push_back({ 0.f, extTip, w });
                 combatVerts.push_back({ 0.f, extTip, -w });
+                combatVerts.push_back({ 0.f, midY, w });
+                combatVerts.push_back({ 0.f, midY, -w });
                 combatEdges.emplace_back(baseIdx + 0, baseIdx + 2);
                 combatEdges.emplace_back(baseIdx + 1, baseIdx + 3);
                 combatEdges.emplace_back(baseIdx + 2, baseIdx + 3);
                 combatEdges.emplace_back(baseIdx + 4, baseIdx + 5);
+                combatEdges.emplace_back(baseIdx + 6, baseIdx + 4);
+                combatEdges.emplace_back(baseIdx + 7, baseIdx + 5);
             }
             if (colliderAdjust.baseExtension > 0.1f)
             {
@@ -1274,6 +1357,9 @@ namespace MWRender
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> playerParrySegments;
         osg::BoundingBoxf playerGuardBox;
         osg::BoundingBoxf playerBodyBox;
+        osg::Vec3f playerBodyPos;
+        osg::Vec3f playerBodyHalfExtents;
+        float playerBodyRadius = 0.f;
         ESM::RefId playerGuardWeaponId;
 
         if (config.checkActors)
@@ -1296,10 +1382,19 @@ namespace MWRender
                     if (world->isFirstPerson())
                     {
                         const osg::Vec3f pPos = playerPtr.getRefData().getPosition().asVec3();
-                        const osg::Vec3f ext = world->getHalfExtents(playerPtr, true);
-                        const float hullRadius = std::max(ext.x(), ext.y());
-                        playerBodyBox.expandBy(pPos - osg::Vec3f(ext.x(), ext.y(), 2.f));
-                        playerBodyBox.expandBy(pPos + osg::Vec3f(ext.x(), ext.y(), ext.z() * 2.f + 4.f));
+                        const osg::Vec3f physExt = world->getHalfExtents(playerPtr, false);
+                        const osg::Vec3f rendExt = world->getHalfExtents(playerPtr, true);
+                        const float physRadius = std::max(physExt.x(), physExt.y());
+                        // Use live physics height (so sliding lowers the hull accurately) while
+                        // letting horizontal width reflect real shoulder bounds (capped tightly).
+                        const float hullRadius
+                            = std::clamp(std::max(rendExt.x(), rendExt.y()), physRadius, physRadius + 6.f);
+                        const osg::Vec3f ext(hullRadius, hullRadius, physExt.z());
+                        playerBodyPos = pPos;
+                        playerBodyHalfExtents = ext;
+                        playerBodyRadius = hullRadius;
+                        playerBodyBox.expandBy(pPos - osg::Vec3f(hullRadius, hullRadius, 2.f));
+                        playerBodyBox.expandBy(pPos + osg::Vec3f(hullRadius, hullRadius, physExt.z() * 2.f + 4.f));
 
                         if (stats.mBrutalBlockRaised)
                         {
@@ -2010,26 +2105,40 @@ namespace MWRender
                 }
                 if (!hitPlayerShield && segBox.intersects(playerBodyBox))
                 {
+                    bool hitBody = false;
+                    float ratio = 0.f;
+                    osg::Vec3f hitPos;
+                    osg::Vec3f hitNormal = -sweepDir;
                     const auto body = world->getRayCasting()->castRay(
                         seg.from, seg.to, playerIgnoreOne, playerTargetOne, MWPhysics::Layers::ACTOR);
                     if (body.mHit && body.mHitObject == playerPtr)
                     {
-                        const float ratio = std::clamp(((body.mHitPos - seg.from) * segVec) / segLen2, 0.f, 1.f);
+                        hitBody = true;
+                        ratio = std::clamp(((body.mHitPos - seg.from) * segVec) / segLen2, 0.f, 1.f);
+                        hitPos = body.mHitPos;
+                        hitNormal = body.mHitNormal;
+                        if (hitNormal.normalize() < 1e-4f)
+                            hitNormal = -sweepDir;
+                    }
+                    else if (segmentIntersectsSolidCylinder(seg.from, seg.to, playerBodyPos, playerBodyRadius,
+                                 playerBodyHalfExtents.z() * 2.f, sweepDir, ratio, hitPos, hitNormal))
+                    {
+                        hitBody = true;
+                    }
+                    if (hitBody)
+                    {
                         const float when = seg.motion ? seg.t0 + ratio * (seg.t1 - seg.t0) : seg.t1;
                         if (when <= earliestWall + 1e-3f
                             && (!config.checkWallOcclusion
-                                || isClearSceneryLine(*world, config.eye, body.mHitPos, playerPtr, sceneryIgnoreScratch))
+                                || isClearSceneryLine(*world, config.eye, hitPos, playerPtr, sceneryIgnoreScratch))
                             && !MWMechanics::isNpcMeleeOccluded(
-                                config.attacker, playerPtr, body.mHitPos, sweepTargets, occlusionIgnoreScratch))
+                                config.attacker, playerPtr, hitPos, sweepTargets, occlusionIgnoreScratch))
                         {
-                            osg::Vec3f n = body.mHitNormal;
-                            if (n.normalize() < 1e-4f)
-                                n = -sweepDir;
                             SweepContact contact;
                             contact.kind = SweepContactKind::Actor;
                             contact.target = playerPtr;
-                            contact.position = body.mHitPos;
-                            contact.normal = n;
+                            contact.position = hitPos;
+                            contact.normal = hitNormal;
                             contact.sweepFrom = seg.from;
                             contact.sweepTo = seg.to;
                             contact.sweepDir = sweepDir;

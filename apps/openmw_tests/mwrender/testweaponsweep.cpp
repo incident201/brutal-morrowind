@@ -1177,4 +1177,115 @@ namespace
         for (const auto& anim : anims)
             EXPECT_EQ(std::find(finalSnap.begin(), finalSnap.end(), anim.get()), finalSnap.end());
     }
+
+    TEST(WeaponSweepTest, SegmentIntersectsSolidCylinderHandlesPointBlankInsideAndSlideHeight)
+    {
+        const osg::Vec3f basePos(100.f, 200.f, 0.f);
+        const float radius = 22.f;
+        const float standingHeight = 128.f;
+        const float slideHeight = standingHeight * 0.42f;
+        float ratio = -1.f;
+        osg::Vec3f hitPos;
+        osg::Vec3f hitNormal;
+
+        // 1. Segment starting strictly inside the cylinder (point-blank 1st-person body hit)
+        // must register at ratio = 0 with outward normal opposing sweepDir.
+        {
+            const osg::Vec3f a(100.f, 205.f, 80.f);
+            const osg::Vec3f b(100.f, 240.f, 80.f);
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            ASSERT_TRUE(MWRender::segmentIntersectsSolidCylinder(
+                a, b, basePos, radius, standingHeight, dir, ratio, hitPos, hitNormal));
+            EXPECT_NEAR(ratio, 0.f, 1e-5f);
+            EXPECT_NEAR((hitPos - a).length(), 0.f, 1e-4f);
+            EXPECT_NEAR(hitNormal.y(), -1.f, 1e-4f);
+        }
+
+        // 2. Segment entering from outside hits the front cylinder surface cleanly.
+        {
+            const osg::Vec3f a(100.f, 150.f, 70.f);
+            const osg::Vec3f b(100.f, 210.f, 70.f);
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            ASSERT_TRUE(MWRender::segmentIntersectsSolidCylinder(
+                a, b, basePos, radius, standingHeight, dir, ratio, hitPos, hitNormal));
+            EXPECT_NEAR(hitPos.y(), 200.f - radius, 1e-3f);
+            EXPECT_NEAR(ratio, (178.f - 150.f) / 60.f, 1e-4f);
+            EXPECT_NEAR(hitNormal.y(), -1.f, 1e-4f);
+        }
+
+        // 3. Same chest-height swing (z = 70) must MISS a lowered sliding player (height ~53.76).
+        {
+            const osg::Vec3f a(100.f, 150.f, 70.f);
+            const osg::Vec3f b(100.f, 210.f, 70.f);
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                a, b, basePos, radius, slideHeight, dir, ratio, hitPos, hitNormal));
+        }
+
+        // 4. Segment passing strictly outside radius misses.
+        {
+            const osg::Vec3f a(130.f, 150.f, 70.f);
+            const osg::Vec3f b(130.f, 250.f, 70.f);
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                a, b, basePos, radius, standingHeight, dir, ratio, hitPos, hitNormal));
+        }
+
+        // 5. Downward chop entering through the top cap hits at z = height with +Z normal.
+        {
+            const osg::Vec3f a(100.f, 200.f, 150.f);
+            const osg::Vec3f b(100.f, 200.f, 90.f);
+            const osg::Vec3f dir(0.f, 0.f, -1.f);
+            ASSERT_TRUE(MWRender::segmentIntersectsSolidCylinder(
+                a, b, basePos, radius, standingHeight, dir, ratio, hitPos, hitNormal));
+            EXPECT_NEAR(hitPos.z(), standingHeight, 1e-3f);
+            EXPECT_NEAR(hitNormal.z(), 1.f, 1e-4f);
+        }
+
+        // 6. Non-finite inputs must be rejected cleanly without producing NaN contacts.
+        {
+            const float qnan = std::numeric_limits<float>::quiet_NaN();
+            const osg::Vec3f dir(0.f, 1.f, 0.f);
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                osg::Vec3f(qnan, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), basePos, radius, standingHeight, dir,
+                ratio, hitPos, hitNormal));
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                osg::Vec3f(100.f, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), basePos, qnan, standingHeight, dir,
+                ratio, hitPos, hitNormal));
+        }
+    }
+
+    TEST(WeaponSweepTest, SingleEndedBladeCombatBandCoversLowerBlade)
+    {
+        auto root = osg::ref_ptr<osg::MatrixTransform>(new osg::MatrixTransform);
+        auto sword = makeSyntheticBladeNode(0.f, 50.f, 1.f, 4);
+        root->addChild(sword);
+
+        MWRender::WeaponPoseHistory state;
+        ASSERT_TRUE(MWRender::ensureWeaponSweepMesh(state, sword, ESM::WeaponType::LongBladeOneHand, false));
+
+        MWRender::WeaponColliderAdjust adj;
+        adj.tipExtension = 10.f;
+        adj.halfWidth = 5.f;
+
+        std::vector<MWRender::WeaponSweepSegment> segments;
+        std::vector<std::pair<osg::Vec3f, osg::Vec3f>> rays;
+        std::vector<unsigned> buckets;
+        osg::Matrixf curRaw, curProj, prevProj, camWorld;
+        float fovRatio = 1.f, nearClip = 1.f;
+        unsigned subSteps = 0;
+
+        MWRender::sampleAndBuildWeaponSegments(state, sword, root, osg::Vec3f(), osg::Vec3f(1, 1, 1), osg::Vec3f(),
+            osg::Quat(), nullptr, false, 0.f, false, ESM::WeaponType::LongBladeOneHand, 0.016f, 0.1f, segments, rays,
+            buckets, nullptr, curRaw, curProj, prevProj, camWorld, fovRatio, nearClip, subSteps, adj, true);
+
+        float minCombatBandY = 1e9f;
+        for (const auto& seg : segments)
+        {
+            if (seg.combatOnly && std::abs(seg.localFrom.x()) > 4.f)
+                minCombatBandY = std::min({ minCombatBandY, seg.localFrom.y(), seg.localTo.y() });
+        }
+        // Lower blade band must start near 20% of blade length (~10u), not 55% (~27.5u).
+        EXPECT_LE(minCombatBandY, 12.f);
+    }
 }

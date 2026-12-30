@@ -219,6 +219,9 @@ namespace MWRender
         const ESM::RefId& weaponType, const WeaponMeshGeometry& mesh, const osg::Vec3f& aimForward);
 
     // Pure contact merging and post-wall pruning/sorting helpers (unit-tested directly).
+    bool segmentIntersectsSolidCylinder(const osg::Vec3f& a, const osg::Vec3f& b, const osg::Vec3f& basePos,
+        float radius, float height, const osg::Vec3f& sweepDir, float& outRatio, osg::Vec3f& outPos,
+        osg::Vec3f& outNormal);
     void mergeActorContact(
         std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop);
     bool hasPropBeforeOrAtWall(const WeaponSweepResult& result);
