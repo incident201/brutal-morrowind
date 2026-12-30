@@ -1,0 +1,185 @@
+#include "splash.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+#include <components/misc/constants.hpp>
+
+namespace Liquid
+{
+    namespace
+    {
+        constexpr float meter = Constants::UnitsPerMeter;
+        constexpr float circle = 2 * std::numbers::pi_v<float>;
+
+        float milliliters(float radiusMm)
+        {
+            return (4.f * std::numbers::pi_v<float> / 3000.f) * radiusMm * radiusMm * radiusMm;
+        }
+
+        Vec radial(const Vec& side, const Vec& up, float angle)
+        {
+            return side * std::cos(angle) + up * std::sin(angle);
+        }
+
+        Vec direction(const Vec& n, const Vec& side, const Vec& up, float angle, float cosTheta)
+        {
+            return n * cosTheta + radial(side, up, angle) * std::sqrt(std::max(0.f, 1.f - cosTheta * cosTheta));
+        }
+
+        // A grazing impact transfers tangential momentum. Only the normal
+        // component can drive the sheet back out of the solid.
+        Vec splashVelocity(const Contact& c, const Vec& side, const Vec& up, float angle, Random& rng)
+        {
+            if (c.surface == Surface::None)
+                return c.velocity * .37f
+                    + direction({ 0, 0, 1 }, { 1, 0, 0 }, { 0, 1, 0 }, angle, rng.between(-1, 1))
+                    * (rng.between(.16f, .53f) * c.velocity.length());
+            const float approach = std::max(0.f, -c.normal * c.velocity);
+            const Vec tangent = c.velocity + c.normal * approach;
+            const float speed = std::min(approach, 16 * meter);
+            const Vec outward = radial(side, up, angle);
+            return tangent * rng.between(.27f, .64f) + outward * (speed * rng.between(.13f, .46f))
+                + c.normal * (speed * rng.between(.045f, .28f));
+        }
+
+        float intensity(const Contact& c, const Material& m)
+        {
+            const float speed = c.velocity.length() / meter;
+            const float incoming = c.surface == Surface::None ? speed : std::max(0.f, -(c.normal * c.velocity) / meter);
+            const float t = std::clamp((.77f * incoming + .23f * speed - .7f) / 9.f, 0.f, 1.f);
+            return t * t * (3 - 2 * t) * m.splash * (1 - .53f * m.viscosity);
+        }
+    }
+
+    Vec Spray::position(double now) const
+    {
+        const float t = std::clamp(float(now - birth), 0.f, life);
+        // Slightly stronger drag for spray. A local arc shared with the lifetime test below.
+        return origin + velocity * (t / (1.f + material->drag * t))
+            - Vec(0, 0, Constants::GravityUnits * material->gravity * .5f * t * t);
+    }
+
+    void Simulation::launchCone(const Emission& e, Id id)
+    {
+        const float density = detail(e.position, radius(e.volume));
+        const int count = std::clamp(int(38.f * std::sqrt(e.volume / 250.f) * density), 1, int(Limits::children));
+        Vec n = e.velocity;
+        if (n.normalize() < 1e-5f)
+            n.set(0, 0, 1);
+        const Vec side = perpendicular(n), up = n ^ side;
+        const float cosLimit = std::cos(e.angle * circle / 720.f);
+        Random rng{ e.seed };
+        float remaining = e.volume;
+        for (int i = 0; i < count && remaining > 0; ++i)
+        {
+            Emission part = e;
+            part.seed = mix(e.seed + i);
+            part.volume
+                = std::min(remaining, remaining / (count - i) * (i + 1 == count ? 1.f : rng.between(.65f, 1.35f)));
+            const float angle = (i + rng.unit()) * (circle / count);
+            part.velocity = direction(n, side, up, angle, rng.between(cosLimit, 1.f))
+                * (e.velocity.length() * rng.between(.75f, 1.05f));
+            if (!add(part, id, Kind::Free, 0))
+                break;
+            remaining -= part.volume;
+        }
+        mCounters.dispersed += remaining;
+    }
+
+    void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density)
+    {
+        const auto& m = *parent.material;
+        const float scale = std::min(1.35f, std::sqrt(c.volume / 250.f)) * energy * density;
+        const Vec side = perpendicular(c.normal), up = c.normal ^ side;
+        for (bool fog : { false, true })
+        {
+            auto& pool = fog ? mMist : mFine;
+            const unsigned max = fog ? Limits::mist : Limits::fine;
+            unsigned count = std::lround((fog ? 16 : 116) * scale * (1 - m.viscosity * .69f));
+            if (count + pool.size() > max)
+            {
+                ++(fog ? mCounters.mistLimit : mCounters.fineLimit);
+                count = max - pool.size();
+            }
+            Random rng{ mix(parent.seed ^ (fog ? 0xeabc17u : 0xaff1u)) };
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const float angle = (i + rng.unit()) * (circle / count);
+                const Vec velocity = splashVelocity(c, side, up, angle, rng) * (fog ? .35f : 1.27f);
+                const float size = meter * (fog ? rng.between(.017f, .052f) : rng.between(.0016f, .0047f));
+                float life = fog ? rng.between(.08f, .23f) : rng.between(.08f, .34f);
+                const float normalGravity = Constants::GravityUnits * m.gravity * c.normal.z();
+                if (normalGravity > 0 && c.surface != Surface::None)
+                    life = std::min(
+                        life, 2.f * std::max(0.f, velocity * c.normal) / (normalGravity * (1.f + m.drag * life)));
+                if (life > .012f)
+                    pool.push_back(
+                        { c.point + c.normal * size, velocity, size, life, c.time, parent.material, parent.layer });
+            }
+        }
+        mCounters.peakFine = std::max(mCounters.peakFine, unsigned(mFine.size()));
+        mCounters.peakMist = std::max(mCounters.peakMist, unsigned(mMist.size()));
+    }
+
+    void Simulation::impact(const Contact& c, const Drop& parent)
+    {
+        const auto& m = *parent.material;
+        const bool air = c.surface == Surface::None;
+        const float energy = intensity(c, m);
+        const float density = detail(c.point, parent.size);
+        const float approach = std::max(0.f, -(c.normal * c.velocity));
+        const Vec tangent = c.velocity + c.normal * approach;
+        if (options.surface && !air && c.volume >= 4 && approach > .6f * meter && density > .1f)
+        {
+            if (mCrowns.size() < Limits::crowns)
+            {
+                mCrowns.push_back({ c.point, c.normal, tangent * .32f, parent.size,
+                    std::min(approach, 16.f * meter) * (.07f + .25f * energy), .083f + .062f * m.viscosity, parent.seed,
+                    c.time, parent.material, parent.layer });
+                mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
+            }
+            else
+                ++mCounters.crownLimit;
+        }
+
+        // Approximately 55/30/15 at a strong, normal impact with the reference
+        // material. An unavailable child stays in the local deposit.
+        float remaining = c.volume;
+        if (options.secondary && parent.generation < Limits::generations && energy > .006f && c.volume > .12f)
+        {
+            const float share = air ? 1.f : energy * (1.f - .5f * m.adhesion) * .67f;
+            const float mist = c.volume * share * .33f;
+            float available = c.volume * share - mist;
+            remaining -= mist;
+            mCounters.dispersed += mist;
+            spray(c, parent, energy, density);
+            const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
+            const unsigned target = std::clamp(
+                int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f))), 0, int(Limits::children));
+            Random rng{ mix(parent.seed ^ 0x9ca5e3u) };
+            const Vec side = perpendicular(c.normal), up = c.normal ^ side;
+            for (unsigned i = 0; i < target && available >= min; ++i)
+            {
+                const float angle = (i + rng.unit()) * (circle / target);
+                Emission part;
+                part.volume
+                    = std::clamp(available / (target - i) * rng.between(.34f, 1.66f), min, std::min(max, available));
+                part.position = c.point + c.normal * std::min(.2f, radius(part.volume) * .32f);
+                part.velocity = splashVelocity(c, side, up, angle, rng);
+                part.material = parent.material;
+                part.layer = parent.layer;
+                part.seed = mix(parent.seed + i + 37);
+                auto* d = add(part, c.emission, Kind::Free, parent.generation + 1);
+                if (!d)
+                    break;
+                d->age = parent.age;
+                d->stretch = 1.f + .67f * m.deformation;
+                remaining -= part.volume;
+                available -= part.volume;
+            }
+        }
+        mCounters.dispersed += remaining;
+    }
+}

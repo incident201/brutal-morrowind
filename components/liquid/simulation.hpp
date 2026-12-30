@@ -10,18 +10,17 @@
 #include <vector>
 
 #include <osg/Vec3d>
-#include <osg/Vec3f>
 
 namespace Liquid
 {
     // One world, one set of limits. Query budgets include emitter placement.
     struct Limits
     {
-        static constexpr unsigned commands = 32;
-        static constexpr unsigned drops = 768;
-        static constexpr unsigned spheres = 64;
-        static constexpr unsigned rays = 768;
-        static constexpr unsigned segments = 4;
+        static constexpr unsigned commands = 32, sources = 8, portionsPerSource = 24;
+        static constexpr unsigned drops = 768, primaryReserve = 32, fine = 3072, mist = 384;
+        static constexpr unsigned links = 256, crowns = 32, children = 40, generations = 2;
+        static constexpr unsigned spheres = 64, rays = 768, segments = 4;
+        static constexpr unsigned bursts = 100;
     };
 
     using Id = std::uint64_t;
@@ -29,15 +28,8 @@ namespace Liquid
 
     // World positions, velocities and accelerations use engine units. Volumes are in ml.
     float radius(float volume);
-
-    struct Emission
-    {
-        Vec position, velocity;
-        float volume = 250.f;
-        std::shared_ptr<const Material> material;
-        std::uint32_t seed = 0;
-        bool ignorePlayer = false;
-    };
+    Vec perpendicular(const Vec& unit);
+    std::uint32_t mix(std::uint32_t seed);
 
     enum class Surface : std::uint8_t
     {
@@ -68,31 +60,137 @@ namespace Liquid
         virtual bool active(const Vec& point) const = 0;
     };
 
+    enum class Layer : std::uint8_t
+    {
+        None,
+        Glow
+    };
+    enum class Quality : std::uint8_t
+    {
+        Auto,
+        Low,
+        Medium,
+        High
+    };
+    enum class Shape : std::uint8_t
+    {
+        Blob,
+        Cone,
+        Burst,
+        Stream,
+        Rain
+    };
+    enum class Debug : std::uint8_t
+    {
+        Off,
+        Contacts,
+        Flow
+    };
+
+    struct Options
+    {
+        Quality quality = Quality::Auto;
+        std::optional<Layer> layerOverride;
+        Debug debug = Debug::Off;
+        bool collision = true, deformation = true, secondary = true, surface = true, decals = true, render = true;
+    };
+
+    struct Emission
+    {
+        Vec position, velocity;
+        float volume = 250.f; // ml/s for stream, ml per drop for rain
+        std::shared_ptr<const Material> material;
+        std::uint32_t seed = 0;
+        bool ignorePlayer = false;
+        Shape shape = Shape::Blob;
+        Layer layer = Layer::None;
+        float angle = 35.f;
+        float rate = 1.f; // rain drops/s
+        Hit target{}; // Burst with no target is an airborne release
+    };
+
+    struct Source
+    {
+        Id id;
+        Emission emission;
+        Vec previousPosition, previousVelocity;
+        double carry = 0;
+        std::uint32_t serial = 0;
+        Id lastDrop = 0;
+        bool enabled = true;
+    };
+
     struct Contact : Hit
     {
         Id emission;
         Vec velocity;
         float volume;
         double time;
+        unsigned generation;
+    };
+
+    enum class Kind : std::uint8_t
+    {
+        Blob,
+        Stream,
+        Rain,
+        Free
     };
 
     struct Drop
     {
-        Id emission;
+        Id id, emission;
         osg::Vec3d position, velocity;
         float volume, size;
         std::shared_ptr<const Material> material;
         std::uint32_t seed;
+        Kind kind;
+        Layer layer;
         bool ignorePlayer;
-        float age = 0.f;
+        unsigned generation = 0;
+        float age = 0, birthOffset = 0, stretch = 1, stretchRate = 0;
+        unsigned splits = 0;
+        Vec axis{ 0, 0, 1 };
+    };
+
+    struct Link
+    {
+        Id first, second;
+        float length, life;
+        double birth;
+        bool stream;
+    };
+
+    // The thin sheet and sub-pixel spray are visual samples of accounted volume.
+    // Small droplets use a short ballistic arc clipped to the local contact plane.
+    struct Spray
+    {
+        Vec origin, velocity;
+        float size, life;
+        double birth;
+        std::shared_ptr<const Material> material;
+        Layer layer;
+        Vec position(double now) const;
+    };
+
+    struct Crown
+    {
+        Vec point, normal, drift;
+        float size, speed, life;
+        std::uint32_t seed;
+        double birth;
+        std::shared_ptr<const Material> material;
+        Layer layer;
     };
 
     struct Counters
     {
         double emitted = 0, dispersed = 0, rejected = 0;
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
-        unsigned sphereLimit = 0, rayLimit = 0, dropLimit = 0;
-        unsigned spheres = 0, rays = 0, peakDrops = 0;
+        unsigned sphereLimit = 0, rayLimit = 0, dropLimit = 0, fineLimit = 0, mistLimit = 0;
+        unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
+        unsigned spheres = 0, rays = 0, splits = 0, broken = 0, invalid = 0;
+        unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
         double queryMs = 0;
     };
 
@@ -101,26 +199,53 @@ namespace Liquid
     public:
         Simulation();
         void clear();
-        bool empty() const { return mDrops.empty(); }
+        bool empty() const;
         double time() const { return mTime; }
+        std::span<const Source> sources() const { return mSources; }
         std::span<const Drop> drops() const { return mDrops; }
+        std::span<const Link> links() const { return mLinks; }
+        std::span<const Crown> crowns() const { return mCrowns; }
+        std::span<const Spray> fine() const { return mFine; }
+        std::span<const Spray> mist() const { return mMist; }
         std::span<const Contact> contacts() const { return mContacts; }
+        const Drop* find(Id id) const;
         const Counters& counters() const { return mCounters; }
+        double flying() const;
+        Options options;
 
         // beginFrame -> optional queries/emissions -> advance, once per positive game dt.
-        void beginFrame();
+        void beginFrame(const Vec& eye = {}, double recentCostMs = 0);
         Hit cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer);
         Id emit(const Emission& request);
+        Id reserveId() { return mNextId++; }
+        Id start(const Emission& request, Id reserved = 0);
+        bool reposition(Id source, const Vec& position, const Vec& velocity, bool enabled = true);
+        void stop(Id source = 0);
         void advance(const Scene& scene, float dt);
 
     private:
+        float detail(const Vec& position, float size) const;
+        void updateSources(const Scene& scene, float dt);
+        Drop* add(const Emission& e, Id emission, Kind kind, unsigned generation);
+        void link(Id first, const Drop& second, bool stream);
+        void advanceLinks(const Scene& scene);
+        void split(Drop& d);
+        void impact(const Contact& contact, const Drop& parent);
+        void spray(const Contact& c, const Drop& parent, float energy, float density);
+        void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);
 
         Counters mCounters;
+        std::vector<Source> mSources;
         std::vector<Drop> mDrops;
+        std::vector<Link> mLinks;
+        std::vector<Crown> mCrowns;
+        std::vector<Spray> mFine, mMist;
         std::vector<Contact> mContacts;
         Id mNextId = 1;
         double mTime = 0;
+        Vec mEye;
+        float mDetail = 1;
     };
 }
 

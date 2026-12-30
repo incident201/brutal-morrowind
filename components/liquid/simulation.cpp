@@ -1,9 +1,11 @@
 #include "simulation.hpp"
+#include "splash.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 #include <components/misc/constants.hpp>
 
@@ -36,25 +38,95 @@ namespace Liquid
         return std::cbrt(volume * (3e-6f / (4 * std::numbers::pi_v<float>))) * Constants::UnitsPerMeter;
     }
 
+    std::uint32_t mix(std::uint32_t seed)
+    {
+        seed ^= seed >> 16;
+        seed *= 0x7feb352du;
+        seed ^= seed >> 15;
+        seed *= 0x846ca68bu;
+        return seed ^ (seed >> 16);
+    }
+
+    Vec perpendicular(const Vec& unit)
+    {
+        Vec v = unit ^ (std::abs(unit.z()) < .9f ? Vec(0, 0, 1) : Vec(0, 1, 0));
+        v.normalize();
+        return v;
+    }
+
     Simulation::Simulation()
     {
+        mSources.reserve(Limits::sources);
         mDrops.reserve(Limits::drops);
-        mContacts.reserve(Limits::drops);
+        mLinks.reserve(Limits::links);
+        mCrowns.reserve(Limits::crowns);
+        mFine.reserve(Limits::fine);
+        mMist.reserve(Limits::mist);
+        mContacts.reserve(Limits::drops + Limits::bursts);
     }
 
     void Simulation::clear()
     {
         mTime = 0;
+        mDetail = 1;
         mCounters = {};
+        mSources.clear();
         mDrops.clear();
+        mLinks.clear();
+        mCrowns.clear();
+        mFine.clear();
+        mMist.clear();
         mContacts.clear();
     }
 
-    void Simulation::beginFrame()
+    bool Simulation::empty() const
     {
+        return mSources.empty() && mDrops.empty() && mCrowns.empty() && mFine.empty() && mMist.empty();
+    }
+
+    double Simulation::flying() const
+    {
+        double volume = 0;
+        for (const auto& d : mDrops)
+            volume += d.volume;
+        return volume;
+    }
+
+    const Drop* Simulation::find(Id id) const
+    {
+        // IDs are monotonic and compaction is stable. A recycled slot cannot revive an old link.
+        const auto it = std::ranges::lower_bound(mDrops, id, {}, &Drop::id);
+        return it != mDrops.end() && it->id == id ? &*it : nullptr;
+    }
+
+    void Simulation::beginFrame(const Vec& eye, double recentCostMs)
+    {
+        mEye = eye;
         mContacts.clear();
         mCounters.spheres = mCounters.rays = 0;
         mCounters.queryMs = 0;
+        if (options.quality == Quality::Auto)
+        {
+            if (recentCostMs > .55 || mDrops.size() > Limits::drops * 3 / 4)
+                mDetail = std::max(.28f, mDetail - .08f);
+            else if (recentCostMs < .35 && mDrops.size() < Limits::drops / 2)
+                mDetail = std::min(1.f, mDetail + .015f);
+        }
+    }
+
+    float Simulation::detail(const Vec& position, float size) const
+    {
+        // Select detail at birth. Existing particles keep their paths when the eye turns.
+        if (options.quality == Quality::High)
+            return 1;
+        if (options.quality == Quality::Medium)
+            return .68f;
+        if (options.quality == Quality::Low)
+            return .32f;
+        const float distance = (position - mEye).length();
+        const float coverage = (Constants::UnitsPerMeter * 2.f + size * 135.f) / std::max(1.f, distance);
+        const float pressure = float(mDrops.size()) / Limits::drops;
+        return mDetail * std::clamp(coverage, .15f, 1.f) * std::clamp((1.f - pressure) * 2, .1f, 1.f);
     }
 
     Hit Simulation::cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer)
@@ -79,69 +151,370 @@ namespace Liquid
         return h;
     }
 
-    Id Simulation::emit(const Emission& request)
+    namespace
     {
-        if (!request.material || !request.material->valid() || !finite(request.position) || !finite(request.velocity)
-            || !(request.volume > 0 && request.volume <= 10000))
-            return 0;
-        if (mDrops.size() == Limits::drops)
+        bool valid(const Emission& e)
         {
-            mCounters.rejected += request.volume;
+            return e.material && e.material->valid() && finite(e.position) && finite(e.velocity) && e.volume >= .1f
+                && e.volume <= 10000 && e.angle >= 0 && e.angle <= 180
+                && e.velocity.length2() < std::pow(100.f * Constants::UnitsPerMeter, 2);
+        }
+
+        void deform(Drop& d, float dt)
+        {
+            // Exact response of an underdamped spring to a constant target over this step.
+            const auto& m = *d.material;
+            Vec direction(d.velocity);
+            const float speed = direction.normalize() / Constants::UnitsPerMeter;
+            if (speed > .03f)
+                d.axis = direction;
+            const float target = 1.f
+                + m.deformation * std::min(2.5f, speed * .125f) * (1.45f - m.tension)
+                    * (d.kind == Kind::Free ? 1.35f : 1.f);
+            const float damping = 9.f + 12.f * m.tension + 4.f * m.viscosity;
+            const float omega = 24.f + 17.f * m.tension;
+            const float phase = omega * dt;
+            const float a = d.stretch - target, b = (d.stretchRate + damping * a) / omega;
+            const float decay = std::exp(-damping * dt);
+            const float offset = decay * (a * std::cos(phase) + b * std::sin(phase));
+            d.stretchRate = decay * omega * (b * std::cos(phase) - a * std::sin(phase)) - damping * offset;
+            d.stretch = std::clamp(target + offset, .64f, 4.2f);
+        }
+    }
+
+    Drop* Simulation::add(const Emission& e, Id emission, Kind kind, unsigned generation)
+    {
+        const auto max = Limits::drops - (kind == Kind::Blob ? 0 : Limits::primaryReserve);
+        if (mDrops.size() >= max)
+        {
             ++mCounters.dropLimit;
+            return nullptr;
+        }
+        auto& d = mDrops.emplace_back(Drop{ reserveId(), emission, e.position, e.velocity, e.volume, radius(e.volume),
+            e.material, e.seed, kind, e.layer, e.ignorePlayer, generation });
+        if (e.velocity.length2() > 1e-5f)
+        {
+            d.axis = e.velocity;
+            d.axis.normalize();
+        }
+        mCounters.peakDrops = std::max(mCounters.peakDrops, static_cast<unsigned>(mDrops.size()));
+        return &d;
+    }
+
+    Id Simulation::emit(const Emission& e)
+    {
+        if (!valid(e) || e.shape == Shape::Stream || e.shape == Shape::Rain)
+            return 0;
+        const Id id = reserveId();
+        if (e.shape == Shape::Burst)
+        {
+            Hit target = e.target;
+            if (target.surface == Surface::None)
+                target.point = e.position;
+            else if (!finite(target.point) || !finite(target.normal) || target.normal.normalize() < 1e-5f
+                || target.surface == Surface::Invalid || target.surface == Surface::Water)
+                return 0;
+            if (mContacts.size() >= Limits::bursts)
+            {
+                mCounters.rejected += e.volume;
+                return 0;
+            }
+            const Drop parent{ 0, id, e.position, e.velocity, e.volume, radius(e.volume), e.material, e.seed,
+                Kind::Blob, e.layer, false };
+            const Contact c{ target, id, e.velocity, e.volume, mTime, 0 };
+            if (target.surface != Surface::None)
+            {
+                mContacts.push_back(c);
+                ++mCounters.hits[static_cast<unsigned>(target.surface)];
+            }
+            impact(c, parent);
+        }
+        else if (e.shape == Shape::Cone)
+            launchCone(e, id);
+        else if (!add(e, id, Kind::Blob, 0))
+        {
+            mCounters.rejected += e.volume;
             return 0;
         }
-        const Id id = mNextId++;
-        mDrops.push_back({ id, request.position, request.velocity, request.volume, radius(request.volume),
-            request.material, request.seed, request.ignorePlayer });
-        mCounters.emitted += request.volume;
-        mCounters.peakDrops = std::max(mCounters.peakDrops, static_cast<unsigned>(mDrops.size()));
+        mCounters.emitted += e.volume;
         return id;
+    }
+
+    Id Simulation::start(const Emission& request, Id reserved)
+    {
+        if (!valid(request) || (request.shape != Shape::Stream && request.shape != Shape::Rain)
+            || !(request.rate >= 1 && request.rate <= 1000) || (request.shape == Shape::Stream && request.volume < 1))
+            return 0;
+        if (mSources.size() == Limits::sources)
+        {
+            ++mCounters.sourceLimit;
+            return 0;
+        }
+        const Id id = reserved ? reserved : reserveId();
+        if (id >= mNextId || std::ranges::find(mSources, id, &Source::id) != mSources.end())
+            return 0;
+        mSources.push_back({ id, request, request.position, request.velocity });
+        return id;
+    }
+
+    bool Simulation::reposition(Id source, const Vec& position, const Vec& velocity, bool enabled)
+    {
+        auto it = std::ranges::find(mSources, source, &Source::id);
+        if (it == mSources.end() || !finite(position) || !finite(velocity))
+            return false;
+        if (!it->enabled || !enabled
+            || (position - it->emission.position).length2() > Constants::UnitsPerMeter * Constants::UnitsPerMeter
+            || velocity * it->emission.velocity < .7f * velocity.length() * it->emission.velocity.length())
+        {
+            it->previousPosition = position;
+            it->previousVelocity = velocity;
+            it->lastDrop = 0;
+        }
+        it->emission.position = position;
+        it->emission.velocity = velocity;
+        it->enabled = enabled;
+        return true;
+    }
+
+    void Simulation::stop(Id source)
+    {
+        std::erase_if(mSources, [source](const Source& s) { return !source || source == s.id; });
+    }
+
+    void Simulation::updateSources(const Scene& scene, float dt)
+    {
+        std::erase_if(mSources, [&](const Source& s) { return !scene.active(s.emission.position); });
+        for (auto& s : mSources)
+        {
+            if (!s.enabled)
+                continue;
+            const auto& e = s.emission;
+            const bool rain = e.shape == Shape::Rain;
+            const float scale = detail(e.position, radius(e.volume));
+            // Carry ml (or fractional rain drops), not frames. Changes in LOD
+            // change the size of the next packet without changing the flow rate.
+            const double rate = rain ? e.rate : e.volume;
+            const double packet = rain ? 1 : rate / std::max(24., std::round(72. * scale));
+            const double start = s.carry;
+            const double amount = start + rate * dt;
+            const double total = std::floor(amount / packet + 1e-8);
+            s.carry = std::max(0., amount - total * packet);
+            const auto count = static_cast<unsigned>(std::min(total, double(Limits::portionsPerSource)));
+            if (total > count)
+            {
+                ++mCounters.portionLimit;
+                mCounters.rejected += (total - count) * (rain ? e.volume : packet);
+                s.lastDrop = 0;
+            }
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const float t = std::clamp(float(((total - count + i + 1) * packet - start) / rate), 0.f, dt);
+                Emission part = e;
+                const float f = t / dt;
+                part.seed = mix(e.seed + s.serial++);
+                part.position = s.previousPosition + (e.position - s.previousPosition) * f;
+                part.velocity = s.previousVelocity + (e.velocity - s.previousVelocity) * f;
+                if (rain)
+                {
+                    Random rng{ part.seed };
+                    const float angle = rng.unit() * 2 * std::numbers::pi_v<float>;
+                    const float r = std::sqrt(rng.unit()) * .75f * Constants::UnitsPerMeter;
+                    const Vec offset(std::cos(angle) * r, std::sin(angle) * r, 0);
+                    if (options.collision
+                        && cast(scene, part.position, part.position + offset, radius(part.volume), false).surface
+                            != Surface::None)
+                    {
+                        mCounters.rejected += part.volume;
+                        continue;
+                    }
+                    part.position += offset;
+                }
+                else
+                    part.volume = static_cast<float>(packet);
+                auto* d = add(part, s.id, rain ? Kind::Rain : Kind::Stream, 0);
+                if (!d)
+                {
+                    mCounters.rejected += part.volume;
+                    s.lastDrop = 0;
+                    continue;
+                }
+                d->birthOffset = t;
+                mCounters.emitted += part.volume;
+                if (!rain)
+                {
+                    if (s.lastDrop && options.surface)
+                        link(s.lastDrop, *d, true);
+                    s.lastDrop = d->id;
+                }
+            }
+            s.previousPosition = e.position;
+            s.previousVelocity = e.velocity;
+        }
+    }
+
+    void Simulation::link(Id first, const Drop& second, bool stream)
+    {
+        if (mLinks.size() >= Limits::links)
+        {
+            ++mCounters.linkLimit;
+            return;
+        }
+        const float viscosity = second.material->viscosity;
+        const float life = (stream ? .24f : .088f) + .21f * viscosity;
+        mLinks.push_back({ first, second.id, Constants::UnitsPerMeter * ((stream ? .32f : .2f) + .4f * viscosity), life,
+            mTime + second.birthOffset, stream });
+        mCounters.peakLinks = std::max(mCounters.peakLinks, unsigned(mLinks.size()));
+    }
+
+    void Simulation::advanceLinks(const Scene& scene)
+    {
+        std::erase_if(mLinks, [&](const Link& l) {
+            const auto* a = find(l.first);
+            const auto* b = find(l.second);
+            if (!options.surface || !a || !b || mTime - l.birth >= l.life)
+                return true;
+            const float length2 = (a->position - b->position).length2();
+            if (length2 > l.length * l.length
+                || (options.collision && length2 > 1.f
+                    && cast(scene, a->position, b->position, 0, a->ignorePlayer && a->age < .15f).surface
+                        != Surface::None))
+            {
+                ++mCounters.broken;
+                return true;
+            }
+            return false;
+        });
+    }
+
+    void Simulation::split(Drop& d)
+    {
+        const auto& m = *d.material;
+        if (!options.deformation || d.kind != Kind::Blob || d.volume < 8.f || d.splits >= 3 || m.breakup <= 0
+            || d.stretch < 1.f + .68f * (1.f - m.breakup)
+            || d.age < (.04f + .13f * m.viscosity + .06f * (1 - m.breakup)) * (d.splits + 1))
+            return;
+
+        Random rng{ mix(d.seed + 17 * d.splits) };
+        const Vec side = perpendicular(d.axis);
+        const Vec up = d.axis ^ side;
+        const float amount = d.volume * m.breakup * rng.between(.048f, .104f);
+        const float r = radius(amount) * 1000.f / Constants::UnitsPerMeter;
+        if (r < m.minRadius)
+            return;
+        const Vec direction = side * rng.between(-1.f, 1.f) + up * rng.between(-1.f, 1.f);
+        Emission tail;
+        tail.position = d.position;
+        tail.velocity = Vec(d.velocity) * rng.between(.74f, .91f) + direction * (Constants::UnitsPerMeter * .65f);
+        tail.volume = amount * std::pow(std::min(1.f, m.maxRadius / r), 3.f);
+        tail.layer = d.layer;
+        tail.material = d.material;
+        tail.seed = mix(rng.state);
+        tail.ignorePlayer = d.ignorePlayer;
+        ++d.splits;
+        if (auto* child = add(tail, d.emission, Kind::Free, 1))
+        {
+            child->age = d.age;
+            child->stretch = d.stretch;
+            d.volume -= tail.volume;
+            d.size = radius(d.volume);
+            d.stretchRate -= 4.f;
+            ++mCounters.splits;
+            if (options.surface)
+                link(d.id, *child, false);
+        }
     }
 
     bool Simulation::move(const Scene& scene, Drop& d, float dt)
     {
-        // Bound chord error for long frames. Every chord is swept, including the last one.
-        const float span = std::min(dt, d.material->lifetime - d.age);
+        const float delay = d.birthOffset;
+        d.birthOffset = 0;
+        const float span = std::min(dt - delay, d.material->lifetime - d.age);
+        if (span <= 0)
+            return d.age < d.material->lifetime;
         const unsigned steps = std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
         const float step = span / steps;
+        // Narrow streams and secondary droplets may fall back to swept rays;
+        // the primary blob never advances over an unchecked segment.
+        const bool major = d.kind == Kind::Blob;
         for (unsigned i = 0; i < steps; ++i)
         {
             const Vec from(d.position);
             const Vec velocity(d.velocity);
             integrate(d, step);
             const Vec to(d.position);
-            const auto h = cast(scene, from, to, d.size, d.ignorePlayer && d.age < .15f);
-            if (h.surface != Surface::None)
+            if (options.collision)
             {
-                ++mCounters.hits[static_cast<unsigned>(h.surface)];
-                if (h.surface != Surface::Invalid)
+                const bool sphere = major
+                    || (d.kind == Kind::Stream && d.size > .45f
+                        && mCounters.spheres < Limits::spheres - Limits::primaryReserve / 2);
+                const float size = sphere ? d.size : 0;
+                const auto h = cast(scene, from, to, size, d.ignorePlayer && d.age < .15f);
+                if (h.surface != Surface::None)
                 {
-                    // A sphere cast reports the point on the receiver, not the centre.
+                    ++mCounters.hits[static_cast<unsigned>(h.surface)];
+                    if (h.surface == Surface::Invalid || !scene.active(h.point))
+                    {
+                        ++mCounters.invalid;
+                        return false;
+                    }
+                    // A sphere cast reports the point on the receiver, not its centre.
                     const Vec delta = to - from;
                     const float f = std::clamp(
-                        ((h.point + h.normal * d.size - from) * delta) / std::max(1e-10f, delta.length2()), 0.f, 1.f);
-                    mContacts.push_back({ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
-                        mTime + (i + f) * step });
+                        ((h.point + h.normal * size - from) * delta) / std::max(1e-10f, delta.length2()), 0.f, 1.f);
+                    const Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
+                        mTime + delay + (i + f) * step, d.generation };
+                    mContacts.push_back(c);
+                    if (h.surface != Surface::Water)
+                    {
+                        d.age += step * f;
+                        impact(c, d);
+                        d.volume = 0;
+                    }
+                    return false;
                 }
-                return false;
             }
             d.age += step;
             if (!scene.active(to))
                 return false;
         }
-        return d.age < d.material->lifetime;
+        if (d.age >= d.material->lifetime)
+            return false;
+        if (options.deformation)
+            deform(d, span);
+        else
+        {
+            d.stretch = 1;
+            d.stretchRate = 0;
+        }
+        split(d);
+        return true;
     }
 
     void Simulation::advance(const Scene& scene, float dt)
     {
         if (!(dt > 0) || !std::isfinite(dt))
             return;
-        std::erase_if(mDrops, [&](Drop& d) {
-            if (move(scene, d, dt))
-                return false;
-            mCounters.dispersed += d.volume;
-            return true;
-        });
+        updateSources(scene, dt);
+        // Keep storage stable while resolving contacts. New children enter the next update.
+        const auto count = mDrops.size();
+        for (bool primary : { true, false })
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                auto& d = mDrops[i];
+                if ((d.kind == Kind::Blob) != primary)
+                    continue;
+                if (!move(scene, d, dt))
+                {
+                    mCounters.dispersed += d.volume;
+                    d.volume = 0;
+                }
+            }
+        std::erase_if(mDrops, [](const Drop& d) { return d.volume <= 0; });
         mTime += dt;
+        advanceLinks(scene);
+        const auto expired = [this](const auto& particle) { return mTime >= particle.birth + particle.life; };
+        std::erase_if(mCrowns, expired);
+        std::erase_if(mFine, expired);
+        std::erase_if(mMist, expired);
     }
 }
