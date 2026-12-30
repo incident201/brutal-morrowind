@@ -101,6 +101,9 @@ namespace Liquid
         // Adjacent trail segments share a bisecting plane at the sample.
         Vec startPlane, endPlane;
         float startWidth = 1;
+        // On inclines the first UV axis follows gravity. This is the
+        // fraction of the footprint that drains across the impact site.
+        float drainage = 0;
         std::array<Overlap, 2> covers{};
         bool continued = false;
         bool pool() const { return !wetting.index && !wetting.small; }

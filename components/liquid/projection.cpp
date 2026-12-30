@@ -357,8 +357,22 @@ namespace Liquid
         }
         const Vec side = perpendicular(spot.normal);
         const float rotation = float(spot.seed % 1024) * .006135923f;
-        const Vec tangent
+        Vec tangent
             = e.index ? spot.point - e.from : side * std::cos(rotation) + (spot.normal ^ side) * std::sin(rotation);
+        float drainage = 0;
+        if (!e.index && !e.small)
+        {
+            const auto& m = *spot.material;
+            Vec down = spot.normal * spot.normal.z() - Vec(0, 0, 1);
+            const float grade = down.normalize();
+            // Small slopes still show the radial impact pattern. On a
+            // wall the thinner film below the hit feeds the main rivulet.
+            const float weight = std::clamp((grade - .17f) / .62f, 0.f, 1.f);
+            drainage = weight * weight * (3.f - 2.f * weight) * std::min(1.f, m.gravity)
+                * std::min(1.f, m.flowSpeed * 6.f) * std::min(1.f, m.flowLength * 5.f);
+            if (drainage > 0)
+                tangent = down;
+        }
         const float extent = scale + halfLength;
         const auto clip = Projector::project(mPositions, mTriangles, centre, spot.normal, tangent, extent * 2,
             scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5);
@@ -413,6 +427,7 @@ namespace Liquid
         Decal decal{ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
             unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis, axis,
             axis };
+        decal.drainage = drainage;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
                 if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)

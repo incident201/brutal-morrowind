@@ -102,6 +102,38 @@ namespace
             EXPECT_EQ(c.index, Decal::none);
     }
 
+    TEST(LiquidDecals, SlopingFilmHasADownhillFrameIndependentOfSeed)
+    {
+        struct Ramp final : Receiver
+        {
+            void collect(Area& area) override
+            {
+                const Vec x(meter, 0, 0), y(0, .6f * meter, -.8f * meter);
+                area.add({ -x - y, x - y, x + y });
+                area.add({ -x - y, x + y, -x + y });
+            }
+        } ramp;
+        const Vec down(0, .6f, -.8f);
+        for (auto seed : { 407u, 991u, 182u })
+        {
+            Simulation sim;
+            Projection p;
+            sim.options.secondary = false;
+            auto e = ramp.burst();
+            e.target.normal.set(0, .8f, .6f);
+            e.seed = seed;
+            sim.emit(e);
+            sim.advance(ramp, .02f);
+            p.update(sim, ramp);
+            ASSERT_EQ(p.decals().size(), 1);
+            const auto& d = p.decals()[0];
+            EXPECT_GT(d.axis * down, .9999f);
+            EXPECT_GT(d.drainage, .99f);
+            for (const auto& v : p.vertices())
+                EXPECT_NEAR(v.uv.x(), (v.position - d.centre) * d.axis, .0001f);
+        }
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;
@@ -115,6 +147,7 @@ namespace
         p.update(sim, world);
         ASSERT_EQ(sim.patches().size(), 1);
         ASSERT_EQ(p.decals().size(), 1);
+        EXPECT_EQ(p.decals()[0].drainage, 0.f);
         ASSERT_FALSE(p.vertices().empty());
         const auto v = p.vertices()[0];
         for (const auto& vertex : p.vertices())
