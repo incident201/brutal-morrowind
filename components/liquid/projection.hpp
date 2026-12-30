@@ -10,6 +10,7 @@
 #include <limits>
 
 #include <osg/Vec2f>
+#include <osg/Vec4f>
 
 namespace Liquid
 {
@@ -115,6 +116,22 @@ namespace Liquid
     {
         Vec position, normal;
         osg::Vec2f uv;
+    };
+
+    // Cross sections in the impact's downhill frame. Within the projection
+    // the impact and its supported channel can be shaded as one surface.
+    // Beyond it, or across a change of receiver plane, the clipped strips
+    // continue to follow the collision samples in world space.
+    struct FlowProfile
+    {
+        static constexpr unsigned samples = 32;
+        static constexpr float reach = 1.5f;
+        // Lateral offset and half width in radii, arrival time since impact,
+        // and continuous position along the chain of supporting hits.
+        std::array<osg::Vec4f, samples> sections;
+        float front = 0, speed = 0;
+        double arrival = 0;
+        bool build(const SurfacePatch& patch, const Decal& root);
     };
 
     struct ProjectionStats

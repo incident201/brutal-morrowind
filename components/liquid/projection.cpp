@@ -33,6 +33,52 @@ namespace Liquid
         }
     }
 
+    bool FlowProfile::build(const SurfacePatch& patch, const Decal& root)
+    {
+        if (!root.pool() || root.drainage < .65f || !patch.count || root.radius() <= 0
+            || patch.id != root.wetting.spot.id)
+            return false;
+        const Vec side = root.normal ^ root.axis;
+        const float radius = root.radius();
+        float x = 0;
+        unsigned written = 0;
+        double previous = patch.birth;
+        osg::Vec4f a(0, patch.trail.front().size / radius, 0, 0);
+        for (unsigned i = 0; i < patch.count && written < samples; ++i)
+        {
+            const auto& hit = patch.trail[i];
+            const Vec v = hit.point - patch.point;
+            const float next = v * root.axis / radius;
+            const float lateral = v * side / radius;
+            // A chart must be single-valued, coplanar and inside the
+            // projected receiver. Never interpolate across a turn or a lip.
+            if (next <= x + 1.e-4f || std::abs(lateral) > .69f || std::abs(v * root.normal) > .22f
+                || hit.normal * root.normal < .987f)
+            {
+                if (x < 1.20f)
+                    return false;
+                break;
+            }
+            const auto transit = std::clamp(float(hit.wetted - previous), .008f, .36f);
+            front = next;
+            speed = (next - x) / transit;
+            arrival = hit.wetted + transit;
+            const osg::Vec4f b(lateral, hit.size / radius, float(hit.wetted - patch.birth), float(i + 1));
+            while (written < samples)
+            {
+                const float along = reach * written / (samples - 1);
+                if (along > next)
+                    break;
+                sections[written++] = a + (b - a) * ((along - x) / (next - x));
+            }
+            x = next;
+            a = b;
+            previous = hit.wetted;
+        }
+        std::fill(sections.begin() + written, sections.end(), a);
+        return true;
+    }
+
     bool Area::add(const Triangle& t)
     {
         if (triangles.size() >= Limits::areaTriangles)
