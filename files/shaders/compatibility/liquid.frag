@@ -44,11 +44,13 @@ vec4 lensTap(vec2 pixel)
 
 vec4 throughDrop(vec3 V, vec3 N, float radius, float fresnel)
 {
+    if (radius <= 0.0 || !liquidRefraction || isReflection)
+        return vec4(0.0);
     vec2 scale = pixelScale();
     float size = radius * scale.y;
-    float amount = smoothstep(1.6, 6.0, size) * (1.0 - fresnel)
+    float amount = smoothstep(10.0, 20.0, size) * (1.0 - fresnel)
         * smoothstep(0.0, 0.56, tint.a) * (1.0 - smoothstep(0.78, 1.0, tint.a));
-    if (!liquidRefraction || isReflection || amount < 0.005)
+    if (amount < 0.005)
         return vec4(0.0);
 
     // Approximate the second interface by the local radius of the lobe
@@ -94,11 +96,14 @@ vec4 filmTap(vec2 offset, vec2 dz)
     return vec4(sampleOpaqueColorTex(uv).rgb, 1.0) * weight;
 }
 
-vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density)
+vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density, float pixels)
 {
+    if (pixels <= 16.0 || !liquidRefraction || isReflection)
+        return lit;
     vec2 scale = pixelScale();
-    float amount = smoothstep(0.025, 0.71, height * scale.y) * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
-    if (amount < 0.01 || isReflection || !liquidRefraction)
+    float amount = smoothstep(16.0, 32.0, pixels) * smoothstep(0.025, 0.71, height * scale.y)
+        * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
+    if (amount < 0.01)
         return lit;
 
     // Intersect the refracted ray with the receiver. A short four-tap
@@ -477,7 +482,10 @@ void main()
     }
 #endif
 #if @liquidPass == 4
-    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density);
+    // Measure the narrow dimension of the growing footprint in screen
+    // pixels. Thin runoff, distant pools and edge-on surfaces need no taps.
+    float pixels = trail ? 0.0 : reach * inversesqrt(max(1.e-10, max(dot(st1, st1), dot(st2, st2))));
+    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density, pixels);
 #endif
     gl_FragData[0] = lit;
 }

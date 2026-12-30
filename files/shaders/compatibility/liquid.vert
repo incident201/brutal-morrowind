@@ -72,7 +72,7 @@ void main()
     vec3 axis = liquidAxis.xyz;
     vec3 side = normalize(cross(axis, abs(axis.z) < 0.9 ? vec3(0,0,1) : vec3(0,1,0)));
     vec3 up = cross(axis, side);
-    float s = liquidAxis.w;
+    float s = abs(liquidAxis.w);
     float phase = optics.w;
     float amount = clamp(abs(s - 1.0), 0.0, 1.0);
     vec3 distorted = n;
@@ -81,7 +81,7 @@ void main()
     // Transform its normal by each inverse transpose in the same order.
     // Only the larger volumes can resolve these lobes.
     shapeUv.x = smoothstep(0.65, 2.45, liquidOffset.w);
-    shapeUv.y = liquidOffset.w * inversesqrt(s);
+    shapeUv.y = liquidAxis.w > 0.0 ? liquidOffset.w * inversesqrt(s) : 0.0;
     float strength = amount * shapeUv.x;
     if (strength > 0.0)
     {

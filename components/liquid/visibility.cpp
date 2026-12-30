@@ -1,5 +1,7 @@
 #include "visibility.hpp"
 
+#include <numbers>
+
 namespace Liquid
 {
     Visibility::Visibility(const Vec& origin, const Vec& forward, const Vec& right, const osg::Matrixd& projection,
@@ -32,6 +34,30 @@ namespace Liquid
         for (const Vec& side : mSides)
             if (side * relative < -extent)
                 return false;
+        return true;
+    }
+
+    LensBudget::LensBudget(const Options& options)
+        : mBudget(!options.refraction || options.quality == Quality::Low
+                  ? 0.f
+                  : Limits::lensPixels * (options.quality == Quality::Medium ? .5f : 1.f))
+    {
+    }
+
+    bool LensBudget::claim(float minor, float major, float opacity)
+    {
+        if (mBudget == 0 || minor <= 10.f || opacity <= .05f || opacity >= .99f)
+            return false;
+        const float area = std::numbers::pi_v<float> * minor * major;
+        // A single close-up can cover more than this target by itself.
+        // Keep its refraction, but never stack other lenses over it.
+        if (mCount >= Limits::lenses || (mCount && mCoverage + area > mBudget))
+        {
+            ++mSkipped;
+            return false;
+        }
+        mCoverage += area;
+        ++mCount;
         return true;
     }
 }

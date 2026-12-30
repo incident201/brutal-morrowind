@@ -267,7 +267,7 @@ namespace MWRender
         // Return how much of each stream packet is already covered by this
         // connection. An isolated end keeps its cap as the neck breaks.
         float neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, const Drop* next, float life,
-            float limit, bool stream, const Visibility& view)
+            float limit, bool stream, const Visibility& view, LensBudget& lenses)
         {
             Vec dir(end - Vec(a.position));
             const float length = dir.normalize();
@@ -283,6 +283,9 @@ namespace MWRender
             const float necking = std::sqrt(life * std::max(0.f, 1 - length / limit));
             const osg::Vec4f tint(m.color, m.opacity * std::min(1.f, life * 4.f));
             const auto props = optics(sim, m, a.layer, a.age, stream ? 1.f : 0.f);
+            const float distance = std::min(view.depth(a.position), view.depth(end));
+            const float width = view.pixels(.59f * size, distance);
+            const bool lens = stream && lenses.claim(width, width + .5f * view.pixels(length, distance), tint.a());
             const float phase = stream ? std::fmod(sim.time() * 38., 2. * pi) : 0.f;
             const float ripple = stream ? m.deformation * (1.f - .8f * m.viscosity) : 0.f;
             for (unsigned i = 0; i < tubeRings; ++i)
@@ -308,8 +311,8 @@ namespace MWRender
                 {
                     const float t = j * (2 * pi / tubeSides);
                     const Vec radial = right * std::cos(t) + up * std::sin(t);
-                    b.vertex(
-                        p + radial * radius, radial - axis * (tilt + h * (stream ? .04f : .22f)), tint, props, radius);
+                    b.vertex(p + radial * radius, radial - axis * (tilt + h * (stream ? .04f : .22f)), tint, props,
+                        lens ? radius : 0.f);
                 }
                 if (i)
                     joinRings(b, base - tubeSides, tubeSides);
@@ -472,7 +475,7 @@ namespace MWRender
         }
 
         void fillDrops(const Simulation& sim, const Visibility& view, LiquidRenderStats& stats,
-            const std::array<float, Limits::drops>& connections)
+            const std::array<float, Limits::drops>& connections, LensBudget& lenses)
         {
             ordered.clear();
             drops.begin();
@@ -487,6 +490,21 @@ namespace MWRender
                     ordered.push_back({ z, i });
             }
             std::sort(ordered.begin(), ordered.end(), backToFront);
+            // Spend the screen budget front to back while keeping exactly
+            // one back-to-front instance batch for alpha blending.
+            std::array<bool, Limits::drops> transmit{};
+            if (drops.instanced && sim.options.refraction && sim.options.quality != Quality::Low)
+            {
+                for (auto it = ordered.rbegin(); it != ordered.rend(); ++it)
+                {
+                    const auto& d = all[it->index];
+                    const float radius = view.pixels(d.size, it->depth);
+                    const float width = radius / std::sqrt(d.stretch);
+                    const float length = radius * d.stretch;
+                    const float alpha = d.material->opacity * std::min(1.f, 2.f - connections[it->index]);
+                    transmit[it->index] = lenses.claim(width, std::max(width, length), alpha);
+                }
+            }
             for (const auto& entry : ordered)
             {
                 const auto& d = all[entry.index];
@@ -498,8 +516,11 @@ namespace MWRender
                 const float size = d.size * scale;
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
-                const osg::Vec4f axis
-                    = drops.instanced ? osg::Vec4f(d.axis, d.stretch) : osg::Vec4f(Vec(d.velocity), .06f / meter);
+                // Stretch is positive. Its sign on the GPU selects the lens
+                // path without an extra attribute or a second draw.
+                const osg::Vec4f axis = drops.instanced
+                    ? osg::Vec4f(d.axis, transmit[entry.index] ? d.stretch : -d.stretch)
+                    : osg::Vec4f(Vec(d.velocity), .06f / meter);
                 drops.instance(d.position, size, osg::Vec4f(m.color, m.opacity * fade), axis,
                     optics(sim, m, d.layer, d.age, phase), size * (drops.instanced ? thickness * 1.85f : 7.f));
             }
@@ -805,6 +826,7 @@ namespace MWRender
         {
             auto start = Clock::now();
             refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
+            LensBudget lenses(sim.options);
             fillWet(sim, projection, stats);
             stats.wetMs = elapsed(start);
             start = Clock::now();
@@ -820,7 +842,8 @@ namespace MWRender
                     if (!a || !z)
                         continue;
                     const float weight = neck(sheet, sim, *a, z->position, z,
-                        std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream, view);
+                        std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream, view,
+                        lenses);
                     if (l.stream)
                     {
                         connections[a - base] += weight;
@@ -830,8 +853,8 @@ namespace MWRender
                 for (const auto& source : sim.sources())
                     if (source.connected)
                         if (const auto* a = sim.find(source.lastDrop))
-                            connections[a - base]
-                                += neck(sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view);
+                            connections[a - base] += neck(
+                                sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view, lenses);
                 for (const auto& c : sim.crowns())
                     crown(sheet, sim, c, view);
             }
@@ -839,7 +862,10 @@ namespace MWRender
             drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
             start = Clock::now();
-            fillDrops(sim, view, stats, connections);
+            fillDrops(sim, view, stats, connections, lenses);
+            stats.lenses = lenses.count();
+            stats.lensPixels = lenses.coverage();
+            stats.lensLimit = lenses.skipped();
             fillSpray(sim, view, stats);
             stats.sortMs = elapsed(start);
         }

@@ -235,6 +235,7 @@ namespace MWRender
             result += std::format("\n{} decals ({} vertices, {} pending, {} skipped), {} batches / {} triangles [{}]",
                 mProjection.decals().size(), mProjection.vertices().size(), p.queued, p.skipped, r.batches, r.triangles,
                 r.instanced ? "instanced" : "quads");
+            result += std::format("\n{} lenses (~{:.0f} px, {} over budget)", r.lenses, r.lensPixels, r.lensLimit);
             result += mDiagnostics.timing();
             const auto bytes = storage();
             result += std::format(

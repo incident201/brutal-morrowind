@@ -27,6 +27,22 @@ namespace Liquid
         std::array<Vec, 4> mSides;
         float mFar, mFocal;
     };
+
+    // Limit screen reads independently of simulation detail and batch size.
+    // Semi-axes and coverage estimates are in pixels of the player's view.
+    class LensBudget
+    {
+    public:
+        explicit LensBudget(const Options& options);
+        bool claim(float minor, float major, float opacity);
+        unsigned count() const { return mCount; }
+        float coverage() const { return mCoverage; }
+        unsigned skipped() const { return mSkipped; }
+
+    private:
+        unsigned mCount = 0, mSkipped = 0;
+        float mCoverage = 0, mBudget;
+    };
 }
 
 #endif

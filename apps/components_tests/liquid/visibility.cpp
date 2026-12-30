@@ -34,4 +34,33 @@ namespace
         EXPECT_TRUE(view.intersects(eye + Vec(-100, -130, 130), 1));
         EXPECT_FALSE(view.intersects(eye + Vec(-100, 0, -60), 1));
     }
+
+    TEST(LiquidView, ScreenBudgetRejectsSmallAndRedundantLenses)
+    {
+        Options opts;
+        LensBudget lenses(opts);
+        EXPECT_FALSE(lenses.claim(10, 100, .6f));
+        EXPECT_FALSE(lenses.claim(30, 30, 0));
+        EXPECT_FALSE(lenses.claim(30, 30, 1));
+        EXPECT_TRUE(lenses.claim(164, 164, .6f));
+        EXPECT_FALSE(lenses.claim(164, 164, .6f));
+        EXPECT_TRUE(lenses.claim(40, 50, .6f));
+        EXPECT_EQ(lenses.count(), 2u);
+        EXPECT_EQ(lenses.skipped(), 1u);
+        EXPECT_LE(lenses.coverage(), Limits::lensPixels);
+
+        LensBudget crowded(opts);
+        for (unsigned i = 0; i < Limits::lenses; ++i)
+            EXPECT_TRUE(crowded.claim(12, 12, .5f));
+        EXPECT_FALSE(crowded.claim(12, 12, .5f));
+
+        LensBudget closeUp(opts);
+        EXPECT_TRUE(closeUp.claim(350, 350, .6f));
+        EXPECT_FALSE(closeUp.claim(12, 12, .6f));
+        opts.refraction = false;
+        EXPECT_FALSE(LensBudget(opts).claim(350, 350, .6f));
+        opts.refraction = true;
+        opts.quality = Quality::Low;
+        EXPECT_FALSE(LensBudget(opts).claim(350, 350, .6f));
+    }
 }

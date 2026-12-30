@@ -29,6 +29,7 @@ namespace Liquid
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
         static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
         static constexpr unsigned traces = 1536, debugLines = 4096;
+        static constexpr unsigned lenses = 48, lensPixels = 128 * 1024;
     };
 
     using Id = std::uint64_t;
