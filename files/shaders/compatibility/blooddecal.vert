@@ -5,6 +5,7 @@ varying vec3 bloodViewPos;
 uniform float bloodFade;
 uniform float bloodDry;
 uniform bool bloodVertexData;
+uniform vec2 bloodSplatTime;
 varying vec3 bloodParameters;
 void main()
 {
@@ -13,5 +14,13 @@ void main()
     gl_ClipVertex = viewPos;
     bloodViewPos = viewPos.xyz;
     bloodUV = gl_MultiTexCoord0.xy;
-    bloodParameters = bloodVertexData ? gl_Color.rgb : vec3(bloodFade, bloodDry, 1.0);
+    if (bloodVertexData)
+    {
+        // Signed wash/dry offsets, opacity and rain rate (zero under cover).
+        vec4 stamp = gl_MultiTexCoord1;
+        vec2 progress = stamp.xy + bloodSplatTime * vec2(stamp.w, 1.0);
+        bloodParameters = vec3(smoothstep(0.0, 1.0, progress), stamp.z);
+    }
+    else
+        bloodParameters = vec3(bloodFade, bloodDry, 1.0);
 }

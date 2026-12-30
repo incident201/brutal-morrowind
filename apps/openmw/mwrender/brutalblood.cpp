@@ -21,6 +21,7 @@
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/decalprojector.hpp>
 #include <components/sceneutil/depth.hpp>
+#include <components/sceneutil/statesetupdater.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
@@ -131,6 +132,7 @@ namespace MWRender
 
         // Exterior splatters wash away in about an hour of rain.
         constexpr double SplatWashHours = 1.;
+        constexpr double DryStartHours = .1, DryDurationHours = 3.;
 
         double washHours(Mark mark)
         {
@@ -682,16 +684,60 @@ namespace MWRender
         }
     }
 
+    // All visible splats share one worldspace and one rain clock. Their saved
+    // wash amounts stay authoritative when geometry is unloaded or recreated.
+    class BrutalBlood::SplatClock final : public SceneUtil::StateSetUpdater
+    {
+    public:
+        void advance(double hour, double rain, bool empty)
+        {
+            // Keep float shader times relative even in very old saves.
+            if (empty)
+            {
+                mOrigin = hour;
+                mRain = 0.;
+            }
+            else
+                mRain += rain;
+            mTime.set(float(mRain), float((hour - mOrigin) / DryDurationHours));
+        }
+
+        osg::Vec4f parameters(const Splat& splat) const
+        {
+            const double duration = washHours(splat.mark);
+            const double rate = splat.exposure == RainExposure::Exposed ? 1. / duration : 0.;
+            return osg::Vec4f(float(splat.wash / duration - mRain * rate),
+                float((mOrigin - splat.hour - DryStartHours) / DryDurationHours),
+                splat.mark == Mark::Imported ? 1.f : splat.opacity, float(rate));
+        }
+
+        void setDefaults(osg::StateSet* state) override
+        {
+            state->addUniform(new osg::Uniform("bloodSplatTime", osg::Vec2f()));
+        }
+
+        void apply(osg::StateSet* state, osg::NodeVisitor*) override
+        {
+            state->getUniform("bloodSplatTime")->set(mTime);
+        }
+
+    private:
+        double mOrigin = 0., mRain = 0.;
+        osg::Vec2f mTime;
+    };
+
     BrutalBlood::BrutalBlood(
         Resource::ResourceSystem* resourceSystem, osg::Group* parent, EffectManager* effects, SceneAccess access)
         : mResourceSystem(resourceSystem)
         , mParent(parent)
         , mSplatRoot(new osg::Group)
+        , mSplatClock(new SplatClock)
         , mEffects(effects)
         , mAccess(std::move(access))
     {
         mSplatRoot->setName("Brutal blood splatters");
         mSplatRoot->setNodeMask(Mask_Effect);
+        mSplatRoot->addUpdateCallback(mSplatClock);
         mParent->addChild(mSplatRoot);
         mStyleAvailable.fill(-1);
         sInstance = this;
@@ -754,7 +800,7 @@ namespace MWRender
         state->addUniform(
             new osg::Uniform("bloodFeather", surface == DecalSurface::Weapon || surface == DecalSurface::Wound), flags);
         state->addUniform(new osg::Uniform("bloodScale", 1.f), flags);
-        state->addUniform(new osg::Uniform("bloodVertexData", false), flags);
+        state->addUniform(new osg::Uniform("bloodVertexData", surface == DecalSurface::World), flags);
         state->addUniform(new osg::Uniform("bloodFogPass", false), flags);
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(state, false);
         mResourceSystem->getSceneManager()->recreateShaders(geometry, "blooddecal");
@@ -999,7 +1045,7 @@ namespace MWRender
     float BrutalBlood::markDry(double age)
     {
         // Wet for a few minutes, dark and dry after a few hours.
-        return smooth(float((age - .1) / 3.));
+        return smooth(float((age - DryStartHours) / DryDurationHours));
     }
 
     BrutalBlood::ItemBlood* BrutalBlood::item(ESM::RefNum key)
@@ -1562,13 +1608,11 @@ namespace MWRender
         geometry->setCullingActive(true);
         // The material goes on before the mesh enters the scene: never a plain white quad.
         const double hour = now();
-        const double age = hour - splat.hour;
-        const float fade = smooth(float(splat.wash / washHours(splat.mark)));
-        const float dry = markDry(age);
         Built built;
+        built.parameters = mSplatClock->parameters(splat);
         osg::ref_ptr<osg::StateSet> look;
         if (splat.mark == Mark::Imported)
-            look = state(splat.style, fade, dry);
+            look = state(splat.style, 0.f, 0.f);
         else
         {
             // Sixteen deterministic masks per surface/style replace one texture
@@ -1588,16 +1632,11 @@ namespace MWRender
                 {
                     osg::ref_ptr<osg::StateSet> created = new osg::StateSet(*mProceduralState, osg::CopyOp::SHALLOW_COPY);
                     created->setTextureAttributeAndModes(0, decalTexture(*mResourceSystem, image), flags);
-                    created->addUniform(new osg::Uniform("bloodVertexData", true), flags);
                     it = mProceduralLooks.insert_or_assign(key, std::move(created)).first;
                 }
             }
             if (it != mProceduralLooks.end())
                 look = it->second;
-            built.procedural = true;
-            built.fade = fade;
-            built.dry = dry;
-            built.opacity = splat.opacity;
             if (splat.mark == Mark::Pool && poolScale(splat, hour) < 1.f)
             {
                 // Keep changing UV scale out of the immutable static batches, but
@@ -1605,9 +1644,9 @@ namespace MWRender
                 // never blocks MainThread at TransparentBin endDynamicDrawBlock.
                 built.growth = new osg::Uniform("bloodScale", poolScale(splat, hour));
                 built.growth->setDataVariance(osg::Object::STATIC);
-                osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
-                color->push_back(osg::Vec4f(fade, dry, splat.opacity, 1.f));
-                geometry->setColorArray(color, osg::Array::BIND_OVERALL);
+                osg::ref_ptr<osg::Vec4Array> parameters = new osg::Vec4Array;
+                parameters->assign(vertices->size(), built.parameters);
+                geometry->setTexCoordArray(1, parameters, osg::Array::BIND_PER_VERTEX);
             }
         }
         if (!look)
@@ -1636,8 +1675,6 @@ namespace MWRender
             markBucketDirty(built.node.get());
             mSplatBatchesDirty = true;
         }
-        built.fadeLevel = int(std::lround(fade * FadeLevels));
-        built.dryLevel = int(std::lround(dry * DryLevels));
         mBuilt.emplace(splat.id, std::move(built));
         ++mBuiltCount;
     }
@@ -1673,7 +1710,7 @@ namespace MWRender
             osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
             osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
-            osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
+            osg::ref_ptr<osg::Vec4Array> parameters = new osg::Vec4Array;
             std::vector<osg::BoundingBoxf> bounds;
             osg::Vec3f origin;
             osg::ref_ptr<osg::StateSet> state;
@@ -1722,7 +1759,7 @@ namespace MWRender
             {
                 target->positions->push_back(positions[i] + osg::Vec3f(origin) - target->origin);
                 target->uvs->push_back(uvs[i]);
-                target->colors->push_back(osg::Vec4f(built.fade, built.dry, built.opacity, 1.f));
+                target->parameters->push_back(built.parameters);
             }
         }
         const auto buildBucketNodes = [](std::map<osg::StateSet*, std::vector<Batch>>& stateBatches) {
@@ -1735,7 +1772,7 @@ namespace MWRender
                     geometry->setUseVertexBufferObjects(true);
                     geometry->setVertexArray(batch.positions);
                     geometry->setTexCoordArray(0, batch.uvs, osg::Array::BIND_PER_VERTEX);
-                    geometry->setColorArray(batch.colors, osg::Array::BIND_PER_VERTEX);
+                    geometry->setTexCoordArray(1, batch.parameters, osg::Array::BIND_PER_VERTEX);
                     geometry->setStateSet(batch.state);
                     geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, batch.positions->size()));
                     osg::ref_ptr<osg::MatrixTransform> node
@@ -1996,6 +2033,7 @@ namespace MWRender
             mSteps.clear();
             return;
         }
+        mSplatClock->advance(hour, rain, mBuilt.empty());
         if (mRealTime >= mNextContactScan)
         {
             mNextContactScan = mRealTime + .12f;
@@ -2033,7 +2071,8 @@ namespace MWRender
             }
             if (built == mBuilt.end())
             {
-                if (distance > BuildRange || builds >= 4
+                // The immutable wash rate needs a definitive shelter result.
+                if (splat.exposure == RainExposure::Unchecked || distance > BuildRange || builds >= 4
                     || (builds > 0 && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(3)))
                     continue;
                 auto retry = mRetryAt.find(splat.id);
@@ -2041,45 +2080,6 @@ namespace MWRender
                     continue;
                 buildSplat(splat);
                 ++builds;
-                built = mBuilt.find(splat.id);
-                if (built == mBuilt.end())
-                    continue;
-            }
-            const double age = hour - splat.hour;
-            const float fade = smooth(float(splat.wash / washHours(splat.mark)));
-            const float dry = markDry(age);
-            const int fadeLevel = int(std::lround(fade * FadeLevels));
-            const int dryLevel = int(std::lround(dry * DryLevels));
-            if (fadeLevel != built->second.fadeLevel || dryLevel != built->second.dryLevel)
-            {
-                auto& stamp = built->second;
-                if (stamp.procedural)
-                {
-                    stamp.fade = fade;
-                    stamp.dry = dry;
-                    if (stamp.growth)
-                    {
-                        // Ageing is infrequent. Replace the color-bearing
-                        // geometry without touching the draw thread's arrays.
-                        auto* node = static_cast<osg::MatrixTransform*>(stamp.node.get());
-                        auto* previous = static_cast<osg::Geometry*>(node->getChild(0));
-                        osg::ref_ptr<osg::Geometry> next = new osg::Geometry(*previous, osg::CopyOp::SHALLOW_COPY);
-                        osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
-                        color->push_back(osg::Vec4f(fade, dry, stamp.opacity, 1.f));
-                        next->setColorArray(color, osg::Array::BIND_OVERALL);
-                        mDeferredDrops[mDeferredDropSlot].emplace_back(previous);
-                        node->replaceChild(previous, next);
-                    }
-                }
-                else if (auto* stateSet = state(splat.style, fade, dry))
-                    stamp.node->setStateSet(stateSet);
-                if (!stamp.growth)
-                {
-                    markBucketDirty(stamp.node.get());
-                    mSplatBatchesDirty = true;
-                }
-                built->second.fadeLevel = fadeLevel;
-                built->second.dryLevel = dryLevel;
             }
         }
         rebuildSplatBatches();

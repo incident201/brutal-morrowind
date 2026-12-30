@@ -10,6 +10,7 @@
 #include <osg/MatrixTransform>
 #include <osg/StateSet>
 #include <osg/Vec3f>
+#include <osg/Vec4f>
 
 #include <array>
 #include <cstdint>
@@ -243,7 +244,9 @@ namespace MWRender
 
         Resource::ResourceSystem* mResourceSystem;
         osg::ref_ptr<osg::Group> mParent;
+        class SplatClock;
         osg::ref_ptr<osg::Group> mSplatRoot;
+        osg::ref_ptr<SplatClock> mSplatClock;
         EffectManager* mEffects;
         SceneAccess mAccess;
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mStates;
@@ -262,10 +265,7 @@ namespace MWRender
             osg::ref_ptr<osg::StateSet> look;
             // Only a growing pool owns a uniform and a separate scene node.
             osg::ref_ptr<osg::Uniform> growth;
-            float fade = 0.f, dry = 0.f;
-            bool procedural = false;
-            int fadeLevel = -1, dryLevel = -1;
-            float opacity = 1.f;
+            osg::Vec4f parameters;
         };
         osg::ref_ptr<osg::StateSet> mProceduralState;
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mProceduralLooks;
