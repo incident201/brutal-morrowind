@@ -517,8 +517,12 @@ namespace Liquid
             mSimulation.reposition(source.id, p.value_or(aim.eye), velocity, p.has_value());
         }
         std::string feedback;
-        for (const auto& command : mPending)
+        for (auto& command : mPending)
         {
+            // A jet follows the view from its first live frame. Startup scripts
+            // can enqueue it before the camera reaches the player's cell.
+            if (command.recipe.action == Action::Stream)
+                command.aim = aim;
             const auto message = launch(scene, command);
             if (!message.empty())
                 feedback += message + "\n";

@@ -127,6 +127,31 @@ namespace
         EXPECT_TRUE(x.idle());
     }
 
+    TEST(LiquidCommands, StreamFollowsTheFirstLiveView)
+    {
+        Experiment x;
+        // A startup script can queue a jet before the camera reaches the loaded cell.
+        auto loading = straight;
+        loading.eye = {};
+        x.execute("stream 500 6", loading);
+        Room room;
+        x.update(room, loading, 0, 0);
+        ASSERT_EQ(x.pending(), 1);
+        EXPECT_TRUE(x.update(room, down, .02f, 0).empty());
+        const auto& sources = x.simulation().sources();
+        ASSERT_EQ(sources.size(), 1);
+        const auto& jet = sources.front().emission;
+        EXPECT_LT((jet.position - down.eye).length(), .5f * meter);
+        EXPECT_LT(jet.velocity.z(), -4 * meter);
+        EXPECT_NEAR(jet.velocity.length(), 6 * meter, .001f);
+
+        x.execute("clear", down);
+        x.execute("stream 500 6", down);
+        room.wall = true;
+        EXPECT_FALSE(x.update(room, straight, .02f, 0).empty());
+        EXPECT_TRUE(x.idle());
+    }
+
     TEST(LiquidCommands, SourcesAndBudgets)
     {
         Experiment x;
