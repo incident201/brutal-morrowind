@@ -140,6 +140,20 @@ namespace MWRender
                     positions->reserve(capacity);
             }
 
+            void reserveBuffers(unsigned indexCount, unsigned extraAttributes = 0)
+            {
+                // Keep GL allocations stable as new instances and clipped
+                // triangles arrive. OSG uploads just the populated ranges.
+                auto* vertices = mesh->getOrCreateVertexBufferObject();
+                vertices->getProfile()._size = positions->capacity() * sizeof(Vec)
+                    + offsets->capacity() * (4 + extraAttributes) * sizeof(osg::Vec4f);
+                if (!instanced)
+                {
+                    indices->reserve(indexCount);
+                    mesh->getOrCreateElementBufferObject()->getProfile()._size = indexCount * sizeof(unsigned short);
+                }
+            }
+
             void measure(BufferUsage& bytes, bool visible) const
             {
                 const bool live = visible && mesh->getNodeMask();
@@ -501,25 +515,21 @@ namespace MWRender
                 drops.sphere();
                 spray.quad();
             }
+            drops.reserveBuffers(6 * Limits::drops);
+            spray.reserveBuffers(6 * (Limits::fine + Limits::mist));
+            sheet.reserveBuffers(6 * sheetCapacity);
             auto* state = spray.mesh->getOrCreateStateSet();
             state->setTextureAttributeAndModes(0, renderer.mMask);
             state->addUniform(new osg::Uniform("liquidMask", 0));
             sheet.mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
             static_assert(Limits::decalVertices < 65536);
-            wet.indices->reserve(Projection::maxIndices);
             unsigned index = 10;
             for (auto* values : filmAttributes())
             {
                 values->reserve(Limits::decalVertices);
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
             }
-            // Keep the GL allocation stable as clipped triangles accumulate.
-            // OSG uploads just the populated array ranges on each snapshot.
-            auto* wetVertices = wet.mesh->getOrCreateVertexBufferObject();
-            auto* wetIndices = wet.mesh->getOrCreateElementBufferObject();
-            wetVertices->getProfile()._size
-                = Limits::decalVertices * (sizeof(Vec) + (4 + filmAttributes().size()) * sizeof(osg::Vec4f));
-            wetIndices->getProfile()._size = Projection::maxIndices * sizeof(unsigned short);
+            wet.reserveBuffers(Projection::maxIndices, filmAttributes().size());
             auto* surface = wet.mesh->getOrCreateStateSet();
             // A shared row per draining impact. This is measured path data,
             // sampled along one axis only, with no colour or normals baked in.
@@ -817,6 +827,7 @@ namespace MWRender
                 debug = std::make_unique<Batch>(
                     renderer.mDebugProgram, false, "Liquid diagnostics", 2 * Limits::debugLines);
                 debug->indices->setMode(GL_LINES);
+                debug->reserveBuffers(2 * Limits::debugLines);
                 renderer.mTimer.attach(*debug->mesh, 4);
                 root->addChild(debug->mesh);
             }
