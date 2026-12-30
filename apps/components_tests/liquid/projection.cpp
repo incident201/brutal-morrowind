@@ -519,6 +519,54 @@ namespace
         verify(false);
     }
 
+    TEST(LiquidDecals, APartitionDividesOneContinuousReceiver)
+    {
+        struct Room : Receiver
+        {
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
+            {
+                if (from.x() * to.x() <= 0 && from.x() != to.x())
+                    return { Surface::Static, {}, { -1, 0, 0 }, 2 };
+                return Receiver::cast(from, to, size, ignorePlayer);
+            }
+            void collect(Area& area) override
+            {
+                ++calls;
+                const Vec x(2 * meter, 0, 0), y(0, 2 * meter, 0);
+                area.add({ -x - y, x - y, x + y });
+                area.add({ -x - y, x + y, -x + y });
+                area.barriers.add(area.hit, { Surface::Static, {}, { 1, 0, 0 }, 2 });
+                area.barriers.add(area.hit, { Surface::Static, { 0, 6, 0 }, { 0, -1, 0 }, 3 });
+                area.barriers.add(area.hit, { Surface::Static, { 0, 2, 0 }, { 0, -1, 0 }, 3 });
+                area.barriers.add(area.hit, { Surface::Static, { 0, -7, 0 }, { 0, 1, 0 }, 4 });
+                EXPECT_EQ(area.barriers.count, 2u);
+            }
+        } floor;
+        Simulation s;
+        Projection p;
+        s.options.secondary = false;
+        s.emit(floor.burst(-4));
+        s.advance(floor, .02f);
+        p.update(s, floor);
+        s.beginFrame();
+        s.emit(floor.burst(4));
+        s.advance(floor, .02f);
+        p.update(s, floor);
+        ASSERT_EQ(p.decals().size(), 2);
+        EXPECT_EQ(floor.calls, 2u);
+        for (const auto& d : p.decals())
+        {
+            EXPECT_EQ(d.covers[0].index, Decal::none);
+            ASSERT_GT(d.count, 2u);
+            for (const auto& vertex : p.vertices().subspan(d.first, d.count))
+            {
+                EXPECT_GE(vertex.position.x() * d.centre.x(), -.001f);
+                EXPECT_LE(vertex.position.y(), 2.001f);
+                EXPECT_NEAR(vertex.uv.x(), (vertex.position - d.centre) * d.axis, .001f);
+            }
+        }
+    }
+
     TEST(LiquidDecals, HiddenGeometryDoesNotReceiveProjectedFilm)
     {
         struct Hidden : Receiver

@@ -118,6 +118,41 @@ namespace Liquid
         return true;
     }
 
+    bool Barriers::contains(const Vec& point) const
+    {
+        for (const auto& plane : active())
+            if (plane.distance(osg::Vec3d(point)) < -.001)
+                return false;
+        return true;
+    }
+
+    void Barriers::add(const Hit& surface, const Hit& blocker)
+    {
+        Vec normal = blocker.normal - surface.normal * (surface.normal * blocker.normal);
+        if (normal.normalize() < .9f)
+            return;
+        if (normal * (surface.point - blocker.point) < 0)
+            normal = -normal;
+        const osg::Vec3d origin(surface.point);
+        const osg::Plane candidate(osg::Vec3d(normal), osg::Vec3d(blocker.point));
+        unsigned farthest = 0;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            if (planes[i].getNormal() * candidate.getNormal() > .985)
+            {
+                if (candidate.distance(origin) < planes[i].distance(origin))
+                    planes[i] = candidate;
+                return;
+            }
+            if (planes[i].distance(origin) > planes[farthest].distance(origin))
+                farthest = i;
+        }
+        if (count < planes.size())
+            planes[count++] = candidate;
+        else if (candidate.distance(origin) < planes[farthest].distance(origin))
+            planes[farthest] = candidate;
+    }
+
     bool Area::add(const Triangle& t, bool twoSided)
     {
         if (triangles.size() >= Limits::areaTriangles)
@@ -302,8 +337,8 @@ namespace Liquid
             const Vec offset = b.centre - a.centre;
             const float distance2 = offset.length2();
             const float reach = (a.radius() + b.radius()) * 1.22f + a.halfLength + b.halfLength;
-            if (distance2 > reach * reach || a.normal * b.normal < .965f
-                || (x.material != y.material && *x.material != *y.material))
+            if (distance2 > reach * reach || a.normal * b.normal < .965f || !a.barriers.contains(b.centre)
+                || !b.barriers.contains(a.centre) || (x.material != y.material && *x.material != *y.material))
                 return;
             // Separate parallel faces, while allowing a change of slope
             // across a land triangle boundary.
@@ -404,7 +439,7 @@ namespace Liquid
             const Vec offset = hit.point - a.hit.point;
             if (std::abs(offset * hit.normal) > 2 || offset.length2() > (a.reach - size) * (a.reach - size))
                 continue;
-            if (!a.covers(hit.point, 2.5f))
+            if (!a.barriers.contains(hit.point) || !a.covers(hit.point, 2.5f))
                 continue;
             ++mStats.cached;
             a.used = now;
@@ -421,6 +456,7 @@ namespace Liquid
         oldest->reach = std::max(.4f * meter, size * 1.25f);
         oldest->triangles.clear();
         oldest->neighbours = {};
+        oldest->barriers.count = 0;
         oldest->used = now;
         collector.collect(*oldest);
         // Never reconstruct a decal from physics probes alone. Hulls can
@@ -496,7 +532,7 @@ namespace Liquid
         }
         const float extent = scale + halfLength;
         const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
-            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5);
+            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, area.barriers.active());
         const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
         mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
             unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(offset),
@@ -568,6 +604,7 @@ namespace Liquid
             axis };
         decal.drainage = drainage;
         decal.neighbours = reached;
+        decal.barriers = area.barriers;
         decal.revision = ++mRevision;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)

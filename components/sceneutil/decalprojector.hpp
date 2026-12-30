@@ -6,8 +6,10 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <osg/Plane>
 #include <osg/Vec3d>
 #include <queue>
+#include <span>
 #include <tuple>
 
 namespace SceneUtil
@@ -65,7 +67,8 @@ namespace SceneUtil
 
         static Result project(const std::vector<osg::Vec3d>& positions, const std::vector<Triangle>& triangles,
             const osg::Vec3d& contact, osg::Vec3d outward, osg::Vec3d tangent, double width, double height,
-            double depth = 4.0, double maxDistance = 16.0, bool curved = false)
+            double depth = 4.0, double maxDistance = 16.0, bool curved = false,
+            std::span<const osg::Plane> barriers = {})
         {
             Result out;
             const auto finite = [](const osg::Vec3d& v) {
@@ -194,26 +197,30 @@ namespace SceneUtil
                 }
                 const osg::Vec3d axes[]{ tangent, up, out.normal };
                 const double half[]{ width * .5, height * .5, depth };
+                // Clip all supporting faces against the same box and any
+                // extra receiver boundaries, preserving source barycentrics.
+                const auto clip = [&](const auto& distance) {
+                    std::vector<Vertex> clipped;
+                    for (std::size_t k = 0; k < polygon.size(); ++k)
+                    {
+                        const auto& a = polygon[k];
+                        const auto& b = polygon[(k + 1) % polygon.size()];
+                        const double da = distance(a.p), db = distance(b.p);
+                        if (da >= 0)
+                            clipped.push_back(a);
+                        if ((da >= 0) != (db >= 0))
+                        {
+                            const double f = da / (da - db);
+                            clipped.push_back({ a.p + (b.p - a.p) * f, a.w + (b.w - a.w) * f });
+                        }
+                    }
+                    polygon = std::move(clipped);
+                };
                 for (unsigned axis = 0; axis < 3 && !polygon.empty(); ++axis)
                     for (double sign : { -1., 1. })
-                    {
-                        std::vector<Vertex> clipped;
-                        for (std::size_t k = 0; k < polygon.size(); ++k)
-                        {
-                            const auto& a = polygon[k];
-                            const auto& b = polygon[(k + 1) % polygon.size()];
-                            const double da = half[axis] - sign * ((a.p - out.point) * axes[axis]);
-                            const double db = half[axis] - sign * ((b.p - out.point) * axes[axis]);
-                            if (da >= 0)
-                                clipped.push_back(a);
-                            if ((da >= 0) != (db >= 0))
-                            {
-                                const double f = da / (da - db);
-                                clipped.push_back({ a.p + (b.p - a.p) * f, a.w + (b.w - a.w) * f });
-                            }
-                        }
-                        polygon = std::move(clipped);
-                    }
+                        clip([&](const auto& p) { return half[axis] - sign * ((p - out.point) * axes[axis]); });
+                for (const auto& plane : barriers)
+                    clip([&](const auto& p) { return plane.distance(p); });
                 if (polygon.size() < 3)
                     continue;
                 if (!curved || facing > .0)

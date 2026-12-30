@@ -10,11 +10,23 @@
 #include <limits>
 
 #include <osg/BoundingBox>
+#include <osg/Plane>
 #include <osg/Vec2f>
 #include <osg/Vec4f>
 
 namespace Liquid
 {
+    // A perpendicular partition can divide a single continuous mesh. Keep
+    // just the two nearest half-spaces, enough for a corner.
+    struct Barriers
+    {
+        std::array<osg::Plane, 2> planes{};
+        unsigned count = 0;
+        std::span<const osg::Plane> active() const { return { planes.data(), count }; }
+        bool contains(const Vec& point) const;
+        void add(const Hit& surface, const Hit& blocker);
+    };
+
     // One bounded, local collection. No pointers to scene objects are cached.
     struct Area
     {
@@ -39,6 +51,7 @@ namespace Liquid
             unsigned first;
         };
         std::array<Neighbour, maxNeighbours> neighbours{};
+        Barriers barriers{};
         std::span<const Triangle> primary() const
         {
             return { triangles.data(), neighbours[0].receiver ? neighbours[0].first : triangles.size() };
@@ -121,6 +134,7 @@ namespace Liquid
         float drainage = 0;
         std::array<Overlap, 2> covers{};
         std::array<Id, Area::maxNeighbours> neighbours{};
+        Barriers barriers{};
         bool continued = false;
         // Last edit to the vertices, film or the choice of neighbours.
         Id revision = 0;

@@ -205,64 +205,70 @@ namespace MWRender
     {
         const auto& hit = area.hit;
         const auto& env = MWBase::Environment::get();
+        const auto world = env.getWorld();
+        LocalMesh gather{ area };
+        const MWWorld::CellStore* cell = nullptr;
         if (hit.surface == Surface::Static && hit.receiver)
         {
             const ESM::RefNum id{ std::uint32_t(hit.receiver), std::int32_t(hit.receiver >> 32) };
             const auto ptr = env.getWorldModel()->getPtr(id);
-            if (!ptr.isEmpty() && ptr.isInCell() && ptr.getRefData().isEnabled())
-            {
-                LocalMesh gather{ area };
-                gatherReceiver(gather, ptr);
-
-                // Only large root projections can need another architectural
-                // section. A probe identifies a candidate, never a support
-                // surface. Actual clipping still requires a shared mesh edge.
-                if (area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
-                {
-                    const auto world = env.getWorld();
-                    const Vec u = perpendicular(hit.normal) * (.4f * Constants::UnitsPerMeter);
-                    const Vec v = hit.normal ^ u;
-                    const Vec lift = hit.normal * 3.f;
-                    unsigned count = 0;
-                    for (const Vec& offset : { u, -u, v, -v, u + v, u - v, v - u, -u - v })
-                    {
-                        if (gather.truncated || count == area.neighbours.size())
-                            break;
-                        const Vec probe = hit.point + offset;
-                        if (!mScene.active(probe) || area.covers(probe, 2.5f))
-                            continue;
-                        if (!mBudget.claim(0))
-                            break;
-                        ++jointRays;
-                        const auto raw
-                            = world->getRayCasting()->castRay(probe + lift, probe - lift, MWPhysics::Layers::WORLD);
-                        const auto next = liquidSceneryContact(raw, *world);
-                        if (next.surface != Surface::Static || !next.receiver || next.receiver == hit.receiver
-                            || next.normal * hit.normal < .999f || !raw.mHitObject.isInCell()
-                            || raw.mHitObject.getCell() != ptr.getCell()
-                            || std::ranges::any_of(
-                                area.neighbours, [&](const auto& n) { return n.receiver == next.receiver; }))
-                            continue;
-                        const unsigned first = area.triangles.size();
-                        gatherReceiver(gather, raw.mHitObject);
-                        if (area.triangles.size() > first)
-                            area.neighbours[count++] = { next.receiver, first };
-                    }
-                }
-                limits += gather.truncated;
-            }
+            if (ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled())
+                return;
+            cell = ptr.getCell();
+            gatherReceiver(gather, ptr);
+        }
+        else if (hit.surface == Surface::Terrain)
+        {
+            const auto space = world->getPlayerPtr().getCell()->getCell()->getWorldSpace();
+            const float spacing = float(ESM::getCellSize(space)) / (ESM::getLandSize(space) - 1);
+            collectTerrain(area, spacing, [&](const Vec& p) -> std::optional<float> {
+                if (!mScene.active(p))
+                    return {};
+                ++probes;
+                return world->getTerrainHeightAt(p, space);
+            });
         }
 
-        if (hit.surface != Surface::Terrain)
-            return;
-        const auto world = env.getWorld();
-        const auto space = world->getPlayerPtr().getCell()->getCell()->getWorldSpace();
-        const float spacing = float(ESM::getCellSize(space)) / (ESM::getLandSize(space) - 1);
-        collectTerrain(area, spacing, [&](const Vec& p) -> std::optional<float> {
-            if (!mScene.active(p))
-                return {};
-            ++probes;
-            return world->getTerrainHeightAt(p, space);
-        });
+        // Oblique probes above a new root first encounter any partition.
+        // On open ground their ends can nominate an adjoining panel. Jolt
+        // never substitutes for the visible mesh or its welded topology.
+        if (area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
+        {
+            const Vec u = perpendicular(hit.normal) * (.48f * Constants::UnitsPerMeter);
+            const Vec v = hit.normal ^ u;
+            const Vec from = hit.point + hit.normal * 1.25f;
+            unsigned count = 0;
+            for (const Vec& offset : { u, -u, v, -v, u + v, u - v, v - u, -u - v })
+            {
+                const Vec to = hit.point + offset - hit.normal * .25f;
+                if (!mScene.active(to))
+                    continue;
+                if (!mBudget.claim(0))
+                    break;
+                ++jointRays;
+                const auto raw = world->getRayCasting()->castRay(
+                    from, to, MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP);
+                if (!raw.mHit || raw.mCollisionGroup == MWPhysics::Layers::PROP)
+                    continue;
+                const auto next = liquidSceneryContact(raw, *world);
+                if (next.surface != Surface::Static && next.surface != Surface::Terrain)
+                    continue;
+                if (next.normal * hit.normal < .999f)
+                {
+                    area.barriers.add(hit, next);
+                    continue;
+                }
+                if (!cell || !next.receiver || next.receiver == hit.receiver || next.surface != Surface::Static
+                    || !raw.mHitObject.isInCell() || raw.mHitObject.getCell() != cell || count == area.neighbours.size()
+                    || gather.truncated
+                    || std::ranges::any_of(area.neighbours, [&](const auto& n) { return n.receiver == next.receiver; }))
+                    continue;
+                const unsigned first = area.triangles.size();
+                gatherReceiver(gather, raw.mHitObject);
+                if (area.triangles.size() > first)
+                    area.neighbours[count++] = { next.receiver, first };
+            }
+        }
+        limits += gather.truncated;
     }
 }
