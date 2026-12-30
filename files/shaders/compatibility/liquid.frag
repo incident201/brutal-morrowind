@@ -245,6 +245,14 @@ void main()
     vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip * 0.75 : shapeUv.x, shapeUv.y);
     // Round the advancing tip. The static edge is pinned to the wet surface.
     float reach = wetState.z;
+    // The projected receiver includes space for a growing pool. Keep the
+    // anti-aliased contour and its derivative neighbours, but stop empty
+    // fragments before evaluating the two overlapping pools and normals.
+    // The largest flat outline is 1.203 radii with at most 36% AA padding.
+    vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
+    vec2 closest = max(vec2(0.0), abs(shapeUv) - abs(st1) - abs(st2));
+    if (!trail && drainage.x == 0.0 && course.x <= 0.0 && dot(closest, closest) > 2.73 * reach * reach)
+        discard;
     float pooling = 0.0;
     float path = 0.0;
     float fresh = 1.0 - smoothstep(0.08, 0.54 + 0.67 * drainage.w, runoff.y);
@@ -318,7 +326,6 @@ void main()
     vec3 plane = N;
     // Derive the local basis from projected coordinates, including slopes.
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
-    vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T -= plane * dot(T, plane);
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
