@@ -66,7 +66,10 @@ vec4 throughDrop(vec3 V, vec3 N, float radius, float fresnel)
     vec2 offset = displace(travel, scale) * (-viewPos.z / max(near, -viewPos.z - travel.z));
     vec2 pixel = gl_FragCoord.xy + offset;
     vec2 border = min(pixel, screenRes - pixel);
-    amount *= smoothstep(0.0, 7.0, min(border.x, border.y));
+    // Both texel centres of the bilinear footprint must be on screen.
+    amount *= smoothstep(0.5, 7.0, min(border.x, border.y));
+    if (amount < 0.005)
+        return vec4(0.0);
     vec2 lower = floor(pixel - 0.5) + 0.5;
     vec2 w = pixel - lower;
     vec4 lo = mix(lensTap(lower), lensTap(lower + vec2(1, 0)), w.x);
@@ -102,7 +105,10 @@ vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, fl
     if (pixels <= 16.0 || !liquidRefraction || isReflection)
         return lit;
     vec2 scale = pixelScale();
-    float amount = smoothstep(16.0, 32.0, pixels) * smoothstep(0.025, 0.71, height * scale.y)
+    // The filter extends two pixels on either side of the visible film.
+    vec2 border = min(gl_FragCoord.xy, screenRes - gl_FragCoord.xy);
+    float amount = smoothstep(2.0, 5.0, min(border.x, border.y))
+        * smoothstep(16.0, 32.0, pixels) * smoothstep(0.025, 0.71, height * scale.y)
         * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
     if (amount < 0.01)
         return lit;
