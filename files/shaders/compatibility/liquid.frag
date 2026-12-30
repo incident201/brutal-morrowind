@@ -13,7 +13,7 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
-#if @liquidPass == 4
+#if @liquidPass == 0 || @liquidPass == 1 || @liquidPass == 4
 #include "lib/view/depth.glsl"
 
 uniform bool liquidRefraction;
@@ -30,6 +30,47 @@ vec2 displace(vec3 ray, vec2 scale)
     return (ray.xy - ray.z * viewPos.xy / viewPos.z) * scale;
 }
 
+#endif
+#if @liquidPass == 0 || @liquidPass == 1
+// Manual bilinear filtering rejects foreground texels individually. A
+// rejected sample leaves the original scene visible at that weight.
+vec4 lensTap(vec2 pixel)
+{
+    vec2 uv = pixel / screenRes;
+    float z = linearizeDepth(sampleOpaqueDepthTex(uv).r, near, far);
+    float weight = smoothstep(0.0, 0.4, z + viewPos.z);
+    return vec4(sampleOpaqueColorTex(uv).rgb, 1.0) * weight;
+}
+
+vec4 throughDrop(vec3 V, vec3 N, float radius, float fresnel)
+{
+    vec2 scale = pixelScale();
+    float size = radius * scale.y;
+    float amount = smoothstep(1.6, 6.0, size) * (1.0 - fresnel)
+        * smoothstep(0.0, 0.56, tint.a) * (1.0 - smoothstep(0.78, 1.0, tint.a));
+    if (!liquidRefraction || isReflection || amount < 0.005)
+        return vec4(0.0);
+
+    // Approximate the second interface by the local radius of the lobe
+    // or stream. Bound the exit ray as it leaves the available screen data.
+    vec3 inside = refract(-V, N, 0.75);
+    float chord = -2.0 * dot(N, inside);
+    vec3 back = -chord * inside - N;
+    vec3 outside = refract(inside, back, 1.33333);
+    float sceneZ = linearizeDepth(sampleOpaqueDepthTex(gl_FragCoord.xy / screenRes).r, near, far);
+    float gap = max(0.0, sceneZ + viewPos.z);
+    vec3 travel = inside * min(radius * chord, gap);
+    travel += outside * clamp((gap + travel.z) / max(0.20, -outside.z), 0.0, 22.0 * radius);
+    vec2 offset = displace(travel, scale) * (-viewPos.z / max(near, -viewPos.z - travel.z));
+    vec2 pixel = gl_FragCoord.xy + offset;
+    vec2 border = min(pixel, screenRes - pixel);
+    amount *= smoothstep(0.0, 7.0, min(border.x, border.y));
+    vec2 lower = floor(pixel - 0.5) + 0.5;
+    vec2 w = pixel - lower;
+    vec4 lo = mix(lensTap(lower), lensTap(lower + vec2(1, 0)), w.x);
+    vec4 hi = mix(lensTap(lower + vec2(0, 1)), lensTap(lower + vec2(1, 1)), w.x);
+    return amount * mix(lo, hi, w.y);
+}
 #endif
 #if @liquidPass == 4
 varying vec4 wetState;
@@ -398,30 +439,24 @@ void main()
     // A broad sky reflection and a narrow highlight, with no scene colour copy.
     float sky = smoothstep(-0.3, 0.5, (mat3(osg_ViewMatrixInverse) * R).z);
     vec3 reflectLight = ambient * (0.45 + 0.7 * sky) + sun.diffuse.rgb * 0.36;
-    float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 8.0 + 104.0 * gloss);
-    vec3 glint = min(vec3(2.4), specular * (0.55 + 1.35 * gloss) + sun.diffuse.rgb * (shine * 0.75 * gloss));
+    float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 12.0 + 210.0 * gloss);
+    vec3 glint = min(vec3(1.7), specular * (0.49 + 0.66 * gloss) + sun.diffuse.rgb * (shine * 0.69 * gloss));
     color = scatter * (ambient + diffuse * 0.74 + sun.diffuse.rgb * (0.17 * thickness));
     color = mix(color, reflectLight, min(0.92, fresnel + 0.085 * gloss)) + glint;
     float sheen = clamp(fresnel + dot(glint, vec3(0.28)), 0.0, 1.0);
+#if @liquidPass == 0 || @liquidPass == 1
+    vec4 transmitted = throughDrop(V, N, shapeUv.y, fresnel);
+    // The light reflected from the outer surface is not attenuated by
+    // transmission. The inner colour depends on path length in the medium.
+    color = mix(color, glint, transmitted.a * (0.49 + 0.33 * thickness) * (1.0 - fresnel));
+    transmitted.rgb *= mix(vec3(1.0), tint.rgb, thickness * tint.a * 0.34);
+#endif
 #if @liquidPass == 0
-    // Trace an approximate second interface through the drop. Keep the
-    // actual scene visible through blending, without a framebuffer copy.
     if (shapeUv.x > 0.0)
     {
-        vec3 into = refract(-V, N, 0.75);
-        vec3 inward = 2.0 * dot(N, into) * into - N;
-        vec3 outRay = refract(into, inward, 1.33);
-        float horizon = (mat3(osg_ViewMatrixInverse) * outRay).z;
-        float window = smoothstep(-0.35, 0.34, horizon);
-        float edgeLight = (1.0 - smoothstep(0.02, 0.33, abs(horizon))) * thickness;
-        vec3 transmitted = (ambient + 0.31 * sun.diffuse.rgb) * mix(tint.rgb, vec3(1.0), window * 0.66);
         float volume = shapeUv.x * (1.0 - fresnel) * (1.0 - opacity * opacity);
-        color = mix(color, transmitted * (0.32 + 0.68 * window + edgeLight * gloss), 0.82 * volume);
-        // Sky reflected off the back of a curved lobe remains visible
-        // when the transmitted ray points at the dark ground.
-        float flash = (1.0 - smoothstep(0.0, 0.31, abs((mat3(osg_ViewMatrixInverse) * R).z - 0.36)));
-        color += (glint * 0.75 + reflectLight * (0.10 + 0.62 * flash) * gloss) * volume;
-        opacity *= 1.0 - 0.44 * volume * (1.0 - sheen);
+        color += reflectLight * (0.09 + 0.33 * sky) * gloss * volume;
+        opacity *= 1.0 - 0.56 * volume * (1.0 - sheen);
     }
 #endif
     opacity *= mix(0.38 + 0.38 * thickness, 1.0, max(opacity * opacity, sheen));
@@ -432,6 +467,15 @@ void main()
     color += vec3(1.35, 0.39, 0.045) * optics.z;
 #endif
     vec4 lit = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
+#if @liquidPass == 0 || @liquidPass == 1
+    // Opaque scene pixels already include fog. Preserve unfilled coverage
+    // for other transparent geometry and near-plane fades.
+    if (transmitted.a > 0.0)
+    {
+        float alpha = lit.a + (1.0 - lit.a) * transmitted.a;
+        lit = vec4((lit.rgb * lit.a + (1.0 - lit.a) * transmitted.rgb) / alpha, alpha);
+    }
+#endif
 #if @liquidPass == 4
     lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density);
 #endif

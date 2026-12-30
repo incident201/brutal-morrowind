@@ -136,7 +136,7 @@ namespace MWRender
 
             void sphere()
             {
-                constexpr unsigned sides = 16, rings = 10;
+                constexpr unsigned sides = 24, rings = 16;
                 mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
                 for (unsigned r = 0; r <= rings; ++r)
                 {
@@ -197,11 +197,12 @@ namespace MWRender
                 bounds->box.expandBy(osg::BoundingSphere(origin, extent));
             }
 
-            void vertex(const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material)
+            void vertex(
+                const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material, float radius = 0)
             {
                 positions->push_back(p);
                 offsets->push_back({});
-                axes->push_back(osg::Vec4f(normal, 0));
+                axes->push_back(osg::Vec4f(normal, radius));
                 colors->push_back(color);
                 props->push_back(material);
                 bounds->box.expandBy(p);
@@ -292,7 +293,8 @@ namespace MWRender
                 {
                     const float t = j * (2 * pi / tubeSides);
                     const Vec radial = right * std::cos(t) + up * std::sin(t);
-                    b.vertex(p + radial * radius, radial - axis * (tilt + h * (stream ? .04f : .22f)), tint, props);
+                    b.vertex(
+                        p + radial * radius, radial - axis * (tilt + h * (stream ? .04f : .22f)), tint, props, radius);
                 }
                 if (i)
                     joinRings(b, base - tubeSides, tubeSides);
