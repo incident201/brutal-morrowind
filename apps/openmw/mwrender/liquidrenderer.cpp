@@ -290,7 +290,7 @@ namespace MWRender
                 return bytes;
             }
         };
-        constexpr unsigned tubeSides = 8, tubeRings = 5, petals = 36, crownRings = 4;
+        constexpr unsigned tubeSides = 8, tubeRings = 5, petals = 48, crownRings = 5;
         constexpr unsigned sheetCapacity
             = (Limits::links + Limits::sources) * tubeSides * tubeRings + Limits::crowns * petals * crownRings;
         static_assert(sheetCapacity < 65536);
@@ -374,34 +374,63 @@ namespace MWRender
                 return;
             const float offset = float(c.seed % 127) * (.037f * pi);
             const unsigned start = b.positions->size();
-            // The crest is ragged before it thins out. The drift is a vector
-            // in the plane, so oblique impacts open a fan downrange.
+            // The liquid first spreads into a thin skin. Its centre drains
+            // into the footprint while a thicker, uneven lip rises and opens
+            // along the low parts of the rim. Never tear the entire disc
+            // along the edges of the triangles.
+            const float fill = std::max(0.f, 1.f - t * 4.f);
+            const float root = .018f + (.64f - .16f * m.viscosity) * t * t;
+            const float fade = std::min(1.f, (1.f - t) * 3.f);
+            const float thickness = c.size * (1.f - t) * (.1f + .57f * fill);
+            Vec drift = c.drift * (age * (1.f - .42f * t));
+            // At grazing incidence keep the attached edge from folding back
+            // over the contact point. Separated drops keep their full drift.
+            drift *= std::min(1.f, growth * .51f / std::max(.001f, drift.length()));
+
+            std::array<float, petals> heights, coverage;
+            std::array<std::array<Vec, crownRings>, petals> sheet;
+            for (unsigned j = 0; j < petals; ++j)
+                heights[j] = float(mix(c.seed + j) & 1023) / 1023.f;
+            const std::array<float, crownRings> alpha{ 0.f, .18f + .50f * fill, .40f, .82f, 0.f };
             for (unsigned j = 0; j < petals; ++j)
             {
                 const float angle = j * (2 * pi / petals) + offset;
                 const Vec radial = side * std::cos(angle) + up * std::sin(angle);
-                const float noise = float(mix(c.seed + j) & 1023) / 1023;
-                const float height = .12f + .64f * noise * noise + .21f * std::sin(angle * 7 + offset);
-                const float finger = std::max(0.f, height);
-                const float radius = growth * (.74f + .3f * noise + .16f * std::cos(angle * 3));
-                const Vec drift = c.drift * (age * (1 - .42f * t));
+                const float noise = .375f * heights[j]
+                    + .25f * (heights[(j + 1) % petals] + heights[(j + petals - 1) % petals])
+                    + .0625f * (heights[(j + 2) % petals] + heights[(j + petals - 2) % petals]);
+                const float crest = std::clamp(
+                    .015f + noise + .15f * std::sin(angle * 5 + offset) + .12f * std::cos(angle * 7 - offset), 0.f,
+                    1.f);
+                const float radius = growth * (.85f + .24f * noise + .09f * std::cos(angle * 3 + offset));
+                const float lift = wave * growth * (.10f + .56f * crest * crest);
+                const Vec reach = radial * radius + drift;
+                const float foot = root * (1.13f - .32f * crest);
+                auto& strip = sheet[j];
+                strip[0] = reach * foot + c.normal * (.065f + thickness);
+                strip[1] = reach * std::lerp(foot, .86f, .48f) + c.normal * (.075f + thickness * .78f + .08f * lift);
+                strip[2] = reach * .82f + c.normal * (.10f + thickness * .60f + .36f * lift);
+                strip[3] = reach * (.90f + .10f * crest) + c.normal * (.1f + thickness * .45f + .92f * lift);
+                strip[4] = strip[3] + radial * (.052f * radius) + c.normal * (.08f * lift);
+                coverage[j] = std::clamp(2.3f + 2.5f * crest - t * 4.7f, 0.f, 1.f);
+            }
+            for (unsigned j = 0; j < petals; ++j)
+            {
+                const unsigned prev = (j + petals - 1) % petals;
+                const unsigned next = (j + 1) % petals;
+                const auto& strip = sheet[j];
+                const float strength = m.opacity * fade * coverage[j];
                 for (unsigned i = 0; i < crownRings; ++i)
                 {
-                    const float f = float(i) / (crownRings - 1);
-                    const float edge = f * f * f;
-                    const float h = .09f + c.size * (1 - t) * (.56f - .32f * f)
-                        + wave * growth * (.08f * f + finger * edge * .79f);
-                    const Vec p
-                        = c.point + radial * (radius * f * (1 + .31f * edge * finger)) + c.normal * h + drift * f;
-                    const float fade = std::min(1.f, (1 - t) * 3.f);
-                    const float holes = std::clamp(1.f - (t - .36f) * 3.f * (1 - noise) * (1 + edge), 0.f, 1.f);
-                    Vec normal = c.normal - radial * (wave * (.1f + finger * f * f * 3.f));
+                    const Vec across = sheet[next][i] - sheet[prev][i];
+                    const Vec along = strip[std::min(i + 1, crownRings - 1)] - strip[i ? i - 1 : 0];
+                    Vec normal = along ^ across;
                     normal.normalize();
-                    b.vertex(p, normal, osg::Vec4f(m.color, m.opacity * fade * holes * (.62f + .34f * edge)), props);
+                    b.vertex(c.point + strip[i], normal, osg::Vec4f(m.color, strength * alpha[i]), props);
                     if (i)
                     {
                         const unsigned k = start + j * crownRings + i;
-                        const unsigned n = start + (j + 1) % petals * crownRings + i;
+                        const unsigned n = start + next * crownRings + i;
                         b.triangle(k - 1, k, n);
                         b.triangle(k - 1, n, n - 1);
                     }
