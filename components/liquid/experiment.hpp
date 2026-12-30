@@ -71,7 +71,7 @@ namespace Liquid
         std::string show() const;
         std::string launch(const Scene& scene, const Command& command);
         std::string stress(const Scene& scene, const Command& command, const Hit& target);
-        std::optional<Vec> nozzle(const Scene& scene, const Aim& aim, float size);
+        std::optional<Vec> nozzle(const Scene& scene, const Aim& aim, float size, bool stream);
     };
 }
 #endif

@@ -225,7 +225,7 @@ namespace MWRender
                 return bytes;
             }
         };
-        constexpr unsigned tubeSides = 6, tubeRings = 5, petals = 36, crownRings = 4;
+        constexpr unsigned tubeSides = 8, tubeRings = 5, petals = 36, crownRings = 4;
         constexpr unsigned sheetCapacity
             = (Limits::links + Limits::sources) * tubeSides * tubeRings + Limits::crowns * petals * crownRings;
         static_assert(sheetCapacity < 65536);
@@ -241,7 +241,7 @@ namespace MWRender
         }
 
         void neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, float size, float life, float limit,
-            bool stream)
+            bool stream, float endAge)
         {
             Vec dir(end - Vec(a.position));
             const float length = dir.normalize();
@@ -252,20 +252,27 @@ namespace MWRender
             const auto& m = *a.material;
             const float necking = std::sqrt(life * std::max(0.f, 1 - length / limit));
             const osg::Vec4f tint(m.color, m.opacity * std::min(1.f, life * 4.f));
-            const auto props = optics(sim, m, a.layer, a.age, 0);
+            const auto props = optics(sim, m, a.layer, a.age, stream ? 1.f : 0.f);
+            const float phase = stream ? std::fmod(sim.time() * 38., 2. * pi) : 0.f;
+            const float ripple = stream ? m.deformation * (1.f - .8f * m.viscosity) : 0.f;
             for (unsigned i = 0; i < tubeRings; ++i)
             {
                 const unsigned base = b.positions->size();
                 const float f = float(i) / (tubeRings - 1);
                 const Vec p = Vec(a.position) + dir * (length * f);
                 const float h = 2 * f - 1;
-                const float radius = size * (stream ? .69f : .62f)
+                // Evaluate the travelling modulation in continuous material
+                // time so the two ends of adjacent segments agree.
+                const float wave = phase - std::lerp(a.age, endAge, f) * 55.f;
+                const float body = 1.f + ripple * (.18f * std::sin(wave) + .09f * std::sin(wave * 2.f));
+                const float tilt = ripple * .21f * (std::cos(wave) + .71f * std::cos(wave * 2.f));
+                const float radius = body * size * (stream ? .56f : .62f)
                     * (.23f + .77f * necking + h * h * (stream ? .04f + .22f * (1 - life) : .26f));
                 for (unsigned j = 0; j < tubeSides; ++j)
                 {
                     const float t = j * (2 * pi / tubeSides);
                     const Vec radial = side * std::cos(t) + up * std::sin(t);
-                    b.vertex(p + radial * radius, radial - dir * (h * (stream ? .04f : .22f)), tint, props);
+                    b.vertex(p + radial * radius, radial - dir * (tilt + h * (stream ? .04f : .22f)), tint, props);
                 }
                 if (i)
                     joinRings(b, base - tubeSides, tubeSides);
@@ -404,7 +411,7 @@ namespace MWRender
                 const auto& m = *d.material;
                 const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(aim, entry.depth, d.size);
                 const bool stream = d.kind == Kind::Stream && sim.options.surface;
-                const float scale = stream ? std::clamp(.42f + d.age * 1.68f, .42f, 1.f) : 1.f;
+                const float scale = stream ? std::clamp(.32f + d.age * 1.82f, .32f, 1.f) : 1.f;
                 const float size = d.size * scale;
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
@@ -620,12 +627,12 @@ namespace MWRender
                     const auto* z = sim.find(l.second);
                     if (a && z)
                         neck(sheet, sim, *a, z->position, std::min(a->size, z->size),
-                            std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream);
+                            std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream, z->age);
                 }
                 for (const auto& source : sim.sources())
                     if (source.connected)
                         if (const auto* a = sim.find(source.lastDrop))
-                            neck(sheet, sim, *a, source.emission.position, a->size, 1, .32f * meter, true);
+                            neck(sheet, sim, *a, source.emission.position, a->size, 1, .32f * meter, true, 0);
                 for (const auto& c : sim.crowns())
                     crown(sheet, sim, c);
             }

@@ -87,6 +87,11 @@ void main()
     vec3 illumination = sun.ambient.rgb + sun.diffuse.rgb * 0.72;
     color = (tint.rgb * (0.9 + 0.3 * mask.g) + mask.g * (1.0 - haze) * optics.x) * illumination;
 #else
+#if @liquidPass == 1
+    // Closed liquid necks need one interface. The open crown is two sided.
+    if (optics.w > 0.5 && !gl_FrontFacing)
+        discard;
+#endif
 #if @liquidPass == 3
     float r2 = dot(shapeUv, shapeUv);
     if (r2 >= 1.0)

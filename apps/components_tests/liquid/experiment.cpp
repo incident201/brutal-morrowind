@@ -123,6 +123,9 @@ namespace
         x.update(Room{}, straight, .05f, 0);
         const auto& s = x.simulation();
         ASSERT_EQ(s.sources().size(), 2);
+        const auto origin = s.sources().front().emission.position - straight.eye;
+        EXPECT_GT(origin * straight.direction, straight.nearClip);
+        EXPECT_GT(-origin.z(), .85f * (origin * straight.direction));
         EXPECT_EQ(s.sources().front().emission.material->viscosity, profile("water")->viscosity);
         EXPECT_EQ(s.sources().back().emission.material->viscosity, profile("oil")->viscosity);
         x.execute("stop 1", straight);

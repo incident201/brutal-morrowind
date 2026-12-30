@@ -380,7 +380,7 @@ namespace Liquid
         return std::format("Liquid {} queued, seed {}", key, e.seed);
     }
 
-    std::optional<Vec> Experiment::nozzle(const Scene& scene, const Aim& aim, float size)
+    std::optional<Vec> Experiment::nozzle(const Scene& scene, const Aim& aim, float size, bool stream)
     {
         // A release directly on the optical axis hides the stretched body
         // behind its tail. Keep the entire angled path to the hand swept.
@@ -388,8 +388,11 @@ namespace Liquid
         if (right.normalize() < .5f)
             right = perpendicular(aim.direction);
         const Vec up = right ^ aim.direction;
-        const Vec p = aim.eye + aim.direction * std::max(.45f * meter, aim.nearClip + size * 2)
-            + (right * .18f - up * .21f) * meter;
+        // A continuous jet enters from below the view. Keep the actual
+        // source there so that this first length also collides normally.
+        const float forward = std::max((stream ? .23f : .45f) * meter, aim.nearClip + size * 2);
+        const float down = stream ? std::max(.24f * meter, forward) : .21f * meter;
+        const Vec p = aim.eye + aim.direction * forward + right * (.18f * meter) - up * down;
         if (scene.active(p) && mSimulation.cast(scene, aim.eye, p, size, true).surface == Surface::None)
             return p;
         return std::nullopt;
@@ -484,7 +487,7 @@ namespace Liquid
         else
         {
             const float clearance = r.action == Action::Stream ? radius(e.volume / 24.f) : size;
-            const auto p = nozzle(scene, aim, clearance);
+            const auto p = nozzle(scene, aim, clearance, r.action == Action::Stream);
             if (!p)
                 return "Liquid launch blocked near the camera";
             e.position = *p;
@@ -506,7 +509,7 @@ namespace Liquid
             if (source.emission.shape != Shape::Stream)
                 continue;
             const float size = radius(source.emission.volume / 24.f);
-            const auto p = nozzle(scene, aim, size);
+            const auto p = nozzle(scene, aim, size, true);
             const Vec velocity = launchVelocity(aim, p.value_or(aim.eye), source.emission.velocity.length());
             if (p && (*p - source.emission.position).length2() > size * size && mSimulation.options.collision
                 && mSimulation.cast(scene, source.emission.position, *p, size, true).surface != Surface::None)
