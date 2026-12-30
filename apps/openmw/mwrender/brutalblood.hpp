@@ -97,11 +97,20 @@ namespace MWRender
             bool porous = false;
         };
 
+        // Stored in the former exterior flag. Older saves have 0 or 1.
+        enum class RainExposure : std::uint32_t
+        {
+            Interior = 0,
+            Unchecked = 1,
+            Sheltered = 2,
+            Exposed = 3
+        };
+
         // Meshes and procedural masks are reconstructed from these parameters.
         struct Splat
         {
             std::string worldspace;
-            bool exterior = false;
+            RainExposure exposure = RainExposure::Interior;
             bool porous = false;
             osg::Vec3f position, normal, tangent;
             float width = 32.f, height = 32.f;
@@ -110,6 +119,8 @@ namespace MWRender
             Mark mark = Mark::Imported;
             double hour = 0;
             double wash = 0;
+            // Rain accumulated before the local scenery was available for a sky check.
+            double pendingRain = 0;
             float started = 0.f;
             std::uint32_t seed = 0;
             std::uint32_t id = 0;
@@ -124,6 +135,7 @@ namespace MWRender
             std::function<void(const osg::Vec3f& center, float radius, std::vector<osg::Vec3d>& positions,
                 std::vector<std::array<unsigned, 3>>& triangles)>
                 collectStatic;
+            std::function<bool(const osg::Vec3f&)> rainReaches;
         };
 
         static constexpr std::size_t MaxWeaponMarks = 24;
@@ -158,6 +170,7 @@ namespace MWRender
         void clearItem(ESM::RefNum key);
         bool isBloody(ESM::RefNum key) const;
         void addWear(ESM::RefNum key, double hours);
+        bool rainReachesActor(const MWWorld::Ptr& actor);
         static float markFade(double age);
         static float markDry(double age);
 
@@ -275,6 +288,8 @@ namespace MWRender
         float mRealTime = 0, mNextScan = 0, mNextContactScan = 0, mNextItemPrune = 0;
         double mLastHour = -1, mElapsedHours = 0, mSlowestBuildMs = 0;
         std::uint64_t mThrown = 0, mLanded = 0, mBuiltCount = 0, mWeaponAdds = 0;
+        std::uint64_t mRainSplatChecks = 0, mRainActorChecks = 0;
+        unsigned mRainPeakSplatChecks = 0;
         std::uint64_t mSplatBatchBuilds = 0;
         std::uint64_t mStateCacheGeneration = 1;
     };

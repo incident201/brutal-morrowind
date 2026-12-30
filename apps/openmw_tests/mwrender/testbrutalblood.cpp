@@ -1,5 +1,6 @@
 #include "apps/openmw/mwrender/brutalblood.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -719,6 +720,52 @@ namespace
         ASSERT_TRUE(mBlood.load(repaired));
         EXPECT_EQ(report.mDiscarded, 2u);
         EXPECT_EQ(mBlood.save(), repaired);
+    }
+
+    TEST_F(BrutalBloodSaveTest, keepsRainExposureAndDeferredRainAcrossRecovery)
+    {
+        using namespace MWRender::BloodRecords;
+        const auto frame = [](std::uint32_t exposure, double pending = 0.) {
+            std::string splat;
+            put(splat, 0u); // worldspace
+            put(splat, exposure);
+            for (float v : { 10.f, 20.f, 30.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 24.f })
+                put(splat, std::bit_cast<std::uint32_t>(v)); // position, normal, tangent, width
+            put(splat, BrutalBlood::Style_World);
+            splat.append(16, '\0'); // hour and wash
+            put(splat, static_cast<std::uint32_t>(BrutalBlood::Mark::Pool));
+            put(splat, std::bit_cast<std::uint32_t>(24.f)); // height
+            put(splat, std::bit_cast<std::uint32_t>(1.f)); // opacity
+            put(splat, 1u); // seed
+            put(splat, 0u); // porous
+            put(splat, 0u); // growth
+            if (pending != 0.)
+            {
+                const auto bits = std::bit_cast<std::uint64_t>(pending);
+                put(splat, static_cast<std::uint32_t>(bits));
+                put(splat, static_cast<std::uint32_t>(bits >> 32));
+            }
+            std::string result;
+            append(result, Splat, splat);
+            return result;
+        };
+        const std::string old = "BWB4" + frame(0) + frame(1);
+        const std::string checked = frame(2) + frame(3);
+        const std::string clean = old + frame(1, .5) + checked;
+        ESM::SaveRecovery::Report report;
+        ASSERT_TRUE(mBlood.load(clean));
+        EXPECT_EQ(mBlood.save(), clean);
+        EXPECT_EQ(report.mDiscarded, 0u);
+
+        const auto damaged = frame(4) + frame(1, -1.) + frame(1, 2.) + frame(2, .5)
+            + frame(1, std::numeric_limits<double>::quiet_NaN());
+        ASSERT_TRUE(mBlood.load(old + frame(1, .5) + damaged + checked));
+        EXPECT_EQ(report.mDiscarded, 5u);
+        const auto repaired = mBlood.save();
+        EXPECT_EQ(repaired, clean);
+        ASSERT_TRUE(mBlood.load(repaired));
+        EXPECT_EQ(mBlood.save(), clean);
+        EXPECT_EQ(report.mDiscarded, 5u);
     }
 
     TEST_F(BrutalBloodSaveTest, rejectsExtremeSplatCoordsNegativeWashAndPreservesMultiMarkFrame)

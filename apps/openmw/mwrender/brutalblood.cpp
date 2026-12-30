@@ -15,6 +15,7 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadnpc.hpp>
+#include <components/misc/constants.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
@@ -124,8 +125,17 @@ namespace MWRender
         constexpr float CutPoolSourceSeconds = 18.f;
         constexpr double PoolWetHours = .45, SoleWetHours = .2;
         using Mark = BrutalBlood::Mark;
+        using RainExposure = BrutalBlood::RainExposure;
 
         enum SoleStyle : unsigned { BareFoot, Shoe, ArmouredBoot };
+
+        // Exterior splatters wash away in about an hour of rain.
+        constexpr double SplatWashHours = 1.;
+
+        double washHours(Mark mark)
+        {
+            return mark == Mark::Footprint ? .45 : SplatWashHours;
+        }
 
         bool validSplat(const BrutalBlood::Splat& s)
         {
@@ -150,6 +160,9 @@ namespace MWRender
             if (!(s.opacity >= 0.f && s.opacity <= 1.f))
                 return false;
             if (!std::isfinite(s.hour) || !std::isfinite(s.wash) || s.wash < 0.)
+                return false;
+            if (s.exposure > RainExposure::Exposed || !std::isfinite(s.pendingRain) || s.pendingRain < 0.
+                || s.pendingRain > washHours(s.mark) || (s.pendingRain > 0. && s.exposure != RainExposure::Unchecked))
                 return false;
             if (s.mark == Mark::Imported
                 && (s.style < BrutalBlood::Style_World || s.style >= BrutalBlood::Style_Count))
@@ -261,14 +274,6 @@ namespace MWRender
         {
             x = std::clamp(x, 0.f, 1.f);
             return x * x * (3.f - 2.f * x);
-        }
-
-        // Exterior splatters wash away in about an hour of rain.
-        constexpr double SplatWashHours = 1.;
-
-        double washHours(Mark mark)
-        {
-            return mark == Mark::Footprint ? .45 : SplatWashHours;
         }
 
         Mark budgetGroup(Mark mark)
@@ -516,9 +521,9 @@ namespace MWRender
             return texture;
         }
 
-        bool exteriorCell(const MWWorld::Cell& cell)
+        RainExposure initialExposure(const MWWorld::Cell& cell)
         {
-            return cell.isExterior() || cell.isQuasiExterior();
+            return cell.isExterior() || cell.isQuasiExterior() ? RainExposure::Unchecked : RainExposure::Interior;
         }
 
         bool redBlood(const MWWorld::Ptr& actor)
@@ -960,6 +965,14 @@ namespace MWRender
         return double(stamp.getDay()) * 24. + double(stamp.getHour());
     }
 
+    bool BrutalBlood::rainReachesActor(const MWWorld::Ptr& actor)
+    {
+        const auto world = MWBase::Environment::get().getWorld();
+        const float height = world->getHalfExtents(actor).z() * 2.f * Constants::TorsoHeight;
+        ++mRainActorChecks;
+        return mAccess.rainReaches(actor.getRefData().getPosition().asVec3() + osg::Z_AXIS * height);
+    }
+
     float BrutalBlood::markFade(double age)
     {
         // Fully visible for most of a day, then wears away.
@@ -1078,7 +1091,7 @@ namespace MWRender
         const float scale = 1.f + .36f * severity + (power ? .34f : 0.f);
         Splat base;
         base.worldspace = cell->getWorldSpace().serializeText();
-        base.exterior = exteriorCell(*cell);
+        base.exposure = initialExposure(*cell);
         base.mark = Mark::Spray;
         base.hour = now();
         base.opacity = .86f + .09f * severity + (power ? .04f : 0.f);
@@ -1117,7 +1130,7 @@ namespace MWRender
         Splat base;
         base.mark = Mark::Spray;
         base.worldspace = cell->getWorldSpace().serializeText();
-        base.exterior = exteriorCell(*cell);
+        base.exposure = initialExposure(*cell);
         base.hour = now();
         base.opacity = .89f;
         spray(base, tip, -osg::Z_AXIS, 220.f, 6.f + 6.f * random01());
@@ -1261,7 +1274,7 @@ namespace MWRender
             Splat splat;
             splat.mark = Mark::Pool;
             splat.worldspace = worldspace;
-            splat.exterior = exteriorCell(*cell);
+            splat.exposure = initialExposure(*cell);
             splat.porous = surface->porous;
             splat.position = surface->position;
             splat.normal = surface->normal;
@@ -1445,7 +1458,7 @@ namespace MWRender
         Splat print;
         print.mark = Mark::Footprint;
         print.worldspace = worldspace;
-        print.exterior = exteriorCell(*cell);
+        print.exposure = initialExposure(*cell);
         print.porous = surface->porous;
         print.position = surface->position;
         print.normal = surface->normal;
@@ -1921,12 +1934,30 @@ namespace MWRender
         }
 
         const bool enabled = worldBloodEnabled();
-        if (raining && exterior && elapsed > 0)
-            for (auto& splat : mSplats)
-                if (splat.exterior && splat.worldspace == worldspace)
-                    splat.wash += elapsed;
+        // Check each new exterior mark once, including marks from older saves.
+        // Spread bursts over frames without losing rain from a time skip.
+        constexpr unsigned MaxRainChecks = 4;
+        unsigned checks = 0;
+        const double rain = raining && exterior ? elapsed : 0.;
         for (auto it = mSplats.begin(); it != mSplats.end();)
         {
+            if (it->exposure == RainExposure::Unchecked && exterior && it->worldspace == worldspace)
+            {
+                // A miss outside the loaded scene says nothing about cover.
+                if (checks < MaxRainChecks && (it->position - player).length2() <= BuildRange * BuildRange)
+                {
+                    ++checks;
+                    const bool open = mAccess.rainReaches(it->position + it->normal * 2.f);
+                    it->exposure = open ? RainExposure::Exposed : RainExposure::Sheltered;
+                    if (open)
+                        it->wash += it->pendingRain;
+                    it->pendingRain = 0.;
+                }
+                else if (rain > 0.)
+                    it->pendingRain = std::min(washHours(it->mark), it->pendingRain + rain);
+            }
+            if (rain > 0. && it->exposure == RainExposure::Exposed && it->worldspace == worldspace)
+                it->wash += rain;
             if (it->wash >= washHours(it->mark))
             {
                 removeBuilt(it->id);
@@ -1935,6 +1966,9 @@ namespace MWRender
             else
                 ++it;
         }
+
+        mRainSplatChecks += checks;
+        mRainPeakSplatChecks = std::max(mRainPeakSplatChecks, checks);
 
         if (!enabled)
         {
@@ -2042,7 +2076,7 @@ namespace MWRender
                 continue;
             Writer world;
             world.string(s.worldspace);
-            world.u32(s.exterior);
+            world.u32(static_cast<std::uint32_t>(s.exposure));
             world.vec(s.position);
             world.vec(s.normal);
             world.vec(s.tangent);
@@ -2056,6 +2090,9 @@ namespace MWRender
             world.u32(s.seed);
             world.u32(s.porous);
             world.f32(std::clamp(mRealTime - s.started, 0.f, PoolGrowthSeconds));
+            // Only unchecked remote marks need the extra field in their bounded frame.
+            if (s.pendingRain > 0.)
+                world.f64(s.pendingRain);
             BloodRecords::append(encoded, BloodRecords::Splat, world.data);
         }
         for (const auto& [id, soles] : mShoes)
@@ -2176,10 +2213,10 @@ namespace MWRender
         decltype(mPoolSources) sources;
         std::uint32_t nextId = mNextId;
 
-        auto decodeSplat = [&](Reader& in, bool legacy) {
+        auto decodeSplat = [&](Reader& in, bool legacy, bool framed) {
             Splat s;
             s.worldspace = in.string();
-            s.exterior = in.u32() != 0;
+            s.exposure = RainExposure(in.u32());
             s.position = in.vec();
             s.normal = in.vec();
             s.tangent = in.vec();
@@ -2203,6 +2240,8 @@ namespace MWRender
                     return;
                 }
                 s.mark = Mark(mark);
+                if (framed && in.data.size() - in.p == sizeof(double))
+                    s.pendingRain = in.f64();
             }
             const auto group = budgetGroup(s.mark);
             if (markCounts[unsigned(group)] >= markLimit(group) || !validSplat(s))
@@ -2366,7 +2405,7 @@ namespace MWRender
                         case BloodRecords::Splat:
                         {
                             const auto before = splats.size();
-                            decodeSplat(in, false);
+                            decodeSplat(in, false, true);
                             if (splats.size() > before && in.p != payload.size())
                             {
                                 --markCounts[unsigned(budgetGroup(splats.back().mark))];
@@ -2506,7 +2545,7 @@ namespace MWRender
             if (splatCount > MaxSplats + MaxPools + MaxPrints)
                 return false;
             for (unsigned i = 0; i < splatCount; ++i)
-                decodeSplat(in, legacy);
+                decodeSplat(in, legacy, false);
             if (!legacy)
             {
                 const auto shoeCount = in.u32();
@@ -2554,6 +2593,8 @@ namespace MWRender
             { "splatsBuilt", double(mBuilt.size()) }, { "splatsThrown", double(mThrown) },
             { "splatsLanded", double(mLanded) }, { "splatBuilds", double(mBuiltCount) },
             { "splatSlowestMs", mSlowestBuildMs },
+            { "rainSplatChecks", double(mRainSplatChecks) }, { "rainPeakSplatChecks", double(mRainPeakSplatChecks) },
+            { "rainActorChecks", double(mRainActorChecks) },
             { "splatBatches", mSplatBatches ? double(mSplatBatches->getNumChildren()) : 0. },
             { "splatBatchBuilds", double(mSplatBatchBuilds) },
             { "growingPools", double(std::ranges::count_if(mBuilt, [](const auto& entry) { return entry.second.growth.valid(); })) },

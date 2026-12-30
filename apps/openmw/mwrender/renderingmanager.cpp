@@ -392,6 +392,14 @@ namespace MWRender
                                         std::vector<std::array<unsigned, 3>>& triangles) {
             collectBloodSurfaces(center, radius, positions, triangles);
         };
+        bloodAccess.rainReaches = [](const osg::Vec3f& position) {
+            // Include non-solid scenery such as awnings. The camera query group skips
+            // moving bodies, so a corpse cannot shelter its own pool.
+            using namespace MWPhysics::Layers;
+            const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
+            const osg::Vec3f sky = position + osg::Z_AXIS * Constants::CellSizeInUnits;
+            return !rays->castRay(position, sky, {}, {}, SCENERY | CAMERA_ONLY | VISUAL_ONLY, CAMERA_ONLY).mHit;
+        };
         mBrutalBlood = std::make_unique<BrutalBlood>(mResourceSystem, sceneRoot, mEffectManager.get(), bloodAccess);
 
         const std::string& normalMapPattern = Settings::shaders().mNormalMapPattern;

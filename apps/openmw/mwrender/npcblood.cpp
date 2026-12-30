@@ -1899,6 +1899,10 @@ namespace MWRender
         std::array<Hand, 2> hands;
         std::optional<SwordWipe> wipe;
         std::vector<SleeveStain> sleeveStains;
+        const MWWorld::Cell* rainCell = nullptr;
+        osg::Vec3f rainPosition;
+        float nextRainCheck = 0.f;
+        bool rainExposed = false;
         std::uint64_t drips = 0, rebuilds = 0, rejected = 0, materialUpdates = 0;
 
         void clearSleeveStains()
@@ -2691,6 +2695,31 @@ namespace MWRender
             return;
         const bool enabled = Settings::game().mBrutalEnabled && Settings::game().mBrutalWeaponBlood;
         const auto world = MWBase::Environment::get().getWorld();
+        const auto inRain = [&]() {
+            const auto* cell = mPtr.getCell()->getCell();
+            if (!cell->isExterior() && !cell->isQuasiExterior())
+                return false;
+            const int weather = world->getCurrentWeatherScriptId();
+            if (weather != 4 && weather != 5)
+                return false;
+
+            // Both hands and the sleeve share one torso sample. Reuse it while
+            // standing still, but react immediately to a large move or time skip.
+            if (!mWeaponBloodView)
+                mWeaponBloodView = std::make_shared<WeaponBloodView>();
+            auto& view = *mWeaponBloodView;
+            const auto position = mPtr.getRefData().getPosition().asVec3();
+            const float distance2 = (position - view.rainPosition).length2();
+            if (view.rainCell != cell || distance2 > 64.f * 64.f
+                || (distance2 > 1.f && (store->realTime() >= view.nextRainCheck || store->elapsedHours() >= .01)))
+            {
+                view.rainCell = cell;
+                view.rainPosition = position;
+                view.nextRainCheck = store->realTime() + .1f;
+                view.rainExposed = store->rainReachesActor(mPtr);
+            }
+            return view.rainExposed;
+        };
         for (const bool left : { false, true })
         {
             const int partIndex = left ? ESM::PRT_Shield : ESM::PRT_Weapon;
@@ -2698,19 +2727,13 @@ namespace MWRender
             const ESM::RefNum key = held.item.isEmpty() ? ESM::RefNum{} : held.item.getCellRef().getRefNum();
             auto* blood = enabled ? store->item(key) : nullptr;
 
-            // Water and rain. A sheathed weapon gets as wet as a drawn one.
+            // Immersion reaches a sheathed weapon. Rain only reaches a drawn one.
             if (blood && !blood->marks.empty() && mPtr.isInCell())
             {
                 if (world->isSwimming(mPtr) || world->isUnderwater(MWWorld::ConstPtr(mPtr), .75f))
                     store->clearItem(key);
-                else
-                {
-                    const auto* cell = mPtr.getCell()->getCell();
-                    const int weather = world->getCurrentWeatherScriptId();
-                    if ((cell->isExterior() || cell->isQuasiExterior()) && (weather == 4 || weather == 5))
-                        // About an hour of rain washes a blade clean.
-                        store->addWear(key, store->elapsedHours() * BrutalBlood::WeaponLifetimeHours);
-                }
+                else if ((left ? mShowCarriedLeft : mShowWeapons) && store->elapsedHours() > 0. && inRain())
+                    store->addWear(key, store->elapsedHours() * BrutalBlood::WeaponLifetimeHours);
             }
 
             osg::Node* part = mObjectParts[partIndex] ? mObjectParts[partIndex]->getNode().get() : nullptr;
@@ -2767,13 +2790,8 @@ namespace MWRender
                 {
                     if (world->isSwimming(mPtr) || world->isUnderwater(MWWorld::ConstPtr(mPtr), .75f))
                         rate = 12.f;
-                    else
-                    {
-                        const auto* cell = mPtr.getCell()->getCell();
-                        const int weather = world->getCurrentWeatherScriptId();
-                        if ((cell->isExterior() || cell->isQuasiExterior()) && (weather == 4 || weather == 5))
-                            rate = 3.f;
-                    }
+                    else if (inRain())
+                        rate = 3.f;
                 }
                 constexpr float holdSeconds = 25.f;
                 constexpr float lifetimeSeconds = 45.f;
