@@ -72,7 +72,7 @@ namespace Liquid
         return std::ranges::find(mPatches, id, &WetSpot::id) != mPatches.end();
     }
 
-    FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result)
+    FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip)
     {
         // Both the gap between samples and the arrival point need support.
         // Check for a lip in the path too. Never search for a detached floor below.
@@ -82,8 +82,18 @@ namespace Liquid
             return FlowStop::Limit;
         }
         const Vec lift = surface.normal * (.023f * meter);
+        Vec front = target + lift;
+        if (tip > 0)
+        {
+            // The rounded leading edge extends beyond the sample centre.
+            // Let the same clearance ray reach the lip before it crosses
+            // into a floor or wall meeting this surface at an angle.
+            Vec direction = target - surface.point;
+            direction.normalize();
+            front = target + direction * tip + surface.normal * (.003f * meter);
+        }
         ++mCounters.support;
-        if (cast(scene, surface.point + lift, target + lift, 0, true).surface != Surface::None)
+        if (cast(scene, surface.point + lift, front, 0, true).surface != Surface::None)
             return FlowStop::Obstacle;
         for (const Vec& p : { (surface.point + target) * .5f, target })
         {
@@ -262,7 +272,9 @@ namespace Liquid
             const Vec from = p.end();
             const Vec movement = p.displacement * (step / available);
             Hit next;
-            auto reason = supported(scene, { p.surface, from, p.endNormal(), p.receiver }, from + movement, next);
+            const float width
+                = std::clamp(p.size * (.26f - .11f * (p.distance + step) / p.reach), .01f * meter, .067f * meter);
+            auto reason = supported(scene, { p.surface, from, p.endNormal(), p.receiver }, from + movement, next, width);
             if (reason != FlowStop::Moving)
             {
                 if (reason != FlowStop::Limit)
@@ -275,7 +287,6 @@ namespace Liquid
             p.distance += step;
             p.displacement = tangent(p.displacement - movement, next.normal);
             mCounters.transferred += moved;
-            const float width = std::clamp(p.size * (.26f - .11f * p.distance / p.reach), .01f * meter, .067f * meter);
             const double last = p.count ? p.trail[p.count - 1].wetted : p.birth;
             p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width };
             WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };

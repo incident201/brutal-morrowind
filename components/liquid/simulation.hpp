@@ -337,7 +337,7 @@ namespace Liquid
             bool small;
         };
         void deposit(const Scene& scene, const Deposit& d);
-        FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result);
+        FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0);
         void flow(const Scene& scene, SurfacePatch& p, float dt);
         void updateSurfaces(const Scene& scene, float dt);
 

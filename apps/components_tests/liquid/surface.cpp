@@ -117,6 +117,24 @@ namespace
         }
     }
 
+    TEST(LiquidSurfaces, TipStaysInFrontOfTheObstacle)
+    {
+        Slope wall;
+        wall.edge = .26f * meter;
+        wall.obstacle = true;
+        Simulation s;
+        s.options.secondary = false;
+        s.emit(wall.burst());
+        update(s, wall, 150);
+        ASSERT_EQ(s.patches().size(), 1);
+        const auto& p = s.patches().front();
+        ASSERT_EQ(p.stop, FlowStop::Obstacle);
+        ASSERT_GT(p.count, 1u);
+        const auto& tip = p.trail[p.count - 1];
+        EXPECT_LE(tip.point.y() + wall.normal.z() * tip.size, wall.edge);
+        EXPECT_GT(tip.point.y() + wall.normal.z() * tip.size, wall.edge - .06f * meter);
+    }
+
     TEST(LiquidSurfaces, LocalClockAndIndependentLayer)
     {
         Slope slope;
