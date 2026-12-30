@@ -22,7 +22,7 @@ namespace Liquid
 {
     class Simulation;
     class Projection;
-    struct Aim;
+    class Visibility;
     struct BufferUsage;
 }
 
@@ -44,7 +44,8 @@ namespace MWRender
         LiquidRenderer(osg::Group& parent, Resource::SceneManager& scene);
         ~LiquidRenderer();
         void hide();
-        void publish(const Liquid::Simulation& sim, const Liquid::Projection& projection, const Liquid::Aim& aim);
+        void publish(
+            const Liquid::Simulation& sim, const Liquid::Projection& projection, const Liquid::Visibility& view);
         const LiquidRenderStats& stats() const { return mStats; }
         void measure(Liquid::BufferUsage& bytes) const;
 

@@ -26,6 +26,7 @@ file(GLOB UNITTEST_SRC_FILES
     liquid/simulation.cpp
     liquid/surface.cpp
     liquid/trianglemesh.cpp
+    liquid/visibility.cpp
     misc/compression.cpp
     misc/progressreporter.cpp
     misc/testendianness.cpp

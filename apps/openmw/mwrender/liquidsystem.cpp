@@ -10,6 +10,7 @@
 
 #include <components/esm/defs.hpp>
 #include <components/esm/util.hpp>
+#include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/strings/algorithm.hpp>
 
@@ -266,8 +267,10 @@ namespace MWRender
         }
     }
 
-    void LiquidSystem::update(float dt, bool paused, unsigned frame, const Camera& camera, float nearClip)
+    void LiquidSystem::update(
+        float dt, bool paused, unsigned frame, const Camera& camera, const LiquidViewport& viewport)
     {
+        const float nearClip = viewport.nearClip;
         using Clock = std::chrono::steady_clock;
         const auto elapsed
             = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
@@ -308,7 +311,9 @@ namespace MWRender
                 costs.meshLimits = collector.limits;
                 costs.projection = elapsed(before);
             }
-            mRenderer.publish(sim, mProjection, aim);
+            mRenderer.publish(sim, mProjection,
+                { aim.eye, aim.direction, aim.right, viewport.projection, viewport.height, nearClip,
+                    viewport.farClip });
             costs.projection += mRenderer.stats().wetMs;
         }
         else

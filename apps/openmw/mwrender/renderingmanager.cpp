@@ -893,7 +893,8 @@ namespace MWRender
         }
         mCamera->update(dt, paused);
         if (mLiquid)
-            mLiquid->update(dt, paused, mViewer->getFrameStamp()->getFrameNumber(), *mCamera, mNearClip);
+            mLiquid->update(dt, paused, mViewer->getFrameStamp()->getFrameNumber(), *mCamera,
+                { mViewer->getCamera()->getProjectionMatrix(), Settings::video().mResolutionY, mNearClip, mViewDistance });
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 

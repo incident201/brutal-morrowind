@@ -16,6 +16,13 @@ namespace MWRender
 {
     class Camera;
 
+    struct LiquidViewport
+    {
+        const osg::Matrixd& projection;
+        int height;
+        float nearClip, farClip;
+    };
+
     // Session-local experiment. Owned by RenderingManager only while 'liq on' is in effect.
     class LiquidSystem
     {
@@ -25,7 +32,7 @@ namespace MWRender
         void removeCell(const MWWorld::CellStore& store);
         std::string command(std::string_view args, const Camera& camera, float nearClip);
         void repeat(int scan, const Camera& camera, float nearClip);
-        void update(float dt, bool paused, unsigned frame, const Camera& camera, float nearClip);
+        void update(float dt, bool paused, unsigned frame, const Camera& camera, const LiquidViewport& viewport);
 
     private:
         Liquid::BufferUsage storage() const;

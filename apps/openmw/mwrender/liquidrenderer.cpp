@@ -14,10 +14,11 @@
 #include <osg/Program>
 #include <osg/Texture2D>
 #include <osg/VertexAttribDivisor>
+#include <osgUtil/CullVisitor>
 #include <osgUtil/IncrementalCompileOperation>
 
-#include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
+#include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/depth.hpp>
@@ -35,6 +36,19 @@ namespace MWRender
         using Clock = std::chrono::steady_clock;
         constexpr float pi = std::numbers::pi_v<float>;
         constexpr float meter = Constants::UnitsPerMeter;
+
+        // The particle lists and the resolved scene buffers belong to the
+        // player's camera. Skip auxiliary views, including water reflections.
+        struct MainViewOnly final : osg::NodeCallback
+        {
+            void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
+            {
+                auto* cull = visitor->asCullVisitor();
+                const auto* camera = cull ? cull->getCurrentCamera() : nullptr;
+                if (!camera || camera->getName() == Constants::SceneCamera)
+                    traverse(node, visitor);
+            }
+        };
 
         double elapsed(Clock::time_point start)
         {
@@ -253,11 +267,12 @@ namespace MWRender
         // Return how much of each stream packet is already covered by this
         // connection. An isolated end keeps its cap as the neck breaks.
         float neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, const Drop* next, float life,
-            float limit, bool stream)
+            float limit, bool stream, const Visibility& view)
         {
             Vec dir(end - Vec(a.position));
             const float length = dir.normalize();
-            if (length < .1f)
+            const float extent = length * .5f + 1.5f * (next ? std::max(a.size, next->size) : a.size);
+            if (length < .1f || !view.intersects(end - dir * (length * .5f), extent))
                 return 0.f;
             const float size = next ? std::min(a.size, next->size) : a.size;
             const float endAge = next ? next->age : 0.f;
@@ -302,7 +317,7 @@ namespace MWRender
             return std::clamp(3.f * necking - .8f, 0.f, 1.f);
         }
 
-        void crown(Batch& b, const Simulation& sim, const Crown& c)
+        void crown(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view)
         {
             const float age = std::clamp(float(sim.time() - c.birth), 0.f, c.life);
             const float t = age / c.life;
@@ -311,6 +326,8 @@ namespace MWRender
             const auto& m = *c.material;
             const auto props = optics(sim, m, c.layer, age, 0);
             const float growth = c.size * (1 + .8f * wave) + c.speed * age * (1 - .45f * t);
+            if (!view.intersects(c.point, .09f + growth * 2.2f + c.drift.length() * age))
+                return;
             const float offset = float(c.seed % 127) * (.037f * pi);
             const unsigned start = b.positions->size();
             // The crest is ragged before it thins out. The drift is a vector
@@ -358,9 +375,9 @@ namespace MWRender
             return a.depth > b.depth;
         }
 
-        float nearFade(const Aim& aim, float depth, float size)
+        float nearFade(const Visibility& view, float depth, float size)
         {
-            return std::clamp((depth - aim.nearClip) / std::max(1.f, size * 2.f), 0.f, 1.f);
+            return std::clamp((depth - view.nearClip) / std::max(1.f, size * 2.f), 0.f, 1.f);
         }
     }
 
@@ -398,6 +415,7 @@ namespace MWRender
         {
             root->setName("Liquid");
             root->setNodeMask(Mask_Effect);
+            root->addCullCallback(new MainViewOnly);
             root->addCullCallback(new SceneUtil::LightListCallback);
             // PerViewUniformStateUpdater binds the main camera's resolved
             // opaque buffers for this traversal, including after a resize.
@@ -453,7 +471,7 @@ namespace MWRender
             sprayPoints.reserve(Limits::fine + Limits::mist);
         }
 
-        void fillDrops(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats,
+        void fillDrops(const Simulation& sim, const Visibility& view, LiquidRenderStats& stats,
             const std::array<float, Limits::drops>& connections)
         {
             ordered.clear();
@@ -462,8 +480,10 @@ namespace MWRender
             for (unsigned i = 0; i < all.size(); ++i)
             {
                 const auto& d = all[i];
-                const float z = (Vec(d.position) - aim.eye) * aim.direction;
-                if (z > aim.nearClip && connections[i] < 2.f)
+                const float z = view.depth(d.position);
+                const float extent
+                    = d.size * (drops.instanced ? 1.85f * std::max(d.stretch, 1.f / std::sqrt(d.stretch)) : 7.f);
+                if (z > view.nearClip && connections[i] < 2.f && view.intersects(d.position, extent))
                     ordered.push_back({ z, i });
             }
             std::sort(ordered.begin(), ordered.end(), backToFront);
@@ -471,7 +491,7 @@ namespace MWRender
             {
                 const auto& d = all[entry.index];
                 const auto& m = *d.material;
-                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(aim, entry.depth, d.size)
+                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(view, entry.depth, d.size)
                     * std::min(1.f, 2.f - connections[entry.index]);
                 const bool stream = d.kind == Kind::Stream && sim.options.surface;
                 const float scale = stream ? std::clamp(.59f + d.age, .59f, 1.f) : 1.f;
@@ -481,13 +501,13 @@ namespace MWRender
                 const osg::Vec4f axis
                     = drops.instanced ? osg::Vec4f(d.axis, d.stretch) : osg::Vec4f(Vec(d.velocity), .06f / meter);
                 drops.instance(d.position, size, osg::Vec4f(m.color, m.opacity * fade), axis,
-                    optics(sim, m, d.layer, d.age, phase), size * thickness * 1.5f);
+                    optics(sim, m, d.layer, d.age, phase), size * (drops.instanced ? thickness * 1.85f : 7.f));
             }
             stats.drops = ordered.size();
             stats.dropBytes = drops.finish(stats);
         }
 
-        void fillSpray(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
+        void fillSpray(const Simulation& sim, const Visibility& view, LiquidRenderStats& stats)
         {
             ordered.clear();
             spray.begin();
@@ -500,8 +520,8 @@ namespace MWRender
                 const auto& p = particle(i);
                 Vec& pos = sprayPoints[i];
                 pos = p.position(sim.time());
-                const float z = (pos - aim.eye) * aim.direction;
-                if (z > aim.nearClip)
+                const float z = view.depth(pos);
+                if (z > view.nearClip && view.intersects(pos, p.size * (i < fine.size() ? 7.f : 3.f)))
                     ordered.push_back({ z, i });
             }
             std::sort(ordered.begin(), ordered.end(), backToFront);
@@ -514,7 +534,7 @@ namespace MWRender
                 const float t = std::clamp(age / p.life, 0.f, 1.f);
                 const float size = p.size * (fog ? 1.f + t : 1.f - .35f * t);
                 const float alpha = (fog ? .19f * (1 - t) : std::min(1.f, 3.f * (1 - t))) * m.opacity
-                    * nearFade(aim, entry.depth, size);
+                    * nearFade(view, entry.depth, size);
                 const Vec velocity = p.velocity - Vec(0, 0, m.gravity * Constants::GravityUnits * age);
                 spray.instance(sprayPoints[entry.index], size, osg::Vec4f(m.color, alpha),
                     osg::Vec4f(velocity, fog ? 0.f : .74f / meter), optics(sim, m, p.layer, age, fog ? 1.f : 0.f),
@@ -780,8 +800,8 @@ namespace MWRender
             stats.debugBytes = b.finish(stats);
         }
 
-        void fill(const LiquidRenderer& renderer, const Simulation& sim, const Projection& projection, const Aim& aim,
-            LiquidRenderStats& stats)
+        void fill(const LiquidRenderer& renderer, const Simulation& sim, const Projection& projection,
+            const Visibility& view, LiquidRenderStats& stats)
         {
             auto start = Clock::now();
             refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
@@ -800,7 +820,7 @@ namespace MWRender
                     if (!a || !z)
                         continue;
                     const float weight = neck(sheet, sim, *a, z->position, z,
-                        std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream);
+                        std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream, view);
                     if (l.stream)
                     {
                         connections[a - base] += weight;
@@ -811,16 +831,16 @@ namespace MWRender
                     if (source.connected)
                         if (const auto* a = sim.find(source.lastDrop))
                             connections[a - base]
-                                += neck(sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true);
+                                += neck(sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view);
                 for (const auto& c : sim.crowns())
-                    crown(sheet, sim, c);
+                    crown(sheet, sim, c, view);
             }
             stats.sheetBytes = sheet.finish(stats);
             drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
             start = Clock::now();
-            fillDrops(sim, aim, stats, connections);
-            fillSpray(sim, aim, stats);
+            fillDrops(sim, view, stats, connections);
+            fillSpray(sim, view, stats);
             stats.sortMs = elapsed(start);
         }
     };
@@ -904,7 +924,7 @@ namespace MWRender
         mStats = { mStats.instanced };
     }
 
-    void LiquidRenderer::publish(const Simulation& sim, const Projection& projection, const Aim& aim)
+    void LiquidRenderer::publish(const Simulation& sim, const Projection& projection, const Visibility& view)
     {
         hide();
         if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty()
@@ -917,7 +937,7 @@ namespace MWRender
         auto& frame = mFrames[mCurrent];
         if (!frame)
             frame = std::make_unique<Frame>(*this);
-        frame->fill(*this, sim, projection, aim, mStats);
+        frame->fill(*this, sim, projection, view, mStats);
         if (mStats.batches)
         {
             mParent->addChild(frame->root);
