@@ -18,7 +18,7 @@ varying vec4 wetState;
 varying vec4 footprint;
 varying vec4 coverA;
 varying vec4 coverB;
-varying vec3 drainage;
+varying vec4 drainage;
 
 // Evaluate smooth angular harmonics without a seam at +/- pi. A pool has
 // a few broad lobes. A tiny bead needs a much simpler, rounded silhouette.
@@ -40,50 +40,61 @@ float finger(vec2 uv, float across, float end, float width, float phase)
     return length(vec2(side, 0.72 * outside)) / radius;
 }
 
-float poolDistance(vec2 uv, float phase, float flow)
+float outline(vec2 p, vec2 axis)
 {
-    vec2 p = uv;
-    if (flow > 0.0)
-    {
-        // The uphill edge recedes, leaving a broad, thin shoulder that
-        // feeds a narrower tongue on the downhill side of the impact.
-        float pinch = smoothstep(-0.2, 0.82, uv.x);
-        p.y += flow * (0.037 * sin(7.7 * uv.x + phase) + 0.016 * cos(15.1 * uv.x - phase));
-        p.x -= flow * 0.065;
-        p /= mix(vec2(1.0), vec2(0.70, 0.63 - 0.36 * pinch), flow);
-    }
     float r = length(p);
     vec2 a = p / max(r, 0.0001);
     vec2 b = turn(a, a);
     vec2 c = turn(a, b);
     vec2 e = turn(b, c);
     vec2 g = turn(b, e);
-    vec2 axis = vec2(cos(phase), sin(phase));
     float broad = 0.092 * dot(b, axis) + 0.065 * dot(c, axis.yx);
     float lobes = (0.054 + 0.013 * axis.y) * dot(e, turn(axis, axis)) + 0.024 * g.y;
-    float d = r / (0.955 + broad + lobes);
-    if (flow > 0.0)
-    {
-        float left = finger(uv, -0.37 + 0.08 * axis.x, 0.38 + 0.44 * flow + 0.21 * axis.y, 0.092, phase);
-        float right = finger(uv, 0.31 + 0.083 * axis.y, 0.32 + 0.32 * flow - 0.26 * axis.x, 0.085, -phase);
-        left += 0.91 * smoothstep(0.35, 0.90, axis.x);
-        right += 0.80 * smoothstep(-0.2, 0.75, axis.y);
-        float run = min(left, right) + (1.0 - flow) * 1.8;
-        // Blend the shoulders into the sheet without a circular outline.
-        float join = max(0.0, 0.38 - abs(d - run));
-        d = min(d, run) - join * join * 0.658;
-    }
-    return d;
+    return r / (0.955 + broad + lobes);
+}
+
+vec3 edge(float d)
+{
+    float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
+    return vec3(d, aa, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d));
+}
+
+// Keep a translucent wet footprint after mobile volume drains out of it.
+// The same function supplies the masks for overlapping stamps.
+vec3 pool(vec2 uv, float phase, float flow)
+{
+    vec2 axis = vec2(cos(phase), sin(phase));
+    if (flow == 0.0)
+        return edge(outline(uv, axis));
+    float thin = 1.0 - drainage.w;
+    float pinch = smoothstep(-0.2, 0.82, uv.x);
+    vec2 p = uv;
+    p.y += flow * (0.037 * sin(7.7 * uv.x + phase) + 0.016 * cos(15.1 * uv.x - phase));
+    p.x -= flow * (0.065 + 0.13 * thin);
+    p /= mix(vec2(1.0), vec2(0.70 - 0.10 * thin, 0.63 - (0.36 + 0.12 * thin) * pinch), flow);
+    float d = outline(p, axis);
+    float left = finger(uv, -0.37 + 0.08 * axis.x, 0.38 + 0.44 * flow + 0.21 * axis.y, 0.092, phase);
+    float right = finger(uv, 0.31 + 0.083 * axis.y, 0.32 + 0.32 * flow - 0.26 * axis.x, 0.085, -phase);
+    left += 0.91 * smoothstep(0.35, 0.90, axis.x);
+    right += 0.80 * smoothstep(-0.2, 0.75, axis.y);
+    float run = min(left, right) * (1.0 + 0.66 * thin) + (1.0 - flow) * 1.8;
+    float join = max(0.0, 0.38 - abs(d - run));
+    vec3 sheet = edge(min(d, run) - join * join * 0.658);
+    float channels = sin(uv.y * 24.0 + 1.7 * sin(uv.x * 6.0 + phase)) * cos(uv.y * 14.0 - uv.x * 4.0);
+    float density = 0.30 + 0.61 * drainage.w + 0.40 * pinch + 0.15 * channels;
+    float residue = 1.0 - smoothstep(0.51, 1.07, outline(uv, axis) + 0.08 * channels);
+    sheet.z = max((0.27 + 0.11 * channels) * flow * residue, sheet.z * mix(1.0, min(density, 1.0), flow));
+    sheet.z *= 1.0 - flow * 0.36 * smoothstep(0.55, 1.0, sheet.x);
+    return sheet;
 }
 
 float coverAlpha(vec4 other, float flow, inout float rim)
 {
     if (other.z == 0.0)
         return 0.0;
-    float d = poolDistance(other.xy, abs(other.z) - 1.0, flow);
-    float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
-    rim *= mix(1.0, smoothstep(0.89, 1.08, d), min(1.0, other.w * 5.0));
-    return other.z < 0.0 ? 0.0 : other.w * (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d));
+    vec3 sampleFilm = pool(other.xy, abs(other.z) - 1.0, flow);
+    rim *= mix(1.0, smoothstep(0.89, 1.08, sampleFilm.x), min(1.0, other.w * 5.0));
+    return other.z < 0.0 ? 0.0 : other.w * sampleFilm.z;
 }
 #endif
 
@@ -114,15 +125,16 @@ void main()
         glow = mix(optics.z, glow, along);
         opacity = mix(optics.w, opacity, along);
         path = drainage.x + along;
-        float stem = 0.34 + 0.076 * sin(path * 1.15) + 0.058 * cos(path * 1.77);
+        float stem = (0.205 + 0.19 * drainage.w) * (1.0 + 0.22 * sin(path * 1.15) + 0.14 * cos(path * 1.77));
         pooling = tip * smoothstep(0.0, 1.0, along) * smoothstep(front - 0.66, front + 0.19, shapeUv.x);
-        reach = mix(stem * mix(wetState.w, 1.0, along), 0.625, pooling);
-        uv.y += 0.07 * pooling * sin(path);
+        reach = mix(stem * mix(wetState.w, 1.0, along), 0.26 + 0.40 * drainage.w, pooling);
+        uv.y += 0.043 * pooling * sin(path);
     }
-    float d = trail ? length(uv) / reach : poolDistance(uv / reach, phase, drainage.x);
-    float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
-    float coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+    vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x);
+    float d = area.x, aa = area.y, coverage = area.z;
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
+    if (!trail)
+        rim *= (1.0 - smoothstep(1.0, 1.06, d)) * (1.0 - 0.69 * drainage.x * (1.0 - drainage.w));
     float covered = coverAlpha(coverA, drainage.y, rim);
     covered = max(covered, coverAlpha(coverB, drainage.z, rim));
     // With source-over blending, contribute only the missing opacity.
@@ -136,6 +148,10 @@ void main()
         vec2 distances = vec2(wetState.z, footprint.w);
         vec2 band = clamp(fwidth(distances), 0.06, 0.45);
         vec2 weights = smoothstep(-band, band, distances);
+        // The channel emerges from within the impact film. Do not start
+        // with a hard, bright cut at the first sample of a drained pool.
+        if (coverA.z > 0.0 && drainage.y > 0.0)
+            opacity *= mix(1.0, smoothstep(0.0, 0.53, length(coverA.xy)), drainage.y);
         opacity *= weights.x / max(0.0001, 1.0 - opacity * (1.0 - weights.x));
         opacity *= mix(weights.y, 1.0, tip);
     }
@@ -186,10 +202,22 @@ void main()
         // A narrow line along one shoulder of a rivulet can catch
         // the light even when the meniscus itself is sub-pixel.
         float glancing = 1.0 - smoothstep(0.0, 0.32 + aa, abs(uv.y / reach - 0.54));
-        sheen += glancing * (0.16 + glimmer * 0.78) * (1.0 - 0.48 * pooling);
+        sheen += glancing * (0.13 + glimmer * 0.55) * (1.0 - 0.48 * pooling);
+    }
+    else if (drainage.x > 0.0)
+    {
+        // A few broken glints along the film. Warp the local slopes with
+        // two different scales so they do not form parallel stripes.
+        float ripple = sin(uv.y * 10.1 + 1.2 * phase + 2.3 * wave);
+        float bend = sin(uv.x * 6.7 + 2.1 * ripple + phase);
+        float ridge = sin(uv.y * 16.0 + 2.7 * bend + 3.2 * dot(B, V) - phase);
+        float catchLight = smoothstep(0.52, 1.0, ridge) * smoothstep(0.04, 0.91, glimmer + 0.29 * ripple);
+        sheen += drainage.x * (0.034 + 0.47 * catchLight) * (1.0 - smoothstep(0.48, 1.06, d));
     }
     sheen *= 1.0 - 0.78 * min(glow, 1.0);
-    color += (specular * (1.35 * optics.x) + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
+    float highlight = trail ? 1.0 : mix(0.25, 1.0, smoothstep(0.012, 0.095, footprint.y));
+    color += (min(vec3(1.2), specular * (1.35 * optics.x)) * highlight
+        + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
     float thickness = 0.82 + 0.15 * wave;
     if (trail)
         thickness += 0.19 * pooling - 0.12 * (1.0 - pooling) * (0.5 - wave);
