@@ -6,6 +6,7 @@
 #include <limits>
 
 #include <gtest/gtest.h>
+#include <osgUtil/CullVisitor>
 
 #include <apps/openmw/mwrender/bloodrecords.hpp>
 #include <apps/openmw/mwrender/npcblood.hpp>
@@ -385,6 +386,52 @@ namespace
         // Second merge/load after recovery reports no further errors.
         EXPECT_EQ(MWRender::mergeNpcBloodDecalData(recovered, {}), expected);
         EXPECT_EQ(report.mDiscarded, 3u);
+    }
+
+    TEST(SurfaceDecals, continuousColorLeavesRigidGeometryAndPreviousDrawsIntact)
+    {
+        struct Capture final : osgUtil::CullVisitor
+        {
+            std::vector<osg::Geometry*> draws;
+            using osgUtil::CullVisitor::apply;
+            void apply(osg::Geometry& geometry) override { draws.push_back(&geometry); }
+        };
+        osg::ref_ptr<Capture> visitor = new Capture;
+        osg::ref_ptr<osg::Geometry> blade = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+        vertices->push_back({ 0, 0, 0 });
+        vertices->push_back({ 1, 0, 0 });
+        vertices->push_back({ 0, 1, 0 });
+        blade->setVertexArray(vertices);
+        osg::ref_ptr<SceneUtil::SurfaceDecals> decals = new SceneUtil::SurfaceDecals;
+        osg::ref_ptr<osg::StateSet> material = new osg::StateSet;
+        const std::vector<SceneUtil::SurfaceDecals::Anchor> triangle{
+            { { 0, 1, 2 }, { 1, 0, 0 }, {} },
+            { { 0, 1, 2 }, { 0, 1, 0 }, {} },
+            { { 0, 1, 2 }, { 0, 0, 1 }, {} },
+        };
+        auto color = std::make_shared<osg::Vec4f>();
+        ASSERT_NE(decals->addPatch(triangle, material, ~0u, color), 0u);
+        ASSERT_NE(decals->addPatch(triangle, material, ~0u), 0u);
+        const auto read = [](const osg::Geometry* draw) {
+            return static_cast<const osg::Vec4Array*>(draw->getColorArray())->front();
+        };
+        for (unsigned frame = 0; frame < 100; ++frame)
+        {
+            color->set(frame / 100.f, frame / 200.f, 1.f, 1.f);
+            visitor->setTraversalNumber(frame);
+            decals->cull(*blade, *visitor);
+            ASSERT_EQ(visitor->draws.size(), 2 * (frame + 1));
+            EXPECT_EQ(visitor->draws.back()->getStateSet(), material.get());
+            EXPECT_EQ(read(visitor->draws.back()), osg::Vec4f(1, 1, 1, 1));
+            for (unsigned i = 0; i <= std::min(frame, 2u); ++i)
+            {
+                const auto* draw = visitor->draws[2 * (frame - i)];
+                EXPECT_EQ(draw->getStateSet(), material.get());
+                EXPECT_EQ(read(draw), osg::Vec4f((frame - i) / 100.f, (frame - i) / 200.f, 1.f, 1.f));
+            }
+        }
+        EXPECT_EQ(decals->evaluationCount(), 6u);
     }
 
     TEST(SurfaceDecalsValidation, validatesAnchorInvariantsWithoutAllocations)

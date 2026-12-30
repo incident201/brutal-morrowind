@@ -223,6 +223,8 @@ namespace MWRender
             piece.stateSet = stateSet;
             piece.positions.resize(n);
             piece.normals.resize(n);
+            if (patch.color)
+                piece.colors.assign(n, *patch.color);
             std::vector<osg::Vec2f> uvs(n);
             osg::Matrixd invMat;
             const bool hasInv = invMat.invert(localToWorld);

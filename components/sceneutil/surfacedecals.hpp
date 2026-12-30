@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -37,6 +38,8 @@ namespace SceneUtil
             std::vector<Anchor> vertices;
             osg::ref_ptr<osg::StateSet> stateSet;
             osg::Node::NodeMask mask;
+            // Optional overall colour. The owner writes only during scene update.
+            std::shared_ptr<const osg::Vec4f> color = nullptr;
         };
 
         using PatchId = std::uint64_t;
@@ -55,7 +58,8 @@ namespace SceneUtil
         // StateSet and the objects it references must be treated as immutable
         // while attached, like ordinary shared renderer materials. Mutations
         // belong to scene update, never concurrent with cull traversal.
-        PatchId addPatch(const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask);
+        PatchId addPatch(const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask,
+            std::shared_ptr<const osg::Vec4f> color = nullptr);
         void removePatch(PatchId id);
         void setPatchState(PatchId id, osg::StateSet* state);
         void clear();

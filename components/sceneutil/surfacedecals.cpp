@@ -42,14 +42,15 @@ namespace SceneUtil
     }
 
     SurfaceDecals::PatchId SurfaceDecals::addPatch(
-        const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask)
+        const std::vector<Anchor>& vertices, osg::StateSet* state, osg::Node::NodeMask mask,
+        std::shared_ptr<const osg::Vec4f> patchColor)
     {
         if (!mMaxPatches || !state || !mask || !validateAnchors(vertices, mMaxVerticesPerPatch))
             return 0;
 
         Patch patch;
         patch.id = mNextPatch++;
-        patch.data = { vertices, state, mask };
+        patch.data = { vertices, state, mask, std::move(patchColor) };
         for (Anchor& anchor : patch.data.vertices)
             anchor.weights /= anchor.weights.x() + anchor.weights.y() + anchor.weights.z();
         osg::ref_ptr<osg::Vec2Array> uv = new osg::Vec2Array;
@@ -57,8 +58,7 @@ namespace SceneUtil
         for (const Anchor& anchor : vertices)
             uv->push_back(anchor.uv);
         uv->setVertexBufferObject(new osg::VertexBufferObject);
-        osg::ref_ptr<osg::Vec4Array> color = new osg::Vec4Array;
-        color->push_back(osg::Vec4f(1.f, 1.f, 1.f, 1.f));
+        osg::ref_ptr<osg::Vec4Array> color;
         for (auto& buffer : patch.buffers)
         {
             auto& geometry = buffer.geometry;
@@ -82,6 +82,12 @@ namespace SceneUtil
             geometry->setVertexArray(positions);
             geometry->setNormalArray(normals, osg::Array::BIND_PER_VERTEX);
             geometry->setTexCoordArray(0, uv, osg::Array::BIND_PER_VERTEX);
+            // Only immutable white can be shared with the previous draw frame.
+            if (!color || patch.data.color)
+            {
+                color = new osg::Vec4Array;
+                color->push_back(patch.data.color ? *patch.data.color : osg::Vec4f(1.f, 1.f, 1.f, 1.f));
+            }
             geometry->setColorArray(color, osg::Array::BIND_OVERALL);
             geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, vertices.size()));
         }
@@ -241,6 +247,16 @@ namespace SceneUtil
             }
             if (buffer.valid)
             {
+                // Colour can change on a rigid surface without invalidating its anchors.
+                if (patch.data.color)
+                {
+                    auto* color = static_cast<osg::Vec4Array*>(geometry.getColorArray());
+                    if (color->front() != *patch.data.color)
+                    {
+                        color->front() = *patch.data.color;
+                        color->dirty();
+                    }
+                }
                 if (geometry.getStateSet() != patch.data.stateSet)
                     geometry.setStateSet(patch.data.stateSet);
                 geometry.accept(visitor);
