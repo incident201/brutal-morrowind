@@ -52,7 +52,7 @@ namespace MWRender
 
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);
-        void visit(const osg::Node& node, osg::Matrixd matrix, LiquidCosts& costs);
+        void visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs);
         void prepare(Part& part, LiquidCosts& costs);
     };
 }

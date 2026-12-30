@@ -99,7 +99,7 @@ namespace MWRender
         }
     }
 
-    void LiquidActors::visit(const osg::Node& node, osg::Matrixd matrix, LiquidCosts& costs)
+    void LiquidActors::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs)
     {
         if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
         {
@@ -120,19 +120,29 @@ namespace MWRender
         const auto* group = node.asGroup();
         if (!group || !group->getNumChildren())
             return;
-        if (const auto* t = node.asTransform())
-            t->computeLocalToWorldMatrix(matrix, nullptr);
         const auto* sw = node.asSwitch();
-        for (unsigned i = 0; i < group->getNumChildren(); ++i)
-        {
-            if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
+        const auto descend = [&](const osg::Matrixd& local) {
+            for (unsigned i = 0; i < group->getNumChildren(); ++i)
             {
-                ++costs.poseLimit;
-                break;
+                if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
+                {
+                    ++costs.poseLimit;
+                    break;
+                }
+                if (!sw || sw->getValue(i))
+                    visit(*group->getChild(i), local, costs);
             }
-            if (!sw || sw->getValue(i))
-                visit(*group->getChild(i), matrix, costs);
+        };
+        // A rig contains many plain groups, leaves and disabled branches.
+        // Only a transform can change the matrix passed to its children.
+        if (const auto* t = node.asTransform())
+        {
+            auto local = matrix;
+            t->computeLocalToWorldMatrix(local, nullptr);
+            descend(local);
         }
+        else
+            descend(matrix);
     }
 
     void LiquidActors::prepare(Part& part, LiquidCosts& costs)
