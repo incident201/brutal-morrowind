@@ -474,7 +474,9 @@ namespace MWRender
                 const osg::Vec4f tint(m.color, m.opacity);
                 const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
                 const float phase = float(spot.seed % 1024) * .006135923f;
-                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, phase);
+                // Negative phase marks an interior segment. Only the leading
+                // end of a connected trail should carry a rounded meniscus.
+                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, decal.continued ? -1.f - phase : phase);
                 for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
                 {
                     wet.indices->push_back(static_cast<unsigned short>(wet.positions->size()));

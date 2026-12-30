@@ -51,6 +51,7 @@ namespace Liquid
         float scale; // maximum projected radius including the irregular border
         float halfLength;
         unsigned first, count;
+        bool continued = false;
     };
 
     struct DecalVertex

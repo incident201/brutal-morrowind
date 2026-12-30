@@ -61,8 +61,9 @@ void main()
     float glow = layer * liquidAgeing.z * (1.0 - smoothstep(0.0, liquidAgeing.y, age));
     float viscosity = max(0.0, -liquidAxis.w);
     float growth = smoothstep(0.0, 0.135 + 0.49 * viscosity, fromBirth);
-    wetState = vec4(age / liquidAgeing.x, glow, growth, liquidAgeing.w);
-    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), age, fromBirth);
+    bool tip = liquidAgeing.w >= 0.0;
+    wetState = vec4(age / liquidAgeing.x, glow, growth, tip ? liquidAgeing.w : -liquidAgeing.w - 1.0);
+    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, fromBirth);
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
     viewPos = (gl_ModelViewMatrix * vec4(liquidOffset.xyz, 1.0)).xyz;

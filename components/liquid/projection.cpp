@@ -283,6 +283,13 @@ namespace Liquid
             ++mStats.vertexLimit;
             return;
         }
+        if (e.index > 1)
+            for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
+                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
+                {
+                    it->continued = true;
+                    break;
+                }
         mDecals.push_back({ e, scale, halfLength, unsigned(mVertices.size()), unsigned(clip.vertices.size()) });
         for (const auto& v : clip.vertices)
         {

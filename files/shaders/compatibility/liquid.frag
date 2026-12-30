@@ -30,20 +30,27 @@ void main()
     float phase = wetState.w;
     float halfLength = footprint.x;
     bool trail = halfLength > 0.0;
-    float front = halfLength * (2.0 * footprint.y - 1.0);
-    vec2 uv = vec2(shapeUv.x - clamp(shapeUv.x, -halfLength, front), shapeUv.y);
+    float tip = footprint.z;
+    float front = halfLength * mix(1.0, 2.0 * footprint.y - 1.0, tip);
+    vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip : shapeUv.x, shapeUv.y);
     if (!trail)
         uv.y *= 1.12 + 0.22 * sin(phase * 2.0);
     // A broken meniscus and a thicker leading edge on a running film.
-    float reach = trail ? 0.70 + 0.38 * smoothstep(front - 0.55, front, shapeUv.x) :
+    float reach = trail ? 0.54 + 0.46 * tip * smoothstep(front - 0.66, front, shapeUv.x) :
         0.23 + 0.77 * wetState.z;
     float wave = sin(shapeUv.x * 6.7 + phase) * sin(shapeUv.y * 5.3 - phase);
     float edge = 0.13 * wave + 0.085 * sin(shapeUv.x * 3.0 - shapeUv.y * 2.0 + phase)
         + 0.06 * sin(16.0 * shapeUv.y + 11.0 * shapeUv.x + wave * 2.0)
         + 0.027 * sin(28.0 * shapeUv.y - 51.0 * shapeUv.x + phase);
-    float d = length(uv) / reach + edge;
+    float d = length(uv) / reach + edge * (trail ? 0.39 : 1.0);
     float aa = clamp(fwidth(d), 0.025, 0.22);
     float coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+    if (trail)
+    {
+        float join = min(0.18, halfLength * 0.55);
+        coverage *= smoothstep(-halfLength - join, -halfLength + join, shapeUv.x);
+        coverage *= 1.0 - (1.0 - tip) * smoothstep(halfLength - join, halfLength + join, shapeUv.x);
+    }
     float moisture = optics.w * (1.0 - smoothstep(0.03, 0.8, age));
     float rim = smoothstep(0.76, 0.99, d);
     N = normalize(N);
