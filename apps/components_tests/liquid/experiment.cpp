@@ -1,0 +1,141 @@
+#include <gtest/gtest.h>
+
+#include <components/liquid/experiment.hpp>
+#include <components/misc/constants.hpp>
+
+namespace
+{
+    using namespace Liquid;
+    constexpr float meter = Constants::UnitsPerMeter;
+
+    struct Room final : Scene
+    {
+        bool wall = false;
+        bool loaded = true;
+        bool active(const Vec&) const override { return loaded; }
+        Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+        {
+            if (wall && to.y() + size > .18f * meter && from.y() < to.y())
+                return { Surface::Static, { 0, .18f * meter, from.z() }, { 0, -1, 0 } };
+            if (to.z() <= size && to.z() < from.z())
+            {
+                Vec p = from + (to - from) * ((from.z() - size) / (from.z() - to.z()));
+                p.z() = 0;
+                return { Surface::Static, p, { 0, 0, 1 } };
+            }
+            return {};
+        }
+    };
+    const Aim straight{ { 0, 0, 2 * meter }, { 0, 1, 0 }, 2 };
+    const Aim down{ { 0, 0, 2 * meter }, { 0, .6f, -.8f }, 2 };
+
+    TEST(LiquidCommands, StrictInput)
+    {
+        Experiment x;
+        x.execute("seed 4294967295", straight);
+        x.execute("stream 500", straight);
+        const auto initial = x.execute("show", straight);
+        for (auto args : { "throw 1", "throw 1 4 extra", "throw 1 0", "drop 10001", "spray 3 6 181", "stress 101",
+                 "stress -1", "stress 3.2", "spawn 1 inf", "rain nan", "rain 9999999999999999999", "set gravity 1,5",
+                 "set drag -1", "set color 0 0 -1", "set color 0 0", "set fake 1", "set minRadius 21",
+                 "set maxradius .01", "profile nope", "stop 1 extra", "clear extra", "layer glow extra",
+                 "profile oil y", "quality med", "set viscosity nan", "stats on extra", "collision of", "seed -1",
+                 "seed 4294967296", "debug all", "repeat", "throw 0.1 1e99" })
+        {
+            EXPECT_THROW(x.execute(args, straight), std::invalid_argument) << args;
+            EXPECT_EQ(initial, x.execute("show", straight));
+            EXPECT_EQ(x.pending(), 1);
+        }
+        EXPECT_THROW(x.execute("throw 1 2", std::nullopt), std::invalid_argument);
+        EXPECT_TRUE(x.update(Room{}, straight, 0, 0).empty());
+        EXPECT_EQ(x.pending(), 1);
+        EXPECT_TRUE(x.simulation().empty());
+        x.execute("stop 1", straight);
+        x.execute("stop 1", straight);
+        EXPECT_TRUE(x.idle());
+        EXPECT_FALSE(Experiment::help("set").empty());
+    }
+
+    TEST(LiquidCommands, PausedSnapshotAndReplay)
+    {
+        Experiment x;
+        x.execute("seed auto", straight);
+        x.execute("profile viscous", straight);
+        x.execute("set color 1 .5 0", straight);
+        x.execute("throw 250 10", straight);
+        const auto seed = x.seed();
+        x.execute("profile oil", down);
+        x.execute("seed 42", down);
+        x.update(Room{}, down, 0, 0);
+        ASSERT_TRUE(x.simulation().drops().empty());
+        x.update(Room{}, down, .01f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        const auto copy = x.simulation().drops()[0];
+        EXPECT_NEAR(copy.position.y(), meter * .55f, .01);
+        EXPECT_EQ(copy.material->color, Vec(1, .5f, 0));
+        EXPECT_EQ(seed, copy.seed);
+        x.execute("clear", down);
+        x.execute("layer glow", down);
+        x.execute("repeat", down);
+        x.update(Room{}, straight, .01f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        const auto repeated = x.simulation().drops()[0];
+        EXPECT_EQ(repeated.material, copy.material);
+        EXPECT_LT(repeated.velocity.z(), -5 * meter);
+        EXPECT_EQ(repeated.seed, copy.seed);
+        EXPECT_EQ(x.simulation().options.layerOverride, Layer::Glow);
+        x.clear();
+        EXPECT_TRUE(x.idle());
+    }
+
+    TEST(LiquidCommands, BlockedOrUnloaded)
+    {
+        Room room;
+        Experiment x;
+        for (auto command :
+            { "throw 250 10", "spray 100 8", "stream 500 6", "spawn 100", "burst 200", "rain 100", "drop 100" })
+        {
+            room.wall = false;
+            x.execute(command, straight);
+            room.wall = true;
+            if (std::string_view(command).starts_with("burst"))
+                room.wall = false;
+            EXPECT_FALSE(x.update(room, straight, .01f, 0).empty());
+            EXPECT_TRUE(x.idle());
+        }
+        room.loaded = false;
+        x.execute("throw 250 10", straight);
+        EXPECT_FALSE(x.update(room, straight, .01f, 0).empty());
+        EXPECT_TRUE(x.idle());
+    }
+
+    TEST(LiquidCommands, SourcesAndBudgets)
+    {
+        Experiment x;
+        x.execute("profile water", straight);
+        x.execute("stream 500", straight);
+        x.execute("profile oil", straight);
+        x.execute("rain 100", down);
+        x.update(Room{}, straight, .05f, 0);
+        const auto& s = x.simulation();
+        ASSERT_EQ(s.sources().size(), 2);
+        EXPECT_EQ(s.sources().front().emission.material->viscosity, profile("water")->viscosity);
+        EXPECT_EQ(s.sources().back().emission.material->viscosity, profile("oil")->viscosity);
+        x.execute("stop 1", straight);
+        EXPECT_EQ(s.sources().size(), 1);
+        x.execute("stop", straight);
+        EXPECT_TRUE(s.sources().empty());
+        EXPECT_FALSE(s.drops().empty());
+        x.execute("clear", straight);
+        for (unsigned i = 0; i < Limits::commands; ++i)
+            x.execute("throw 250 10", straight);
+        EXPECT_THROW(x.execute("throw 250 10", straight), std::runtime_error);
+        x.clear();
+        x.execute("stress 100", down);
+        const auto feedback = x.update(Room{}, straight, .01f, 0);
+        EXPECT_NE(feedback.find("100 accepted"), std::string::npos) << feedback;
+        EXPECT_LE(s.counters().spheres, Limits::spheres);
+        EXPECT_LE(s.counters().rays, Limits::rays);
+        EXPECT_EQ(x.pending(), 0);
+    }
+}
