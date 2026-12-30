@@ -499,14 +499,17 @@ local lastPart,joinTime=nil,0
 local joinFrom={0,0,0,0,0,0}
 local pulseState=nil
 local transientActive=false
-local function resetTransientState()
+local function resetTransientAccumulators()
     for k in pairs(weights) do weights[k]=nil end
     for k in pairs(phases) do phases[k]=nil end
     landing,landingTime,airborne,actionWeight,focusedAction,pulseState=nil,0,0,0,false,nil
     lastPart,joinTime=nil,0
     zeroPose(lastActionBuf)
-    zeroPose(current)
     transientActive=false
+end
+local function resetTransientState()
+    resetTransientAccumulators()
+    zeroPose(current)
 end
 -- A late continuation can cut from a half-returned pose into the next
 -- stroke. Follow that cut at a bounded speed. The uninterrupted view
@@ -577,14 +580,32 @@ return {
             -- The physical eye already follows the head. Discard airborne
             -- time so swimming after a throw cannot replay a landing nod.
             local physical=types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
+            local clinchActive=I.BrutalClinch and I.BrutalClinch.isActive()
             if not data or not settings.get('enabled')
                 or camera.getMode()~=camera.MODE.FirstPerson
                 or types.Actor.isDead(self)
                 or werewolf or physical
-                or settings.get('firstPersonAnimations')~='darkMessiah'
-                or (I.BrutalClinch and I.BrutalClinch.isActive()) then
+                or settings.get('firstPersonAnimations')~='darkMessiah' then
                 if transientActive or pulseState then resetTransientState() end
                 applyPose(ZERO)
+                return
+            end
+            if clinchActive then
+                -- Clear pre-clinch transient accumulators immediately so early exit/cancel
+                -- never replays stale swing/movement state, while smoothly bleeding off `current`.
+                if transientActive or pulseState then resetTransientAccumulators() end
+                local mag=0
+                for i=1,6 do mag=mag+current[i]*current[i] end
+                if mag>1e-7 and dt>0 and not I.UI.getMode() then
+                    local keep=math.max(0,1-math.min(dt,.1)/.18)
+                    for i=1,6 do current[i]=current[i]*keep end
+                    applyPose(current)
+                elseif mag>1e-7 then
+                    applyPose(current)
+                else
+                    zeroPose(current)
+                    applyPose(ZERO)
+                end
                 return
             end
             if dt<=0 or I.UI.getMode() then

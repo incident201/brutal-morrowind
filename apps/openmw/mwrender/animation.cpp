@@ -432,18 +432,6 @@ namespace
         return rules;
     }
 
-    // The dagger and staff contests enter with the Source sequence fade (.2 s, linear): their guard
-    // and contest poses are much further apart than the sword's, and a shorter ease shows as a jump.
-    std::shared_ptr<const SceneUtil::AnimBlendRules> familyClinchArmBlendRules()
-    {
-        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
-            std::vector<SceneUtil::AnimBlendRules::BlendRule>{
-                { "*", "*", "brutal_clinch*", "*", .2f, "linear" },
-                { "brutal_clinch*", "*", "*", "*", .2f, "linear" },
-            });
-        return rules;
-    }
-
     std::shared_ptr<const SceneUtil::AnimBlendRules> npcGuardRaiseBlendRules()
     {
         // Snappy smooth raise into adaptive guard so reactive blocks physically
@@ -501,14 +489,51 @@ namespace
         }
     };
 
-    std::shared_ptr<const SceneUtil::AnimBlendRules> clinchArmBlendRules()
+    std::shared_ptr<const SceneUtil::AnimBlendRules> clinchArmBlendRules(
+        const std::shared_ptr<const SceneUtil::AnimBlendRules>& base, bool farArms)
     {
-        // Only the paired sword action opts the private first-person arms into
-        // interpolation. Camera/root and the normal weapon timings stay authored.
+        // Layer clinch blend rules on top of the active animation source's rules so
+        // starting an attack (idle1h -> weapononehand) during mBrutalClinchBlendOut
+        // retains its authored transition instead of snapping with duration 0.
+        // Dagger/staff far-arm contests use linear .2s fades; standard swords use sineOut.
+        static const auto bareStandard = std::make_shared<SceneUtil::AnimBlendRules>(
+            std::vector<SceneUtil::AnimBlendRules::BlendRule>{
+                { "*", "*", "brutal_clinch*", "*", .2f, "sineOut" },
+                { "brutal_clinch*", "*", "*", "*", .16f, "sineOut" },
+            });
+        static const auto bareFar = std::make_shared<SceneUtil::AnimBlendRules>(
+            std::vector<SceneUtil::AnimBlendRules::BlendRule>{
+                { "*", "*", "brutal_clinch*", "*", .2f, "linear" },
+                { "brutal_clinch*", "*", "*", "*", .2f, "linear" },
+            });
+        const auto& overlay = farArms ? bareFar : bareStandard;
+        if (!base)
+            return overlay;
+        // Cache the last layered result per (base, farArms) to avoid per-transition heap copies.
+        struct CachedClinchRules
+        {
+            std::weak_ptr<const SceneUtil::AnimBlendRules> mBase;
+            bool mFarArms = false;
+            std::shared_ptr<const SceneUtil::AnimBlendRules> mLayered;
+        };
+        static thread_local CachedClinchRules cache;
+        if (cache.mFarArms == farArms && cache.mLayered && cache.mBase.lock() == base)
+            return cache.mLayered;
+        auto rules = std::make_shared<SceneUtil::AnimBlendRules>(*base);
+        rules->addOverrideRules(*overlay);
+        cache.mBase = base;
+        cache.mFarArms = farArms;
+        cache.mLayered = rules;
+        return rules;
+    }
+
+    std::shared_ptr<const SceneUtil::AnimBlendRules> playerHeldBlendRules()
+    {
+        // Smoothly lower the first-person arms and weapon seeded by preparePlayerDeathPose()
+        // into brutal_player_held instead of popping them out of frame in a single frame.
         static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
-                { "*", "*", "brutal_clinch*", "*", .12f, "sineOut" },
-                { "brutal_clinch*", "*", "*", "*", .12f, "sineOut" },
+                { "*", "*", "brutal_player_held", "*", .24f, "sineOut" },
             });
         return rules;
     }
@@ -2458,6 +2483,7 @@ namespace MWRender
         state.mStopTime = stopkey->first;
 
         state.setTime(state.mStartTime + ((state.mStopTime - state.mStartTime) * startpoint));
+        state.mEntryTime = state.getTime();
 
         // mLoopStartTime and mLoopStopTime normally get assigned when encountering these keys while playing the
         // animation (see handleTextKey). But if startpoint is already past these keys, or start time is == stop time,
@@ -3342,7 +3368,7 @@ namespace MWRender
                 animsrc->bindPendingTracks(*this);
                 AnimBlendStateData stateData
                     = { .mGroupname = active->second.mGroupname, .mStartKey = active->second.mStartKey,
-                          .mStartTime = active->second.mStartTime };
+                          .mStartTime = active->second.mEntryTime };
                 // The guard's swing and follow-through are continuous in
                 // the same track. A zero-duration arm release must not cut
                 // short the legs' return from a moving or turning pose.
@@ -3362,6 +3388,7 @@ namespace MWRender
                         || mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchActive
                         || mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchBlendOut > 0.f);
                 const bool clinchArmState = playerArm && clinchState;
+                const bool playerHeldState = player && stateData.mGroupname == "brutal_player_held";
                 const bool familyArmState = playerArm && animsrc->mImportedFamilyArms;
                 // Keep the body callbacks even outside crouch so a return to standing
                 // captures the last displayed pose instead of recreating a raw controller.
@@ -3480,12 +3507,15 @@ namespace MWRender
                         }
                         if (!clinchItem && !daggerGuardItem && !independentDaggerItem
                             && mRagdollRecoveryControllers.empty()
-                            && (useSmoothAnims || slideArmState || clinchArmState || familyArmState || bodyCrouchState || primaryCrouchNode))
+                            && (useSmoothAnims || slideArmState || clinchArmState || playerHeldState || familyArmState || bodyCrouchState || primaryCrouchNode))
                         {
                             if (!cachedBaseBlendRulesReady)
                             {
-                                cachedBaseBlendRules = bodyCrouchState ? bodyCrouchBlendRules(useSmoothAnims ? animsrc->mAnimBlendRules : nullptr)
-                                    : clinchArmState ? (animsrc->mImportedFarArms ? familyClinchArmBlendRules() : clinchArmBlendRules())
+                                cachedBaseBlendRules = playerHeldState ? playerHeldBlendRules()
+                                    : bodyCrouchState ? bodyCrouchBlendRules(useSmoothAnims ? animsrc->mAnimBlendRules : nullptr)
+                                    : clinchArmState ? clinchArmBlendRules(
+                                          (useSmoothAnims || familyArmState) ? animsrc->mAnimBlendRules : nullptr,
+                                          animsrc->mImportedFarArms)
                                     : slideArmState ? slideArmBlendRules(stateData.mGroupname, stateData.mStartKey)
                                     : useSmoothAnims ? poseRules
                                     : familyArmState ? animsrc->mAnimBlendRules : nullptr;

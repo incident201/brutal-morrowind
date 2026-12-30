@@ -553,6 +553,10 @@ namespace MWMechanics
     {
         if (!mAnimation)
             return;
+        // Defer active-group reset across disabling outgoing weapon/guard clips so
+        // paired animations (e.g. brutal_clinch) blend smoothly from the live collision
+        // pose instead of resetting to empty and snapping in one frame.
+        MWRender::Animation::ScopedDeferActiveGroupReset deferReset(*mAnimation);
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         cancelGroundFinisher();
         cancelBackstab(false);

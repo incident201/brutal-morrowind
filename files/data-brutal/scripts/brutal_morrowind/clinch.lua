@@ -63,6 +63,13 @@ local function headMotion(state)
     local a,b=clip.frames[lo],clip.frames[math.min(lo+1,#clip.frames)]
     local f=position-math.floor(position)
     local pitch,yaw,roll=a[1]+(b[1]-a[1])*f,a[2]+(b[2]-a[2])*f,a[3]+(b[3]-a[3])*f
+    if state.group=='brutal_clinch' then
+        -- Ease the authored clinch camera lean in from zero so entering from a mid-swing
+        -- or parry never snaps on frame 0.
+        local entry=math.max(0,math.min(1,state.elapsed/.18))
+        entry=entry*entry*(3-2*entry)
+        pitch,yaw,roll=pitch*entry,yaw*entry,roll*entry
+    end
     -- Track our applied contribution so paused/zero-dt frames never double-accumulate
     -- extra camera angles when omw/camera/camera.lua skips its onUpdate reset.
     local gripOffset=0

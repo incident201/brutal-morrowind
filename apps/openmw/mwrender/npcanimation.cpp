@@ -1296,8 +1296,10 @@ namespace MWRender
                 localPose.emplace(bone, node->getMatrix());
 
         std::array<std::array<osg::Vec3f, 2>, 2> armDirections{};
+        std::array<std::optional<osg::Quat>, 2> handWorldRotations{};
         if (!fullBody)
             for (std::size_t side = 0; side < arms.size(); ++side)
+            {
                 for (std::size_t joint = 0; joint < armDirections[side].size(); ++joint)
                 {
                     const auto start = getBoneWorldMatrix(arms[side][joint]);
@@ -1305,6 +1307,9 @@ namespace MWRender
                     if (start && end)
                         armDirections[side][joint] = end->getTrans() - start->getTrans();
                 }
+                if (const auto hand = getBoneWorldMatrix(arms[side][2]))
+                    handWorldRotations[side] = hand->getRotate();
+            }
 
         // The resource cache may expire while the full rig replaces the
         // first-person rigs. Keep only the clips, never their bound controllers.
@@ -1332,6 +1337,7 @@ namespace MWRender
                     node->setMatrix(found->second);
 
         for (std::size_t side = 0; side < arms.size(); ++side)
+        {
             for (std::size_t joint = 0; joint < armDirections[side].size(); ++joint)
             {
                 const osg::Vec3f direction = armDirections[side][joint];
@@ -1350,6 +1356,31 @@ namespace MWRender
                 setBoneWorldMatrix(arms[side][joint], *start * osg::Matrixf::translate(-pivot)
                     * osg::Matrixf::rotate(swing) * osg::Matrixf::translate(pivot));
             }
+            if (handWorldRotations[side])
+            {
+                if (const auto hand = getBoneWorldMatrix(arms[side][2]))
+                {
+                    osg::Matrixf oriented;
+                    oriented.makeRotate(*handWorldRotations[side]);
+                    oriented.preMultScale(hand->getScale());
+                    oriented.setTrans(hand->getTrans());
+                    setBoneWorldMatrix(arms[side][2], oriented);
+                }
+            }
+        }
+
+        // Keep NifOsg::MatrixTransform's decomposed mRotationScale/mTranslation in sync
+        // with the seeded matrices so NifAnimBlendController captures the raised first-person
+        // arms and weapon pose when blending smoothly into brutal_player_held.
+        for (const auto& [bone, node] : getNodeMap())
+        {
+            if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(node.get()))
+            {
+                const osg::Matrixf& m = nif->getMatrix();
+                nif->setRotation(m.getRotate());
+                nif->setTranslation(m.getTrans());
+            }
+        }
 
         // The imported dagger rig owns an off-hand attachment that is absent
         // from the regular body. Carry its grip to the physical left hand so

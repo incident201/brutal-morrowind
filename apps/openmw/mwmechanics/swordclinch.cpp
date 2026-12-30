@@ -674,7 +674,7 @@ namespace MWMechanics
                 const float difference = std::remainder(targetYaw - position.rot[2], 2.f * osg::PIf);
                 const float pitch = actor == session.player ? playerLook.x() - position.rot[0] : 0.f;
                 facing = facing && std::abs(difference) < .035f && std::abs(pitch) < .035f;
-                const float maxTurn = 7.f * dt;
+                const float maxTurn = (actor == session.player ? 3.5f : 7.f) * dt;
                 world->rotateObject(actor,
                     osg::Vec3f(std::clamp(pitch, -maxTurn, maxTurn), 0, std::clamp(difference, -maxTurn, maxTurn)),
                     true);

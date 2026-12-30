@@ -194,6 +194,7 @@ namespace MWRender
         {
             std::shared_ptr<AnimSource> mSource;
             float mStartTime = 0;
+            float mEntryTime = 0;
             float mLoopStartTime = 0;
             float mLoopStopTime = 0;
             float mStopTime = 0;
