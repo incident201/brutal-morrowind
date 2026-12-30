@@ -330,7 +330,16 @@ namespace Liquid
                     part.position += offset;
                 }
                 else
+                {
                     part.volume = static_cast<float>(packet);
+                    // Coherent small variations break the jet into uneven
+                    // lengths without changing its volume or mean direction.
+                    const float phase = float(mix(e.seed) & 255) * .02454f + float(s.serial % 1024) * .67495f;
+                    const float variation = (1.f - e.material->viscosity) * e.material->breakup;
+                    const Vec side = perpendicular(part.velocity);
+                    part.velocity *= 1.f + .021f * variation * std::sin(phase);
+                    part.velocity += side * (.008f * variation * std::sin(phase * 2) * part.velocity.length());
+                }
                 auto* d = add(part, s.id, rain ? Kind::Rain : Kind::Stream, 0);
                 if (!d)
                 {
@@ -368,6 +377,20 @@ namespace Liquid
 
     void Simulation::advanceLinks(const Scene& scene)
     {
+        for (auto& source : mSources)
+        {
+            source.connected = false;
+            if (!source.enabled || !source.lastDrop || !options.surface)
+                continue;
+            if (const auto* d = find(source.lastDrop))
+            {
+                const Vec from = source.emission.position;
+                const float length2 = (d->position - osg::Vec3d(from)).length2();
+                source.connected = length2 < std::pow(Constants::UnitsPerMeter * .32f, 2.f)
+                    && (!options.collision || length2 < .01f
+                        || cast(scene, from, d->position, 0, source.emission.ignorePlayer).surface == Surface::None);
+            }
+        }
         std::erase_if(mLinks, [&](const Link& l) {
             const auto* a = find(l.first);
             const auto* b = find(l.second);

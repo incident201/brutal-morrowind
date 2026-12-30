@@ -118,6 +118,7 @@ namespace Liquid
         std::uint32_t serial = 0;
         Id lastDrop = 0;
         bool enabled = true;
+        bool connected = false;
     };
 
     struct Contact : Hit
