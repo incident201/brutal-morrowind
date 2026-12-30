@@ -3,6 +3,7 @@
 
 #include "material.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -21,6 +22,8 @@ namespace Liquid
         static constexpr unsigned links = 256, crowns = 32, children = 40, generations = 2;
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
+        static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
+        static constexpr unsigned deposits = drops + bursts;
     };
 
     using Id = std::uint64_t;
@@ -184,14 +187,59 @@ namespace Liquid
         Layer layer;
     };
 
+    // Positions, widths and local clocks are available to secondary effects
+    // independently of decal projection and the visibility of the carrier.
+    struct WetSpot : Hit
+    {
+        Id id, emission;
+        std::shared_ptr<const Material> material;
+        Layer layer;
+        std::uint32_t seed;
+        double birth, wetted, volume;
+        float size;
+        float wetness(double now) const;
+    };
+
+    struct FlowSample
+    {
+        Vec point, normal, velocity;
+        double wetted;
+        float size;
+    };
+
+    enum class FlowStop : std::uint8_t
+    {
+        Moving,
+        Rest,
+        Spent,
+        Edge,
+        Obstacle,
+        Limit
+    };
+
+    struct SurfacePatch : WetSpot
+    {
+        Vec velocity, displacement;
+        float mobile = 0, distance = 0, reach = 0;
+        unsigned count = 0;
+        FlowStop stop = FlowStop::Rest;
+        std::array<FlowSample, Limits::samples> trail;
+        const Vec& end() const { return count ? trail[count - 1].point : point; }
+        const Vec& endNormal() const { return count ? trail[count - 1].normal : normal; }
+        double lastWet() const { return count ? std::max(wetted, trail[count - 1].wetted) : wetted; }
+    };
+
     struct Counters
     {
-        double emitted = 0, dispersed = 0, rejected = 0;
+        double emitted = 0, dispersed = 0, rejected = 0, deposited = 0, dried = 0, transferred = 0;
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
         unsigned sphereLimit = 0, rayLimit = 0, dropLimit = 0, fineLimit = 0, mistLimit = 0;
         unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
         unsigned spheres = 0, rays = 0, splits = 0, broken = 0, invalid = 0;
         unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
+        unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
+        unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
+        unsigned flowSamples = 0, edges = 0;
         double queryMs = 0;
     };
 
@@ -209,6 +257,8 @@ namespace Liquid
         std::span<const Spray> fine() const { return mFine; }
         std::span<const Spray> mist() const { return mMist; }
         std::span<const Contact> contacts() const { return mContacts; }
+        std::span<const SurfacePatch> patches() const { return mPatches; }
+        std::span<const WetSpot> marks() const { return mMarks; }
         const Drop* find(Id id) const;
         const Counters& counters() const { return mCounters; }
         double flying() const;
@@ -223,6 +273,9 @@ namespace Liquid
         bool reposition(Id source, const Vec& position, const Vec& velocity, bool enabled = true);
         void stop(Id source = 0);
         void advance(const Scene& scene, float dt);
+        // Forget only the unloaded rectangle in the current world, without
+        // touching neighbouring exterior cells.
+        void unload(float minX, float minY, float maxX, float maxY);
 
     private:
         float detail(const Vec& position, float size) const;
@@ -236,6 +289,19 @@ namespace Liquid
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);
 
+        struct Deposit
+        {
+            Contact contact;
+            std::shared_ptr<const Material> material;
+            Layer layer;
+            std::uint32_t seed;
+            bool small;
+        };
+        void deposit(const Scene& scene, const Deposit& d);
+        FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result);
+        void flow(const Scene& scene, SurfacePatch& p, float dt);
+        void updateSurfaces(const Scene& scene, float dt);
+
         Counters mCounters;
         std::vector<Source> mSources;
         std::vector<Drop> mDrops;
@@ -243,6 +309,10 @@ namespace Liquid
         std::vector<Crown> mCrowns;
         std::vector<Spray> mFine, mMist;
         std::vector<Contact> mContacts;
+        std::vector<Deposit> mDeposits;
+        std::vector<SurfacePatch> mPatches;
+        std::vector<WetSpot> mMarks;
+        double mNextDry = 0;
         Id mNextId = 1;
         double mTime = 0;
         Vec mEye;

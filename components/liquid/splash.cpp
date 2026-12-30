@@ -180,6 +180,19 @@ namespace Liquid
                 available -= part.volume;
             }
         }
+        if (remaining > 0 && (c.surface == Surface::Terrain || c.surface == Surface::Static))
+        {
+            if (mDeposits.size() < Limits::deposits)
+            {
+                Contact deposit = c;
+                deposit.volume = remaining;
+                const bool small = parent.kind == Kind::Free || (parent.kind != Kind::Stream && remaining < 3.f);
+                mDeposits.push_back({ deposit, parent.material, parent.layer, parent.seed, small });
+                mCounters.deposited += remaining;
+                return;
+            }
+            ++mCounters.depositLimit;
+        }
         mCounters.dispersed += remaining;
     }
 }

@@ -23,6 +23,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     liquid/experiment.cpp
     liquid/simulation.cpp
+    liquid/surface.cpp
     misc/compression.cpp
     misc/progressreporter.cpp
     misc/testendianness.cpp

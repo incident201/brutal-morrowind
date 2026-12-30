@@ -1,0 +1,331 @@
+#include "simulation.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include <components/misc/constants.hpp>
+
+namespace Liquid
+{
+    namespace
+    {
+        constexpr float meter = Constants::UnitsPerMeter;
+        constexpr float maxFlowSeconds = 6.f;
+
+        Vec tangent(const Vec& v, const Vec& normal)
+        {
+            return v - normal * (normal * v);
+        }
+
+        Vec limited(Vec v, float speed)
+        {
+            const float length = v.length();
+            return length > speed ? v * (speed / length) : v;
+        }
+
+        float sizeFor(double volume, const Material& m, bool small)
+        {
+            // A footprint is wider than its spherical source. It saturates
+            // under a continuous jet so the projection remains local.
+            return std::min((small ? .076f : .45f) * meter,
+                radius(float(volume)) * (small ? 3.9f : 5.4f) * (.93f + .28f * m.adhesion));
+        }
+
+        double expires(const Material& m, double last)
+        {
+            // Even invisible samples retain a stable clock for an optional layer.
+            return last + std::max(m.dryTime, m.layerLife);
+        }
+
+        void stopFlow(SurfacePatch& p, FlowStop reason)
+        {
+            p.stop = reason;
+            p.velocity = {};
+            p.displacement = {};
+            p.mobile = 0;
+        }
+
+        void startFlow(SurfacePatch& p, const Contact& hit)
+        {
+            const auto& m = *p.material;
+            const float share = .46f * (1.f - .55f * m.adhesion);
+            p.mobile = float(p.volume) * share;
+            p.reach = meter * std::min(m.flowLength, .145f * std::cbrt(p.mobile));
+            p.velocity
+                = limited(tangent(hit.velocity, p.normal) * (.105f * (1.f - .7f * m.viscosity)), meter * m.flowSpeed);
+            p.stop = FlowStop::Moving;
+            if (p.reach < .01f * meter || p.mobile < .25f || m.flowSpeed <= 0)
+                stopFlow(p, FlowStop::Rest);
+        }
+    }
+
+    float WetSpot::wetness(double now) const
+    {
+        return std::clamp(1 - float(now - wetted) / material->dryTime, 0.f, 1.f);
+    }
+
+    FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result)
+    {
+        // Both the gap between samples and the arrival point need support.
+        // Check for a lip in the path too. Never search for a detached floor below.
+        if (mCounters.support + 3 > Limits::supportRays || mCounters.rays + 3 > Limits::rays)
+        {
+            ++mCounters.supportLimit;
+            return FlowStop::Limit;
+        }
+        const Vec lift = surface.normal * (.023f * meter);
+        ++mCounters.support;
+        if (cast(scene, surface.point + lift, target + lift, 0, true).surface != Surface::None)
+            return FlowStop::Obstacle;
+        for (const Vec& p : { (surface.point + target) * .5f, target })
+        {
+            ++mCounters.support;
+            result = cast(scene, p + lift, p - lift, 0, true);
+            if (result.surface != surface.surface || result.receiver != surface.receiver
+                || result.normal * surface.normal < .93f || !scene.active(result.point)
+                || (result.point - p).length2() > (.018f * meter) * (.018f * meter))
+                return FlowStop::Edge;
+        }
+        return FlowStop::Moving;
+    }
+
+    void Simulation::deposit(const Scene& scene, const Deposit& d)
+    {
+        const auto& c = d.contact;
+        const auto& m = *d.material;
+        const float size = sizeFor(c.volume, m, d.small);
+        const auto discard = [&](double amount) {
+            mCounters.deposited -= amount;
+            mCounters.dispersed += amount;
+        };
+        if (d.small && (c.volume < .024f || detail(c.point, size) < .16f))
+        {
+            ++mCounters.skippedMarks;
+            discard(c.volume);
+            return;
+        }
+
+        const auto merge = [&](WetSpot& p) {
+            if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
+                return false;
+            const Vec delta = p.point - c.point;
+            const float width = std::min(.06f * meter, .38f * p.size + .24f * size);
+            if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter
+                || (p.material != d.material && *p.material != m))
+                return false;
+            Hit check;
+            if (delta.length2() > .001f
+                && (!options.collision || supported(scene, p, c.point, check) != FlowStop::Moving))
+                return false;
+
+            // Re-wet only the root. Existing downstream samples keep their age.
+            p.wetted = std::max(p.wetted, c.time);
+            p.volume += c.volume;
+            p.size = sizeFor(p.volume, m, d.small);
+            ++mCounters.merged;
+            return true;
+        };
+
+        if (!d.small)
+        {
+            for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
+                if (merge(*it))
+                {
+                    if (!it->count && it->stop == FlowStop::Rest)
+                        startFlow(*it, c);
+                    return;
+                }
+        }
+        else
+        {
+            // Only neighbours in a short impact history are merge candidates.
+            const auto count = std::min<std::size_t>(mMarks.size(), 16);
+            for (std::size_t i = 0; i < count; ++i)
+                if (merge(mMarks[mMarks.size() - i - 1]))
+                    return;
+        }
+
+        WetSpot spot{ c, reserveId(), c.emission, d.material, d.layer, d.seed, c.time, c.time, c.volume, size };
+        mNextDry = std::min(mNextDry, expires(m, c.time));
+        if (d.small)
+        {
+            if (mMarks.size() == Limits::marks)
+            {
+                ++mCounters.markLimit;
+                ++mCounters.skippedMarks;
+                discard(c.volume);
+                return;
+            }
+            mMarks.push_back(spot);
+            mCounters.peakMarks = std::max(mCounters.peakMarks, unsigned(mMarks.size()));
+            return;
+        }
+
+        if (mPatches.size() == Limits::patches)
+        {
+            ++mCounters.patchLimit;
+            auto oldest = std::ranges::min_element(mPatches, {}, &SurfacePatch::lastWet);
+            if (mTime - oldest->lastWet() < .25)
+            {
+                discard(c.volume);
+                return;
+            }
+            ++mCounters.evicted;
+            discard(oldest->volume);
+            if (oldest != mPatches.end() - 1)
+                *oldest = std::move(mPatches.back());
+            mPatches.pop_back();
+        }
+        auto& p = mPatches.emplace_back();
+        static_cast<WetSpot&>(p) = spot;
+        startFlow(p, c);
+        mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
+    }
+
+    void Simulation::flow(const Scene& scene, SurfacePatch& p, float dt)
+    {
+        const auto& m = *p.material;
+        const float age = std::max(0.f, float(mTime - p.birth));
+        const float remaining = p.reach - p.distance;
+        if (!options.collision || age >= std::min(maxFlowSeconds, m.dryTime) || p.mobile <= .01f || remaining < .05f)
+        {
+            stopFlow(p, FlowStop::Spent);
+            return;
+        }
+        // Exponential relaxation towards the downhill terminal velocity. Do
+        // not integrate in world-space floats until there is a resolvable step.
+        const Vec n = p.endNormal();
+        Vec downhill = tangent(Vec(0, 0, -1), n);
+        const float grade = downhill.normalize();
+        const float speed = m.flowSpeed * meter * (1 - .49f * m.viscosity) * (1 - .18f * m.adhesion);
+        const Vec target = grade > .021f ? downhill * (speed * std::min(1.f, std::sqrt(grade * m.gravity))) : Vec{};
+        const float damping = 5.f + 8.f * m.viscosity;
+        const float h = std::min(dt, age);
+        const float t = -std::expm1(-h * damping);
+        const Vec prev = tangent(p.velocity, n);
+        p.displacement += target * h + (prev - target) * (t / damping);
+        p.velocity = prev + (target - prev) * t;
+        const bool atRest = p.velocity.length2() < .15f && target.length2() < .15f;
+        const float spacing = std::clamp(p.reach / 22, .022f * meter, .078f * meter);
+        if (atRest && p.displacement.length2() < .16f)
+        {
+            stopFlow(p, FlowStop::Rest);
+            return;
+        }
+
+        for (unsigned i = 0; i < Limits::segments; ++i)
+        {
+            const float available = p.displacement.length();
+            const float length = std::min(p.reach - p.distance, spacing);
+            if (available < length && !atRest)
+                return;
+            if (p.count >= Limits::samples)
+            {
+                ++mCounters.flowLimit;
+                stopFlow(p, FlowStop::Limit);
+                return;
+            }
+            const float step = std::min(length, available);
+            if (step < .05f)
+            {
+                stopFlow(p, atRest ? FlowStop::Rest : FlowStop::Spent);
+                return;
+            }
+            const Vec from = p.end();
+            const Vec movement = p.displacement * (step / available);
+            Hit next;
+            auto reason = supported(scene, { p.surface, from, p.endNormal(), p.receiver }, from + movement, next);
+            if (reason != FlowStop::Moving)
+            {
+                if (reason != FlowStop::Limit)
+                    ++mCounters.edges;
+                stopFlow(p, reason);
+                return;
+            }
+            const float moved = p.mobile * std::min(1.f, step / (p.reach - p.distance));
+            p.mobile -= moved;
+            p.distance += step;
+            p.displacement = tangent(p.displacement - movement, next.normal);
+            mCounters.transferred += moved;
+            const float width = std::clamp(p.size * (.26f - .11f * p.distance / p.reach), .01f * meter, .067f * meter);
+            p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width };
+            ++mCounters.flowSamples;
+            if (p.reach - p.distance < .05f || p.mobile <= .01f)
+            {
+                stopFlow(p, FlowStop::Spent);
+                return;
+            }
+        }
+        // A very long frame cannot defer an unbounded line of support work.
+        if (p.displacement.length() > spacing)
+        {
+            ++mCounters.flowLimit;
+            stopFlow(p, FlowStop::Limit);
+        }
+    }
+
+    void Simulation::updateSurfaces(const Scene& scene, float dt)
+    {
+        if (mTime >= mNextDry)
+        {
+            mNextDry = std::numeric_limits<double>::infinity();
+            const auto dry = [&](const WetSpot& p, double last) {
+                const double when = expires(*p.material, last);
+                if (when > mTime)
+                {
+                    mNextDry = std::min(mNextDry, when);
+                    return false;
+                }
+                mCounters.deposited -= p.volume;
+                mCounters.dried += p.volume;
+                return true;
+            };
+            std::erase_if(mPatches, [&](const SurfacePatch& p) { return dry(p, p.lastWet()); });
+            std::erase_if(mMarks, [&](const WetSpot& p) { return dry(p, p.wetted); });
+        }
+        // Fresh primary deposits take precedence over specks.
+        for (bool small : { false, true })
+            for (const auto& d : mDeposits)
+                if (d.small == small)
+                    deposit(scene, d);
+        mDeposits.clear();
+        for (auto& p : mPatches)
+            if (p.stop == FlowStop::Moving)
+                flow(scene, p, dt);
+    }
+
+    void Simulation::unload(float minX, float minY, float maxX, float maxY)
+    {
+        const auto inside
+            = [=](const Vec& p) { return p.x() >= minX && p.x() < maxX && p.y() >= minY && p.y() < maxY; };
+        const auto remove = [&](double volume) {
+            mCounters.deposited -= volume;
+            mCounters.dispersed += volume;
+            return true;
+        };
+        std::erase_if(mSources, [&](const Source& s) { return inside(s.emission.position); });
+        std::erase_if(mDrops, [&](const Drop& d) {
+            if (!inside(d.position))
+                return false;
+            mCounters.dispersed += d.volume;
+            return true;
+        });
+        std::erase_if(mLinks, [&](const Link& l) { return !find(l.first) || !find(l.second); });
+        std::erase_if(mCrowns, [&](const Crown& c) { return inside(c.point); });
+        const auto spray = [&](const Spray& s) { return inside(s.position(mTime)); };
+        std::erase_if(mFine, spray);
+        std::erase_if(mMist, spray);
+        std::erase_if(mContacts, [&](const Contact& c) { return inside(c.point); });
+        std::erase_if(mDeposits, [&](const Deposit& d) { return inside(d.contact.point) && remove(d.contact.volume); });
+        std::erase_if(mMarks, [&](const WetSpot& p) { return inside(p.point) && remove(p.volume); });
+        std::erase_if(mPatches, [&](const SurfacePatch& p) {
+            if (inside(p.point))
+                return remove(p.volume);
+            for (unsigned i = 0; i < p.count; ++i)
+                if (inside(p.trail[i].point))
+                    return remove(p.volume);
+            return false;
+        });
+    }
+}

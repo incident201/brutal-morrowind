@@ -58,12 +58,12 @@ namespace
             material->breakup = 0;
             s.options.secondary = s.options.surface = false;
             s.emit({ { 0, 0, 2 * meter }, { 10 * meter, 0, 0 }, 250, material });
-            for (int i = 0; i < fps && !s.empty(); ++i)
+            for (int i = 0; i < fps && !s.drops().empty(); ++i)
             {
                 s.beginFrame();
                 s.advance(Plane{}, 1.f / fps);
             }
-            ASSERT_TRUE(s.empty());
+            ASSERT_FALSE(s.patches().empty());
             ASSERT_EQ(s.contacts().size(), 1);
             const auto& c = s.contacts().front();
             EXPECT_EQ(c.point.z(), 0);
@@ -122,7 +122,7 @@ namespace
     void balanced(const Simulation& s)
     {
         const auto& c = s.counters();
-        EXPECT_NEAR(c.emitted, s.flying() + c.dispersed, .001 + c.emitted * 1.e-6);
+        EXPECT_NEAR(c.emitted, s.flying() + c.dispersed + c.deposited + c.dried, .001 + c.emitted * 1.e-6);
         EXPECT_LE(c.spheres, Limits::spheres);
         EXPECT_LE(c.rays, Limits::rays);
         EXPECT_LE(s.drops().size(), Limits::drops);
@@ -271,7 +271,7 @@ namespace
             s.stop(source);
             s.stop(source);
             EXPECT_TRUE(s.sources().empty());
-            for (int i = 0; i < fps * 5; ++i)
+            for (int i = 0; i < fps * 16; ++i)
             {
                 s.beginFrame();
                 s.advance(Plane{}, 1.f / fps);

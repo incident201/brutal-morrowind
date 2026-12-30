@@ -1,0 +1,214 @@
+#include <gtest/gtest.h>
+
+#include <components/liquid/simulation.hpp>
+#include <components/misc/constants.hpp>
+
+namespace
+{
+    using namespace Liquid;
+    constexpr float meter = Constants::UnitsPerMeter;
+
+    struct Slope final : Scene
+    {
+        Vec normal{ 0, .6f, .8f };
+        float edge = 100 * meter;
+        bool obstacle = false;
+        Surface receiver = Surface::Static;
+        bool active(const Vec&) const override { return true; }
+        Hit cast(const Vec& from, const Vec& to, float, bool) const override
+        {
+            if (obstacle && from.y() < edge && to.y() >= edge)
+                return { Surface::Door, from, { 0, -1, 0 }, 3 };
+            if (to * normal >= 0 || from * normal <= 0)
+                return {};
+            const Vec contact = from + (to - from) * ((from * normal) / ((from - to) * normal));
+            if (contact.y() > edge)
+                return {};
+            return { receiver, contact, normal, 11 };
+        }
+        Emission burst(float x = 0, std::string_view material = "oil") const
+        {
+            Emission e;
+            e.material = std::make_shared<Material>(*profile(material));
+            e.shape = Shape::Burst;
+            e.volume = 500;
+            e.position = { x, 0, 0 };
+            e.target = { receiver, e.position, normal, 11 };
+            e.velocity = normal * (-8 * meter);
+            return e;
+        }
+    };
+
+    void update(Simulation& s, const Scene& scene, unsigned frames, float dt = 1.f / 60)
+    {
+        for (unsigned i = 0; i < frames; ++i)
+        {
+            s.advance(scene, dt);
+            const auto& c = s.counters();
+            ASSERT_LE(c.support, Limits::supportRays);
+            ASSERT_LE(c.rays, Limits::rays);
+            ASSERT_NEAR(s.flying() + c.deposited + c.dried + c.dispersed, c.emitted, .001 + c.emitted * 1.e-6);
+            s.beginFrame();
+        }
+    }
+
+    TEST(LiquidSurfaces, HorizontalInertiaAndSlope)
+    {
+        Slope floor;
+        floor.normal.set(0, 0, 1);
+        Simulation s;
+        s.options.secondary = s.options.surface = false;
+        const auto id = s.emit(floor.burst());
+        update(s, floor, 60);
+        ASSERT_EQ(s.patches().size(), 1);
+        const auto& p = s.patches()[0];
+        EXPECT_EQ(p.emission, id);
+        EXPECT_EQ(p.stop, FlowStop::Rest);
+        EXPECT_EQ(p.point, p.end());
+        EXPECT_EQ(s.counters().deposited, 500);
+        auto oblique = floor.burst(2 * meter, "water");
+        oblique.velocity.x() = 8 * meter;
+        s.emit(oblique);
+        update(s, floor, 120);
+        ASSERT_EQ(s.patches().size(), 2);
+        EXPECT_GT(s.patches()[1].end().x(), 2.03f * meter);
+        EXPECT_EQ(s.patches()[1].stop, FlowStop::Rest);
+
+        Slope slope;
+        s.clear();
+        s.emit(slope.burst());
+        update(s, slope, 60);
+        ASSERT_EQ(s.patches().size(), 1);
+        const auto& q = s.patches()[0];
+        EXPECT_GT(q.count, 1);
+        EXPECT_LT(q.end().z(), -.03f * meter);
+        EXPECT_NEAR(q.end() * slope.normal, 0, .001);
+        EXPECT_GT(s.counters().transferred, 0);
+        EXPECT_LT(s.counters().transferred, s.counters().deposited);
+        const float initial = q.distance;
+        update(s, slope, 600);
+        EXPECT_GT(q.distance, initial);
+        EXPECT_LE(q.distance, q.material->flowLength * meter + .001f);
+        EXPECT_EQ(q.stop, FlowStop::Spent);
+        update(s, slope, 1800);
+        EXPECT_TRUE(s.empty());
+        EXPECT_DOUBLE_EQ(s.counters().dried, 500);
+    }
+
+    TEST(LiquidSurfaces, RestOnLedgeOrBlocker)
+    {
+        for (bool obstacle : { true, false })
+        {
+            Slope slope;
+            slope.edge = .09f * meter;
+            slope.obstacle = obstacle;
+            Simulation s;
+            s.options.secondary = false;
+            s.emit(slope.burst());
+            update(s, slope, 100);
+            ASSERT_EQ(s.patches().size(), 1);
+            const auto& p = s.patches()[0];
+            EXPECT_EQ(p.stop, obstacle ? FlowStop::Obstacle : FlowStop::Edge);
+            EXPECT_GT(p.count, 0);
+            EXPECT_LT(p.end().y(), slope.edge);
+            const auto last = p.end();
+            update(s, slope, 100);
+            EXPECT_EQ(last, p.end());
+        }
+    }
+
+    TEST(LiquidSurfaces, LocalClockAndIndependentLayer)
+    {
+        Slope slope;
+        Simulation s;
+        s.options.secondary = s.options.decals = s.options.render = false;
+        auto e = slope.burst();
+        const auto first = s.emit(e);
+        e.layer = Layer::Glow;
+        const auto second = s.emit(e);
+        update(s, slope, 140);
+        ASSERT_EQ(s.patches().size(), 2);
+        const auto& p = s.patches()[0];
+        const auto& q = s.patches()[1];
+        EXPECT_NE(first, second);
+        EXPECT_NE(p.layer, q.layer);
+        ASSERT_GT(q.count, 1);
+        ASSERT_EQ(p.count, q.count);
+        EXPECT_GT(s.time() - q.wetted, q.material->layerLife);
+        EXPECT_GT(q.wetness(s.time()), .8f);
+        EXPECT_LT(s.time() - q.lastWet(), q.material->layerLife);
+        for (unsigned i = 0; i < q.count; ++i)
+        {
+            EXPECT_EQ(p.trail[i].point, q.trail[i].point);
+            EXPECT_EQ(p.trail[i].wetted, q.trail[i].wetted);
+        }
+        const auto earlier = q.trail[0].wetted;
+        const auto last = q.end();
+        s.advance(slope, 0);
+        EXPECT_EQ(q.end(), last);
+        s.options.layerOverride = Layer::None;
+        s.emit(e);
+        update(s, slope, 1);
+        EXPECT_EQ(s.patches().size(), 2);
+        EXPECT_EQ(s.counters().merged, 1);
+        EXPECT_GT(q.wetted, p.wetted);
+        EXPECT_DOUBLE_EQ(earlier, q.trail[0].wetted);
+        EXPECT_EQ(p.end(), q.end());
+    }
+
+    TEST(LiquidSurfaces, OnlyConfirmedStaticReceivers)
+    {
+        Slope slope;
+        Simulation s;
+        s.options.secondary = false;
+        for (auto type : { Surface::Actor, Surface::Ragdoll, Surface::Door, Surface::Prop, Surface::Water })
+        {
+            slope.receiver = type;
+            s.emit(slope.burst());
+        }
+        update(s, slope, 1);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_TRUE(s.marks().empty());
+        slope.receiver = Surface::Terrain;
+        s.emit(slope.burst());
+        auto other = slope.burst();
+        other.target.receiver = 12;
+        s.emit(other);
+        update(s, slope, 1);
+        EXPECT_EQ(s.patches().size(), 2);
+    }
+
+    TEST(LiquidSurfaces, GlobalBudgetsAndUnload)
+    {
+        Simulation s;
+        Slope slope;
+        s.options.secondary = s.options.surface = false;
+        s.options.quality = Quality::High;
+        for (unsigned group = 0; group < 15; ++group)
+        {
+            for (unsigned i = 0; i < Limits::bursts; ++i)
+            {
+                auto e = slope.burst(float(i + group * Limits::bursts) * meter);
+                e.volume = group < 2 ? 200.f : 1.f;
+                ASSERT_TRUE(s.emit(e));
+            }
+            update(s, slope, 1, .05f);
+        }
+        EXPECT_EQ(s.patches().size(), Limits::patches);
+        EXPECT_EQ(s.marks().size(), Limits::marks);
+        EXPECT_GT(s.counters().patchLimit, 0);
+        EXPECT_GT(s.counters().markLimit, 0);
+        EXPECT_GT(s.counters().supportLimit, 0);
+        const auto id = std::ranges::min_element(s.patches(), {}, &SurfacePatch::lastWet)->id;
+        s.emit(slope.burst(-5 * meter));
+        update(s, slope, 1);
+        EXPECT_EQ(s.counters().evicted, 1);
+        EXPECT_TRUE(std::ranges::none_of(s.patches(), [&](const SurfacePatch& p) { return p.id == id; }));
+        s.unload(-6 * meter, -meter, 500 * meter, meter);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_FALSE(s.marks().empty());
+        s.unload(500 * meter, -meter, 2000 * meter, meter);
+        EXPECT_TRUE(s.empty());
+        EXPECT_NEAR(s.counters().emitted, s.counters().dispersed, .001);
+    }
+}

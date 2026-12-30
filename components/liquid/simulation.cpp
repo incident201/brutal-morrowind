@@ -63,6 +63,9 @@ namespace Liquid
         mFine.reserve(Limits::fine);
         mMist.reserve(Limits::mist);
         mContacts.reserve(Limits::drops + Limits::bursts);
+        mDeposits.reserve(Limits::deposits);
+        mPatches.reserve(Limits::patches);
+        mMarks.reserve(Limits::marks);
     }
 
     void Simulation::clear()
@@ -77,11 +80,16 @@ namespace Liquid
         mFine.clear();
         mMist.clear();
         mContacts.clear();
+        mDeposits.clear();
+        mPatches.clear();
+        mMarks.clear();
+        mNextDry = 0;
     }
 
     bool Simulation::empty() const
     {
-        return mSources.empty() && mDrops.empty() && mCrowns.empty() && mFine.empty() && mMist.empty();
+        return mSources.empty() && mDrops.empty() && mCrowns.empty() && mFine.empty() && mMist.empty()
+            && mDeposits.empty() && mPatches.empty() && mMarks.empty();
     }
 
     double Simulation::flying() const
@@ -103,7 +111,7 @@ namespace Liquid
     {
         mEye = eye;
         mContacts.clear();
-        mCounters.spheres = mCounters.rays = 0;
+        mCounters.spheres = mCounters.rays = mCounters.support = 0;
         mCounters.queryMs = 0;
         if (options.quality == Quality::Auto)
         {
@@ -539,5 +547,6 @@ namespace Liquid
         std::erase_if(mCrowns, expired);
         std::erase_if(mFine, expired);
         std::erase_if(mMist, expired);
+        updateSurfaces(scene, dt);
     }
 }
