@@ -10,6 +10,8 @@
 #include "../mwbase/inputmanager.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/world.hpp"
+#include "../mwrender/renderingmanager.hpp"
 
 #include "actions.hpp"
 #include "bindingsmanager.hpp"
@@ -57,7 +59,15 @@ namespace MWInput
 
         MWBase::InputManager* input = MWBase::Environment::get().getInputManager();
         if (!input->controlsDisabled() && !consumed)
+        {
             mBindingsManager->keyPressed(arg);
+            // Optional repeat observes a fresh gameplay key press only. Never consume,
+            // rebind or persist a key, even when the experiment is active.
+            const auto& env = MWBase::Environment::get();
+            if (!mBindingsManager->isDetectingBindingState() && !env.getWindowManager()->isGuiMode()
+                && !(arg.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)))
+                env.getWorld()->getRenderingManager()->repeatLiquid(arg.keysym.scancode);
+        }
 
         if (!consumed)
         {

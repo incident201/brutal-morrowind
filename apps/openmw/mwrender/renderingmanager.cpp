@@ -891,7 +891,7 @@ namespace MWRender
         }
         mCamera->update(dt, paused);
         if (mLiquid && !paused)
-            mLiquid->update(dt, mNearClip, *mSunLight);
+            mLiquid->update(dt, *mCamera, mNearClip, *mSunLight);
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 
@@ -2258,7 +2258,9 @@ namespace MWRender
     std::string RenderingManager::liquidCommand(std::string_view args)
     {
         if (args.empty() || args == "help")
-            return "liq on | throw <ml> <m/s> | repeat | stats | clear | off";
+            return Liquid::Experiment::help({});
+        if (args.starts_with("help "))
+            return Liquid::Experiment::help(args.substr(5));
         if (args == "off")
         {
             mLiquid.reset();
@@ -2273,7 +2275,13 @@ namespace MWRender
         }
         if (!mLiquid)
             throw std::runtime_error("Use liq on first");
-        return mLiquid->command(args, *mCamera);
+        return mLiquid->command(args, *mCamera, mNearClip);
+    }
+
+    void RenderingManager::repeatLiquid(int scan)
+    {
+        if (mLiquid)
+            mLiquid->repeat(scan, *mCamera, mNearClip);
     }
 
     void RenderingManager::notifyWorldSpaceChanged()

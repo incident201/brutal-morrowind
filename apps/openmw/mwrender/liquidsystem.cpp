@@ -1,8 +1,11 @@
 #include "liquidsystem.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <sstream>
+#include <format>
+
+#include <SDL_keyboard.h>
 #include <stdexcept>
 
 #include <components/esm/util.hpp>
@@ -10,6 +13,7 @@
 #include <components/misc/strings/algorithm.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwbase/inputmanager.hpp"
 #include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
@@ -108,80 +112,89 @@ namespace MWRender
             const std::vector<MWWorld::ConstPtr> mNone;
             const MWWorld::CellStore& mCell;
         };
+
+        bool available(int scan)
+        {
+            if (scan <= SDL_SCANCODE_UNKNOWN || scan >= SDL_NUM_SCANCODES)
+                return false;
+            const auto* name = SDL_GetScancodeName(static_cast<SDL_Scancode>(scan));
+            const auto input = MWBase::Environment::get().getInputManager();
+            for (int action = 0; action < input->getNumActions(); ++action)
+                if (input->getActionKeyBindingName(action) == name)
+                    return false;
+            return *name != '\0';
+        }
+
+        Aim view(const Camera& camera, float nearClip)
+        {
+            Vec dir = osg::Matrixf::transform3x3(camera.getViewMatrix(), Vec(0, 0, -1));
+            dir.normalize();
+            return { camera.getViewPosition(), dir, nearClip };
+        }
     }
 
     LiquidSystem::LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders)
         : mRenderer(parent, shaders)
     {
-        mPending.reserve(Limits::commands);
+        mIgnore.reserve(1);
     }
 
     void LiquidSystem::clear()
     {
-        mPending.clear();
-        mSimulation.clear();
+        mExperiment.clear();
+        mRecentCost = 0;
         mRenderer.hide();
     }
 
-    std::string LiquidSystem::command(std::string_view args, const Camera& camera)
+    std::string LiquidSystem::command(std::string_view args, const Camera& camera, float nearClip)
     {
-        if (args == "clear")
+        if (args.starts_with("bind "))
         {
-            clear();
-            return "Liquid cleared";
-        }
-        if (args == "stats")
-        {
-            const auto& s = mSimulation.counters();
-            std::ostringstream result;
-            result << "Liquid " << mSimulation.drops().size() << " drops, " << s.emitted << " ml emitted, "
-                   << s.dispersed << " ml dispersed, " << s.spheres << " sweeps, " << s.queryMs << " ms";
-            result << "\nContacts (static / terrain / door / prop / actor / ragdoll / water / invalid)";
-            for (std::size_t i = 1; i < s.hits.size(); ++i)
-                result << " " << s.hits[i];
-            return result.str();
+            const std::string key(args.substr(5));
+            if (key == "off")
+            {
+                mKey = 0;
+                return "Liquid repeat key cleared";
+            }
+            const auto scan = SDL_GetScancodeFromName(key.c_str());
+            if (!available(scan))
+                throw std::invalid_argument("Unknown or bound key. Choose an unused key such as F8");
+            mKey = scan;
+            return std::format("Liquid repeat on {}", SDL_GetScancodeName(scan));
         }
         const auto& env = MWBase::Environment::get();
-        if (env.getStateManager()->getState() != MWBase::StateManager::State_Running
-            || !env.getWorld()->getPlayerPtr().isInCell())
-            throw std::runtime_error("Liquid requires a running game");
-        if (mPending.size() >= Limits::commands)
-            throw std::runtime_error("Liquid command queue full");
-
-        Emission request;
-        float speed = 0;
-        if (args == "repeat")
-        {
-            if (!mLast)
-                throw std::runtime_error("No liquid emission to repeat");
-            request = *mLast;
-            speed = request.velocity.length() / meter;
-        }
-        else
-        {
-            std::istringstream input{ std::string(args) };
-            input.imbue(std::locale::classic());
-            std::string kind, extra;
-            if (!(input >> kind >> request.volume >> speed) || kind != "throw" || input >> extra
-                || !(request.volume >= .1f && request.volume <= 10000 && speed > 0 && speed <= 40))
-                throw std::runtime_error("liq throw <0.1..10000 ml> <0..40 m/s>");
-            request.material = mMaterial;
-        }
-        Vec dir = osg::Matrixf::transform3x3(camera.getViewMatrix(), Vec(0, 0, -1));
-        if (!(dir.normalize() > .5f))
-            throw std::runtime_error("No camera direction");
-        request.position = camera.getViewPosition();
-        request.velocity = dir * (speed * meter);
-        request.ignorePlayer = true;
-        mLast = request;
-        mPending.push_back(request);
-        return "Liquid throw queued";
+        std::optional<Aim> aim;
+        if (env.getStateManager()->getState() == MWBase::StateManager::State_Running
+            && env.getWorld()->getPlayerPtr().isInCell())
+            aim = view(camera, nearClip);
+        auto result = mExperiment.execute(args, aim);
+        if (args == "clear" || !mExperiment.simulation().options.render)
+            mRenderer.hide();
+        if (args == "show" && mKey)
+            result += std::format("\nbind {}", SDL_GetScancodeName(static_cast<SDL_Scancode>(mKey)));
+        return result;
     }
 
-    void LiquidSystem::update(float dt, float nearClip, const SceneUtil::Light& sun)
+    void LiquidSystem::repeat(int scan, const Camera& camera, float nearClip)
     {
-        if (!(dt > 0) || (mPending.empty() && mSimulation.empty()))
+        if (!mKey || scan != mKey || !available(scan))
             return;
+        try
+        {
+            command("repeat", camera, nearClip);
+        }
+        catch (const std::exception& e)
+        {
+            MWBase::Environment::get().getWindowManager()->printToConsole(
+                std::string(e.what()) + "\n", MWBase::WindowManager::sConsoleColor_Error);
+        }
+    }
+
+    void LiquidSystem::update(float dt, const Camera& camera, float nearClip, const SceneUtil::Light& sun)
+    {
+        if (!(dt > 0) || mExperiment.idle())
+            return;
+        const auto start = std::chrono::steady_clock::now();
         auto& world = *MWBase::Environment::get().getWorld();
         const auto player = world.getPlayerPtr();
         if (!player.isInCell() || !world.getRayCasting())
@@ -191,26 +204,17 @@ namespace MWRender
         }
         mIgnore.assign(1, player);
         const WorldScene scene(world, mIgnore);
-        mSimulation.beginFrame();
-        for (auto& request : mPending)
-        {
-            const float size = radius(request.volume);
-            Vec dir = request.velocity;
-            dir.normalize();
-            const Vec target = request.position + dir * std::max(.45f * meter, nearClip + size * 2);
-            if (!scene.active(request.position)
-                || mSimulation.cast(scene, request.position, target, size, true).surface != Surface::None)
-            {
-                MWBase::Environment::get().getWindowManager()->printToConsole(
-                    "Liquid launch blocked near the camera\n", MWBase::WindowManager::sConsoleColor_Error);
-                continue;
-            }
-            request.position = target;
-            mSimulation.emit(request);
-        }
-        mPending.clear();
-        mSimulation.advance(scene, dt);
+        const auto feedback = mExperiment.update(scene, view(camera, nearClip), dt, mRecentCost);
         mIgnore.clear();
-        mRenderer.publish(mSimulation, sun);
+        if (!feedback.empty())
+            MWBase::Environment::get().getWindowManager()->printToConsole(
+                feedback, MWBase::WindowManager::sConsoleColor_Info);
+        const auto& sim = mExperiment.simulation();
+        if (sim.options.render)
+            mRenderer.publish(sim, sun);
+        else
+            mRenderer.hide();
+        const double cost = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        mRecentCost = std::lerp(mRecentCost, std::min(5., cost), .1);
     }
 }

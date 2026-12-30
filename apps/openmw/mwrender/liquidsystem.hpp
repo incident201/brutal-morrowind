@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-#include <components/liquid/simulation.hpp>
+#include <components/liquid/experiment.hpp>
 
 #include "../mwworld/ptr.hpp"
 #include "liquidrenderer.hpp"
@@ -20,16 +20,16 @@ namespace MWRender
     public:
         LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders);
         void clear();
-        std::string command(std::string_view args, const Camera& camera);
-        void update(float dt, float nearClip, const SceneUtil::Light& sun);
+        std::string command(std::string_view args, const Camera& camera, float nearClip);
+        void repeat(int scan, const Camera& camera, float nearClip);
+        void update(float dt, const Camera& camera, float nearClip, const SceneUtil::Light& sun);
 
     private:
-        Liquid::Simulation mSimulation;
+        Liquid::Experiment mExperiment;
         LiquidRenderer mRenderer;
-        std::shared_ptr<const Liquid::Material> mMaterial = std::make_shared<Liquid::Material>();
         std::vector<MWWorld::ConstPtr> mIgnore;
-        std::vector<Liquid::Emission> mPending;
-        std::optional<Liquid::Emission> mLast;
+        int mKey = 0;
+        double mRecentCost = 0;
     };
 }
 

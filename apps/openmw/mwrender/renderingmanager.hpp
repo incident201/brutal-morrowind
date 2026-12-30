@@ -285,6 +285,7 @@ namespace MWRender
             float intensityScale = 1.f);
         std::map<std::string, double> getBrutalImpactStats() const;
         std::string liquidCommand(std::string_view args);
+        void repeatLiquid(int scan);
         BrutalBlood* getBrutalBlood() { return mBrutalBlood.get(); }
         WeaponSweepDebug* getWeaponSweepDebug() { return mWeaponSweepDebug.get(); }
         void flushWeaponSweepDebug(float dt);
