@@ -154,6 +154,51 @@ namespace
         EXPECT_LE(s.links().size(), Limits::links);
     }
 
+    TEST(Liquid, StraightSprayKeepsItsRayBudgetAcrossLongFrames)
+    {
+        Simulation s;
+        s.beginFrame();
+        auto e = shot(Shape::Cone);
+        auto material = std::make_shared<Material>();
+        material->gravity = 0;
+        material->drag = 6;
+        material->breakup = 0;
+        material->lifetime = 30;
+        e.material = material;
+        e.volume = 1000;
+        e.velocity.set(2 * meter, 0, 0);
+        for (unsigned i = 0; i < 26; ++i)
+            s.emit(e);
+        const auto count = s.drops().size();
+        ASSERT_EQ(count, Limits::drops - Limits::primaryReserve);
+        for (const float dt : { .015f, .034f, .050f, .2f, .016f })
+        {
+            s.beginFrame();
+            s.advance(Plane{}, dt);
+            EXPECT_EQ(s.counters().rayLimit, 0);
+            ASSERT_EQ(s.drops().size(), count);
+            EXPECT_LE(s.counters().rays, count);
+            balanced(s);
+        }
+    }
+
+    TEST(Liquid, StraightSweepsTimeTheImpactWithDrag)
+    {
+        auto m = std::make_shared<Material>();
+        m->gravity = 0;
+        m->drag = 10;
+        m->breakup = 0;
+        Simulation s;
+        s.options.secondary = false;
+        s.beginFrame();
+        s.emit({ { 0, 0, .5f * meter + radius(250) }, { 0, 0, -10 * meter }, 250, m });
+        s.advance(Plane{}, .2f);
+        ASSERT_EQ(s.contacts().size(), 1);
+        EXPECT_EQ(s.counters().spheres, 1);
+        EXPECT_NEAR(s.contacts().front().time, std::log(2.) / 10., 1e-5);
+        EXPECT_NEAR(s.contacts().front().velocity.z(), -5 * meter, 1e-3);
+    }
+
     TEST(Liquid, FlightSpeedAndViscosityControlFirstSeparation)
     {
         const auto count = [](float speed, std::string_view material) {

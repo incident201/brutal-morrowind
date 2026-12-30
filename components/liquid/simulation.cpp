@@ -506,7 +506,10 @@ namespace Liquid
         const float span = std::min(dt - delay, d.material->lifetime - d.age);
         if (span <= 0)
             return d.age < d.material->lifetime;
-        const unsigned steps = std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
+        // Drag alone changes speed but never bends a path. Subdividing it
+        // would spend twice the ray budget on the first frame over 33 ms.
+        const bool straight = d.material->gravity == 0;
+        const unsigned steps = straight ? 1u : std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
         const float step = span / steps;
         // Narrow streams and secondary droplets may fall back to swept rays;
         // the primary blob never advances over an unchecked segment.
@@ -531,7 +534,10 @@ namespace Liquid
                     || (d.kind == Kind::Stream && d.size > .45f
                         && mCounters.spheres < Limits::spheres - Limits::primaryReserve / 2);
                 const float size = sphere ? d.size : 0;
-                const auto h = cast(scene, from, to, size, d.ignorePlayer && d.age < .15f);
+                // A stationary sphere can overlap a moving receiver. A ray
+                // without length cannot intersect any triangle.
+                const auto h
+                    = !sphere && from == to ? Hit{} : cast(scene, from, to, size, d.ignorePlayer && d.age < .15f);
                 if (h.surface == Surface::Budget)
                     return false;
                 if (h.surface != Surface::None)
@@ -546,13 +552,18 @@ namespace Liquid
                     const Vec delta = to - from;
                     const float f = std::clamp(
                         ((h.point + h.normal * size - from) * delta) / std::max(1e-10f, delta.length2()), 0.f, 1.f);
+                    // For a straight damped sweep, velocity is linear in
+                    // distance, but time is the inverse of the integrated drag.
+                    const double x = d.material->drag * step;
+                    const float t
+                        = straight && x > 1e-5 && f < 1.f ? static_cast<float>(-std::log1p(f * std::expm1(-x)) / x) : f;
                     const Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
-                        mTime + delay + (i + f) * step, d.generation };
+                        mTime + delay + (i + t) * step, d.generation };
                     mContacts.push_back(c);
                     trace(from, h.point, h.normal);
                     if (h.surface != Surface::Water)
                     {
-                        d.age += step * f;
+                        d.age += step * t;
                         impact(c, d);
                         d.volume = 0;
                     }
