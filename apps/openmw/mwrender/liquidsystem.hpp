@@ -6,8 +6,10 @@
 #include <string_view>
 
 #include <components/liquid/experiment.hpp>
+#include <components/liquid/projection.hpp>
 
 #include "../mwworld/ptr.hpp"
+#include "liquiddiagnostics.hpp"
 #include "liquidrenderer.hpp"
 
 namespace MWRender
@@ -23,10 +25,12 @@ namespace MWRender
         void removeCell(const MWWorld::CellStore& store);
         std::string command(std::string_view args, const Camera& camera, float nearClip);
         void repeat(int scan, const Camera& camera, float nearClip);
-        void update(float dt, const Camera& camera, float nearClip);
+        void update(float dt, bool paused, unsigned frame, const Camera& camera, float nearClip);
 
     private:
+        LiquidDiagnostics mDiagnostics;
         Liquid::Experiment mExperiment;
+        Liquid::Projection mProjection;
         LiquidRenderer mRenderer;
         std::vector<MWWorld::ConstPtr> mIgnore;
         int mKey = 0;

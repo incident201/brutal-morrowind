@@ -15,6 +15,7 @@
 #include <osg/VertexAttribDivisor>
 
 #include <components/liquid/experiment.hpp>
+#include <components/liquid/projection.hpp>
 #include <components/misc/constants.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/glextensions.hpp>
@@ -333,7 +334,11 @@ namespace MWRender
     struct LiquidRenderer::Frame
     {
         osg::ref_ptr<osg::Group> root = new osg::Group;
-        Batch drops, sheet, spray;
+        Batch drops, sheet, spray, wet;
+        osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
+        osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
+        osg::ref_ptr<osg::Uniform> layer = new osg::Uniform("liquidLayer", -1.f);
+        Id wetRevision = 0;
         std::vector<Order> ordered;
         std::vector<Vec> sprayPoints;
 
@@ -343,6 +348,7 @@ namespace MWRender
             , sheet(renderer.mSheetProgram, false, "Liquid sheets", sheetCapacity)
             , spray(renderer.mSprayProgram, renderer.mStats.instanced, "Liquid spray",
                   (Limits::fine + Limits::mist) * (renderer.mStats.instanced ? 1 : 4))
+            , wet(renderer.mWetProgram, false, "Wet surfaces", Limits::decalVertices)
         {
             root->setName("Liquid");
             root->setNodeMask(Mask_Effect);
@@ -356,7 +362,15 @@ namespace MWRender
             state->setTextureAttributeAndModes(0, renderer.mMask);
             state->addUniform(new osg::Uniform("liquidMask", 0));
             sheet.mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
-            for (auto* b : { &drops, &sheet, &spray })
+            static_assert(Limits::decalVertices < 65536);
+            ageing->reserve(Limits::decalVertices);
+            wet.mesh->setVertexAttribArray(10, ageing, osg::Array::BIND_PER_VERTEX);
+            auto* surface = wet.mesh->getOrCreateStateSet();
+            surface->addUniform(time);
+            surface->addUniform(layer);
+            surface->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+            wet.mesh->setNodeMask(0);
+            for (auto* b : { &drops, &sheet, &spray, &wet })
                 root->addChild(b->mesh);
             ordered.reserve(Limits::fine + Limits::mist);
             sprayPoints.reserve(Limits::fine + Limits::mist);
@@ -431,9 +445,55 @@ namespace MWRender
             stats.sprayBytes = spray.finish(stats);
         }
 
-        void fill(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
+        void fillWet(const Simulation& sim, const Projection& projection, LiquidRenderStats& stats)
+        {
+            if (!projection.decals().empty())
+            {
+                time->set(float(sim.time()));
+                const auto override = sim.options.layerOverride;
+                layer->set(override ? (override == Layer::Glow ? 1.f : 0.f) : -1.f);
+            }
+            if (wetRevision == projection.revision())
+            {
+                if (!wet.indices->empty())
+                {
+                    ++stats.batches;
+                    stats.triangles += wet.indices->size() / 3;
+                }
+                return;
+            }
+            wetRevision = projection.revision();
+            wet.begin();
+            ageing->clear();
+            for (const auto& decal : projection.decals())
+            {
+                const auto& e = decal.wetting;
+                const auto& spot = e.spot;
+                const auto& m = *spot.material;
+                const float size = std::min(spot.size, decal.scale * .82f);
+                const osg::Vec4f tint(m.color, m.opacity);
+                const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
+                const float phase = float(spot.seed % 1024) * .006135923f;
+                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, phase);
+                for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
+                {
+                    wet.indices->push_back(static_cast<unsigned short>(wet.positions->size()));
+                    wet.vertex(v.position, v.normal, tint, props);
+                    wet.axes->back().w() = e.index ? decal.halfLength / size : -m.viscosity;
+                    wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
+                    ageing->push_back(ages);
+                }
+            }
+            ageing->dirty();
+            stats.wetBytes = wet.finish(stats) + ageing->size() * sizeof(osg::Vec4f);
+        }
+
+        void fill(const Simulation& sim, const Projection& projection, const Aim& aim, LiquidRenderStats& stats)
         {
             auto start = Clock::now();
+            fillWet(sim, projection, stats);
+            stats.wetMs = elapsed(start);
+            start = Clock::now();
             fillDrops(sim, aim, stats);
             fillSpray(sim, aim, stats);
             stats.sortMs = elapsed(start);
@@ -473,11 +533,13 @@ namespace MWRender
         layout->addBindAttribLocation("liquidColor", 7);
         layout->addBindAttribLocation("liquidAxis", 8);
         layout->addBindAttribLocation("liquidMaterial", 9);
+        layout->addBindAttribLocation("liquidAgeing", 10);
         const auto program
             = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
         mDropProgram = program(mStats.instanced ? "0" : "3");
         mSheetProgram = program("1");
         mSprayProgram = program("2");
+        mWetProgram = program("4");
     }
 
     LiquidRenderer::~LiquidRenderer()
@@ -493,10 +555,11 @@ namespace MWRender
         mStats = { mStats.instanced };
     }
 
-    void LiquidRenderer::publish(const Simulation& sim, const Aim& aim)
+    void LiquidRenderer::publish(const Simulation& sim, const Projection& projection, const Aim& aim)
     {
         hide();
-        if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty())
+        if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty()
+            && projection.decals().empty())
             return;
         // Update only detached buffers, before cull. There is one read-only
         // snapshot for all cameras and no simulation work in draw traversal.
@@ -504,7 +567,7 @@ namespace MWRender
         auto& frame = mFrames[mCurrent];
         if (!frame)
             frame = std::make_unique<Frame>(*this);
-        frame->fill(sim, aim, mStats);
+        frame->fill(sim, projection, aim, mStats);
         if (mStats.batches)
         {
             mParent->addChild(frame->root);

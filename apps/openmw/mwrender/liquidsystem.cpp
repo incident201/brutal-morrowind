@@ -19,7 +19,9 @@
 #include "../mwbase/world.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "camera.hpp"
+#include "liquidcollector.hpp"
 
 namespace MWRender
 {
@@ -138,11 +140,14 @@ namespace MWRender
         : mRenderer(parent, shaders)
     {
         mIgnore.reserve(1);
+        mDiagnostics.activated();
     }
 
     void LiquidSystem::clear()
     {
         mExperiment.clear();
+        mDiagnostics.reset();
+        mProjection.clear();
         mRecentCost = 0;
         mRenderer.hide();
     }
@@ -155,6 +160,7 @@ namespace MWRender
         const auto p = ESM::indexToPosition(location);
         const auto size = ESM::getCellSize(location.mWorldspace);
         mExperiment.unload(p.x(), p.y(), p.x() + size, p.y() + size);
+        mProjection.invalidate(mExperiment.simulation());
         if (mExperiment.idle())
             mRenderer.hide();
     }
@@ -181,8 +187,24 @@ namespace MWRender
             && env.getWorld()->getPlayerPtr().isInCell())
             aim = view(camera, nearClip);
         auto result = mExperiment.execute(args, aim);
-        if (args == "clear" || !mExperiment.simulation().options.render)
+        if (args == "stats off")
+            mDiagnostics.hide();
+        if (args == "clear")
+            mDiagnostics.reset();
+        if (args == "stats")
+        {
+            const auto& r = mRenderer.stats();
+            const auto& p = mProjection.stats();
+            result += std::format("\n{} decals ({} vertices, {} pending, {} skipped), {} batches / {} triangles [{}]",
+                mProjection.decals().size(), mProjection.vertices().size(), p.queued, p.skipped, r.batches, r.triangles,
+                r.instanced ? "instanced" : "quads");
+            result += mDiagnostics.timing();
+        }
+        if (args == "clear" || args == "decals off" || args == "render off")
+        {
+            mProjection.clear();
             mRenderer.hide();
+        }
         if (args == "show" && mKey)
             result += std::format("\nbind {}", SDL_GetScancodeName(static_cast<SDL_Scancode>(mKey)));
         return result;
@@ -203,11 +225,21 @@ namespace MWRender
         }
     }
 
-    void LiquidSystem::update(float dt, const Camera& camera, float nearClip)
+    void LiquidSystem::update(float dt, bool paused, unsigned frame, const Camera& camera, float nearClip)
     {
-        if (!(dt > 0) || mExperiment.idle())
+        using Clock = std::chrono::steady_clock;
+        const auto elapsed
+            = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+        if (paused || !(dt > 0) || mExperiment.idle())
+        {
+            if (mDiagnostics.tracing() || mExperiment.overlay())
+                mDiagnostics.frame(frame, paused ? 0 : dt, paused,
+                    MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTimeScale(),
+                    view(camera, nearClip), mExperiment, mProjection, mRenderer.stats(), {});
             return;
-        const auto start = std::chrono::steady_clock::now();
+        }
+        const auto start = Clock::now();
+        LiquidCosts costs;
         auto& world = *MWBase::Environment::get().getWorld();
         const auto player = world.getPlayerPtr();
         if (!player.isInCell() || !world.getRayCasting())
@@ -217,17 +249,34 @@ namespace MWRender
         }
         mIgnore.assign(1, player);
         const WorldScene scene(world, mIgnore);
-        const auto feedback = mExperiment.update(scene, view(camera, nearClip), dt, mRecentCost);
-        mIgnore.clear();
+        const auto aim = view(camera, nearClip);
+        const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
+        auto& sim = mExperiment.simulation();
+        const double queries = sim.counters().queryMs;
+        costs.simulation = elapsed(start) - queries;
         if (!feedback.empty())
             MWBase::Environment::get().getWindowManager()->printToConsole(
                 feedback, MWBase::WindowManager::sConsoleColor_Info);
-        const auto& sim = mExperiment.simulation();
         if (sim.options.render)
-            mRenderer.publish(sim, view(camera, nearClip));
+        {
+            if (sim.options.decals)
+            {
+                const auto before = Clock::now();
+                LiquidCollector collector(sim, scene);
+                mProjection.update(sim, collector);
+                costs.probes = collector.probes;
+                costs.meshLimits = collector.limits;
+                costs.projection = elapsed(before) - (sim.counters().queryMs - queries);
+            }
+            mRenderer.publish(sim, mProjection, aim);
+            costs.projection += mRenderer.stats().wetMs;
+        }
         else
             mRenderer.hide();
-        const double cost = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        mRecentCost = std::lerp(mRecentCost, std::min(5., cost), .1);
+        mIgnore.clear();
+        costs.total = elapsed(start);
+        mRecentCost = std::lerp(mRecentCost, std::min(5., costs.total), .1);
+        mDiagnostics.frame(frame, dt, false, world.getTimeManager()->getSimulationTimeScale(), aim, mExperiment,
+            mProjection, mRenderer.stats(), costs);
     }
 }

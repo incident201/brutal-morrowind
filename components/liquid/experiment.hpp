@@ -31,6 +31,7 @@ namespace Liquid
         std::string_view name() const { return mName; }
         std::uint32_t seed() const { return mSeed.value_or(mLastSeed); }
         const Simulation& simulation() const { return mSimulation; }
+        Simulation& simulation() { return mSimulation; }
         std::string update(const Scene& scene, const Aim& aim, float dt, double recentCostMs);
 
     private:

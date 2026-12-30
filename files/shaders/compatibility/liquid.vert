@@ -12,6 +12,13 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
+#if @liquidPass == 4
+attribute vec4 liquidAgeing;
+uniform float liquidTime;
+uniform float liquidLayer;
+varying vec4 wetState;
+varying vec4 footprint;
+#endif
 
 void main()
 {
@@ -44,6 +51,18 @@ void main()
     // Shared triangle batch for the sheet and the short liquid necks.
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;
+#elif @liquidPass == 4
+    viewNormal = gl_NormalMatrix * liquidAxis.xyz;
+    viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;
+    shapeUv = liquidOffset.xy;
+    float age = max(0.0, liquidTime - liquidOffset.w);
+    float fromBirth = max(0.0, liquidTime - liquidOffset.z);
+    float layer = liquidLayer < 0.0 ? optics.z : liquidLayer;
+    float glow = layer * liquidAgeing.z * (1.0 - smoothstep(0.0, liquidAgeing.y, age));
+    float viscosity = max(0.0, -liquidAxis.w);
+    float growth = smoothstep(0.0, 0.135 + 0.49 * viscosity, fromBirth);
+    wetState = vec4(age / liquidAgeing.x, glow, growth, liquidAgeing.w);
+    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), age, fromBirth);
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
     viewPos = (gl_ModelViewMatrix * vec4(liquidOffset.xyz, 1.0)).xyz;

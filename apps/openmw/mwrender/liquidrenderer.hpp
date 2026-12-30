@@ -19,6 +19,7 @@ namespace Shader
 namespace Liquid
 {
     class Simulation;
+    class Projection;
     struct Aim;
 }
 
@@ -28,8 +29,8 @@ namespace MWRender
     {
         bool instanced = false;
         unsigned drops = 0, billboards = 0, triangles = 0, batches = 0;
-        unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0;
-        double geometryMs = 0, sortMs = 0;
+        unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0, wetBytes = 0;
+        double geometryMs = 0, sortMs = 0, wetMs = 0;
     };
 
     class LiquidRenderer
@@ -38,13 +39,13 @@ namespace MWRender
         LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders);
         ~LiquidRenderer();
         void hide();
-        void publish(const Liquid::Simulation& sim, const Liquid::Aim& aim);
+        void publish(const Liquid::Simulation& sim, const Liquid::Projection& projection, const Liquid::Aim& aim);
         const LiquidRenderStats& stats() const { return mStats; }
 
     private:
         struct Frame;
         osg::ref_ptr<osg::Group> mParent;
-        osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram;
+        osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram, mWetProgram;
         osg::ref_ptr<osg::Texture2D> mMask;
         std::array<std::unique_ptr<Frame>, 3> mFrames;
         unsigned mCurrent = 0;
