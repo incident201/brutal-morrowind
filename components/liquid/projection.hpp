@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 
+#include <osg/BoundingBox>
 #include <osg/Vec2f>
 #include <osg/Vec4f>
 
@@ -154,6 +155,7 @@ namespace Liquid
         void resume(const Simulation& sim);
         void invalidate(const Simulation& sim);
         std::span<const Decal> decals() const { return mDecals; }
+        const osg::BoundingBox& bounds() const { return mBounds; }
         std::span<const DecalVertex> vertices() const { return mVertices; }
         // Relative to the start of each stamp, so surviving ranges can move intact.
         std::span<const unsigned short> indices() const { return mIndices; }
@@ -172,6 +174,7 @@ namespace Liquid
         std::vector<Decal> mDecals;
         std::vector<unsigned> mPools;
         std::vector<DecalVertex> mVertices;
+        osg::BoundingBox mBounds;
         std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;

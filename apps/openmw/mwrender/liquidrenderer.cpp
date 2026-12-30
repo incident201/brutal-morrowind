@@ -640,22 +640,26 @@ namespace MWRender
             stats.profiles = profiles;
         }
 
-        void fillWet(const Simulation& sim, const Projection& projection, LiquidRenderStats& stats)
+        void fillWet(
+            const Simulation& sim, const Projection& projection, const Visibility& view, LiquidRenderStats& stats)
         {
-            if (!projection.decals().empty())
+            const auto& bounds = projection.bounds();
+            if (!bounds.valid() || !view.intersects(bounds.center(), bounds.radius()))
             {
-                time->set(float(sim.time()));
-                const auto override = sim.options.layerOverride;
-                layer->set(override ? (override == Layer::Glow ? 1.f : 0.f) : -1.f);
+                // Keep the last published revision. When the player turns
+                // back, pack only the latest state of a still flowing film.
+                wet.mesh->setNodeMask(0);
+                return;
             }
+            time->set(float(sim.time()));
+            const auto override = sim.options.layerOverride;
+            layer->set(override ? (override == Layer::Glow ? 1.f : 0.f) : -1.f);
             if (wetRevision == projection.revision())
             {
                 stats.profiles = profiles;
-                if (!wet.indices->empty())
-                {
-                    ++stats.batches;
-                    stats.triangles += wet.indices->size() / 3;
-                }
+                wet.mesh->setNodeMask(Mask_ParticleSystem);
+                ++stats.batches;
+                stats.triangles += wet.indices->size() / 3;
                 return;
             }
             wetRevision = projection.revision();
@@ -663,7 +667,7 @@ namespace MWRender
             // Keep each detached array at its previous size until this point.
             const auto vertices = projection.vertices();
             const auto indices = projection.indices();
-            wet.bounds->box.init();
+            wet.bounds->box = bounds;
             wet.indices->resize(indices.size());
             wet.positions->resize(vertices.size());
             for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get() })
@@ -737,7 +741,6 @@ namespace MWRender
                 {
                     const auto& v = vertices[j];
                     (*wet.positions)[j] = v.position;
-                    wet.bounds->box.expandBy(v.position);
                     (*wet.colors)[j] = tint;
                     (*wet.props)[j] = props;
                     (*wet.axes)[j] = osg::Vec4f(v.normal, extent);
@@ -867,7 +870,7 @@ namespace MWRender
             auto start = Clock::now();
             refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
             LensBudget lenses(sim.options);
-            fillWet(sim, projection, stats);
+            fillWet(sim, projection, view, stats);
             stats.wetMs = elapsed(start);
             start = Clock::now();
             std::array<float, Limits::drops> connections{};
@@ -975,7 +978,7 @@ namespace MWRender
             for (const auto* attribute : f->filmAttributes())
                 bytes.add(live && f->wet.mesh->getNodeMask(), *attribute);
             bytes.reserved += f->profileData->getTotalSizeInBytes();
-            if (live)
+            if (live && f->wet.mesh->getNodeMask())
                 bytes.active += f->profiles * f->profileData->getRowSizeInBytes();
             bytes.add(false, f->ordered, f->sprayPoints);
         }

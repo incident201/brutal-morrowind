@@ -318,6 +318,14 @@ namespace
         p.update(sim, world);
         ASSERT_EQ(p.decals().size(), 3);
         ASSERT_EQ(p.samples().size(), 3);
+        const auto checkBounds = [&] {
+            osg::BoundingBox box;
+            for (const auto& v : p.vertices())
+                box.expandBy(v.position);
+            EXPECT_EQ(p.bounds()._min, box._min);
+            EXPECT_EQ(p.bounds()._max, box._max);
+        };
+        checkBounds();
         for (unsigned i = 0; i < 3; ++i)
             EXPECT_LT(p.decals()[i].count, p.samples()[i].vertices);
         const auto last = p.vertices()[p.decals().back().first];
@@ -333,7 +341,12 @@ namespace
             for (auto index : p.indices().subspan(d.firstIndex, d.indexCount))
                 EXPECT_LT(index, d.count);
         }
+        sim.unload(meter * 5, -meter, meter * 7, meter);
+        p.invalidate(sim);
+        ASSERT_EQ(p.decals().size(), 1);
+        checkBounds();
         p.clear();
+        EXPECT_FALSE(p.bounds().valid());
         EXPECT_TRUE(p.indices().empty());
     }
 

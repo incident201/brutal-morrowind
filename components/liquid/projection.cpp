@@ -124,6 +124,7 @@ namespace Liquid
         mDecals.clear();
         mPools.clear();
         mVertices.clear();
+        mBounds.init();
         mIndices.clear();
         for (auto& area : mAreas)
             area.used = -1;
@@ -219,6 +220,9 @@ namespace Liquid
         if (out != mVertices.size())
         {
             mVertices.resize(out);
+            mBounds.init();
+            for (const auto& v : mVertices)
+                mBounds.expandBy(v.position);
             mIndices.resize(indices);
             mDecals.resize(count);
             mPools.clear();
@@ -478,7 +482,10 @@ namespace Liquid
             mIndices.push_back(static_cast<unsigned short>(relative));
         }
         for (auto j = first; j < mVertices.size(); ++j)
+        {
             mVertices[j].normal.normalize();
+            mBounds.expandBy(mVertices[j].position);
+        }
         Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
         axis.normalize();
         const unsigned index = mDecals.size();
