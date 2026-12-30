@@ -87,6 +87,7 @@ namespace Liquid
         mWettings.clear();
         ++mRetired;
         mNextDry = 0;
+        mTraces.clear();
     }
 
     bool Simulation::empty() const
@@ -113,6 +114,14 @@ namespace Liquid
     void Simulation::beginFrame(const Vec& eye, double recentCostMs)
     {
         mEye = eye;
+        if (options.debug == Debug::Contacts)
+        {
+            if (mTraces.capacity() < Limits::traces)
+                mTraces.reserve(Limits::traces);
+            std::erase_if(mTraces, [this](const Trace& t) { return mTime - t.time >= .55; });
+        }
+        else
+            mTraces.clear();
         mContacts.clear();
         mWettings.clear();
         mCounters.spheres = mCounters.rays = mCounters.support = 0;
@@ -471,6 +480,14 @@ namespace Liquid
         // Narrow streams and secondary droplets may fall back to swept rays;
         // the primary blob never advances over an unchecked segment.
         const bool major = d.kind == Kind::Blob;
+        const auto trace = [&](const Vec& a, const Vec& b, Vec normal = {}) {
+            if (options.debug != Debug::Contacts)
+                return;
+            if (mTraces.size() < Limits::traces)
+                mTraces.push_back({ a, b, normal, mTime + dt, major });
+            else
+                ++mCounters.traceLimit;
+        };
         for (unsigned i = 0; i < steps; ++i)
         {
             const Vec from(d.position);
@@ -499,6 +516,7 @@ namespace Liquid
                     const Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
                         mTime + delay + (i + f) * step, d.generation };
                     mContacts.push_back(c);
+                    trace(from, h.point, h.normal);
                     if (h.surface != Surface::Water)
                     {
                         d.age += step * f;
@@ -508,6 +526,7 @@ namespace Liquid
                     return false;
                 }
             }
+            trace(from, to);
             d.age += step;
             if (!scene.active(to))
                 return false;

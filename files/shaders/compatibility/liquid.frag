@@ -24,7 +24,9 @@ void main()
     float opacity = tint.a;
     vec3 N = viewNormal;
     vec3 color;
-#if @liquidPass == 4
+#if @liquidPass == 5
+    color = tint.rgb;
+#elif @liquidPass == 4
     float age = wetState.x;
     float glow = wetState.y;
     float phase = wetState.w;

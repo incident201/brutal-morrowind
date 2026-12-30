@@ -47,7 +47,7 @@ void main()
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;
     viewPos = (gl_ModelViewMatrix * vec4(world, 1.0)).xyz;
-#elif @liquidPass == 1
+#elif @liquidPass == 1 || @liquidPass == 5
     // Shared triangle batch for the sheet and the short liquid necks.
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;

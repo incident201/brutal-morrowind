@@ -28,6 +28,7 @@ namespace Liquid
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
         static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
+        static constexpr unsigned traces = 1536, debugLines = 4096;
     };
 
     using Id = std::uint64_t;
@@ -135,6 +136,13 @@ namespace Liquid
         float volume;
         double time;
         unsigned generation;
+    };
+
+    struct Trace
+    {
+        Vec from, to, normal;
+        double time;
+        bool primary;
     };
 
     enum class Kind : std::uint8_t
@@ -256,6 +264,7 @@ namespace Liquid
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
         unsigned flowSamples = 0, edges = 0;
+        unsigned traceLimit = 0;
         double queryMs = 0;
     };
 
@@ -276,6 +285,7 @@ namespace Liquid
         std::span<const SurfacePatch> patches() const { return mPatches; }
         std::span<const WetSpot> marks() const { return mMarks; }
         std::span<const Wetting> wettings() const { return mWettings; }
+        std::span<const Trace> traces() const { return mTraces; }
         bool retained(Id id, bool small) const;
         Id retired() const { return mRetired; }
         const Drop* find(Id id) const;
@@ -332,6 +342,7 @@ namespace Liquid
         std::vector<SurfacePatch> mPatches;
         std::vector<WetSpot> mMarks;
         std::vector<Wetting> mWettings;
+        std::vector<Trace> mTraces;
         Id mRetired = 0;
         double mNextDry = 0;
         Id mNextId = 1;

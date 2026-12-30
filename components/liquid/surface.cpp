@@ -365,6 +365,7 @@ namespace Liquid
         std::erase_if(mFine, spray);
         std::erase_if(mMist, spray);
         std::erase_if(mContacts, [&](const Contact& c) { return inside(c.point); });
+        std::erase_if(mTraces, [&](const Trace& t) { return inside(t.from) || inside(t.to); });
         std::erase_if(mDeposits, [&](const Deposit& d) { return inside(d.contact.point) && remove(d.contact.volume); });
         std::erase_if(mMarks, [&](const WetSpot& p) { return inside(p.point) && remove(p.volume); });
         std::erase_if(mPatches, [&](const SurfacePatch& p) {

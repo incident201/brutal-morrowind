@@ -32,6 +32,7 @@ namespace MWRender
         bool instanced = false;
         unsigned drops = 0, billboards = 0, triangles = 0, batches = 0;
         unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0, wetBytes = 0;
+        unsigned debugBytes = 0, debugLines = 0, debugLimit = 0;
         double geometryMs = 0, sortMs = 0, wetMs = 0;
     };
 
@@ -48,7 +49,7 @@ namespace MWRender
         struct Frame;
         LiquidTimer mTimer;
         osg::ref_ptr<osg::Group> mParent;
-        osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram, mWetProgram;
+        osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram, mWetProgram, mDebugProgram;
         osg::ref_ptr<osg::Texture2D> mMask;
         std::array<std::unique_ptr<Frame>, 3> mFrames;
         unsigned mCurrent = 0;

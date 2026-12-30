@@ -218,7 +218,8 @@ namespace MWRender
                 }
                 mesh->dirtyBound();
                 ++stats.batches;
-                stats.triangles += indices->size() / 3 * (instanced ? offsets->size() : 1);
+                if (indices->getMode() == GL_TRIANGLES)
+                    stats.triangles += indices->size() / 3 * (instanced ? offsets->size() : 1);
                 return bytes;
             }
         };
@@ -335,6 +336,7 @@ namespace MWRender
     {
         osg::ref_ptr<osg::Group> root = new osg::Group;
         Batch drops, sheet, spray, wet;
+        std::unique_ptr<Batch> debug;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
         osg::ref_ptr<osg::Uniform> layer = new osg::Uniform("liquidLayer", -1.f);
@@ -494,7 +496,108 @@ namespace MWRender
             stats.wetBytes = wet.finish(stats) + ageing->size() * sizeof(osg::Vec4f);
         }
 
-        void fill(const Simulation& sim, const Projection& projection, const Aim& aim, LiquidRenderStats& stats)
+        void drawDebug(const Simulation& sim, const LiquidRenderer& renderer, LiquidRenderStats& stats)
+        {
+            if (sim.options.debug == Debug::Off)
+            {
+                if (debug)
+                    debug->mesh->setNodeMask(0);
+                return;
+            }
+            if (!debug)
+            {
+                debug = std::make_unique<Batch>(
+                    renderer.mDebugProgram, false, "Liquid diagnostics", 2 * Limits::debugLines);
+                debug->indices->setMode(GL_LINES);
+                renderer.mTimer.attach(*debug->mesh, 4);
+                root->addChild(debug->mesh);
+            }
+            auto& b = *debug;
+            b.begin();
+            const auto line = [&](const Vec& a, const Vec& end, const osg::Vec4f& color) {
+                if (stats.debugLines == Limits::debugLines)
+                {
+                    ++stats.debugLimit;
+                    return;
+                }
+                ++stats.debugLines;
+                for (const Vec& p : { a, end })
+                {
+                    b.indices->push_back(static_cast<unsigned short>(b.positions->size()));
+                    b.vertex(p, {}, color, {});
+                }
+            };
+            const osg::Vec4f cyan(.13f, .95f, 1, .95f), orange(1, .52f, .05f, 1), red(1, .10f, .15f, 1);
+            if (sim.options.debug == Debug::Contacts)
+            {
+                for (const auto& t : sim.traces())
+                {
+                    auto color = t.primary ? orange : cyan;
+                    color.a() *= std::clamp(1 - float(sim.time() - t.time) / .55f, 0.f, 1.f);
+                    line(t.from, t.to, color);
+                    if (t.normal.length2() > .1f)
+                        line(t.to, t.to + t.normal * (meter * .105f), red);
+                }
+            }
+            else
+            {
+                for (const auto& p : sim.patches())
+                {
+                    const auto* m = p.material.get();
+                    const auto color = [&](double wetted) {
+                        const float age = std::max(0.f, float(sim.time() - wetted));
+                        const float fresh = std::max(0.f, 1.f - age / m->layerLife);
+                        return osg::Vec4f(1, .49f, .08f, 1) * fresh
+                            + osg::Vec4f(.08f, .75f, 1.f, std::max(.22f, 1 - age / m->dryTime)) * (1 - fresh);
+                    };
+                    const Vec u = perpendicular(p.normal), v = p.normal ^ u;
+                    const Vec origin = p.point + p.normal * .32f;
+                    Vec previous = origin + u * p.size;
+                    for (int j = 1; j <= 20; ++j)
+                    {
+                        const float t = j * (2 * pi / 20);
+                        const Vec next = origin + (u * std::cos(t) + v * std::sin(t)) * p.size;
+                        line(previous, next, color(p.wetted));
+                        previous = next;
+                    }
+                    Vec down = p.normal * p.normal.z() - Vec(0, 0, 1);
+                    if (down.normalize() > .021f)
+                    {
+                        const auto tip = origin + down * p.size;
+                        const auto side = (down ^ p.normal) * (.17f * p.size);
+                        line(origin, tip, cyan);
+                        line(tip, tip - down * (p.size * .32f) + side, cyan);
+                        line(tip, tip - down * (p.size * .32f) - side, cyan);
+                    }
+                    previous = origin;
+                    for (unsigned i = 0; i < p.count; ++i)
+                    {
+                        const auto& sample = p.trail[i];
+                        const Vec next = sample.point + sample.normal * .32f;
+                        Vec width = (next - previous) ^ sample.normal;
+                        width.normalize();
+                        width *= sample.size;
+                        line(previous, next, color(sample.wetted));
+                        line(next - width, next + width, color(sample.wetted));
+                        previous = next;
+                    }
+                    if (p.stop == FlowStop::Moving)
+                        line(previous, previous + p.velocity * .35f, orange);
+                    else
+                    {
+                        const bool blocked = p.stop == FlowStop::Edge || p.stop == FlowStop::Obstacle;
+                        const auto c = blocked ? red : p.stop == FlowStop::Limit ? osg::Vec4f(1, 0, 1, 1) : cyan;
+                        const Vec a = (u + v) * 1.5f, z = (u - v) * 1.5f;
+                        line(previous - a, previous + a, c);
+                        line(previous - z, previous + z, c);
+                    }
+                }
+            }
+            stats.debugBytes = b.finish(stats);
+        }
+
+        void fill(const LiquidRenderer& renderer, const Simulation& sim, const Projection& projection, const Aim& aim,
+            LiquidRenderStats& stats)
         {
             auto start = Clock::now();
             fillWet(sim, projection, stats);
@@ -523,6 +626,7 @@ namespace MWRender
                     crown(sheet, sim, c);
             }
             stats.sheetBytes = sheet.finish(stats);
+            drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
         }
     };
@@ -546,6 +650,7 @@ namespace MWRender
         mSheetProgram = program("1");
         mSprayProgram = program("2");
         mWetProgram = program("4");
+        mDebugProgram = program("5");
     }
 
     LiquidRenderer::~LiquidRenderer()
@@ -566,7 +671,8 @@ namespace MWRender
     {
         hide();
         if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty()
-            && projection.decals().empty())
+            && projection.decals().empty() && !(sim.options.debug == Debug::Flow && !sim.patches().empty())
+            && !(sim.options.debug == Debug::Contacts && !sim.empty() && !sim.traces().empty()))
             return;
         // Update only detached buffers, before cull. There is one read-only
         // snapshot for all cameras and no simulation work in draw traversal.
@@ -574,7 +680,7 @@ namespace MWRender
         auto& frame = mFrames[mCurrent];
         if (!frame)
             frame = std::make_unique<Frame>(*this);
-        frame->fill(sim, projection, aim, mStats);
+        frame->fill(*this, sim, projection, aim, mStats);
         if (mStats.batches)
         {
             mParent->addChild(frame->root);
