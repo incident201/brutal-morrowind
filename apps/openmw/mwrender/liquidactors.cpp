@@ -8,6 +8,7 @@
 #include <osg/TriangleFunctor>
 
 #include <components/misc/constants.hpp>
+#include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
@@ -49,7 +50,7 @@ namespace MWRender
     {
         for (unsigned i = 0; i < mTargetCount; ++i)
             mTargets[i].root = nullptr;
-        mRegionCount = mTargetCount = mVisited = mFaceTests = 0;
+        mRegionCount = mTargetCount = 0;
         mParts.clear();
         mFaces.clear();
     }
@@ -98,12 +99,12 @@ namespace MWRender
 
     void LiquidActors::visit(const osg::Node& node, osg::Matrixd matrix, LiquidCosts& costs)
     {
-        if (mVisited >= 4096 || mParts.size() == maxParts)
+        if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
         {
             ++costs.poseLimit;
             return;
         }
-        ++mVisited;
+        ++costs.poseNodes;
         if (!(node.getNodeMask() & (Mask_Actor | Mask_Player | Mask_ActorPickOnly | Mask_Object | Mask_Scene)))
             return;
         if (const auto* drawable = node.asDrawable())
@@ -111,22 +112,22 @@ namespace MWRender
             const auto& box = drawable->getBoundingBox();
             if (!box.valid())
                 return;
-            osg::BoundingBox bounds;
-            for (unsigned i = 0; i < 8; ++i)
-                bounds.expandBy(Vec(osg::Vec3d(box.corner(i)) * matrix));
-            mParts.push_back({ drawable, matrix, bounds });
+            mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix) });
             return;
         }
         const auto* group = node.asGroup();
-        if (!group)
+        if (!group || !group->getNumChildren())
             return;
         if (const auto* t = node.asTransform())
             t->computeLocalToWorldMatrix(matrix, nullptr);
-        const auto* sw = dynamic_cast<const osg::Switch*>(group);
+        const auto* sw = node.asSwitch();
         for (unsigned i = 0; i < group->getNumChildren(); ++i)
         {
-            if (mVisited >= 4096 || mParts.size() == maxParts)
+            if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
+            {
+                ++costs.poseLimit;
                 break;
+            }
             if (!sw || sw->getValue(i))
                 visit(*group->getChild(i), matrix, costs);
         }
@@ -193,13 +194,30 @@ namespace MWRender
                 continue;
             if (!target.prepared)
             {
-                if (!target.root->getBound().intersects(osg::BoundingSphere(box)))
-                    continue;
+                // A post-simulation ragdoll can lie outside an old skeletal
+                // cull bound. Always derive its extent from the posed pieces.
+                if (target.type != Surface::Ragdoll && target.root->isCullingActive())
+                {
+                    const auto& sphere = target.root->getBound();
+                    float distance2 = 0;
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const float c = sphere.center()[i];
+                        const float d = c - std::clamp(c, box._min[i], box._max[i]);
+                        distance2 += d * d;
+                    }
+                    if (sphere.valid() && distance2 > sphere.radius2())
+                        continue;
+                }
                 target.first = mParts.size();
                 visit(*target.root, osg::Matrixd::identity(), costs);
                 target.count = mParts.size() - target.first;
+                for (const auto& part : std::span(mParts).subspan(target.first))
+                    target.bounds.expandBy(part.bounds);
                 target.prepared = true;
             }
+            if (!target.bounds.intersects(box))
+                continue;
             for (auto& part : std::span(mParts).subspan(target.first, target.count))
             {
                 if (!box.intersects(part.bounds))
@@ -210,12 +228,12 @@ namespace MWRender
                     ++costs.poseReused;
                 if (!part.count)
                     continue;
-                if (mFaceTests + part.count > 262144)
+                if (costs.poseChecks + part.count > 262144)
                 {
                     ++costs.poseLimit;
                     return;
                 }
-                mFaceTests += part.count;
+                costs.poseChecks += part.count;
                 const auto faces = std::span(mFaces).subspan(part.first, part.count);
                 const auto origin = part.matrix.getTrans();
                 const Vec start = osg::Vec3d(from) - origin;

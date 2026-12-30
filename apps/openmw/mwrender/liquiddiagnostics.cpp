@@ -56,7 +56,7 @@ namespace MWRender
             "patch_limit,mark_limit,deposit_limit,flow_limit,queue_limit,area_limit,mesh_limit,triangle_limit,vertex_"
             "limit,decal_limit,"
             "peak_drops,peak_fine,peak_mist,peak_links,peak_crowns,peak_patches,peak_marks,peak_decals,peak_queued,"
-            "peak_vertices,pose_queries,pose_cached,pose_hits,pose_faces,pose_limit,pose_ms");
+            "peak_vertices,pose_queries,pose_cached,pose_hits,pose_faces,pose_limit,pose_ms,pose_nodes,pose_checks");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment");
@@ -190,7 +190,8 @@ namespace MWRender
                 c.patchLimit, c.markLimit, c.depositLimit, c.flowLimit, p.queueLimit, p.areaLimit, costs.meshLimits,
                 p.triangleLimit, p.vertexLimit, p.decalLimit, c.peakDrops, c.peakFine, c.peakMist, c.peakLinks,
                 c.peakCrowns, c.peakPatches, c.peakMarks, p.peakDecals, p.peakQueued, p.peakVertices, costs.poseQueries,
-                costs.poseReused, costs.poseHits, costs.poseFaces, costs.poseLimit, costs.poseMs);
+                costs.poseReused, costs.poseHits, costs.poseFaces, costs.poseLimit, costs.poseMs, costs.poseNodes,
+                costs.poseChecks);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

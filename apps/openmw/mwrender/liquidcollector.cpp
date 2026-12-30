@@ -94,7 +94,7 @@ namespace MWRender
                     return;
                 if (auto* t = node.asTransform())
                     t->computeLocalToWorldMatrix(matrix, nullptr);
-                const auto* sw = dynamic_cast<const osg::Switch*>(group);
+                const auto* sw = node.asSwitch();
                 for (unsigned i = 0; i < group->getNumChildren(); ++i)
                 {
                     if (!nodes || !indices || area.triangles.size() == Limits::areaTriangles)

@@ -31,6 +31,7 @@ namespace MWRender
             bool player;
             bool prepared = false;
             unsigned first = 0, count = 0;
+            osg::BoundingBox bounds{};
         };
         struct Part
         {
@@ -42,7 +43,7 @@ namespace MWRender
         static constexpr unsigned maxParts = 512, maxFaces = 24576;
         std::array<osg::BoundingBox, 16> mRegions;
         std::array<Target, 24> mTargets;
-        unsigned mRegionCount = 0, mTargetCount = 0, mVisited = 0, mFaceTests = 0;
+        unsigned mRegionCount = 0, mTargetCount = 0;
         std::vector<Part> mParts;
         std::vector<Liquid::Triangle> mFaces;
 
