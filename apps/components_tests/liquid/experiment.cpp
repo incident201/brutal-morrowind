@@ -13,7 +13,7 @@ namespace
         bool wall = false;
         bool loaded = true;
         bool active(const Vec&) const override { return loaded; }
-        Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+        Hit cast(const Vec& from, const Vec& to, float size, bool, QueryBudget&) const override
         {
             if (wall && to.y() + size > .18f * meter && from.y() < to.y())
                 return { Surface::Static, { 0, .18f * meter, from.z() }, { 0, -1, 0 } };

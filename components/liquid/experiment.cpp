@@ -98,7 +98,7 @@ namespace Liquid
 
         bool settable(const Hit& h)
         {
-            return h.surface != Surface::None && h.surface != Surface::Water && h.surface != Surface::Invalid;
+            return h.surface != Surface::None && h.surface < Surface::Water;
         }
 
         bool staticSurface(const Hit& h)
@@ -189,7 +189,7 @@ namespace Liquid
             pending(), s.patches().size(), s.marks().size(), c.merged, c.evicted, c.flowSamples, c.emitted, s.flying(),
             c.deposited, c.dried, c.dispersed, c.rejected, c.spheres, c.rays, c.support, c.queryMs,
             c.sphereLimit + c.rayLimit + c.supportLimit);
-        for (std::size_t i = 1; i < c.hits.size(); ++i)
+        for (std::size_t i = 1; i <= static_cast<unsigned>(Surface::Invalid); ++i)
             result += std::format(" {}", c.hits[i]);
         return result;
     }

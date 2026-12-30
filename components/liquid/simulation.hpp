@@ -50,6 +50,7 @@ namespace Liquid
         Ragdoll,
         Water,
         Invalid,
+        Budget,
         Count
     };
 
@@ -60,11 +61,20 @@ namespace Liquid
         Id receiver = 0;
     };
 
+    struct QueryBudget
+    {
+        unsigned spheres = 0, rays = 0, sphereLimit = 0, rayLimit = 0;
+        bool claim(float size);
+    };
+
     // Called only during the simulation update, on the world thread.
+    // The first cast is charged by the caller. A scene that refines a
+    // coarse hit must claim every additional spatial query from the same pool.
     struct Scene
     {
         virtual ~Scene() = default;
-        virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer) const = 0;
+        virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer, QueryBudget& budget) const
+            = 0;
         virtual bool active(const Vec& point) const = 0;
     };
 
@@ -253,13 +263,13 @@ namespace Liquid
         bool refresh = false;
     };
 
-    struct Counters
+    struct Counters : QueryBudget
     {
         double emitted = 0, dispersed = 0, rejected = 0, deposited = 0, dried = 0, transferred = 0;
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
-        unsigned sphereLimit = 0, rayLimit = 0, dropLimit = 0, fineLimit = 0, mistLimit = 0;
+        unsigned dropLimit = 0, fineLimit = 0, mistLimit = 0;
         unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
-        unsigned spheres = 0, rays = 0, splits = 0, broken = 0, invalid = 0;
+        unsigned splits = 0, broken = 0, invalid = 0;
         unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;

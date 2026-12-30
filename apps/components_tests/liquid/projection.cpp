@@ -11,7 +11,7 @@ namespace
     {
         unsigned calls = 0;
         bool active(const Vec&) const override { return true; }
-        Hit cast(const Vec& from, const Vec& to, float, bool) const override
+        Hit cast(const Vec& from, const Vec& to, float, bool, QueryBudget&) const override
         {
             if (from.z() > 0 && to.z() < 0)
                 return { Surface::Static, { from.x(), from.y(), 0 }, { 0, 0, 1 }, 1 };
@@ -121,11 +121,11 @@ namespace
     {
         struct Pillar : Receiver
         {
-            Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignore, QueryBudget& budget) const override
             {
                 if (std::abs(from.x()) > .13f * meter)
                     return {};
-                return Receiver::cast(from, to, size, ignore);
+                return Receiver::cast(from, to, size, ignore, budget);
             }
         } scene;
         Simulation sim;

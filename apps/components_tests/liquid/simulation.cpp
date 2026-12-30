@@ -12,7 +12,7 @@ namespace
     struct Plane : Scene
     {
         bool active(const Vec&) const override { return true; }
-        Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+        Hit cast(const Vec& from, const Vec& to, float size, bool, QueryBudget&) const override
         {
             if (to.z() > size)
                 return {};
@@ -168,7 +168,7 @@ namespace
     {
         struct Wall final : Plane
         {
-            Hit cast(const Vec& from, const Vec& to, float r, bool) const override
+            Hit cast(const Vec& from, const Vec& to, float r, bool, QueryBudget&) const override
             {
                 if (from.x() < meter - r && to.x() >= meter - r)
                     return { Surface::Door, { meter, 0, from.z() }, { 1, 0, 0 } };
@@ -346,6 +346,7 @@ namespace
         s.advance(Plane{}, .2f);
         EXPECT_GT(s.counters().rayLimit, 0);
         EXPECT_GT(s.counters().sphereLimit, 0);
+        EXPECT_EQ(s.counters().invalid, 0);
         balanced(s);
         s.clear();
         auto e = shot(Shape::Rain);

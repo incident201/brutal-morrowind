@@ -150,21 +150,28 @@ namespace Liquid
         return mDetail * std::clamp(coverage, .15f, 1.f) * std::clamp((1.f - pressure) * 2, .1f, 1.f);
     }
 
-    Hit Simulation::cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer)
+    bool QueryBudget::claim(float size)
     {
-        unsigned& count = size > 0 ? mCounters.spheres : mCounters.rays;
+        unsigned& count = size > 0 ? spheres : rays;
         if (count >= (size > 0 ? Limits::spheres : Limits::rays))
         {
-            ++(size > 0 ? mCounters.sphereLimit : mCounters.rayLimit);
-            return { Surface::Invalid, {}, {} };
+            ++(size > 0 ? sphereLimit : rayLimit);
+            return false;
         }
         ++count;
+        return true;
+    }
+
+    Hit Simulation::cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer)
+    {
+        if (!mCounters.claim(size))
+            return { Surface::Budget, {}, {} };
         const auto start = Clock::now();
-        Hit h = scene.cast(from, to, size, ignorePlayer);
+        Hit h = scene.cast(from, to, size, ignorePlayer, mCounters);
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-        if (h.surface != Surface::None)
+        if (h.surface != Surface::None && h.surface != Surface::Budget)
         {
-            if (!finite(h.point) || !finite(h.normal) || h.normal.normalize() < 1e-5f)
+            if (h.surface >= Surface::Invalid || !finite(h.point) || !finite(h.normal) || h.normal.normalize() < 1e-5f)
                 return { Surface::Invalid, {}, {} };
             if (h.normal * (to - from) > 0)
                 h.normal = -h.normal;
@@ -233,7 +240,7 @@ namespace Liquid
             if (target.surface == Surface::None)
                 target.point = e.position;
             else if (!finite(target.point) || !finite(target.normal) || target.normal.normalize() < 1e-5f
-                || target.surface == Surface::Invalid || target.surface == Surface::Water)
+                || target.surface >= Surface::Water)
                 return 0;
             if (mContacts.size() >= Limits::bursts)
             {
@@ -341,9 +348,9 @@ namespace Liquid
                     const float angle = rng.unit() * 2 * std::numbers::pi_v<float>;
                     const float r = std::sqrt(rng.unit()) * .75f * Constants::UnitsPerMeter;
                     const Vec offset(std::cos(angle) * r, std::sin(angle) * r, 0);
+                    // Lateral rain placement must not consume the sweeps for thrown blobs.
                     if (options.collision
-                        && cast(scene, part.position, part.position + offset, radius(part.volume), false).surface
-                            != Surface::None)
+                        && cast(scene, part.position, part.position + offset, 0, false).surface != Surface::None)
                     {
                         mCounters.rejected += part.volume;
                         continue;
@@ -501,6 +508,8 @@ namespace Liquid
                         && mCounters.spheres < Limits::spheres - Limits::primaryReserve / 2);
                 const float size = sphere ? d.size : 0;
                 const auto h = cast(scene, from, to, size, d.ignorePlayer && d.age < .15f);
+                if (h.surface == Surface::Budget)
+                    return false;
                 if (h.surface != Surface::None)
                 {
                     ++mCounters.hits[static_cast<unsigned>(h.surface)];

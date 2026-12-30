@@ -66,7 +66,7 @@ namespace MWRender
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
-            Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer, QueryBudget&) const override
             {
                 using namespace MWPhysics::Layers;
                 constexpr int mask = SCENERY | ACTOR | DYNAMIC_WORLD;
