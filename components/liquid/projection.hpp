@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 #include <osg/BoundingBox>
@@ -219,6 +220,7 @@ namespace Liquid
         std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;
+        std::array<std::byte, Limits::projectionScratchBytes> mScratch;
         ProjectionStats mStats;
         std::array<ProjectionSample, Limits::projectPerFrame> mSamples;
         unsigned mSampleCount = 0;

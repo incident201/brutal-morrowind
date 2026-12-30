@@ -1,5 +1,6 @@
 #include <components/liquid/projection.hpp>
 #include <components/misc/constants.hpp>
+#include <components/sceneutil/decalprojector.hpp>
 #include <components/terrain/landgrid.hpp>
 #include <gtest/gtest.h>
 
@@ -43,6 +44,34 @@ namespace
             return e;
         }
     };
+
+    TEST(LiquidDecals, ClippedAnchorsSurviveReusingTheProjectionArena)
+    {
+        using Projector = SceneUtil::DecalProjector;
+        const std::vector<osg::Vec3d> positions{ { -6, -6, 0 }, { 6, -6, 0 }, { 6, 6, 0 }, { -6, 6, 0 } };
+        const std::vector<Projector::Triangle> triangles{ { 0, 1, 2 }, { 0, 2, 3 } };
+        const std::array<osg::Plane, 2> planes{ { { 1, 0, 0, 1 }, { 0, -1, 0, 2 } } };
+        const auto project = [&](std::pmr::memory_resource* scratch) {
+            return Projector::project(
+                positions, triangles, { 0, 0, 0 }, { 0, 0, 1 }, { 1, .2, 0 }, 7, 9, 1, 1, false, planes, scratch);
+        };
+        const auto reference = project(nullptr);
+        ASSERT_GT(reference.vertices.size(), 6u);
+        std::array<std::byte, Limits::projectionScratchBytes> storage;
+        std::pmr::monotonic_buffer_resource arena(storage.data(), storage.size(), std::pmr::null_memory_resource());
+        const auto result = project(&arena);
+        arena.release();
+        storage.fill(std::byte{ 0xee });
+        ASSERT_EQ(result.vertices.size(), reference.vertices.size());
+        for (std::size_t i = 0; i < reference.vertices.size(); ++i)
+        {
+            const auto& a = result.vertices[i];
+            const auto& b = reference.vertices[i];
+            EXPECT_EQ(a.indices, b.indices);
+            EXPECT_EQ(a.weights, b.weights);
+            EXPECT_EQ(a.uv, b.uv);
+        }
+    }
 
     TEST(LiquidDecals, OverlapFollowsGrowthAndRetirement)
     {

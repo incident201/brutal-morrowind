@@ -27,6 +27,7 @@ namespace Liquid
         static constexpr unsigned changes = deposits + patches * segments;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
+        static constexpr unsigned projectionScratchBytes = 24 * 1024;
         static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
         static constexpr unsigned traces = 1536, debugLines = 4096;
         static constexpr unsigned lenses = 48, lensPixels = 128 * 1024;

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <memory_resource>
 #include <numbers>
 
 #include <components/misc/constants.hpp>
@@ -191,6 +192,7 @@ namespace Liquid
     {
         bytes.add(true, mDecals, mPools, mVertices, mIndices, mPending);
         bytes.add(false, mPositions, mTriangles);
+        bytes.reserved += mScratch.size();
         for (const auto& area : mAreas)
             bytes.add(false, area.triangles);
     }
@@ -531,8 +533,12 @@ namespace Liquid
                 tangent = down;
         }
         const float extent = scale + halfLength;
+        // Recycle the same arena for each stamp. Its capacity covers a
+        // 32-face patch including both extra boundary planes. Larger STL
+        // nodes can fall back to the default resource.
+        std::pmr::monotonic_buffer_resource scratch(mScratch.data(), mScratch.size());
         const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
-            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, area.barriers.active());
+            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, area.barriers.active(), &scratch);
         const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
         mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
             unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(offset),
