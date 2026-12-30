@@ -1910,6 +1910,15 @@ namespace MWWorld
         {
             // inform the GUI about focused object
             MWWorld::Ptr object = getFocusObject();
+            if (!object.isEmpty())
+            {
+                const MWWorld::Ptr player = getPlayerPtr();
+                const bool slowMo = mTimeManager && mTimeManager->getSimulationTimeScale() < 0.90f;
+                if (slowMo
+                    || (!player.isEmpty() && player.getRefData().getCustomData()
+                        && player.getClass().getCreatureStats(player).mBrutalAdrenalineClashId != 0))
+                    object = MWWorld::Ptr();
+            }
 
             // retrieve the object's top point's screen position so we know where to place the floating label
             if (!object.isEmpty())
