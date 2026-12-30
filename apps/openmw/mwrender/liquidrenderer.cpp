@@ -240,15 +240,20 @@ namespace MWRender
             }
         }
 
-        void neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, float size, float life, float limit,
-            bool stream, float endAge)
+        // Return how much of each stream packet is already covered by this
+        // connection. An isolated end keeps its cap as the neck breaks.
+        float neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, const Drop* next, float life,
+            float limit, bool stream)
         {
             Vec dir(end - Vec(a.position));
             const float length = dir.normalize();
             if (length < .1f)
-                return;
+                return 0.f;
+            const float size = next ? std::min(a.size, next->size) : a.size;
+            const float endAge = next ? next->age : 0.f;
             const Vec side = perpendicular(dir);
-            const Vec up = dir ^ side;
+            const auto tangent = [&](const Drop& d) { return stream && d.axis * dir < -.72f ? -d.axis : dir; };
+            const Vec first = tangent(a), last = next ? tangent(*next) : dir;
             const auto& m = *a.material;
             const float necking = std::sqrt(life * std::max(0.f, 1 - length / limit));
             const osg::Vec4f tint(m.color, m.opacity * std::min(1.f, life * 4.f));
@@ -259,24 +264,31 @@ namespace MWRender
             {
                 const unsigned base = b.positions->size();
                 const float f = float(i) / (tubeRings - 1);
-                const Vec p = Vec(a.position) + dir * (length * f);
+                const Vec p = i + 1 == tubeRings ? end : Vec(a.position) + dir * (length * f);
+                Vec axis = first + (last - first) * f;
+                axis.normalize();
+                Vec up = axis ^ side;
+                up.normalize();
+                const Vec right = up ^ axis;
                 const float h = 2 * f - 1;
                 // Evaluate the travelling modulation in continuous material
                 // time so the two ends of adjacent segments agree.
                 const float wave = phase - std::lerp(a.age, endAge, f) * 55.f;
                 const float body = 1.f + ripple * (.18f * std::sin(wave) + .09f * std::sin(wave * 2.f));
                 const float tilt = ripple * .21f * (std::cos(wave) + .71f * std::cos(wave * 2.f));
-                const float radius = body * size * (stream ? .56f : .62f)
-                    * (.23f + .77f * necking + h * h * (stream ? .04f + .22f * (1 - life) : .26f));
+                const float radius = stream ? body * std::lerp(a.size, next ? next->size : size, f)
+                        * std::lerp(.13f + .43f * necking, .52f, h * h)
+                                            : size * .62f * (.23f + .77f * necking + h * h * .26f);
                 for (unsigned j = 0; j < tubeSides; ++j)
                 {
                     const float t = j * (2 * pi / tubeSides);
-                    const Vec radial = side * std::cos(t) + up * std::sin(t);
-                    b.vertex(p + radial * radius, radial - dir * (tilt + h * (stream ? .04f : .22f)), tint, props);
+                    const Vec radial = right * std::cos(t) + up * std::sin(t);
+                    b.vertex(p + radial * radius, radial - axis * (tilt + h * (stream ? .04f : .22f)), tint, props);
                 }
                 if (i)
                     joinRings(b, base - tubeSides, tubeSides);
             }
+            return std::clamp(3.f * necking - .8f, 0.f, 1.f);
         }
 
         void crown(Batch& b, const Simulation& sim, const Crown& c)
@@ -392,7 +404,8 @@ namespace MWRender
             sprayPoints.reserve(Limits::fine + Limits::mist);
         }
 
-        void fillDrops(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
+        void fillDrops(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats,
+            const std::array<float, Limits::drops>& connections)
         {
             ordered.clear();
             drops.begin();
@@ -401,7 +414,7 @@ namespace MWRender
             {
                 const auto& d = all[i];
                 const float z = (Vec(d.position) - aim.eye) * aim.direction;
-                if (z > aim.nearClip)
+                if (z > aim.nearClip && connections[i] < 2.f)
                     ordered.push_back({ z, i });
             }
             std::sort(ordered.begin(), ordered.end(), backToFront);
@@ -409,9 +422,10 @@ namespace MWRender
             {
                 const auto& d = all[entry.index];
                 const auto& m = *d.material;
-                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(aim, entry.depth, d.size);
+                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(aim, entry.depth, d.size)
+                    * std::min(1.f, 2.f - connections[entry.index]);
                 const bool stream = d.kind == Kind::Stream && sim.options.surface;
-                const float scale = stream ? std::clamp(.32f + d.age * 1.82f, .32f, 1.f) : 1.f;
+                const float scale = stream ? std::clamp(.59f + d.age, .59f, 1.f) : 1.f;
                 const float size = d.size * scale;
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
@@ -614,31 +628,40 @@ namespace MWRender
             fillWet(sim, projection, stats);
             stats.wetMs = elapsed(start);
             start = Clock::now();
-            fillDrops(sim, aim, stats);
-            fillSpray(sim, aim, stats);
-            stats.sortMs = elapsed(start);
-            start = Clock::now();
+            std::array<float, Limits::drops> connections{};
             sheet.begin();
             if (sim.options.surface)
             {
+                const auto* base = sim.drops().data();
                 for (const auto& l : sim.links())
                 {
                     const auto* a = sim.find(l.first);
                     const auto* z = sim.find(l.second);
-                    if (a && z)
-                        neck(sheet, sim, *a, z->position, std::min(a->size, z->size),
-                            std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream, z->age);
+                    if (!a || !z)
+                        continue;
+                    const float weight = neck(sheet, sim, *a, z->position, z,
+                        std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream);
+                    if (l.stream)
+                    {
+                        connections[a - base] += weight;
+                        connections[z - base] += weight;
+                    }
                 }
                 for (const auto& source : sim.sources())
                     if (source.connected)
                         if (const auto* a = sim.find(source.lastDrop))
-                            neck(sheet, sim, *a, source.emission.position, a->size, 1, .32f * meter, true, 0);
+                            connections[a - base]
+                                += neck(sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true);
                 for (const auto& c : sim.crowns())
                     crown(sheet, sim, c);
             }
             stats.sheetBytes = sheet.finish(stats);
             drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
+            start = Clock::now();
+            fillDrops(sim, aim, stats, connections);
+            fillSpray(sim, aim, stats);
+            stats.sortMs = elapsed(start);
         }
     };
     LiquidRenderer::LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders)
