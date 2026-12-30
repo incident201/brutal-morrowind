@@ -1,16 +1,23 @@
 #include "liquidrenderer.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <numbers>
 
 #include <osg/BlendFunc>
+#include <osg/GLExtensions>
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/Program>
+#include <osg/Texture2D>
 #include <osg/VertexAttribDivisor>
 
-#include <components/liquid/simulation.hpp>
+#include <components/liquid/experiment.hpp>
+#include <components/misc/constants.hpp>
 #include <components/sceneutil/depth.hpp>
+#include <components/sceneutil/glextensions.hpp>
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/shader/shadermanager.hpp>
 
@@ -20,113 +27,457 @@ namespace MWRender
 {
     namespace
     {
-        // The mesh lives at the origin. Cull against the combined world extent instead.
+        using namespace Liquid;
+        using Clock = std::chrono::steady_clock;
+        constexpr float pi = std::numbers::pi_v<float>;
+        constexpr float meter = Constants::UnitsPerMeter;
+
+        double elapsed(Clock::time_point start)
+        {
+            return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        }
+
+        // R = edge coverage, G = glint, B = soft mist. One small shared mask,
+        // sampled on the GPU with no texture fetch on the main drop mesh.
+        osg::ref_ptr<osg::Texture2D> makeMask()
+        {
+            constexpr int side = 64;
+            osg::ref_ptr<osg::Image> image = new osg::Image;
+            image->allocateImage(side, side, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+            for (int y = 0; y < side; ++y)
+                for (int x = 0; x < side; ++x)
+                {
+                    const float u = 2 * (x + .5f) / side - 1, v = 2 * (y + .5f) / side - 1;
+                    const float d = std::sqrt(u * u + v * v);
+                    auto* texel = image->data(x, y);
+                    const float glint = std::exp(-13.f * ((u + .34f) * (u + .34f) + (v - .14f) * (v - .14f)));
+                    texel[0] = 255 * std::clamp((.98f - d) * 4.f, 0.f, 1.f);
+                    texel[1] = 255 * std::min(1.f, glint + .38f * std::exp(-82.f * (d - .72f) * (d - .72f)));
+                    texel[2] = 255 * std::pow(std::max(0.f, 1.f - d * d), 3.f);
+                    texel[3] = 255;
+                }
+            osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(image);
+            texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+            texture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+            texture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+            texture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+            return texture;
+        }
+
+        osg::Vec4f optics(const Simulation& sim, const Material& m, Layer layer, float age, float extra)
+        {
+            const bool glow = sim.options.layerOverride.value_or(layer) == Layer::Glow;
+            return { m.gloss, m.emission, glow ? m.layerIntensity * std::max(0.f, 1 - age / m.layerLife) : 0.f, extra };
+        }
+
+        // Mesh vertices live at the origin. Cull against the combined world extent instead.
         struct Bounds final : osg::Drawable::ComputeBoundingBoxCallback
         {
             osg::BoundingBox box;
             osg::BoundingBox computeBound(const osg::Drawable&) const override { return box; }
         };
 
-        osg::ref_ptr<osg::Vec4Array> instances(osg::Geometry& mesh, unsigned index)
+        // One draw per nonempty pass. The fallback expands quads into the same
+        // four attribute streams and never allocates a node per instance.
+        struct Batch
         {
-            osg::ref_ptr<osg::Vec4Array> values = new osg::Vec4Array;
-            values->reserve(Liquid::Limits::drops);
-            mesh.setVertexAttribArray(index, values, osg::Array::BIND_PER_VERTEX);
-            mesh.getOrCreateStateSet()->setAttribute(new osg::VertexAttribDivisor(index, 1));
-            return values;
+            osg::ref_ptr<osg::Geometry> mesh = new osg::Geometry;
+            osg::ref_ptr<osg::DrawElementsUShort> indices = new osg::DrawElementsUShort(GL_TRIANGLES);
+            osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec4Array> offsets = new osg::Vec4Array, colors = new osg::Vec4Array,
+                                         axes = new osg::Vec4Array, props = new osg::Vec4Array;
+            osg::ref_ptr<Bounds> bounds = new Bounds;
+            bool instanced;
+
+            Batch(osg::Program* program, bool instances, const char* name, unsigned capacity)
+                : instanced(instances)
+            {
+                mesh->setName(name);
+                mesh->setDataVariance(osg::Object::DYNAMIC);
+                mesh->setUseDisplayList(false);
+                mesh->setUseVertexBufferObjects(true);
+                mesh->setComputeBoundingBoxCallback(bounds);
+                mesh->setVertexArray(positions);
+                mesh->addPrimitiveSet(indices);
+                auto* state = mesh->getOrCreateStateSet();
+                state->setAttributeAndModes(program);
+                state->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+                state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0, 1, false));
+                state->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
+                unsigned index = 6;
+                for (auto* values : { offsets.get(), colors.get(), axes.get(), props.get() })
+                {
+                    values->reserve(capacity);
+                    mesh->setVertexAttribArray(index, values, osg::Array::BIND_PER_VERTEX);
+                    if (instanced)
+                        state->setAttribute(new osg::VertexAttribDivisor(index, 1));
+                    ++index;
+                }
+                if (!instanced)
+                    positions->reserve(capacity);
+            }
+
+            void triangle(unsigned a, unsigned b, unsigned c)
+            {
+                indices->push_back(a);
+                indices->push_back(b);
+                indices->push_back(c);
+            }
+
+            void sphere()
+            {
+                constexpr unsigned sides = 12, rings = 8;
+                mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
+                for (unsigned r = 0; r <= rings; ++r)
+                {
+                    const float elev = (float(r) / rings - .5f) * pi;
+                    for (unsigned i = 0; i < sides; ++i)
+                    {
+                        const float angle = 2 * pi * i / sides;
+                        positions->push_back(
+                            { std::cos(angle) * std::cos(elev), std::sin(angle) * std::cos(elev), std::sin(elev) });
+                        if (r == rings)
+                            continue;
+                        const unsigned a = r * sides + i, b = r * sides + (i + 1) % sides;
+                        if (r > 0)
+                            triangle(a, b, a + sides);
+                        if (r + 1 < rings)
+                            triangle(b, b + sides, a + sides);
+                    }
+                }
+            }
+
+            void quad()
+            {
+                const auto first = static_cast<unsigned>(positions->size());
+                positions->push_back({ -1, -1, 0 });
+                positions->push_back({ 1, -1, 0 });
+                positions->push_back({ 1, 1, 0 });
+                positions->push_back({ -1, 1, 0 });
+                triangle(first, first + 1, first + 2);
+                triangle(first, first + 2, first + 3);
+            }
+
+            void begin()
+            {
+                if (!instanced)
+                {
+                    positions->clear();
+                    indices->clear();
+                }
+                offsets->clear();
+                colors->clear();
+                axes->clear();
+                props->clear();
+                bounds->box.init();
+            }
+
+            void instance(const Vec& origin, float size, const osg::Vec4f& color, const osg::Vec4f& axis,
+                const osg::Vec4f& material, float extent)
+            {
+                if (!instanced)
+                    quad();
+                for (unsigned i = 0; i < (instanced ? 1u : 4u); ++i)
+                {
+                    offsets->push_back(osg::Vec4f(origin, size));
+                    colors->push_back(color);
+                    axes->push_back(axis);
+                    props->push_back(material);
+                }
+                bounds->box.expandBy(osg::BoundingSphere(origin, extent));
+            }
+
+            void vertex(const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material)
+            {
+                positions->push_back(p);
+                offsets->push_back({});
+                axes->push_back(osg::Vec4f(normal, 0));
+                colors->push_back(color);
+                props->push_back(material);
+                bounds->box.expandBy(p);
+            }
+
+            unsigned finish(LiquidRenderStats& stats)
+            {
+                mesh->setNodeMask(offsets->empty() ? 0u : unsigned(Mask_Effect));
+                if (offsets->empty())
+                    return 0;
+                offsets->dirty();
+                colors->dirty();
+                axes->dirty();
+                props->dirty();
+                unsigned bytes = offsets->size() * sizeof(osg::Vec4f) * 4;
+                if (instanced)
+                    indices->setNumInstances(static_cast<int>(offsets->size()));
+                else
+                {
+                    positions->dirty();
+                    indices->dirty();
+                    bytes += positions->size() * sizeof(Vec) + indices->size() * sizeof(unsigned short);
+                }
+                mesh->dirtyBound();
+                ++stats.batches;
+                stats.triangles += indices->size() / 3 * (instanced ? offsets->size() : 1);
+                return bytes;
+            }
+        };
+        constexpr unsigned tubeSides = 6, tubeRings = 5, petals = 36, crownRings = 4;
+        constexpr unsigned sheetCapacity
+            = (Limits::links + Limits::sources) * tubeSides * tubeRings + Limits::crowns * petals * crownRings;
+        static_assert(sheetCapacity < 65536);
+
+        void joinRings(Batch& b, unsigned first, unsigned count)
+        {
+            for (unsigned j = 0; j < count; ++j)
+            {
+                const auto a = first + j, c = first + (j + 1) % count;
+                b.triangle(a, c, a + count);
+                b.triangle(a + count, c, c + count);
+            }
+        }
+
+        void neck(Batch& b, const Simulation& sim, const Drop& a, const Vec& end, float size, float life, float limit,
+            bool stream)
+        {
+            Vec dir(end - Vec(a.position));
+            const float length = dir.normalize();
+            if (length < .1f)
+                return;
+            const Vec side = perpendicular(dir);
+            const Vec up = dir ^ side;
+            const auto& m = *a.material;
+            const float necking = std::sqrt(life * std::max(0.f, 1 - length / limit));
+            const osg::Vec4f tint(m.color, m.opacity * std::min(1.f, life * 4.f));
+            const auto props = optics(sim, m, a.layer, a.age, 0);
+            for (unsigned i = 0; i < tubeRings; ++i)
+            {
+                const unsigned base = b.positions->size();
+                const float f = float(i) / (tubeRings - 1);
+                const Vec p = Vec(a.position) + dir * (length * f);
+                const float h = 2 * f - 1;
+                const float radius = size * (stream ? .69f : .62f)
+                    * (.23f + .77f * necking + h * h * (stream ? .04f + .22f * (1 - life) : .26f));
+                for (unsigned j = 0; j < tubeSides; ++j)
+                {
+                    const float t = j * (2 * pi / tubeSides);
+                    const Vec radial = side * std::cos(t) + up * std::sin(t);
+                    b.vertex(p + radial * radius, radial - dir * (h * (stream ? .04f : .22f)), tint, props);
+                }
+                if (i)
+                    joinRings(b, base - tubeSides, tubeSides);
+            }
+        }
+
+        void crown(Batch& b, const Simulation& sim, const Crown& c)
+        {
+            const float age = std::clamp(float(sim.time() - c.birth), 0.f, c.life);
+            const float t = age / c.life;
+            const float wave = std::sin(t * pi);
+            const Vec side = perpendicular(c.normal), up = c.normal ^ side;
+            const auto& m = *c.material;
+            const auto props = optics(sim, m, c.layer, age, 0);
+            const float growth = c.size * (1 + .8f * wave) + c.speed * age * (1 - .45f * t);
+            const float offset = float(c.seed % 127) * (.037f * pi);
+            const unsigned start = b.positions->size();
+            // The crest is ragged before it thins out. The drift is a vector
+            // in the plane, so oblique impacts open a fan downrange.
+            for (unsigned j = 0; j < petals; ++j)
+            {
+                const float angle = j * (2 * pi / petals) + offset;
+                const Vec radial = side * std::cos(angle) + up * std::sin(angle);
+                const float noise = float(mix(c.seed + j) & 1023) / 1023;
+                const float height = .12f + .64f * noise * noise + .21f * std::sin(angle * 7 + offset);
+                const float finger = std::max(0.f, height);
+                const float radius = growth * (.74f + .3f * noise + .16f * std::cos(angle * 3));
+                const Vec drift = c.drift * (age * (1 - .42f * t));
+                for (unsigned i = 0; i < crownRings; ++i)
+                {
+                    const float f = float(i) / (crownRings - 1);
+                    const float edge = f * f * f;
+                    const float h = .09f + c.size * (1 - t) * (.56f - .32f * f)
+                        + wave * growth * (.08f * f + finger * edge * .79f);
+                    const Vec p
+                        = c.point + radial * (radius * f * (1 + .31f * edge * finger)) + c.normal * h + drift * f;
+                    const float fade = std::min(1.f, (1 - t) * 3.f);
+                    const float holes = std::clamp(1.f - (t - .36f) * 3.f * (1 - noise) * (1 + edge), 0.f, 1.f);
+                    Vec normal = c.normal - radial * (wave * (.1f + finger * f * f * 3.f));
+                    normal.normalize();
+                    b.vertex(p, normal, osg::Vec4f(m.color, m.opacity * fade * holes * (.62f + .34f * edge)), props);
+                    if (i)
+                    {
+                        const unsigned k = start + j * crownRings + i;
+                        const unsigned n = start + (j + 1) % petals * crownRings + i;
+                        b.triangle(k - 1, k, n);
+                        b.triangle(k - 1, n, n - 1);
+                    }
+                }
+            }
+        }
+
+        struct Order
+        {
+            float depth;
+            unsigned index;
+        };
+        bool backToFront(const Order& a, const Order& b)
+        {
+            return a.depth > b.depth;
+        }
+
+        float nearFade(const Aim& aim, float depth, float size)
+        {
+            return std::clamp((depth - aim.nearClip) / std::max(1.f, size * 2.f), 0.f, 1.f);
         }
     }
 
     struct LiquidRenderer::Frame
     {
-        osg::ref_ptr<osg::Geometry> mesh = new osg::Geometry;
-        osg::ref_ptr<Bounds> bounds = new Bounds;
-        osg::ref_ptr<osg::DrawElementsUShort> indices = new osg::DrawElementsUShort(GL_TRIANGLES);
-        osg::ref_ptr<osg::Vec4Array> offsets = instances(*mesh, 6);
-        osg::ref_ptr<osg::Vec4Array> colors = instances(*mesh, 7);
-        osg::ref_ptr<osg::Uniform> light = new osg::Uniform("liquidLight", osg::Vec4f());
-        osg::ref_ptr<osg::Uniform> diffuse = new osg::Uniform("liquidDiffuse", osg::Vec4f());
-        osg::ref_ptr<osg::Uniform> ambient = new osg::Uniform("liquidAmbient", osg::Vec4f());
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        Batch drops, sheet, spray;
+        std::vector<Order> ordered;
+        std::vector<Vec> sprayPoints;
 
-        explicit Frame(osg::Program* program)
+        explicit Frame(const LiquidRenderer& renderer)
+            : drops(renderer.mDropProgram, renderer.mStats.instanced, "Liquid drops",
+                  Limits::drops * (renderer.mStats.instanced ? 1 : 4))
+            , sheet(renderer.mSheetProgram, false, "Liquid sheets", sheetCapacity)
+            , spray(renderer.mSprayProgram, renderer.mStats.instanced, "Liquid spray",
+                  (Limits::fine + Limits::mist) * (renderer.mStats.instanced ? 1 : 4))
         {
-            mesh->setName("Liquid drops");
-            mesh->setNodeMask(Mask_Effect);
-            mesh->setDataVariance(osg::Object::DYNAMIC);
-            mesh->setUseDisplayList(false);
-            mesh->setUseVertexBufferObjects(true);
-            mesh->setComputeBoundingBoxCallback(bounds);
-            osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
-            constexpr unsigned sides = 12, rings = 8;
-            constexpr float pi = std::numbers::pi_v<float>;
-            for (unsigned r = 0; r <= rings; ++r)
+            root->setName("Liquid");
+            root->setNodeMask(Mask_Effect);
+            root->addCullCallback(new SceneUtil::LightListCallback);
+            if (drops.instanced)
             {
-                const float elev = (float(r) / rings - .5f) * pi;
-                for (unsigned i = 0; i < sides; ++i)
-                {
-                    const float angle = 2 * pi * i / sides;
-                    positions->push_back(
-                        { std::cos(angle) * std::cos(elev), std::sin(angle) * std::cos(elev), std::sin(elev) });
-                    if (r == rings)
-                        continue;
-                    unsigned a = r * sides + i, b = r * sides + (i + 1) % sides;
-                    if (r > 0)
-                    {
-                        indices->push_back(a);
-                        indices->push_back(b);
-                        indices->push_back(a + sides);
-                    }
-                    if (r + 1 < rings)
-                    {
-                        indices->push_back(b);
-                        indices->push_back(b + sides);
-                        indices->push_back(a + sides);
-                    }
-                }
+                drops.sphere();
+                spray.quad();
             }
-            mesh->setVertexArray(positions);
-            mesh->addPrimitiveSet(indices);
-            auto* state = mesh->getOrCreateStateSet();
-            state->setAttributeAndModes(program);
-            state->addUniform(light);
-            state->addUniform(diffuse);
-            state->addUniform(ambient);
-            state->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-            state->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
-            state->setAttributeAndModes(new SceneUtil::AutoDepth(osg::Depth::LEQUAL, 0, 1, false));
-            state->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
+            auto* state = spray.mesh->getOrCreateStateSet();
+            state->setTextureAttributeAndModes(0, renderer.mMask);
+            state->addUniform(new osg::Uniform("liquidMask", 0));
+            sheet.mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+            for (auto* b : { &drops, &sheet, &spray })
+                root->addChild(b->mesh);
+            ordered.reserve(Limits::fine + Limits::mist);
+            sprayPoints.reserve(Limits::fine + Limits::mist);
         }
 
-        void fill(const Liquid::Simulation& sim, const SceneUtil::Light& sun)
+        void fillDrops(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
         {
-            light->set(sun.getPosition());
-            diffuse->set(sun.getDiffuse());
-            ambient->set(sun.getAmbient());
-            offsets->clear();
-            colors->clear();
-            bounds->box.init();
-            for (const auto& d : sim.drops())
+            ordered.clear();
+            drops.begin();
+            const auto all = sim.drops();
+            for (unsigned i = 0; i < all.size(); ++i)
             {
-                const osg::Vec3f p(d.position);
-                offsets->push_back(osg::Vec4f(p, d.size));
-                colors->push_back(osg::Vec4f(d.material->color, d.material->opacity));
-                bounds->box.expandBy(osg::BoundingSphere(p, d.size));
+                const auto& d = all[i];
+                const float z = (Vec(d.position) - aim.eye) * aim.direction;
+                if (z > aim.nearClip)
+                    ordered.push_back({ z, i });
             }
-            offsets->dirty();
-            colors->dirty();
-            indices->setNumInstances(static_cast<int>(offsets->size()));
-            mesh->dirtyBound();
+            std::sort(ordered.begin(), ordered.end(), backToFront);
+            for (const auto& entry : ordered)
+            {
+                const auto& d = all[entry.index];
+                const auto& m = *d.material;
+                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(aim, entry.depth, d.size);
+                const bool stream = d.kind == Kind::Stream && sim.options.surface;
+                const float scale = stream ? std::clamp(.42f + d.age * 1.68f, .42f, 1.f) : 1.f;
+                const float size = d.size * scale;
+                const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
+                const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
+                const osg::Vec4f axis
+                    = drops.instanced ? osg::Vec4f(d.axis, d.stretch) : osg::Vec4f(Vec(d.velocity), .06f / meter);
+                drops.instance(d.position, size, osg::Vec4f(m.color, m.opacity * fade), axis,
+                    optics(sim, m, d.layer, d.age, phase), size * thickness * 1.5f);
+            }
+            stats.drops = ordered.size();
+            stats.dropBytes = drops.finish(stats);
+        }
+
+        void fillSpray(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
+        {
+            ordered.clear();
+            spray.begin();
+            const auto fine = sim.fine(), mist = sim.mist();
+            sprayPoints.resize(fine.size() + mist.size());
+            const auto particle
+                = [&](unsigned i) -> const Spray& { return i < fine.size() ? fine[i] : mist[i - fine.size()]; };
+            for (unsigned i = 0; i < sprayPoints.size(); ++i)
+            {
+                const auto& p = particle(i);
+                Vec& pos = sprayPoints[i];
+                pos = p.position(sim.time());
+                const float z = (pos - aim.eye) * aim.direction;
+                if (z > aim.nearClip)
+                    ordered.push_back({ z, i });
+            }
+            std::sort(ordered.begin(), ordered.end(), backToFront);
+            for (const auto& entry : ordered)
+            {
+                const auto& p = particle(entry.index);
+                const auto& m = *p.material;
+                const bool fog = entry.index >= fine.size();
+                const float age = std::max(0.f, float(sim.time() - p.birth));
+                const float t = std::clamp(age / p.life, 0.f, 1.f);
+                const float size = p.size * (fog ? 1.f + t : 1.f - .35f * t);
+                const float alpha = (fog ? .19f * (1 - t) : std::min(1.f, 3.f * (1 - t))) * m.opacity
+                    * nearFade(aim, entry.depth, size);
+                const Vec velocity = p.velocity - Vec(0, 0, m.gravity * Constants::GravityUnits * age);
+                spray.instance(sprayPoints[entry.index], size, osg::Vec4f(m.color, alpha),
+                    osg::Vec4f(velocity, fog ? 0.f : .74f / meter), optics(sim, m, p.layer, age, fog ? 1.f : 0.f),
+                    size * (fog ? 1.5f : 7.f));
+            }
+            stats.billboards = ordered.size();
+            stats.sprayBytes = spray.finish(stats);
+        }
+
+        void fill(const Simulation& sim, const Aim& aim, LiquidRenderStats& stats)
+        {
+            auto start = Clock::now();
+            fillDrops(sim, aim, stats);
+            fillSpray(sim, aim, stats);
+            stats.sortMs = elapsed(start);
+            start = Clock::now();
+            sheet.begin();
+            if (sim.options.surface)
+            {
+                for (const auto& l : sim.links())
+                {
+                    const auto* a = sim.find(l.first);
+                    const auto* z = sim.find(l.second);
+                    if (a && z)
+                        neck(sheet, sim, *a, z->position, std::min(a->size, z->size),
+                            std::clamp(1 - float(sim.time() - l.birth) / l.life, 0.f, 1.f), l.length, l.stream);
+                }
+                for (const auto& source : sim.sources())
+                    if (source.connected)
+                        if (const auto* a = sim.find(source.lastDrop))
+                            neck(sheet, sim, *a, source.emission.position, a->size, 1, .32f * meter, true);
+                for (const auto& c : sim.crowns())
+                    crown(sheet, sim, c);
+            }
+            stats.sheetBytes = sheet.finish(stats);
+            stats.geometryMs = elapsed(start);
         }
     };
-
     LiquidRenderer::LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders)
         : mParent(&parent)
+        , mMask(makeMask())
     {
-        auto program = shaders.getProgramTemplate() ? Shader::ShaderManager::cloneProgram(shaders.getProgramTemplate())
-                                                    : osg::ref_ptr<osg::Program>(new osg::Program);
-        program->addBindAttribLocation("liquidOffset", 6);
-        program->addBindAttribLocation("liquidColor", 7);
-        mProgram = shaders.getProgram("liquid", {}, program);
+        const auto& gl = SceneUtil::getGLExtensions();
+        mStats.instanced
+            = gl.glVertexAttribDivisor && gl.glDrawElementsInstanced && !std::getenv("BRUTAL_LIQUID_FORCE_QUADS");
+        auto layout = shaders.getProgramTemplate() ? Shader::ShaderManager::cloneProgram(shaders.getProgramTemplate())
+                                                   : osg::ref_ptr<osg::Program>(new osg::Program);
+        layout->addBindAttribLocation("liquidOffset", 6);
+        layout->addBindAttribLocation("liquidColor", 7);
+        layout->addBindAttribLocation("liquidAxis", 8);
+        layout->addBindAttribLocation("liquidMaterial", 9);
+        const auto program
+            = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
+        mDropProgram = program(mStats.instanced ? "0" : "3");
+        mSheetProgram = program("1");
+        mSprayProgram = program("2");
     }
 
     LiquidRenderer::~LiquidRenderer()
@@ -137,22 +488,27 @@ namespace MWRender
     void LiquidRenderer::hide()
     {
         if (mVisible)
-            mParent->removeChild(mFrames[mCurrent]->mesh);
+            mParent->removeChild(mFrames[mCurrent]->root);
         mVisible = false;
+        mStats = { mStats.instanced };
     }
 
-    void LiquidRenderer::publish(const Liquid::Simulation& sim, const SceneUtil::Light& sun)
+    void LiquidRenderer::publish(const Simulation& sim, const Aim& aim)
     {
         hide();
-        if (sim.drops().empty())
+        if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty())
             return;
-        // Never change a drawable or its uniforms once published to the current draw traversal.
+        // Update only detached buffers, before cull. There is one read-only
+        // snapshot for all cameras and no simulation work in draw traversal.
         mCurrent = (mCurrent + 1) % mFrames.size();
         auto& frame = mFrames[mCurrent];
         if (!frame)
-            frame = std::make_unique<Frame>(mProgram);
-        frame->fill(sim, sun);
-        mParent->addChild(frame->mesh);
-        mVisible = true;
+            frame = std::make_unique<Frame>(*this);
+        frame->fill(sim, aim, mStats);
+        if (mStats.batches)
+        {
+            mParent->addChild(frame->root);
+            mVisible = true;
+        }
     }
 }

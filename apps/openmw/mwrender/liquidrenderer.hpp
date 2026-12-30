@@ -10,37 +10,46 @@ namespace osg
 {
     class Group;
     class Program;
+    class Texture2D;
 }
 namespace Shader
 {
     class ShaderManager;
 }
-namespace SceneUtil
-{
-    class Light;
-}
 namespace Liquid
 {
     class Simulation;
+    struct Aim;
 }
 
 namespace MWRender
 {
+    struct LiquidRenderStats
+    {
+        bool instanced = false;
+        unsigned drops = 0, billboards = 0, triangles = 0, batches = 0;
+        unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0;
+        double geometryMs = 0, sortMs = 0;
+    };
+
     class LiquidRenderer
     {
     public:
         LiquidRenderer(osg::Group& parent, Shader::ShaderManager& shaders);
         ~LiquidRenderer();
         void hide();
-        void publish(const Liquid::Simulation& sim, const SceneUtil::Light& sun);
+        void publish(const Liquid::Simulation& sim, const Liquid::Aim& aim);
+        const LiquidRenderStats& stats() const { return mStats; }
 
     private:
         struct Frame;
         osg::ref_ptr<osg::Group> mParent;
-        osg::ref_ptr<osg::Program> mProgram;
+        osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram;
+        osg::ref_ptr<osg::Texture2D> mMask;
         std::array<std::unique_ptr<Frame>, 3> mFrames;
         unsigned mCurrent = 0;
         bool mVisible = false;
+        LiquidRenderStats mStats;
     };
 }
 

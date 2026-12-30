@@ -191,7 +191,7 @@ namespace MWRender
         }
     }
 
-    void LiquidSystem::update(float dt, const Camera& camera, float nearClip, const SceneUtil::Light& sun)
+    void LiquidSystem::update(float dt, const Camera& camera, float nearClip)
     {
         if (!(dt > 0) || mExperiment.idle())
             return;
@@ -212,7 +212,7 @@ namespace MWRender
                 feedback, MWBase::WindowManager::sConsoleColor_Info);
         const auto& sim = mExperiment.simulation();
         if (sim.options.render)
-            mRenderer.publish(sim, sun);
+            mRenderer.publish(sim, view(camera, nearClip));
         else
             mRenderer.hide();
         const double cost = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

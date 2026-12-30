@@ -891,7 +891,7 @@ namespace MWRender
         }
         mCamera->update(dt, paused);
         if (mLiquid && !paused)
-            mLiquid->update(dt, *mCamera, mNearClip, *mSunLight);
+            mLiquid->update(dt, *mCamera, mNearClip);
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 
