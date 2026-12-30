@@ -280,12 +280,15 @@ void main()
         vec3 inward = 2.0 * dot(N, into) * into - N;
         vec3 outRay = refract(into, inward, 1.33);
         float horizon = (mat3(osg_ViewMatrixInverse) * outRay).z;
-        float window = smoothstep(-0.15, 0.4, horizon);
-        float edgeLight = (1.0 - smoothstep(0.02, 0.24, abs(horizon))) * thickness;
+        float window = smoothstep(-0.35, 0.34, horizon);
+        float edgeLight = (1.0 - smoothstep(0.02, 0.33, abs(horizon))) * thickness;
         vec3 transmitted = (ambient + 0.31 * sun.diffuse.rgb) * mix(tint.rgb, vec3(1.0), window * 0.66);
         float volume = shapeUv.x * (1.0 - fresnel) * (1.0 - opacity * opacity);
         color = mix(color, transmitted * (0.32 + 0.68 * window + edgeLight * gloss), 0.82 * volume);
-        color += glint * (0.75 * volume);
+        // Sky reflected off the back of a curved lobe remains visible
+        // when the transmitted ray points at the dark ground.
+        float flash = (1.0 - smoothstep(0.0, 0.31, abs((mat3(osg_ViewMatrixInverse) * R).z - 0.36)));
+        color += (glint * 0.75 + reflectLight * (0.10 + 0.62 * flash) * gloss) * volume;
         opacity *= 1.0 - 0.44 * volume * (1.0 - sheen);
     }
 #endif

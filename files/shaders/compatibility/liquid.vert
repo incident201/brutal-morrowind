@@ -104,6 +104,17 @@ void main()
     vec3 normal = (side * (surface.x / wave) + up * (surface.y * wave)) / width;
     float slope = dot(distorted.xy, surface.xy) * taper / (1.0 + taper * n.z);
     normal += axis * ((surface.z - slope - 2.0 * lean * n.z * dot(side, normal)) / s);
+    if (strength > 0.0)
+    {
+        // Shear the final volume along the flight axis as well. This
+        // exposes waves on the face visible from behind a thrown blob.
+        float u = 5.3 * dot(side, p) - phase;
+        float v = 4.7 * dot(up, p) + 0.87 * phase;
+        float h = 0.14 * strength;
+        p += axis * (h * sin(u) * cos(v));
+        normal -= (h * dot(axis, normal))
+            * (side * (5.3 * cos(u) * cos(v)) - up * (4.7 * sin(u) * sin(v)));
+    }
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;
     viewPos = modelToView(vec4(world, 1.0)).xyz;
