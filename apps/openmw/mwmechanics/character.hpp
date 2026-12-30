@@ -748,6 +748,7 @@ namespace MWMechanics
         bool updatePairedAnimation(float duration);
 
         void cancelAttackForKick();
+        void cancelNpcAttackWindup();
         void armBrutalPlayerKick(const MWBase::MechanicsManager::BrutalPlayerKickConfig& config);
         void cancelBrutalPlayerKick();
         void updateBrutalPlayerKick(float duration);

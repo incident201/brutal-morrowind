@@ -65,6 +65,12 @@ namespace MWMechanics
         float mUpdateLOSTimer;
         float mFleeBlindRunTimer;
         ESM::Pathgrid::Point mFleeDest;
+        float mFleeDestTimer = 0.0f;
+        float mFleeStuckTimer = 0.0f;
+        osg::Vec3f mFleeLastPos{};
+        bool mFleeHasLastPos = false;
+        bool mFleeHasFailedDest = false;
+        ESM::Pathgrid::Point mFleeFailedDest{};
 
         bool mUseCustomDestination;
         osg::Vec3f mCustomDestination;

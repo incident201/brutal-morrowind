@@ -985,6 +985,30 @@ namespace MWMechanics
         }
     }
 
+    void CharacterController::cancelNpcAttackWindup()
+    {
+        if (mPtr == getPlayer())
+            return;
+        if (mUpperBodyState != UpperBodyState::AttackWindUp && !mBrutalChargedHold)
+            return;
+        finalizeMeleeStroke(true);
+        if (mAnimation)
+        {
+            if (auto* weaponAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(mAnimation))
+                weaponAnim->clearLiveWeaponThreat(true);
+            if (!mCurrentWeapon.empty())
+                mAnimation->disable(mCurrentWeapon);
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                mAnimation->detachArrow();
+            else
+                reattachCrossbowBoltIfReloading();
+        }
+        if (mUpperBodyState == UpperBodyState::AttackWindUp)
+            mUpperBodyState = UpperBodyState::WeaponEquipped;
+        resetTransientBrutalCombatState(false);
+        mPtr.getClass().getCreatureStats(mPtr).setAttackingOrSpell(false);
+    }
+
     bool CharacterController::startBrutalRangedDefense(const MWWorld::Ptr& target)
     {
         if (!Settings::game().mDarkMessiahNpcCombat || mPtr == getPlayer() || !mAnimation

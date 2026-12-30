@@ -1273,6 +1273,9 @@ namespace MWMechanics
         // No actions for totally static creatures
         if (!actor.getClass().isMobile(actor))
         {
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            characterController.cancelNpcAttackWindup();
             storage.mFleeState = AiCombatStorage::FleeState_Idle;
             return false;
         }
@@ -1557,6 +1560,9 @@ namespace MWMechanics
         else
         {
             clearDefence();
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            characterController.cancelNpcAttackWindup();
             storage.mDmTargetGuardTime = 0.f;
             updateFleeing(actor, target, duration, characterController.getSupportedMovementDirections(), storage);
         }
@@ -2611,6 +2617,7 @@ namespace MWMechanics
         {
             storage.stopAttack();
             stats.setAttackingOrSpell(false);
+            characterController.cancelNpcAttackWindup();
             storage.mActionCooldown = 0.f;
             // Continue combat if target is player or player follower/escorter and an attack has been attempted
             const auto& playerFollowersAndEscorters
@@ -2714,12 +2721,21 @@ namespace MWMechanics
         {
             if (currentAction->isFleeing())
             {
+                storage.stopAttack();
+                stats.setAttackingOrSpell(false);
+                characterController.cancelNpcAttackWindup();
+                stats.setMovementFlag(CreatureStats::Flag_Run, true);
                 storage.startFleeing();
                 MWBase::Environment::get().getDialogueManager()->say(actor, ESM::RefId::stringRefId("flee"));
                 return false;
             }
             else
                 storage.stopFleeing();
+        }
+        if (storage.isFleeing())
+        {
+            stats.setMovementFlag(CreatureStats::Flag_Run, true);
+            return false;
         }
 
         bool isRangedCombat = false;
@@ -2909,6 +2925,8 @@ namespace MWMechanics
                     storage.mUseCustomDestination = false;
                     storage.stopAttack();
                     stats.setAttackingOrSpell(false);
+                    characterController.cancelNpcAttackWindup();
+                    stats.setMovementFlag(CreatureStats::Flag_Run, true);
                     currentAction = std::make_unique<ActionFlee>();
                     storage.mDmStrikeRange = 0.f;
                     actionCooldown = currentAction->getActionCooldown();
@@ -2961,7 +2979,8 @@ namespace MWMechanics
                                                        ->mValue.getFloat();
                 if (storage.mBrutalFleeing)
                     triggerDist = std::max(triggerDist, fFleeDistance);
-                const MWWorld::Cell* cellVariant = storage.mCell->getCell();
+                const MWWorld::Cell* cellVariant = actor.isInCell()
+                    ? actor.getCell()->getCell() : storage.mCell->getCell();
                 if (storage.mLOS && (triggerDist >= 1000 || getDistanceMinusHalfExtents(actor, target) <= triggerDist))
                 {
                     const ESM::Pathgrid* pathgrid
@@ -2973,8 +2992,7 @@ namespace MWMechanics
                         && !actor.getClass().isPureWaterCreature(actor))
                     {
                         ESM::Pathgrid::PointList points;
-                        const Misc::CoordinateConverter coords
-                            = Misc::makeCoordinateConverter(*storage.mCell->getCell());
+                        const Misc::CoordinateConverter coords = Misc::makeCoordinateConverter(*cellVariant);
 
                         osg::Vec3f localPos = actor.getRefData().getPosition().asVec3();
                         coords.toLocal(localPos);
@@ -3013,6 +3031,22 @@ namespace MWMechanics
                             }
                         }
 
+                        if (storage.mFleeHasFailedDest && points.size() > 1)
+                        {
+                            ESM::Pathgrid::PointList filtered;
+                            for (const ESM::Pathgrid::Point& point : points)
+                            {
+                                ESM::Pathgrid::Point worldPt = point;
+                                coords.toWorld(worldPt);
+                                if (worldPt.mX != storage.mFleeFailedDest.mX
+                                    || worldPt.mY != storage.mFleeFailedDest.mY
+                                    || worldPt.mZ != storage.mFleeFailedDest.mZ)
+                                    filtered.push_back(point);
+                            }
+                            if (!filtered.empty())
+                                points = std::move(filtered);
+                        }
+
                         if (!points.empty())
                         {
                             auto& prng = MWBase::Environment::get().getWorld()->getPrng();
@@ -3021,6 +3055,12 @@ namespace MWMechanics
 
                             state = AiCombatStorage::FleeState_RunToDestination;
                             storage.mFleeDest = ESM::Pathgrid::Point(dest.mX, dest.mY, dest.mZ);
+                            storage.mFleeDestTimer = 0.0f;
+                            storage.mFleeStuckTimer = 0.0f;
+                            storage.mFleeLastPos = actor.getRefData().getPosition().asVec3();
+                            storage.mFleeHasLastPos = true;
+                            mPathFinder.clearPath();
+                            mObstacleCheck.clear();
 
                             runFallback = false;
                         }
@@ -3046,6 +3086,7 @@ namespace MWMechanics
                     storage.mMovement.mRotation[2] = osg::PIf
                         + getZAngleToDir(
                             target.getRefData().getPosition().asVec3() - actor.getRefData().getPosition().asVec3());
+                    storage.mMovement.mPosition[0] = 0;
                     storage.mMovement.mPosition[1] = 1;
                     updateActorsMovement(actor, duration, storage);
                 }
@@ -3062,13 +3103,53 @@ namespace MWMechanics
                                                        .find("fFleeDistance")
                                                        ->mValue.getFloat();
 
-                float dist
-                    = (actor.getRefData().getPosition().asVec3() - target.getRefData().getPosition().asVec3()).length();
+                const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
+                const float dist = (actorPos - target.getRefData().getPosition().asVec3()).length();
                 if ((dist > fFleeDistance && !storage.mLOS)
                     || pathTo(
                         actor, Misc::Convert::makeOsgVec3f(storage.mFleeDest), duration, supportedMovementDirections))
                 {
                     state = AiCombatStorage::FleeState_Idle;
+                    storage.mFleeDestTimer = 0.0f;
+                    storage.mFleeStuckTimer = 0.0f;
+                    storage.mFleeHasLastPos = false;
+                    storage.mFleeHasFailedDest = false;
+                }
+                else
+                {
+                    storage.mFleeDestTimer += duration;
+                    if (!storage.mFleeHasLastPos)
+                    {
+                        storage.mFleeLastPos = actorPos;
+                        storage.mFleeHasLastPos = true;
+                        storage.mFleeStuckTimer = 0.0f;
+                    }
+                    else
+                    {
+                        const osg::Vec2f delta(actorPos.x() - storage.mFleeLastPos.x(),
+                            actorPos.y() - storage.mFleeLastPos.y());
+                        if (delta.length2() >= 24.f * 24.f)
+                        {
+                            storage.mFleeLastPos = actorPos;
+                            storage.mFleeStuckTimer = 0.0f;
+                        }
+                        else
+                            storage.mFleeStuckTimer += duration;
+                    }
+                    const bool unreachable
+                        = mPathFinder.getPath().empty() && storage.mFleeDestTimer >= AI_REACTION_TIME + 0.05f;
+                    if (unreachable || storage.mFleeStuckTimer >= 1.25f)
+                    {
+                        storage.mFleeHasFailedDest = true;
+                        storage.mFleeFailedDest = storage.mFleeDest;
+                        storage.mFleeDestTimer = 0.0f;
+                        storage.mFleeStuckTimer = 0.0f;
+                        storage.mFleeHasLastPos = false;
+                        mPathFinder.clearPath();
+                        mObstacleCheck.clear();
+                        state = AiCombatStorage::FleeState_RunBlindly;
+                        storage.mFleeBlindRunTimer = 0.0f;
+                    }
                 }
             }
             break;
@@ -4728,11 +4809,13 @@ namespace MWMechanics
         mMovement.mPosition[2] = 0;
         mReadyToAttack = false;
         mAttack = false;
+        mDmChargedHold = 0.f;
     }
 
     void AiCombatStorage::startFleeing()
     {
         stopFleeing();
+        mUpdateLOSTimer = 0.0f;
         mFleeState = FleeState_Idle;
     }
 
@@ -4745,6 +4828,10 @@ namespace MWMechanics
         mMovement.mPosition[2] = 0;
         mFleeState = FleeState_None;
         mFleeDest = ESM::Pathgrid::Point(0, 0, 0);
+        mFleeDestTimer = 0.0f;
+        mFleeStuckTimer = 0.0f;
+        mFleeHasLastPos = false;
+        mFleeHasFailedDest = false;
     }
 
     float projectileLeadTime(float speed, float perpendicularSpeed, float radialSpeed, float distance, float projection)
