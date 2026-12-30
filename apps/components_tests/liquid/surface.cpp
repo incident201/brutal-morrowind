@@ -95,6 +95,34 @@ namespace
         EXPECT_DOUBLE_EQ(s.counters().dried, 500);
     }
 
+    TEST(LiquidSurfaces, DrainingFilmTapersEvenOnShortRuns)
+    {
+        Slope wall;
+        wall.normal = { 0, .8f, .6f };
+        for (const float length : { .12f, .62f })
+        {
+            Simulation sim;
+            sim.options.secondary = false;
+            auto emission = wall.burst();
+            auto oil = std::make_shared<Material>(*emission.material);
+            oil->flowLength = length;
+            emission.material = oil;
+            sim.emit(emission);
+            update(sim, wall, 300);
+            ASSERT_EQ(sim.patches().size(), 1);
+            const auto& p = sim.patches()[0];
+            ASSERT_EQ(p.stop, FlowStop::Spent);
+            ASSERT_GT(p.count, 3u);
+            for (unsigned i = 1; i < p.count; ++i)
+            {
+                EXPECT_GT(p.trail[i].size, 0);
+                EXPECT_LE(p.trail[i].size, p.trail[i - 1].size);
+            }
+            EXPECT_LT(p.trail[p.count - 1].size, .38f * p.trail[0].size);
+            EXPECT_NEAR(p.distance, p.reach, .05f);
+        }
+    }
+
     TEST(LiquidSurfaces, RestOnLedgeOrBlocker)
     {
         for (bool obstacle : { true, false })

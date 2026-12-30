@@ -272,8 +272,16 @@ namespace Liquid
             const Vec from = p.end();
             const Vec movement = p.displacement * (step / available);
             Hit next;
-            const float width
-                = std::clamp(p.size * (.26f - .11f * (p.distance + step) / p.reach), .01f * meter, .067f * meter);
+            // Each step deposits the same fraction of the remaining mobile
+            // volume as of the remaining distance. On an incline the film
+            // narrows as it drains. Its footprint must also fit at the next
+            // join, including very short runs with only a few samples.
+            const float left = std::max(0.f, (p.reach - p.distance - step) / p.reach);
+            const float flat = std::clamp(p.size * (.15f + .11f * left), .01f * meter, .067f * meter);
+            const float full = std::clamp(p.size * .26f, .01f * meter, .067f * meter);
+            const float drained = full * std::lerp(.18f, 1.f, left * left * (3.f - 2.f * left));
+            const float spread = std::lerp(flat, drained, std::min(1.f, 2.f * grade * grade * m.gravity));
+            const float width = p.count ? std::max(spread, .7f * p.trail[p.count - 1].size) : spread;
             auto reason = supported(scene, { p.surface, from, p.endNormal(), p.receiver }, from + movement, next, width);
             if (reason != FlowStop::Moving)
             {
