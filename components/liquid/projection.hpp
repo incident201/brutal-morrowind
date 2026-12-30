@@ -19,7 +19,7 @@ namespace Liquid
         enum class Type
         {
             Mesh,
-            Grid,
+            Unavailable,
             Terrain
         };
         Type type = Type::Mesh;
@@ -31,8 +31,6 @@ namespace Liquid
 
         bool add(const Triangle& triangle);
         bool covers(const Vec& point, float margin) const;
-        // Use when the struck object's render mesh isn't resident.
-        void sampleSurface(Simulation& simulation, const Scene& scene);
     };
 
     // Use the exact LAND grid and its alternating diagonals. A regular

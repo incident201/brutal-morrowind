@@ -10,16 +10,14 @@ namespace MWRender
     class LiquidCollector final : public Liquid::Collector
     {
     public:
-        LiquidCollector(Liquid::Simulation& sim, const Liquid::Scene& scene)
-            : mSim(sim)
-            , mScene(scene)
+        explicit LiquidCollector(const Liquid::Scene& scene)
+            : mScene(scene)
         {
         }
         void collect(Liquid::Area& area) override;
-        unsigned meshes = 0, grids = 0, limits = 0, probes = 0;
+        unsigned limits = 0, probes = 0;
 
     private:
-        Liquid::Simulation& mSim;
         const Liquid::Scene& mScene;
     };
 }

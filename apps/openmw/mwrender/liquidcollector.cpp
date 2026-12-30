@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <osg/Geometry>
+#include <osg/Switch>
 #include <osg/TriangleIndexFunctor>
 
 #include <components/esm/util.hpp>
@@ -93,6 +94,7 @@ namespace MWRender
                     return;
                 if (auto* t = node.asTransform())
                     t->computeLocalToWorldMatrix(matrix, nullptr);
+                const auto* sw = dynamic_cast<const osg::Switch*>(group);
                 for (unsigned i = 0; i < group->getNumChildren(); ++i)
                 {
                     if (!nodes || !indices || area.triangles.size() == Limits::areaTriangles)
@@ -100,7 +102,8 @@ namespace MWRender
                         truncated = true;
                         return;
                     }
-                    visit(*group->getChild(i), matrix);
+                    if (!sw || sw->getValue(i))
+                        visit(*group->getChild(i), matrix);
                 }
             }
         };
@@ -114,7 +117,7 @@ namespace MWRender
         {
             const ESM::RefNum id{ std::uint32_t(hit.receiver), std::int32_t(hit.receiver >> 32) };
             const auto ptr = env.getWorldModel()->getPtr(id);
-            if (!ptr.isEmpty() && ptr.isInCell())
+            if (!ptr.isEmpty() && ptr.isInCell() && ptr.getRefData().isEnabled())
             {
                 LocalMesh gather{ area };
                 if (env.getWorldScene()->isPagedRef(ptr))
@@ -141,23 +144,11 @@ namespace MWRender
                 else if (const auto* root = ptr.getRefData().getBaseNode())
                     gather.visit(*root, osg::Matrixd::identity());
                 limits += gather.truncated;
-                if (area.covers(hit.point, 2.5f))
-                {
-                    ++meshes;
-                    return;
-                }
             }
         }
 
-        ++grids;
         if (hit.surface != Surface::Terrain)
-        {
-            const unsigned before = mSim.counters().rays;
-            area.sampleSurface(mSim, mScene);
-            probes += mSim.counters().rays - before;
-            limits += mSim.counters().rays == Limits::rays;
             return;
-        }
         const auto world = env.getWorld();
         const auto space = world->getPlayerPtr().getCell()->getCell()->getWorldSpace();
         const float spacing = float(ESM::getCellSize(space)) / (ESM::getLandSize(space) - 1);

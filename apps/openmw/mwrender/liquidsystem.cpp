@@ -269,11 +269,11 @@ namespace MWRender
             if (sim.options.decals)
             {
                 const auto before = Clock::now();
-                LiquidCollector collector(sim, scene);
+                LiquidCollector collector(scene);
                 mProjection.update(sim, collector);
                 costs.probes = collector.probes;
                 costs.meshLimits = collector.limits;
-                costs.projection = elapsed(before) - (sim.counters().queryMs - queries);
+                costs.projection = elapsed(before);
             }
             mRenderer.publish(sim, mProjection, aim);
             costs.projection += mRenderer.stats().wetMs;

@@ -51,50 +51,6 @@ namespace Liquid
             triangles, [&](const auto& t) { return squaredDistance(t, point) < margin * margin; });
     }
 
-    void Area::sampleSurface(Simulation& simulation, const Scene& scene)
-    {
-        // A regular grid can miss an entire narrow pillar between columns.
-        // Grow spokes from the confirmed centre and stop each independently
-        // on the first unsupported interval. Never span a missing spoke.
-        type = Type::Grid;
-        triangles.clear();
-        constexpr unsigned sides = 12;
-        std::array<Vec, sides> edge;
-        std::array<bool, sides> valid{};
-        const Vec side = perpendicular(hit.normal), up = hit.normal ^ side;
-        const Vec lift = hit.normal * 2.3f;
-        for (unsigned i = 0; i < sides; ++i)
-        {
-            const float angle = i * (2 * std::numbers::pi_v<float> / sides);
-            const Vec step = (side * std::cos(angle) + up * std::sin(angle)) * reach;
-            float previous = 0;
-            const auto probe = [&](float f) {
-                const Vec p = hit.point + step * f;
-                if (!scene.active(p) || simulation.counters().rays >= Limits::rays)
-                    return false;
-                const auto local = simulation.cast(scene, p + lift, p - lift, 0, true);
-                if (local.surface != hit.surface || local.receiver != hit.receiver || local.normal * hit.normal < .94f)
-                    return false;
-                edge[i] = local.point;
-                valid[i] = true;
-                previous = f;
-                return true;
-            };
-            for (float f : { .125f, .43f, 1.f })
-                if (!probe(f))
-                {
-                    probe((previous + f) * .5f);
-                    break;
-                }
-        }
-        for (unsigned i = 0; i < sides; ++i)
-        {
-            const unsigned next = (i + 1) % sides;
-            if (valid[i] && valid[next])
-                add({ hit.point, edge[i], edge[next] });
-        }
-    }
-
     Projection::Projection()
     {
         mPending.reserve(Limits::projections);
@@ -225,7 +181,7 @@ namespace Liquid
             const Vec offset = hit.point - a.hit.point;
             if (std::abs(offset * hit.normal) > 2 || offset.length2() > (a.reach - size) * (a.reach - size))
                 continue;
-            if (a.type == Area::Type::Grid && !a.covers(hit.point, .36f))
+            if (!a.covers(hit.point, 2.5f))
                 continue;
             ++mStats.cached;
             a.used = now;
@@ -243,6 +199,13 @@ namespace Liquid
         oldest->triangles.clear();
         oldest->used = now;
         collector.collect(*oldest);
+        // Never reconstruct a decal from physics probes alone. Hulls can
+        // close a visible gap or extend well beyond the rendered surface.
+        if (!oldest->covers(hit.point, 2.5f))
+        {
+            oldest->triangles.clear();
+            oldest->type = Area::Type::Unavailable;
+        }
         mStats.collected += oldest->triangles.size();
         if (oldest->triangles.size() == Limits::areaTriangles)
             ++mStats.triangleLimit;

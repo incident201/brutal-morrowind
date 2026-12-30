@@ -118,29 +118,31 @@ namespace
         EXPECT_TRUE(p.indices().empty());
     }
 
-    TEST(LiquidDecals, ReconstructNarrowPagedSurface)
+    TEST(LiquidDecals, HiddenGeometryDoesNotReceiveProjectedFilm)
     {
-        struct Pillar : Receiver
+        struct Hidden : Receiver
         {
-            Hit cast(const Vec& from, const Vec& to, float size, bool ignore, QueryBudget& budget) const override
+            void collect(Area& area) override
             {
-                if (std::abs(from.x()) > .13f * meter)
-                    return {};
-                return Receiver::cast(from, to, size, ignore, budget);
+                // A coarse collision box is still present, but none of the
+                // object's visible triangles are available to anchor a mark.
+                const Vec offset(0, 0, 6);
+                area.add({ offset - Vec(3, 5, 0), offset + Vec(3, -5, 0), offset + Vec(0, 5, 0) });
             }
         } scene;
         Simulation sim;
-        Area area;
-        area.hit = scene.burst().target;
-        area.reach = .7f * meter;
-        area.sampleSurface(sim, scene);
-        EXPECT_TRUE(area.covers(area.hit.point, .001f));
-        EXPECT_NE(area.triangles.size(), 0);
-        EXPECT_LE(sim.counters().rays, 48);
-        for (const auto& t : area.triangles)
-            for (const Vec& p : t)
-                EXPECT_LE(std::abs(p.x()), .13f * meter);
-        EXPECT_FALSE(area.covers({ .2f * meter, 0, 0 }, .1f));
+        Projection p;
+        sim.options.secondary = false;
+        sim.beginFrame();
+        sim.emit(scene.burst());
+        sim.advance(scene, .02f);
+        ASSERT_FALSE(sim.patches().empty());
+        p.update(sim, scene);
+        EXPECT_TRUE(p.decals().empty());
+        ASSERT_EQ(p.samples().size(), 1u);
+        EXPECT_EQ(p.samples()[0].type, Area::Type::Unavailable);
+        EXPECT_TRUE(p.vertices().empty());
+        EXPECT_EQ(p.stats().queued, 0u);
     }
 
     TEST(LiquidDecals, MatchBothLandDiagonalsIncludingNegativeWorldCoordinates)
