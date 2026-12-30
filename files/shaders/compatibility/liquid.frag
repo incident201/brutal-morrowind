@@ -16,6 +16,8 @@ varying vec2 shapeUv;
 #if @liquidPass == 4
 varying vec4 wetState;
 varying vec4 footprint;
+varying vec4 coverA;
+varying vec4 coverB;
 
 // Evaluate smooth angular harmonics without a seam at +/- pi. A pool has
 // a few broad lobes. A tiny bead needs a much simpler, rounded silhouette.
@@ -37,6 +39,16 @@ float poolDistance(vec2 uv, float phase)
     float lobes = (0.054 + 0.013 * axis.y) * dot(e, turn(axis, axis)) + 0.024 * g.y;
     return r / (0.955 + broad + lobes);
 }
+
+float coverAlpha(vec4 other, inout float rim)
+{
+    if (other.z == 0.0)
+        return 0.0;
+    float d = poolDistance(other.xy, abs(other.z) - 1.0);
+    float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
+    rim *= mix(1.0, smoothstep(0.89, 1.08, d), min(1.0, other.w * 5.0));
+    return other.z < 0.0 ? 0.0 : other.w * (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d));
+}
 #endif
 
 void main()
@@ -48,7 +60,7 @@ void main()
 #if @liquidPass == 5
     color = tint.rgb;
 #elif @liquidPass == 4
-    float age = wetState.x;
+    float moisture = wetState.x;
     float glow = wetState.y;
     float phase = wetState.w;
     float halfLength = footprint.x;
@@ -58,7 +70,7 @@ void main()
     vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip : shapeUv.x, shapeUv.y);
     // Round the advancing tip. The static edge is pinned to the wet surface.
     float reach = trail ? 0.54 + 0.46 * tip * smoothstep(front - 0.66, front, shapeUv.x) :
-        0.23 + 0.77 * wetState.z;
+        wetState.z;
     float d = (trail ? length(uv) : poolDistance(uv, phase)) / reach;
     float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
     float coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
@@ -68,15 +80,19 @@ void main()
         coverage *= smoothstep(-halfLength - join, -halfLength + join, shapeUv.x);
         coverage *= 1.0 - (1.0 - tip) * smoothstep(halfLength - join, halfLength + join, shapeUv.x);
     }
-    float moisture = optics.w * (1.0 - smoothstep(0.03, 0.8, age));
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
+    float covered = coverAlpha(coverA, rim);
+    covered = max(covered, coverAlpha(coverB, rim));
+    // With source-over blending, contribute only the missing opacity.
+    // Coincident wet footprints produce max(a,b) instead of a+b-a*b.
+    opacity = max(0.0, opacity * coverage - covered) / max(0.0001, 1.0 - covered);
     N = normalize(N);
     if (dot(N,V) < 0.0)
         N = -N;
     // Derive the local basis from projected coordinates, including slopes.
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
     vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
-    if (coverage < 0.004)
+    if (opacity < 0.002)
         discard;
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
@@ -91,9 +107,6 @@ void main()
     color = tint.rgb * (ambient + diffuse) * (0.27 - 0.11 * moisture);
     color += (specular * 1.35 + reflection * (0.055 + 0.73 * fresnel + 0.042 * rim)) * moisture;
     color += tint.rgb * optics.y + vec3(1.5, 0.37, 0.03) * glow * (1.0 + 0.14 * wave);
-    float fade = 1.0 - smoothstep(0.44, 1.0, age);
-    opacity *= coverage * max(fade, glow) * (0.53 + 0.21 * moisture);
-    opacity = min(1.0, opacity * (1.0 + 0.55 * glow));
 #elif @liquidPass == 2
     vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5);
     float haze = optics.w;

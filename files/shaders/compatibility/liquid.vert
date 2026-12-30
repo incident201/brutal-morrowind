@@ -16,10 +16,39 @@ varying vec3 viewNormal;
 varying vec2 shapeUv;
 #if @liquidPass == 4
 attribute vec4 liquidAgeing;
+attribute vec4 liquidCoverA;
+attribute vec4 liquidCoverB;
+attribute vec4 liquidFilm;
 uniform float liquidTime;
 uniform float liquidLayer;
 varying vec4 wetState;
 varying vec4 footprint;
+varying vec4 coverA;
+varying vec4 coverB;
+
+// All vertices of a footprint share these clocks. A covering footprint
+// keeps its own birth and last wetting, even when the stream moves away.
+vec3 filmState(float age, float layer)
+{
+    float glow = layer * liquidAgeing.z * (1.0 - smoothstep(0.0, liquidAgeing.y, age));
+    float moisture = liquidMaterial.w * (1.0 - smoothstep(0.03, 0.8, age / liquidAgeing.x));
+    float fade = 1.0 - smoothstep(0.44, 1.0, age / liquidAgeing.x);
+    float alpha = liquidColor.a * max(fade, glow) * (0.53 + 0.21 * moisture);
+    return vec3(moisture, glow, min(1.0, alpha * (1.0 + 0.55 * glow)));
+}
+
+float extent(float start)
+{
+    return 0.23 + 0.77 * smoothstep(0.0, 0.135 + 0.49 * liquidFilm.z, liquidTime - start);
+}
+
+vec4 cover(vec4 sampleData, float start, float layer)
+{
+    if (sampleData.z == 0.0)
+        return vec4(0.0);
+    return vec4(sampleData.xy / extent(start), sampleData.z,
+        filmState(max(0.0, liquidTime - sampleData.w), layer).z);
+}
 #endif
 
 void main()
@@ -58,14 +87,14 @@ void main()
     viewPos = modelToView(gl_Vertex).xyz;
     shapeUv = liquidOffset.xy;
     float age = max(0.0, liquidTime - liquidOffset.w);
-    float fromBirth = max(0.0, liquidTime - liquidOffset.z);
     float layer = liquidLayer < 0.0 ? optics.z : liquidLayer;
-    float glow = layer * liquidAgeing.z * (1.0 - smoothstep(0.0, liquidAgeing.y, age));
-    float viscosity = max(0.0, -liquidAxis.w);
-    float growth = smoothstep(0.0, 0.135 + 0.49 * viscosity, fromBirth);
+    vec3 surface = filmState(age, layer);
+    tint.a = surface.z * liquidFilm.w;
+    coverA = cover(liquidCoverA, liquidFilm.x, layer);
+    coverB = cover(liquidCoverB, liquidFilm.y, layer);
     bool tip = liquidAgeing.w >= 0.0;
-    wetState = vec4(age / liquidAgeing.x, glow, growth, tip ? liquidAgeing.w : -liquidAgeing.w - 1.0);
-    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, fromBirth);
+    wetState = vec4(surface.xy, extent(liquidOffset.z), tip ? liquidAgeing.w : -liquidAgeing.w - 1.0);
+    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, age);
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
     viewPos = modelToView(vec4(liquidOffset.xyz, 1.0)).xyz;

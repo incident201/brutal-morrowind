@@ -359,6 +359,8 @@ namespace MWRender
         Batch drops, sheet, spray, wet;
         std::unique_ptr<Batch> debug;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
+        osg::ref_ptr<osg::Vec4Array> coverA = new osg::Vec4Array, coverB = new osg::Vec4Array,
+                                     film = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
         osg::ref_ptr<osg::Uniform> layer = new osg::Uniform("liquidLayer", -1.f);
         Id wetRevision = 0;
@@ -387,8 +389,12 @@ namespace MWRender
             sheet.mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
             static_assert(Limits::decalVertices < 65536);
             wet.indices->reserve(Projection::maxIndices);
-            ageing->reserve(Limits::decalVertices);
-            wet.mesh->setVertexAttribArray(10, ageing, osg::Array::BIND_PER_VERTEX);
+            unsigned index = 10;
+            for (auto* values : { ageing.get(), coverA.get(), coverB.get(), film.get() })
+            {
+                values->reserve(Limits::decalVertices);
+                wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
+            }
             auto* surface = wet.mesh->getOrCreateStateSet();
             surface->addUniform(time);
             surface->addUniform(layer);
@@ -495,17 +501,49 @@ namespace MWRender
             wetRevision = projection.revision();
             wet.begin();
             ageing->clear();
-            for (const auto& decal : projection.decals())
+            coverA->clear();
+            coverB->clear();
+            film->clear();
+            const auto decals = projection.decals();
+            // Reconstruct neighbouring UVs relative to the other projection.
+            // Subtract the origin on the CPU to retain precision far from (0,0).
+            struct Cover
             {
+                Vec origin, x, y;
+                float phase = 0, start = 0, wetted = 0;
+                osg::Vec4f at(const Vec& point) const
+                {
+                    if (phase == 0)
+                        return {};
+                    const Vec v = point - origin;
+                    return { v * x, v * y, phase, wetted };
+                }
+            };
+            for (unsigned i = 0; i < decals.size(); ++i)
+            {
+                const auto& decal = decals[i];
                 const auto& e = decal.wetting;
                 const auto& spot = e.spot;
                 const auto& m = *spot.material;
-                const float phase = float(spot.seed % 1024) * .006135923f;
+                const auto mask = [&](unsigned index) -> Cover {
+                    if (index == Decal::none)
+                        return {};
+                    const auto& d = decals[index];
+                    // The newer pool owns the overlap. Running tips and
+                    // specks always yield to an existing pool.
+                    const float sign = !decal.pool() || index > i ? 1.f : -1.f;
+                    const Vec x = d.axis / d.radius();
+                    return { d.centre, x, d.normal ^ x, sign * (d.phase() + 1.f), float(d.wetting.start),
+                        float(d.wetting.spot.wetted) };
+                };
+                const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
+                const float phase = decal.phase();
                 // Thin splatter beads up on the surface. Vary the contact
                 // angle rather than giving every fleck a full pool's opacity.
                 const float spread = e.small ? .76f + .23f * std::cos(phase * 7) : 1.f;
-                const float size = spread * std::min(spot.size, decal.scale * .82f);
-                const osg::Vec4f tint(m.color, m.opacity * (e.small ? .72f : 1.f));
+                const float size = spread * decal.radius();
+                const osg::Vec4f tint(m.color, m.opacity);
+                const osg::Vec4f state(a.start, b.start, m.viscosity, e.small ? .72f : 1.f);
                 const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
                 // Negative phase marks an interior segment. Only the leading
                 // end of a connected trail should carry a rounded meniscus.
@@ -516,12 +554,18 @@ namespace MWRender
                     wet.axes->back().w() = e.index ? decal.halfLength / size : -m.viscosity;
                     wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     ageing->push_back(ages);
+                    coverA->push_back(a.at(v.position));
+                    coverB->push_back(b.at(v.position));
+                    film->push_back(state);
                 }
                 for (auto index : projection.indices().subspan(decal.firstIndex, decal.indexCount))
                     wet.indices->push_back(static_cast<unsigned short>(decal.first + index));
             }
             ageing->dirty();
-            stats.wetBytes = wet.finish(stats) + ageing->size() * sizeof(osg::Vec4f);
+            coverA->dirty();
+            coverB->dirty();
+            film->dirty();
+            stats.wetBytes = wet.finish(stats) + ageing->size() * 4 * sizeof(osg::Vec4f);
         }
 
         void drawDebug(const Simulation& sim, const LiquidRenderer& renderer, LiquidRenderStats& stats)
@@ -681,6 +725,9 @@ namespace MWRender
         layout->addBindAttribLocation("liquidAxis", 8);
         layout->addBindAttribLocation("liquidMaterial", 9);
         layout->addBindAttribLocation("liquidAgeing", 10);
+        layout->addBindAttribLocation("liquidCoverA", 11);
+        layout->addBindAttribLocation("liquidCoverB", 12);
+        layout->addBindAttribLocation("liquidFilm", 13);
         const auto program
             = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
         mDropProgram = program(mStats.instanced ? "0" : "3");
