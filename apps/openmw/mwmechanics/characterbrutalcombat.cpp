@@ -2297,6 +2297,7 @@ namespace MWMechanics
         else
         {
             mUpperBodyState = UpperBodyState::AttackEnd;
+            mResetIdleOnAttackEnd = false;
             MWRender::Animation::AnimPriority priority(Priority_Weapon);
             priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
             playBlendedAnimation(mCurrentWeapon, priority, MWRender::BlendMask_All, false, 1.f,

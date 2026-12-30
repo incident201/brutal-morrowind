@@ -38,6 +38,7 @@ namespace MWRender
 
         bool getBlendTrigger() const { return mBlendTrigger; }
         bool isBlending() const { return mBlendTrigger || mInterpActive; }
+        const std::string& lastStartKey() const { return mAnimState.mStartKey; }
 
     protected:
         EasingFn mEasingFn;

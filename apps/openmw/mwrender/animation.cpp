@@ -3401,7 +3401,18 @@ namespace MWRender
                         || mPtr.getClass().getCreatureStats(mPtr).mBrutalClinchBlendOut > 0.f);
                 const bool clinchArmState = playerArm && clinchState;
                 const bool playerHeldState = player && stateData.mGroupname == "brutal_player_held";
-                const bool familyArmState = playerArm && animsrc->mImportedFamilyArms;
+                bool exitingFamilyBounceTorso = false;
+                if (player && blendMask == BoneGroup_Torso && animsrc->mImportedFamilyArms)
+                {
+                    if (const auto spine2 = getNodeMap().find("Bip01 Spine2"); spine2 != getNodeMap().end())
+                        if (const auto ctrl = mAnimBlendControllers.find(spine2->second);
+                            ctrl != mAnimBlendControllers.end())
+                            exitingFamilyBounceTorso = ctrl->second->lastStartKey().starts_with("bounce");
+                }
+                const bool familyBounceTorso = player && blendMask == BoneGroup_Torso
+                    && animsrc->mImportedFamilyArms
+                    && (stateData.mStartKey.starts_with("bounce") || exitingFamilyBounceTorso);
+                const bool familyArmState = (playerArm || familyBounceTorso) && animsrc->mImportedFamilyArms;
                 // Keep the body callbacks even outside crouch so a return to standing
                 // captures the last displayed pose instead of recreating a raw controller.
                 const bool bodyCrouchState = useBodyCrouchTransitions();
@@ -3430,7 +3441,7 @@ namespace MWRender
                     : animsrc->mAnimBlendRules;
                 const bool useSmoothAnims = (Settings::game().mSmoothAnimTransitions
                     || animsrc->mImportedNpcBlending || npcFallbackHistory)
-                    && !(player && animsrc->mImportedFamilyArms && !playerArm);
+                    && !(player && animsrc->mImportedFamilyArms && !playerArm && !familyBounceTorso);
                 std::shared_ptr<const SceneUtil::AnimBlendRules> cachedBaseBlendRules;
                 bool cachedBaseBlendRulesReady = false;
                 std::shared_ptr<const SceneUtil::AnimBlendRules> cachedPrimaryCamRules;
