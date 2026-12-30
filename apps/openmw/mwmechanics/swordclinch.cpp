@@ -442,13 +442,27 @@ namespace MWMechanics
                     MWBase::Environment::get().getWorld()->queueMovement(actor, {});
             }
         }
-        if (emitEvents && session.phase == 0 && !session.opponent.isEmpty()
-            && session.opponent.getRefData().getCustomData())
+        if (emitEvents && !session.opponent.isEmpty() && session.opponent.getRefData().getCustomData())
         {
             const auto oppIt = mIndex.find(session.opponent.mRef);
             if (oppIt != mIndex.end() && !oppIt->second->isInvalid()
                 && !session.opponent.getClass().getCreatureStats(session.opponent).isDead())
-                session.opponent.getClass().getCreatureStats(session.opponent).mBrutalParried = true;
+            {
+                auto& oppStats = session.opponent.getClass().getCreatureStats(session.opponent);
+                if (session.phase == 0)
+                    oppStats.mBrutalParried = true;
+                else if (session.phase == 3 && reason == "complete")
+                {
+                    // Winning a clinch leaves the defeated opponent genuinely open to riposte,
+                    // preventing instant counter-grabs or active adrenaline counters out of stagger.
+                    const double now = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+                    oppStats.mBrutalNpcGuardRequested = false;
+                    oppStats.mBrutalBlockRaised = false;
+                    oppStats.mBrutalParry = false;
+                    oppStats.mBrutalGuardBrokenUntil = std::max(oppStats.mBrutalGuardBrokenUntil, now + 1.8);
+                    oppStats.mBrutalGuardCooldownUntil = std::max(oppStats.mBrutalGuardCooldownUntil, now + 1.8);
+                }
+            }
         }
     }
 
@@ -577,6 +591,13 @@ namespace MWMechanics
             if (won)
             {
                 // Both exit clips have started, so they keep the armed animation set.
+                auto& oStats = session.opponent.getClass().getCreatureStats(session.opponent);
+                const double now = world->getTimeManager()->getSimulationTime();
+                oStats.mBrutalNpcGuardRequested = false;
+                oStats.mBrutalBlockRaised = false;
+                oStats.mBrutalParry = false;
+                oStats.mBrutalGuardBrokenUntil = std::max(oStats.mBrutalGuardBrokenUntil, now + 2.0);
+                oStats.mBrutalGuardCooldownUntil = std::max(oStats.mBrutalGuardCooldownUntil, now + 2.0);
                 session.opponentDisarmed = tryClinchDisarm(session.player, session.opponent, session.playerWeapon,
                     session.opponentWeapon, session.direction);
             }

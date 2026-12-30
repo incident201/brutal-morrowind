@@ -3524,27 +3524,34 @@ namespace MWPhysics
                 // Rearm only after real unsupported flight. Rest contact jitter
                 // cannot consume or repeatedly charge the same landing.
                 if (push.unsupported>.05f) push.landed=false;
+                const bool bodySupported = floor.mHit && floor.mHitNormal.z() > .5f
+                    && (z - floor.mHitPos.z()) <= 30.f;
                 const auto applyThrowLandingExhaustion = [&]() {
                     if (!push.exhaustOnLanding || ptr != MWMechanics::getPlayer() || stats.isDead()
                         || MWBase::Environment::get().getWorld()->getGodModeState())
                         return;
                     push.exhaustOnLanding = false;
                     auto fatigue = stats.getFatigue();
-                    if (fatigue.getCurrent() > 0.f)
+                    const float baseFatigue = std::max(0.f, fatigue.getBase());
+                    const float loss = baseFatigue > 0.f ? baseFatigue * 0.30f : 30.f;
+                    const float nextFatigue = std::max(0.f, fatigue.getCurrent() - loss);
+                    if (nextFatigue < fatigue.getCurrent())
                     {
-                        fatigue.setCurrent(0.f);
+                        fatigue.setCurrent(nextFatigue);
                         stats.setFatigue(fatigue);
                     }
                     const double now
                         = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
-                    stats.mBrutalStamina.mRecoveryUntil = std::max(stats.mBrutalStamina.mRecoveryUntil, now + 1.25);
-                    MWMechanics::BrutalStamina::updateExhaustion(stats.mBrutalStamina, 0.f, fatigue.getBase());
+                    stats.mBrutalStamina.mRecoveryUntil = std::max(
+                        stats.mBrutalStamina.mRecoveryUntil, now + (nextFatigue <= 0.f ? 1.25 : 0.75));
+                    MWMechanics::BrutalStamina::updateExhaustion(stats.mBrutalStamina, nextFatigue, fatigue.getBase());
                     stats.mBrutalStamina.mGrabAttempted = true;
                 };
                 if (!push.landed && push.downSpeed>80.f && dynamics[1].z()>-30.f && supported)
                 {
                     push.landed=true;
-                    applyThrowLandingExhaustion();
+                    if (bodySupported)
+                        applyThrowLandingExhaustion();
                     const float height=std::max(0.f,push.peakZ-z);
                     float damage=MWMechanics::calculateRagdollFallDamage(ptr,height);
                     if (Settings::game().mBrutalEnabled)
@@ -3554,7 +3561,7 @@ namespace MWPhysics
                         pendingHits.push_back({ MWWorld::SafePtr(ptr),
                             push.attacker.isEmpty() ? MWWorld::SafePtr() : MWWorld::SafePtr(push.attacker), damage });
                 }
-                else if (push.exhaustOnLanding && supported && push.age >= 0.35f)
+                else if (push.exhaustOnLanding && bodySupported && push.age >= 0.45f)
                 {
                     applyThrowLandingExhaustion();
                 }
