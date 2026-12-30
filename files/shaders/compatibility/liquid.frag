@@ -30,14 +30,6 @@ vec2 displace(vec3 ray, vec2 scale)
     return (ray.xy - ray.z * viewPos.xy / viewPos.z) * scale;
 }
 
-// The scene colour already includes fog. Only the part transmitted by
-// the liquid replaces the unfiltered background in source-over blending.
-vec4 transmit(vec4 lit, vec4 light)
-{
-    float pass = 1.0 - lit.a;
-    float alpha = lit.a + pass * light.a;
-    return vec4((lit.rgb * lit.a + pass * light.rgb) / max(0.0001, alpha), alpha);
-}
 #endif
 #if @liquidPass == 4
 varying vec4 wetState;
@@ -58,10 +50,10 @@ vec4 filmTap(vec2 offset, vec2 dz)
     return vec4(sampleOpaqueColorTex(uv).rgb, 1.0) * weight;
 }
 
-vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz)
+vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density)
 {
     vec2 scale = pixelScale();
-    float amount = smoothstep(0.08, 0.79, height * scale.y) * min(0.82, 2.0 * lit.a);
+    float amount = smoothstep(0.025, 0.71, height * scale.y) * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
     if (amount < 0.01 || isReflection || !liquidRefraction)
         return lit;
 
@@ -72,7 +64,13 @@ vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz)
     vec2 w = clamp(0.5 + 0.25 * offset, vec2(0.0), vec2(1.0));
     vec4 a = mix(filmTap(vec2(-2, -2), dz), filmTap(vec2(2, -2), dz), w.x);
     vec4 b = mix(filmTap(vec2(-2, 2), dz), filmTap(vec2(2, 2), dz), w.x);
-    return transmit(lit, amount * mix(a, b, w.y));
+    // The overlap and join weights above are already source-over weights.
+    // Replace transmitted radiance without modifying those weights again.
+    // Both samples include scene fog, so only their difference is added.
+    vec4 background = mix(a, b, w.y);
+    vec3 base = sampleOpaqueColorTex(gl_FragCoord.xy / screenRes).rgb;
+    lit.rgb = max(vec3(0.0), lit.rgb + amount * (background.rgb - base * background.a));
+    return lit;
 }
 
 // Evaluate smooth angular harmonics without a seam at +/- pi. A pool has
@@ -111,17 +109,17 @@ vec3 pool(vec2 uv, float phase, float flow)
     // The thin film is drawn down into a sloping fan. Capillary pinning
     // keeps a faint, wider wet edge where the original splash stopped.
     float thin = 1.0 - drainage.w;
-    float pinch = smoothstep(-0.15, 0.94, uv.x);
+    float pinch = smoothstep(-0.06, 0.90, uv.x);
     vec2 p = uv;
     p.y += flow * (0.055 * sin(4.7 * uv.x + phase) + 0.046 * axis.x);
     p.x -= flow * (0.08 + 0.12 * thin + 0.13 * axis.y * uv.y
-        + 0.066 * sin(7.5 * uv.y + phase));
+        + 0.097 * sin(8.7 * uv.y + phase) + 0.046 * cos(15.1 * uv.y + phase));
     p /= mix(vec2(1.0), vec2(0.86 - 0.16 * thin, 0.92 - (0.56 + 0.14 * thin) * pinch), flow);
     vec3 sheet = edge(outline(p, axis));
-    float density = 0.25 + 0.49 * drainage.w + 0.31 * pinch;
-    float residue = 1.0 - smoothstep(0.61, 1.06, outline(uv, axis));
-    float retained = (1.0 - smoothstep(0.55, 1.055, sheet.x)) * density;
-    sheet.z = mix(sheet.z, max(0.19 * residue, retained), flow);
+    float density = 0.47 + 0.33 * drainage.w + 0.23 * pinch;
+    float residue = 1.0 - smoothstep(0.81, 1.08, outline(uv, axis));
+    float retained = (1.0 - smoothstep(0.76, 1.03, sheet.x)) * density;
+    sheet.z = mix(sheet.z, max(0.12 * residue, retained), flow);
     return sheet;
 }
 
@@ -194,7 +192,8 @@ void main()
     covered = max(covered, coverAlpha(coverB, drainage.z, rim));
     // With source-over blending, contribute only the missing opacity.
     // Coincident wet footprints produce max(a,b) instead of a+b-a*b.
-    opacity = max(0.0, opacity * coverage - covered) / max(0.0001, 1.0 - covered);
+    float density = opacity * coverage;
+    opacity = max(0.0, density - covered) / max(0.0001, 1.0 - covered);
     if (trail)
     {
         // Different clipped triangles can round the signed distance to
@@ -217,8 +216,6 @@ void main()
     // Derive the local basis from projected coordinates, including slopes.
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
     vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
-    if (opacity < 0.002)
-        discard;
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
     vec3 B = cross(N, T);
@@ -236,9 +233,39 @@ void main()
         float breakup = 0.64 + 0.34 * sin(uv.y * 8.0 + 1.6 * wave + t * 5.0);
         crest = slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
     }
-    float lip = rim * (0.30 + 0.14 * wave) * (1.0 - 0.92 * grade);
-    N = normalize(N + radial * ((lip + crest * 0.19) * moisture)
-        + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
+    // The projected UV metric gives the current channel width in world units.
+    // A spreading pool instead distributes its volume over the wetted area.
+    float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
+    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.w * min(3.0, 1.0 / (reach * reach));
+    float envelope = trail ? 1.0 : smoothstep(-0.74, 0.62, uv.x);
+    float retained = (0.50 + 0.26 * drainage.w) * (0.53 + 0.47 * envelope);
+    float film = mix(retained, 0.88, fresh) + 0.05 * pooling;
+    float centre = 1.0 - smoothstep(0.32, 1.0, d);
+    float thickness = 0.82 + 0.15 * wave;
+    if (trail)
+        thickness += 0.19 * pooling - 0.12 * (1.0 - pooling) * (0.5 - wave);
+    else
+    {
+        // The advancing downhill part of a fan is deeper. A broad fold
+        // trails behind it and relaxes as the mobile volume leaves.
+        float fold = uv.x + 0.27 * uv.y + 0.15 * sin(5.1 * uv.y + phase);
+        float bulge = 1.0 - smoothstep(0.02, 0.33, abs(fold - 0.39));
+        film += (0.20 + 0.11 * fresh) * bulge * (1.0 - smoothstep(0.56, 1.0, d));
+    }
+    thickness *= 0.38 + 0.62 * centre;
+    thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
+    float height = depth * moisture * thickness * (1.0 - smoothstep(0.85, 1.03, d));
+    // Reconstruct the slope of that same height field on the actual
+    // receiving triangle. The reflected and transmitted rays share a normal.
+    vec3 u = cross(dp2, plane), v = cross(plane, dp1);
+    float areaScale = dot(dp1, u);
+    vec3 grad = (dFdx(height) * u + dFdy(height) * v) * sign(areaScale) / max(1.e-10, abs(areaScale));
+    if (opacity < 0.002)
+        discard;
+    float lip = rim * (0.24 + 0.12 * wave) * (1.0 - grade);
+    N = normalize(N - grad * min(5.0, 0.38 / max(0.001, length(grad))) * (1.0 - smoothstep(0.71, 0.98, d))
+        + radial * ((lip + crest * 0.19) * moisture)
+        + (T * wave + B * (0.6 - wave)) * (0.029 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), 1.0, diffuse, ambient, specular);
@@ -262,30 +289,17 @@ void main()
     }
     if (slope > 0.0)
     {
-        // A draining film reflects in the direction of its local slope.
-        // Leave the pinned edge matt as the thickness falls away.
-        float shoulder = uv.y + 0.103 * wave + 0.15 * dot(B, V);
-        float tilt = uv.x + 0.37 * shoulder + 0.25 * dot(T, V);
-        float lobe = 1.0 - smoothstep(0.0, 0.22, abs(tilt - 0.30));
-        float facet = 1.0 - smoothstep(0.0, 0.34, abs(shoulder - 0.17));
-        float glancing = 0.04 + 0.56 * lobe * facet * (1.0 - smoothstep(0.28, 0.81, d));
-        sheen = mix(sheen, trail ? sheen * 0.76 : glancing, slope);
+        // Compact highlight on a curved part of the advancing film.
+        // Use the surface normal, so it travels as the viewer moves.
+        float tilt = dot(N - plane, B) + 0.095 * dot(T, V);
+        float facing = smoothstep(0.025, 0.105, abs(tilt)) * smoothstep(0.17, 0.82, reflected.z);
+        facing *= (1.0 - smoothstep(0.53, 0.88, d)) * smoothstep(-0.35, 0.22, uv.x);
+        sheen = mix(sheen, trail ? sheen * 0.60 : 0.028 + 0.56 * facing, slope);
     }
     sheen *= 1.0 - 0.57 * min(glow, 1.0);
     float highlight = trail ? 1.0 : mix(0.25, 1.0, smoothstep(0.012, 0.095, footprint.y));
     color += (min(vec3(1.2), specular * (1.35 * optics.x)) * highlight
         + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
-    float thickness = 0.82 + 0.15 * wave;
-    if (trail)
-        thickness += 0.19 * pooling - 0.12 * (1.0 - pooling) * (0.5 - wave);
-    // Both sides of a join use one local thickness field. Only a
-    // freshly supplied front stays full once gravity drains the film.
-    float envelope = trail ? 1.0 : smoothstep(-0.57, 0.59, uv.x);
-    float retained = (0.38 + 0.24 * drainage.w) * (0.34 + 0.66 * envelope);
-    float film = mix(retained, 0.88, fresh) + 0.14 * pooling;
-    float centre = 1.0 - smoothstep(0.32, 1.0, d);
-    thickness *= 0.38 + 0.62 * centre;
-    thickness = mix(thickness, film * (0.46 + 0.54 * centre), slope);
     color += tint.rgb * optics.y + vec3(1.47, 0.39 + 0.10 * thickness, 0.038) * glow * thickness;
 #elif @liquidPass == 2
     vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5, -0.75);
@@ -359,12 +373,7 @@ void main()
 #endif
     vec4 lit = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
 #if @liquidPass == 4
-    // The projected UV metric gives the current channel width in world units.
-    // A spreading pool instead distributes its volume over the wetted area.
-    float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
-    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.w * min(3.0, 1.0 / (reach * reach));
-    float height = depth * moisture * thickness;
-    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z));
+    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density);
 #endif
     gl_FragData[0] = lit;
 }
