@@ -370,6 +370,10 @@ namespace MWRender
             surface->addUniform(layer);
             surface->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
             wet.mesh->setNodeMask(0);
+            renderer.mTimer.attach(*drops.mesh, 0);
+            renderer.mTimer.attach(*sheet.mesh, 1);
+            renderer.mTimer.attach(*spray.mesh, 2);
+            renderer.mTimer.attach(*wet.mesh, 3);
             for (auto* b : { &drops, &sheet, &spray, &wet })
                 root->addChild(b->mesh);
             ordered.reserve(Limits::fine + Limits::mist);
@@ -551,6 +555,7 @@ namespace MWRender
 
     void LiquidRenderer::hide()
     {
+        mTimer.drain();
         if (mVisible)
             mParent->removeChild(mFrames[mCurrent]->root);
         mVisible = false;

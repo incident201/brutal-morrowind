@@ -6,6 +6,8 @@
 
 #include <osg/ref_ptr>
 
+#include "liquidtimer.hpp"
+
 namespace osg
 {
     class Group;
@@ -44,6 +46,7 @@ namespace MWRender
 
     private:
         struct Frame;
+        LiquidTimer mTimer;
         osg::ref_ptr<osg::Group> mParent;
         osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram, mWetProgram;
         osg::ref_ptr<osg::Texture2D> mMask;
