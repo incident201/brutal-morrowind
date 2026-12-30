@@ -11,6 +11,7 @@ namespace Liquid
     {
         Vec eye, direction;
         float nearClip = 1;
+        Vec right{};
     };
 
     // Optional interactive client of the simulation. No console, camera or

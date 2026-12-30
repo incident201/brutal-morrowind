@@ -71,7 +71,11 @@ namespace
         x.update(Room{}, down, .01f, 0);
         ASSERT_EQ(x.simulation().drops().size(), 1);
         const auto copy = x.simulation().drops()[0];
-        EXPECT_NEAR(copy.position.y(), meter * .55f, .01);
+        EXPECT_NEAR(copy.position.y(), meter * .55f, .001f * meter);
+        EXPECT_GT(copy.position.x(), .15f * meter);
+        EXPECT_LT(copy.position.z(), straight.eye.z() - .18f * meter);
+        EXPECT_LT(copy.velocity.x(), 0);
+        EXPECT_NEAR(copy.velocity.length(), meter * 10.f, meter * .04f);
         EXPECT_EQ(copy.material->color, Vec(1, .5f, 0));
         EXPECT_EQ(seed, copy.seed);
         x.execute("clear", down);

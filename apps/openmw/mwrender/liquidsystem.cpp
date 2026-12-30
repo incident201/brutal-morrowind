@@ -129,7 +129,8 @@ namespace MWRender
         {
             Vec dir = osg::Matrixf::transform3x3(camera.getViewMatrix(), Vec(0, 0, -1));
             dir.normalize();
-            return { camera.getViewPosition(), dir, nearClip };
+            const Vec right = osg::Matrixf::transform3x3(camera.getViewMatrix(), Vec(1, 0, 0));
+            return { camera.getViewPosition(), dir, nearClip, right };
         }
     }
 

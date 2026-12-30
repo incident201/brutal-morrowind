@@ -371,10 +371,27 @@ namespace Liquid
 
     std::optional<Vec> Experiment::nozzle(const Scene& scene, const Aim& aim, float size)
     {
-        const Vec p = aim.eye + aim.direction * std::max(.45f * meter, aim.nearClip + size * 2);
+        // A release directly on the optical axis hides the stretched body
+        // behind its tail. Keep the entire angled path to the hand swept.
+        Vec right = aim.right;
+        if (right.normalize() < .5f)
+            right = perpendicular(aim.direction);
+        const Vec up = right ^ aim.direction;
+        const Vec p = aim.eye + aim.direction * std::max(.45f * meter, aim.nearClip + size * 2)
+            + (right * .18f - up * .21f) * meter;
         if (scene.active(p) && mSimulation.cast(scene, aim.eye, p, size, true).surface == Surface::None)
             return p;
         return std::nullopt;
+    }
+
+    namespace
+    {
+        Vec launchVelocity(const Aim& aim, const Vec& position, float speed)
+        {
+            Vec dir = aim.eye + aim.direction * (3.f * meter) - position;
+            dir.normalize();
+            return dir * speed;
+        }
     }
 
     std::string Experiment::stress(const Scene& scene, const Command& command, const Hit& target)
@@ -460,6 +477,7 @@ namespace Liquid
             if (!p)
                 return "Liquid launch blocked near the camera";
             e.position = *p;
+            e.velocity = launchVelocity(aim, *p, e.velocity.length());
             e.ignorePlayer = true;
         }
         if (command.source ? !mSimulation.start(e, command.source) : !mSimulation.emit(e))
@@ -478,7 +496,7 @@ namespace Liquid
                 continue;
             const float size = radius(source.emission.volume / 24.f);
             const auto p = nozzle(scene, aim, size);
-            const Vec velocity = aim.direction * source.emission.velocity.length();
+            const Vec velocity = launchVelocity(aim, p.value_or(aim.eye), source.emission.velocity.length());
             if (p && (*p - source.emission.position).length2() > size * size && mSimulation.options.collision
                 && mSimulation.cast(scene, source.emission.position, *p, size, true).surface != Surface::None)
                 mSimulation.reposition(source.id, *p, velocity, false);
