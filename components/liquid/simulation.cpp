@@ -69,6 +69,13 @@ namespace Liquid
         mWettings.reserve(Limits::changes);
     }
 
+    void Simulation::measure(BufferUsage& bytes) const
+    {
+        bytes.add(true, mSources, mDrops, mLinks, mCrowns, mFine, mMist, mPatches, mMarks);
+        bytes.add(!empty(), mTraces);
+        bytes.add(false, mDeposits, mContacts, mWettings);
+    }
+
     void Simulation::clear()
     {
         mTime = 0;

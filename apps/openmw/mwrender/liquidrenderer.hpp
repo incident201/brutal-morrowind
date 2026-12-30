@@ -23,6 +23,7 @@ namespace Liquid
     class Simulation;
     class Projection;
     struct Aim;
+    struct BufferUsage;
 }
 
 namespace MWRender
@@ -44,6 +45,7 @@ namespace MWRender
         void hide();
         void publish(const Liquid::Simulation& sim, const Liquid::Projection& projection, const Liquid::Aim& aim);
         const LiquidRenderStats& stats() const { return mStats; }
+        void measure(Liquid::BufferUsage& bytes) const;
 
     private:
         struct Frame;

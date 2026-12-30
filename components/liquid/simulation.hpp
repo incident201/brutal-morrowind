@@ -34,6 +34,20 @@ namespace Liquid
     using Id = std::uint64_t;
     using Vec = osg::Vec3f;
 
+    // Payload bytes of reusable CPU arrays. Scratch space and detached
+    // render snapshots count towards capacity, not the live simulation.
+    struct BufferUsage
+    {
+        std::size_t active = 0, reserved = 0;
+        template <class... Arrays>
+        void add(bool live, const Arrays&... arrays)
+        {
+            reserved += ((arrays.capacity() * sizeof(arrays[0])) + ...);
+            if (live)
+                active += ((arrays.size() * sizeof(arrays[0])) + ...);
+        }
+    };
+
     // World positions, velocities and accelerations use engine units. Volumes are in ml.
     float radius(float volume);
     Vec perpendicular(const Vec& unit);
@@ -299,6 +313,7 @@ namespace Liquid
         const Drop* find(Id id) const;
         const Counters& counters() const { return mCounters; }
         double flying() const;
+        void measure(BufferUsage& bytes) const;
         Options options;
 
         // beginFrame -> optional queries/emissions -> advance, once per positive game dt.

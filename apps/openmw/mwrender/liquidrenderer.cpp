@@ -118,6 +118,12 @@ namespace MWRender
                     positions->reserve(capacity);
             }
 
+            void measure(BufferUsage& bytes, bool visible) const
+            {
+                const bool live = visible && mesh->getNodeMask();
+                bytes.add(live, *positions, *indices, *offsets, *colors, *axes, *props);
+            }
+
             void triangle(unsigned a, unsigned b, unsigned c)
             {
                 indices->push_back(a);
@@ -750,6 +756,22 @@ namespace MWRender
     LiquidRenderer::~LiquidRenderer()
     {
         hide();
+    }
+
+    void LiquidRenderer::measure(BufferUsage& bytes) const
+    {
+        for (unsigned i = 0; i < mFrames.size(); ++i)
+        {
+            const auto& f = mFrames[i];
+            if (!f)
+                continue;
+            const bool live = mVisible && i == mCurrent;
+            for (const auto* b : { &f->drops, &f->sheet, &f->spray, &f->wet, f->debug.get() })
+                if (b)
+                    b->measure(bytes, live);
+            bytes.add(live && f->wet.mesh->getNodeMask(), *f->ageing, *f->joins, *f->coverA, *f->coverB, *f->film);
+            bytes.add(false, f->ordered, f->sprayPoints);
+        }
     }
 
     void LiquidRenderer::hide()

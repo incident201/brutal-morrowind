@@ -64,6 +64,14 @@ namespace Liquid
         mTriangles.reserve(Limits::projectTriangles);
     }
 
+    void Projection::measure(BufferUsage& bytes) const
+    {
+        bytes.add(true, mDecals, mPools, mVertices, mIndices, mPending);
+        bytes.add(false, mPositions, mTriangles);
+        for (const auto& area : mAreas)
+            bytes.add(false, area.triangles);
+    }
+
     void Projection::clear()
     {
         mPending.clear();

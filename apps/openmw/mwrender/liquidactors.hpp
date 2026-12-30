@@ -19,6 +19,7 @@ namespace MWRender
     public:
         LiquidActors();
         void reset();
+        void measure(Liquid::BufferUsage& bytes) const { bytes.add(false, mParts, mFaces, mBlocks); }
         void intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player, const Liquid::Vec& from,
             const Liquid::Vec& to, float size, bool ignorePlayer, Liquid::Hit& hit, LiquidCosts& costs);
 

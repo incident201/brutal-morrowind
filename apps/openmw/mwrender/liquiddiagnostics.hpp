@@ -10,6 +10,7 @@ namespace Liquid
     class Experiment;
     class Projection;
     struct Aim;
+    struct BufferUsage;
 }
 
 namespace MWRender
@@ -38,7 +39,7 @@ namespace MWRender
         std::string timing() const;
         void frame(unsigned frame, float dt, bool paused, float scale, const Liquid::Aim& view,
             const Liquid::Experiment& experiment, const Liquid::Projection& projection, const LiquidRenderStats& render,
-            LiquidCosts costs);
+            LiquidCosts costs, Liquid::BufferUsage bytes);
         void hide();
 
     private:

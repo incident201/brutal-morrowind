@@ -26,6 +26,11 @@ namespace Liquid
         void clear();
         void unload(float minX, float minY, float maxX, float maxY);
         bool idle() const { return mPending.empty() && mSimulation.empty(); }
+        void measure(BufferUsage& bytes) const
+        {
+            mSimulation.measure(bytes);
+            bytes.add(true, mPending);
+        }
         unsigned pending() const { return static_cast<unsigned>(mPending.size()); }
         bool overlay() const { return mOverlay; }
         std::string_view name() const { return mName; }

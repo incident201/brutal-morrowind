@@ -163,6 +163,16 @@ namespace MWRender
         mDiagnostics.activated();
     }
 
+    Liquid::BufferUsage LiquidSystem::storage() const
+    {
+        Liquid::BufferUsage bytes;
+        mExperiment.measure(bytes);
+        mActors.measure(bytes);
+        mProjection.measure(bytes);
+        mRenderer.measure(bytes);
+        return bytes;
+    }
+
     void LiquidSystem::clear()
     {
         mExperiment.clear();
@@ -225,6 +235,9 @@ namespace MWRender
                 mProjection.decals().size(), mProjection.vertices().size(), p.queued, p.skipped, r.batches, r.triangles,
                 r.instanced ? "instanced" : "quads");
             result += mDiagnostics.timing();
+            const auto bytes = storage();
+            result += std::format(
+                "\nCPU buffers {:.1f} KiB active / {:.1f} KiB reserved", bytes.active / 1024., bytes.reserved / 1024.);
         }
         if (args == "clear" || (before.decals && !sim.options.decals) || (before.render && !sim.options.render))
         {
@@ -263,7 +276,7 @@ namespace MWRender
             if (mDiagnostics.tracing() || mExperiment.overlay())
                 mDiagnostics.frame(frame, paused ? 0 : dt, paused,
                     MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTimeScale(),
-                    view(camera, nearClip), mExperiment, mProjection, mRenderer.stats(), {});
+                    view(camera, nearClip), mExperiment, mProjection, mRenderer.stats(), {}, storage());
             return;
         }
         const auto start = Clock::now();
@@ -303,6 +316,6 @@ namespace MWRender
         costs.total = elapsed(start);
         mRecentCost = std::lerp(mRecentCost, std::min(5., costs.total), .1);
         mDiagnostics.frame(frame, dt, false, world.getTimeManager()->getSimulationTimeScale(), aim, mExperiment,
-            mProjection, mRenderer.stats(), costs);
+            mProjection, mRenderer.stats(), costs, mDiagnostics.tracing() ? storage() : Liquid::BufferUsage{});
     }
 }

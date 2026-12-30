@@ -28,6 +28,7 @@ namespace MWRender
         void update(float dt, bool paused, unsigned frame, const Camera& camera, float nearClip);
 
     private:
+        Liquid::BufferUsage storage() const;
         LiquidDiagnostics mDiagnostics;
         Liquid::Experiment mExperiment;
         Liquid::Projection mProjection;
