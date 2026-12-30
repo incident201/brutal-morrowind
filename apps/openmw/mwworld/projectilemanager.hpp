@@ -166,6 +166,7 @@ namespace MWWorld
             float mAttackStrength;
             float mAttackWindUp = -1.f;
             float mAirLaunchSpeed = 0.f;
+            float mModelTipOffset = 0.f;
             bool mModelFacesBackward = false;
             bool mThrown = false;
             bool mTouchedWater = false;

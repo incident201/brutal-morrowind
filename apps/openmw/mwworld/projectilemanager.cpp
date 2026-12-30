@@ -631,17 +631,36 @@ namespace MWWorld
             && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
-            // The first-person bow arrow and crossbow rail sit offset from the camera sight.
-            // Converge once on the exact visible point under the reticle so close-range shots
-            // aimed at an enemy do not drift sideways into empty capsule space.
-            const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, Settings::game().mActorsProcessingRange, true);
-            if (aim.mHit && !aim.mHitObject.isEmpty()
-                && (((bolt || arrow) && aim.mHitObject.getClass().isActor())
-                    || (Settings::game().mBrutalDynamicProps && mPhysics->canHoldObject(aim.mHitObject)
-                        && aim.mHitObject != mPhysics->getHeldObject())))
+            // Converge first-person bow/crossbow shots onto the exact visible point under the
+            // center crosshair for ALL solid surfaces (actors, containers, doors, walls, terrain),
+            // matching the drawn arrow's sightline so flight continues cleanly with no bend or snap.
+            const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
+            const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, maxRange, true);
+            const bool validTarget = aim.mHit
+                && (aim.mHitObject.isEmpty()
+                    || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject()));
+            if (bolt || arrow)
+            {
+                osg::Vec3f targetPt;
+                if (validTarget)
+                    targetPt = aim.mHitPointWorld;
+                else
+                {
+                    const auto* cam = mRendering->getCamera();
+                    targetPt = osg::Vec3f(cam->getViewPosition()) + cam->getOrient() * osg::Vec3f(0.f, 4096.f, 0.f);
+                }
+                auto direction = targetPt - pos;
+                const float dist = direction.normalize();
+                if (dist >= 20.f && (direction * state.mVelocity) > .80f * speed)
+                {
+                    state.mVelocity = direction * speed;
+                    converged = true;
+                }
+            }
+            else if (validTarget && !aim.mHitObject.isEmpty()
+                && Settings::game().mBrutalDynamicProps && mPhysics->canHoldObject(aim.mHitObject))
             {
                 auto direction = aim.mHitPointWorld - pos;
-                // At point-blank range the reticle can lie beside or behind the launch point.
                 if (direction.normalize() > 0.f && (direction * state.mVelocity) > .95f * speed)
                 {
                     state.mVelocity = direction * speed;
@@ -667,7 +686,28 @@ namespace MWWorld
         if (!ptr.getClass().getEnchantment(ptr).empty())
             SceneUtil::addEnchantedGlow(state.mNode, mResourceSystem, ptr.getClass().getEnchantmentColor(ptr));
 
-        state.mProjectileId = mPhysics->addProjectile(actor, pos, model, false);
+        // Track arrows/bolts in physics at the arrowhead tip (while keeping the visual node
+        // centered at pos = tip - forward * tipOffset) so the visible tip triggers impact right
+        // at the surface instead of burying 18-20u deep and snapping back on placeMissile().
+        osg::Vec3f physicsPos = pos;
+        if ((arrow || bolt) && MWMechanics::physicalProjectiles())
+        {
+            const float tipLen = std::max(0.f, missileTip(model, state.mModelFacesBackward));
+            osg::Vec3f dir = state.mVelocity;
+            if (tipLen > 1.f && dir.normalize() > 1e-4f)
+            {
+                const int mask = (0xff & ~MWPhysics::Layers::WATER) | MWPhysics::Layers::DYNAMIC_WORLD;
+                const auto tipCheck = mPhysics->castRay(
+                    pos, pos + dir * tipLen, { actor }, {}, mask, MWPhysics::Layers::PROJECTILE);
+                if (!tipCheck.mHit)
+                {
+                    state.mModelTipOffset = tipLen;
+                    physicsPos = pos + dir * tipLen;
+                }
+            }
+        }
+        state.mLastPosition = physicsPos;
+        state.mProjectileId = mPhysics->addProjectile(actor, physicsPos, model, false);
         state.mToDelete = false;
         if (selected)
         {
@@ -1364,31 +1404,86 @@ namespace MWWorld
         const bool door = !struck.isEmpty() && struck.getClass().isDoor();
         const std::string structure
             = !struck.isEmpty() ? std::string(struck.getClass().getCorrectedModel(struck).value()) : std::string();
-        const MWWorld::SurfaceMaterial material = MWWorld::classifySurface(surface.mTexture, structure,
+        MWWorld::SurfaceMaterial material = MWWorld::classifySurface(surface.mTexture, structure,
             door ? MWWorld::SurfaceMaterial::Wood
                  : (terrain ? MWWorld::SurfaceMaterial::Earth : MWWorld::SurfaceMaterial::Stone));
-        const std::string_view materialName = MWWorld::getSurfaceMaterialName(material);
         const osg::Vec3f point = surface.mHit ? surface.mPosition : hitPosition;
         const osg::Vec3f normal = surface.mHit ? surface.mNormal : hitNormal;
+        // Prevent arrows/bolts from sticking into stone/metal walls covered by a thin static cloth
+        // tapestry/carpet/banner.
+        bool thinOverlayOnHardSurface = false;
+        if (material == MWWorld::SurfaceMaterial::Cloth)
+        {
+            const bool holdableSoft = !struck.isEmpty()
+                && (mPhysics->isDynamicObject(struck) || mPhysics->canHoldObject(struck));
+            if (!holdableSoft)
+            {
+                const MWWorld::SurfaceMaterial modelMat
+                    = MWWorld::classifySurface({}, structure, MWWorld::SurfaceMaterial::Unknown);
+                if (modelMat != MWWorld::SurfaceMaterial::Unknown && !MWWorld::takesMissiles(modelMat))
+                {
+                    thinOverlayOnHardSurface = true;
+                    material = modelMat;
+                }
+                else
+                {
+                    std::vector<MWWorld::ConstPtr> backIgnore;
+                    if (!struck.isEmpty() && modelMat == MWWorld::SurfaceMaterial::Cloth)
+                        backIgnore.push_back(struck);
+                    const auto backing = mPhysics->castRay(point - flight * 2.f, point + flight * 28.f,
+                        backIgnore, {}, MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP);
+                    if (!backing.mHit)
+                        thinOverlayOnHardSurface = true;
+                    else
+                    {
+                        const auto backSurf = mRendering->castRayForSurface(
+                            backing.mHitPos - flight * 6.f, backing.mHitPos + flight * 12.f);
+                        const MWWorld::Ptr backObj = !backSurf.mObject.isEmpty() ? backSurf.mObject : backing.mHitObject;
+                        const std::string backModel = !backObj.isEmpty()
+                            ? std::string(backObj.getClass().getCorrectedModel(backObj).value()) : std::string();
+                        const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(
+                            backSurf.mTexture, backModel, MWWorld::SurfaceMaterial::Stone);
+                        if (!MWWorld::takesMissiles(backMat))
+                        {
+                            thinOverlayOnHardSurface = true;
+                            material = backMat;
+                        }
+                    }
+                }
+            }
+        }
+        const std::string_view materialName = MWWorld::getSurfaceMaterialName(material);
         if (enchanted)
         {
             report("spent", materialName, {}, point);
             return;
         }
-        if (MWWorld::takesMissiles(material) && !door && !lowEnergy)
+        if (MWWorld::takesMissiles(material) && !thinOverlayOnHardSurface && !lowEnergy)
         {
             // Driven in a little way, deeper into earth.
             const float depth = material == MWWorld::SurfaceMaterial::Earth ? 7.f : 5.f;
             const MWWorld::Ptr placed = placeMissile(id, point, flight, depth);
+            if (!placed.isEmpty() && !struck.isEmpty() && struck.isInCell() && !struck.mRef->isDeleted())
+            {
+                const bool loadDoor = door && struck.getCellRef().getTeleport();
+                const bool trackSurface = (door && !loadDoor) || mPhysics->isDynamicObject(struck)
+                    || mPhysics->canHoldObject(struck);
+                if (trackSurface)
+                {
+                    const auto& placedPos = placed.getRefData().getPosition();
+                    MWBase::Environment::get().getWorld()->registerStuckSurfaceWeapon(
+                        placed, struck, placedPos.asVec3(), Misc::Convert::makeOsgQuat(placedPos));
+                }
+            }
             playMissileSound(point,
                 material == MWWorld::SurfaceMaterial::Wood ? "Brutal Arrow Wood" : "Brutal Arrow Flesh");
             report("stuck", materialName, placed, point);
             return;
         }
-        if (door || lowEnergy)
+        if (lowEnergy)
         {
-            // Doors move, and spent underwater missiles lack energy to impale: drop off cleanly.
-            glance(point, normal, lowEnergy ? 0.06f : 0.05f, false,
+            // Spent underwater missiles lack energy to impale: drop off cleanly.
+            glance(point, normal, 0.06f, false,
                 material == MWWorld::SurfaceMaterial::Metal ? "Brutal Arrow Metal"
                     : (material == MWWorld::SurfaceMaterial::Stone ? "Brutal Arrow Stone" : "Brutal Arrow Wood"),
                 materialName);
@@ -1796,7 +1891,11 @@ namespace MWWorld
             }
 
             const auto pos = projectile->getSimulationPosition();
-            projectileState.mNode->setPosition(pos);
+            osg::Vec3f visualDir = projectileState.mVelocity;
+            if (visualDir.normalize() < 1e-4f)
+                visualDir = osg::Vec3f(0.f, 1.f, 0.f);
+            const osg::Vec3f visualPos = pos - visualDir * projectileState.mModelTipOffset;
+            projectileState.mNode->setPosition(visualPos);
 
             const osg::Vec3f endPos
                 = projectile->isActive() ? pos : projectile->getHitPosition();
@@ -1821,7 +1920,7 @@ namespace MWWorld
             {
                 if (physical && projectileState.mDropPending)
                 {
-                    dropSpentProjectile(projectileState, pos);
+                    dropSpentProjectile(projectileState, visualPos);
                     projectileState.mToDelete = true;
                 }
                 continue;
@@ -1863,7 +1962,7 @@ namespace MWWorld
                             projectile->addIgnoredActor(target);
                             projectile->resumeAfterMiss(nextPos);
                             projectileState.mLastPosition = nextPos;
-                            projectileState.mNode->setPosition(nextPos);
+                            projectileState.mNode->setPosition(nextPos - flight * projectileState.mModelTipOffset);
                             ++projectileState.mSkippedActors;
                             continue;
                         }

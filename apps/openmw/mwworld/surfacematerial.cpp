@@ -52,20 +52,20 @@ namespace MWWorld
             "ruins", "ruined", "dae" };
         constexpr std::string_view structuralStoneExact[] = { "stone", "stones", "rock", "rocks", "rocky", "brick",
             "bricks", "marble", "granite", "slate", "tile", "tiles", "tiled", "tiling", "plaster", "stucco", "chitin",
-            "bone", "bones", "shell", "shells", "pave", "paved", "paving", "pavement", "ice", "icy", "lava", "ruin",
-            "ruins", "ruined", "dae" };
+            "bone", "bones", "shell", "shells", "pave", "paved", "paving", "pavement", "ice", "icy", "lava", "dae" };
         constexpr std::string_view stonePrefixes[] = { "daed", "cobble" };
 
         constexpr std::string_view woodExact[] = { "wood", "woods", "wooden", "woodwork", "ironwood", "driftwood",
             "hardwood", "firewood", "wd", "bark", "tree", "trees", "log", "logs", "plank", "planks", "board", "boards",
             "timber", "timbers", "branch", "branches", "root", "roots", "crate", "crates", "barrel", "barrels",
-            "basket", "baskets", "wicker", "mushroom", "mushrooms", "shroom", "shrooms", "table", "tables", "chair",
-            "chairs", "stool", "stools", "bench", "benches", "shelf", "shelves", "bookshelf", "bookshelves",
-            "bookcase", "bookcases", "desk", "desks", "cabinet", "cabinets", "drawer", "drawers", "counter",
-            "counters", "bar", "rack", "racks", "hutch", "wardrobe", "dresser", "cupboard", "commode", "pew", "keg",
-            "cask", "tub", "bucket", "chest", "chests", "door", "doors", "doorway", "bed", "beds", "bunkbed", "dock",
-            "docks", "ship", "ships", "shack", "shacks", "pier", "piers", "fence", "fences", "beam", "beams", "rafter",
-            "rafters", "rafterboards", "woodpillar", "carvedwood" };
+            "basket", "baskets", "wicker", "cork", "mushroom", "mushrooms", "shroom", "shrooms", "table", "tables",
+            "chair", "chairs", "stool", "stools", "barstool", "barstools", "bench", "benches", "shelf", "shelves",
+            "bookshelf", "bookshelves", "bookcase", "bookcases", "desk", "desks", "cabinet", "cabinets", "closet",
+            "closets", "drawer", "drawers", "counter", "counters", "bar", "rack", "racks", "winerack", "wineracks",
+            "hutch", "wardrobe", "dresser", "cupboard", "commode", "pew", "keg", "cask", "tub", "bucket", "chest",
+            "chests", "box", "boxes", "door", "doors", "doorway", "bed", "beds", "bunkbed", "dock", "docks", "ship",
+            "ships", "shack", "shacks", "pier", "piers", "fence", "fences", "beam", "beams", "rafter", "rafters",
+            "rafterboards", "woodpillar", "carvedwood" };
         constexpr std::string_view woodPrefixes[] = { "fung", "wood" };
 
         constexpr std::string_view clothExact[] = { "straw", "thatch", "thatched", "hay", "fabric", "cloth", "textile",
@@ -74,7 +74,7 @@ namespace MWWorld
             "furry", "sack", "sacks", "burlap", "canvas", "grain", "pillow", "pillows", "cushion", "cushions",
             "mattress", "bale", "bales", "hammock", "tent", "awning", "bedroll", "bedrolls", "blanket", "blankets",
             "quilt", "linen", "wool", "woolen", "silk", "silken", "velvet", "felt", "towel", "bag", "bags", "pouch",
-            "pouches" };
+            "pouches", "shirt", "shirts", "pants", "robe", "robes", "skirt", "skirts" };
 
         // Surface overlays (moss/ivy/vine/fern/kelp) and generic herb/berry/leaf words
         // come after hard materials so mossy stone/metal stays stone/metal.

@@ -106,11 +106,15 @@ local function cancelReservedThrow()
     end
 end
 
+local function syncCarryingState(carrying, windingUp)
+    if types.Actor.setBrutalCarryingObject then
+        types.Actor.setBrutalCarryingObject(self, carrying == true, windingUp == true)
+    end
+end
+
 local function restoreStance()
     cancelAnims()
-    if types.Actor.setBrutalCarryingObject then
-        types.Actor.setBrutalCarryingObject(self, false)
-    end
+    syncCarryingState(false, false)
     local prev = savedStance
     savedStance = nil
     if prev and prev ~= types.Actor.STANCE.Nothing and not types.Actor.isDead(self)
@@ -262,6 +266,7 @@ local function startThrow()
     throwFromUse = false
     menuInterruptedThrow = false
     state, stateTime = 'throwing', 0
+    syncCarryingState(true, false)
     local hasClip = useDmAnims()
     playSection(throwGroup(), 'start', 'stop', 0, false)
     if hasClip then requestThrow() end
@@ -367,6 +372,7 @@ local function beginThrowWindup(fromUse)
         throwAfterPickup = true
         throwFromUse = fromUse == true
         menuInterruptedThrow = false
+        syncCarryingState(true, true)
         return true
     end
     if state == 'holding' then
@@ -374,6 +380,7 @@ local function beginThrowWindup(fromUse)
         throwQueued = false
         throwFromUse = fromUse == true
         menuInterruptedThrow = false
+        syncCarryingState(true, true)
         playSection(grabGroup(), 'raise start', 'raise stop', 0, false)
         return true
     end
@@ -389,6 +396,9 @@ local function cancelThrowWindup()
     if state == 'raising' then
         state, stateTime = 'holding', 0
         playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
+    end
+    if state ~= 'idle' then
+        syncCarryingState(true, false)
     end
 end
 
@@ -420,8 +430,15 @@ local function onUseChanged(down)
     end
 end
 
+local function onBlockChanged(down)
+    if down == true and canAct() and (state == 'raising' or (state == 'picking' and throwAfterPickup)) then
+        cancelThrowWindup()
+    end
+end
+
 input.registerTriggerHandler(bindings.GRAB, async:callback(onGrabTrigger))
 input.registerActionHandler('Use', async:callback(onUseChanged))
+input.registerActionHandler(bindings.BLOCK, async:callback(onBlockChanged))
 
 -- A saved handle can be unresolved until its cell is active. Reject
 -- unrelated Lua values here and check the reference itself on update.
@@ -625,6 +642,13 @@ return {
         drop = function() return startDrop(false) end,
         throwStart = function() return beginThrowWindup() end,
         throwRelease = function() return queueThrowRelease() end,
+        cancelThrow = function()
+            if state == 'raising' or (state == 'picking' and throwAfterPickup) then
+                cancelThrowWindup()
+                return true
+            end
+            return false
+        end,
         throwNow = function() return startThrow() end,
         isActive = function() return state ~= 'idle' end,
         status = function()

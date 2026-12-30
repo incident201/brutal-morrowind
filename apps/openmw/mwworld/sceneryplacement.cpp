@@ -64,7 +64,8 @@ namespace MWWorld
                     if (ptr.getClass().getModel(ptr).empty() || !bounds.valid())
                         return true;
                     if (p.x() > box.xMin() && p.x() < box.xMax() && p.y() > box.yMin()
-                        && p.y() < box.yMax() && p.z() >= box.zMax() - 3.f && p.z() < box.zMax() + 42.f)
+                        && p.y() < box.yMax() && p.z() >= box.zMax() - 3.f && p.z() < box.zMax() + 42.f
+                        && bounds.zMin() <= box.zMax() + 4.f)
                     {
                         // Flame particles and light volumes can dwarf the mesh.
                         // Check the light origin against its supporting surface.
@@ -255,9 +256,13 @@ namespace MWWorld
                 if (!render.mHit)
                     return false;
                 const float visualDepth = std::abs(render.mHitPointWorld[axis] - center[axis]);
-                const bool sameWall = !render.mHitObject.isEmpty()
-                    && std::any_of(walls.begin(), walls.begin() + backed,
-                        [&](const Ptr& wall) { return wall == render.mHitObject; });
+                const bool sameWall = std::any_of(walls.begin(), walls.begin() + backed, [&](const Ptr& wall) {
+                    if (wall.isEmpty())
+                        return false;
+                    if (!render.mHitObject.isEmpty())
+                        return wall == render.mHitObject;
+                    return render.mHitRefnum.isSet() && wall.getCellRef().getRefNum() == render.mHitRefnum;
+                });
                 if (visualDepth > avgDepth + 5.f && !sameWall)
                     return false;
             }

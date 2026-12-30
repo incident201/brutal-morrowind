@@ -201,6 +201,11 @@ namespace
         EXPECT_EQ(classifySurface("", "furn_de_mattress_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Cloth);
         EXPECT_EQ(classifySurface("", "in_dwrv_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Metal);
         EXPECT_EQ(classifySurface("", "in_dae_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Stone);
+        // Wooden furniture/doors with compound names or regional ruin tokens.
+        EXPECT_EQ(classifySurface("", "contain_com_closet_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_barstool.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "furn_com_winerack.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
+        EXPECT_EQ(classifySurface("", "in_ruin_wood_door_01.nif", SurfaceMaterial::Unknown), SurfaceMaterial::Wood);
     }
 
     TEST(ItemHull, RecessedPlatterKeepsInteriorBasinOpen)
@@ -242,6 +247,145 @@ namespace
         // Solid platter floor (z = -3.4) and raised rim must still collide.
         EXPECT_TRUE(pointInside(JPH::Vec3(0.f, 0.f, -3.4f)));
         EXPECT_TRUE(pointInside(JPH::Vec3(29.f, 0.f, 1.5f)));
+    }
+
+    TEST(ItemHull, LowPolyRedwarePlatterHasOpenBasinAndCarriesRingsOnKick)
+    {
+        // Match the actual Morrowind Misc_Redware_Platter.nif radial distribution:
+        // only 1 center bottom vertex (r=0, z=-4.01), flat inner bottom ring at r~0.75 (z=-2.85..-2.79),
+        // low side rims along +-Y (z=+1.48) and taller handles at +-X (z=+3.71).
+        std::vector<osg::Vec3f> verts;
+        verts.emplace_back(0.f, 0.f, -4.01f);
+        for (int i = 0; i < 10; ++i)
+        {
+            const float a = float(i) * (2.f * 3.14159265f / 10.f);
+            const float ca = std::cos(a), sa = std::sin(a);
+            // Inner basin floor ring (r ~ 0.75, zero vertices in 0 < r < 0.70!)
+            verts.emplace_back(ca * 23.8f, sa * 12.8f, -4.01f);
+            verts.emplace_back(ca * 23.8f, sa * 12.8f, -2.82f);
+            // Outer rim wall
+            const float rimZ = std::abs(ca) > 0.85f ? 3.71f : 1.48f;
+            verts.emplace_back(ca * 28.8f, sa * 16.3f, -2.85f);
+            verts.emplace_back(ca * 28.8f, sa * 16.3f, rimZ);
+            verts.emplace_back(ca * 31.65f, sa * 17.79f, -3.10f);
+            verts.emplace_back(ca * 31.65f, sa * 17.79f, rimZ);
+        }
+
+        JPH::AABox bounds;
+        const JPH::ShapeRefC platterShape = MWPhysics::Object::itemHull(verts, 1.f, false, bounds);
+        ASSERT_NE(platterShape.GetPtr(), nullptr);
+        EXPECT_EQ(platterShape->GetSubType(), JPH::EShapeSubType::StaticCompound);
+
+        auto pointInside = [&](const JPH::Vec3& p) {
+            JPH::AllHitCollisionCollector<JPH::CollidePointCollector> collector;
+            platterShape->CollidePoint(p - platterShape->GetCenterOfMass(), JPH::SubShapeIDCreator(), collector);
+            return !collector.mHits.empty();
+        };
+        // Entire inner basin floor up to r ~ 0.65 must remain open (no sloping rim wedges, no raised base!).
+        EXPECT_FALSE(pointInside(JPH::Vec3(0.f, 0.f, -2.2f)));
+        EXPECT_FALSE(pointInside(JPH::Vec3(14.f, 6.f, -2.0f)));
+        EXPECT_FALSE(pointInside(JPH::Vec3(-12.f, -6.f, -2.0f)));
+        // Solid floor and continuous side rim along +-Y must collide!
+        EXPECT_TRUE(pointInside(JPH::Vec3(0.f, 0.f, -3.4f)));
+        EXPECT_TRUE(pointInside(JPH::Vec3(0.f, 16.8f, 0.2f)));
+        EXPECT_TRUE(pointInside(JPH::Vec3(0.f, -16.8f, 0.2f)));
+
+        // Real Jolt simulation: kick the platter along +Y (short axis, matching Falanaamo's Platter 2)
+        // with 2 small rings seated inside the basin and verify the platter transfers momentum to them!
+        MWPhysics::JoltBPLayerInterface bpInterface;
+        MWPhysics::JoltObjectLayerPairFilter pairFilter;
+        MWPhysics::JoltObjectVsBroadPhaseLayerFilter vsBpFilter(bpInterface, pairFilter);
+        JPH::PhysicsSystem world;
+        world.Init(256, 0, 256, 256, bpInterface, vsBpFilter, pairFilter);
+        world.SetGravity(JPH::Vec3(0.f, 0.f, -981.f));
+        JPH::TempAllocatorImpl tempAlloc(2 * 1024 * 1024);
+        JPH::JobSystemSingleThreaded jobs(64);
+        auto& bi = world.GetBodyInterface();
+
+        // Static counter top at Z = 192.89
+        JPH::BodyCreationSettings counterSet(new JPH::BoxShape(JPH::Vec3(100.f, 100.f, 5.f)),
+            JPH::RVec3(0.0, 0.0, 187.89), JPH::Quat::sIdentity(), JPH::EMotionType::Static, MWPhysics::ObjectLayers::WORLD);
+        bi.CreateAndAddBody(counterSet, JPH::EActivation::DontActivate);
+
+        // Platter sitting on counter (origin Z = 196.90 -> bottom = 192.89, inner floor = 194.08)
+        JPH::BodyCreationSettings platterSet(platterShape, JPH::RVec3(0.0, 0.0, 196.90), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, MWPhysics::ObjectLayers::PROP);
+        platterSet.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        platterSet.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        platterSet.mMassPropertiesOverride.mMass = 2.0f;
+        const JPH::BodyID platterId = bi.CreateAndAddBody(platterSet, JPH::EActivation::Activate);
+
+        // Two small rings seated inside the platter basin (matching C_Ring_common04 height ~1.06u)
+        JPH::ShapeRefC ringShape = new JPH::BoxShape(JPH::Vec3(1.88f, 1.88f, 0.53f), 0.05f);
+        JPH::BodyCreationSettings r1Set(ringShape, JPH::RVec3(-11.0, 0.5, 194.65), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, MWPhysics::ObjectLayers::PROP);
+        r1Set.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        r1Set.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        r1Set.mMassPropertiesOverride.mMass = 0.25f;
+        const JPH::BodyID r1 = bi.CreateAndAddBody(r1Set, JPH::EActivation::Activate);
+
+        JPH::BodyCreationSettings r2Set(ringShape, JPH::RVec3(14.0, -4.0, 194.65), JPH::Quat::sIdentity(),
+            JPH::EMotionType::Dynamic, MWPhysics::ObjectLayers::PROP);
+        r2Set.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        r2Set.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        r2Set.mMassPropertiesOverride.mMass = 0.25f;
+        const JPH::BodyID r2 = bi.CreateAndAddBody(r2Set, JPH::EActivation::Activate);
+
+        // Kick platter across its short axis (+Y) with minKickZ=0.14 at 400 u/s
+        bi.SetLinearVelocity(platterId, JPH::Vec3(0.f, 396.f, 56.f));
+        for (int i = 0; i < 60; ++i)
+            world.Update(1.f / 120.f, 2, &tempAlloc, &jobs);
+
+        const float r1Horiz = std::hypot(float(bi.GetPosition(r1).GetX()) - (-11.f), float(bi.GetPosition(r1).GetY()) - 0.5f);
+        const float r2Horiz = std::hypot(float(bi.GetPosition(r2).GetX()) - 14.f, float(bi.GetPosition(r2).GetY()) - (-4.f));
+        EXPECT_GT(r1Horiz, 5.f);
+        EXPECT_GT(r2Horiz, 5.f);
+    }
+
+    TEST(ItemHull, ElongatedOctagonalPlatterHasWatertightSideWallsWithNoMidEdgeGaps)
+    {
+        // Exact elongated octagon topology of vanilla Morrowind Misc_Redware_Platter.nif:
+        // vertices only at the 8 corners (no vertices at the midpoint of the long straight sides!).
+        const std::array<std::pair<float, float>, 8> corners{ {
+            { 16.f, 22.f }, { 32.f, 10.f }, { 32.f, -10.f }, { 16.f, -22.f },
+            { -16.f, -22.f }, { -32.f, -10.f }, { -32.f, 10.f }, { -16.f, 22.f },
+        } };
+        std::vector<osg::Vec3f> verts;
+        verts.emplace_back(0.f, 0.f, -4.0f);
+        for (const auto& [cx, cy] : corners)
+        {
+            const float rimZ = std::abs(cx) > 25.f ? 3.7f : 1.5f;
+            verts.emplace_back(cx * 0.72f, cy * 0.72f, -4.0f);
+            verts.emplace_back(cx * 0.72f, cy * 0.72f, -2.8f);
+            verts.emplace_back(cx * 0.92f, cy * 0.92f, -2.8f);
+            verts.emplace_back(cx * 0.92f, cy * 0.92f, rimZ);
+            verts.emplace_back(cx, cy, -3.1f);
+            verts.emplace_back(cx, cy, rimZ);
+        }
+
+        JPH::AABox bounds;
+        const JPH::ShapeRefC shape = MWPhysics::Object::itemHull(verts, 1.f, false, bounds);
+        ASSERT_NE(shape.GetPtr(), nullptr);
+        EXPECT_EQ(shape->GetSubType(), JPH::EShapeSubType::StaticCompound);
+
+        const JPH::Vec3 com = shape->GetCenterOfMass();
+        // Verify interior basin center is completely open.
+        {
+            JPH::AllHitCollisionCollector<JPH::CollidePointCollector> collector;
+            shape->CollidePoint(JPH::Vec3(0.f, 0.f, -2.0f) - com, JPH::SubShapeIDCreator(), collector);
+            EXPECT_TRUE(collector.mHits.empty());
+        }
+        // Cast horizontal rays every 5 degrees from the center at rim height (z = 0.0)
+        // and verify EVERY direction hits a solid perimeter rim wall (zero side-wall gaps!).
+        for (int deg = 0; deg < 360; deg += 5)
+        {
+            const float rad = float(deg) * (3.14159265f / 180.f);
+            const JPH::Vec3 dir(std::cos(rad) * 45.f, std::sin(rad) * 45.f, 0.f);
+            JPH::RayCast ray(JPH::Vec3(0.f, 0.f, 0.f) - com, dir);
+            JPH::RayCastResult hit;
+            const bool struck = shape->CastRay(ray, JPH::SubShapeIDCreator(), hit);
+            EXPECT_TRUE(struck) << "Rim wall gap detected at angle " << deg << " deg";
+        }
     }
 
     TEST(SuperKick, TransferGuardsNonFiniteVelocitiesAndClamps)

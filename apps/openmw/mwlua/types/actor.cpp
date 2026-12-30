@@ -1540,15 +1540,18 @@ namespace MWLua
                 return { sol::nullopt, 0 };
             return { LObject(corpse), fragment };
         };
-        actor["setBrutalCarryingObject"] = [context](const SelfObject& self, bool carrying) {
+        actor["setBrutalCarryingObject"] = [context](const SelfObject& self, bool carrying,
+            sol::optional<bool> windingUp) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("setBrutalCarryingObject requires player SELF");
-            context.mLuaManager->addAction([object = Object(self), carrying] {
+            const bool throwWindup = carrying && windingUp.value_or(false);
+            context.mLuaManager->addAction([object = Object(self), carrying, throwWindup] {
                 const auto ptr = object.ptrOrEmpty();
                 if (ptr.isEmpty() || !ptr.getClass().isActor())
                     return;
                 auto& stats = ptr.getClass().getCreatureStats(ptr);
                 stats.mBrutalCarryingObject = carrying;
+                stats.mBrutalThrowWindup = throwWindup;
                 if (carrying)
                 {
                     stats.setDrawState(MWMechanics::DrawState::Nothing);

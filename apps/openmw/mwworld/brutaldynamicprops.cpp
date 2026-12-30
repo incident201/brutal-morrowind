@@ -35,6 +35,7 @@
 
 #include "../mwlua/localscripts.hpp"
 
+#include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 
 #include "../mwphysics/joltlayers.hpp"
@@ -247,9 +248,15 @@ namespace MWWorld
             return;
         }
         const auto bounds = mRendering->getCullSafeBoundingBox(ptr);
-        mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
+        std::vector<SupportedProp> cargo;
         if (bounds.valid())
-            wakeSupportedProps(ptr, bounds);
+            collectSupportedProps(ptr, bounds, cargo, nullptr);
+        const osg::Vec3f supportLift = mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
+        if (supportLift.z() > 0.05f)
+            for (auto& entry : cargo)
+                entry.shift.z() = std::max(entry.shift.z(), supportLift.z());
+        if (!cargo.empty())
+            wakeCargo(cargo, false);
     }
 
     bool World::canHoldObject(const ConstPtr& ptr) const
@@ -1081,7 +1088,13 @@ namespace MWWorld
                 {
                     const auto lift = mPhysics->sceneryCargoLift(*proposed, c.item);
                     if (!lift)
+                    {
+                        // An embedded arrow/bolt (e.g. from a loaded save or untracked hit) must
+                        // never lock a crate or stacked crates below it permanently in place.
+                        if (MWMechanics::isMissileItem(c.item))
+                            continue;
                         return false;
+                    }
                     delta.z() += *lift;
                 }
                 const bool restingAbove = b._min.z() >= a._min.z() + minStep && b._min.z() <= a._max.z() + 3.5f;

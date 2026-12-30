@@ -156,10 +156,52 @@ namespace MWPhysics
             }
         }
 
+        // A fast open-basin compound prop (platter/plate/bowl) has thin perimeter
+        // rims that LinearCast's COM sphere does not sweep. Subdivide when moving
+        // fast past nearby small props so the rim wall cannot discretely tunnel
+        // through rings or amulets seated inside the basin.
+        const auto* shape = body.GetShape();
+        const float horizTravel = std::hypot(displacement.GetX(), displacement.GetY());
+        if (body.GetObjectLayer() == ObjectLayers::PROP
+            && shape->GetSubType() == JPH::EShapeSubType::StaticCompound
+            && horizTravel > 2.f * currentSteps)
+        {
+            struct NearbyProps final : JPH::ObjectLayerFilter
+            {
+                bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == ObjectLayers::PROP; }
+            };
+            const float specDist = world.GetPhysicsSettings().mSpeculativeContactDistance;
+            auto swept = body.GetWorldSpaceBounds();
+            auto end = swept;
+            end.Translate(displacement);
+            swept.Encapsulate(end);
+            swept.ExpandBy(JPH::Vec3::sReplicate(specDist + 1.f));
+            JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
+            world.GetBroadPhaseQuery().CollideAABox(
+                swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), NearbyProps());
+            const auto& noLock = world.GetBodyLockInterfaceNoLock();
+            for (const JPH::BodyID& targetId : targets.mHits)
+            {
+                if (targetId == body.GetID())
+                    continue;
+                const JPH::Body* target = noLock.TryGetBody(targetId);
+                if (!target || !target->IsDynamic())
+                    continue;
+                const float relHoriz = std::hypot((bodyVel.GetX() - target->GetLinearVelocity().GetX()) * dt,
+                    (bodyVel.GetY() - target->GetLinearVelocity().GetY()) * dt);
+                const float safeStep = std::max(1.5f, 1.5f * target->GetShape()->GetInnerRadius());
+                if (relHoriz > safeStep * currentSteps)
+                {
+                    currentSteps = std::min(stepCap, static_cast<int>(std::ceil(relHoriz / safeStep)));
+                    if (currentSteps >= stepCap)
+                        break;
+                }
+            }
+        }
+
         // A fast prop can start spinning on first impact or be kicked downward into
         // a single-sided heightfield. Subdivide whenever its centre would cross a
         // floor in this step, respecting the world cap.
-        const auto* shape = body.GetShape();
         const float diameter = 2.f * shape->GetInnerRadius();
         if (diameter > 0.f && -displacement.GetZ() > diameter * currentSteps
             && body.GetObjectLayer() == ObjectLayers::PROP)
@@ -487,7 +529,7 @@ namespace MWPhysics
         prop.wallOffset = JPH::Vec3::sZero();
     }
 
-    void PhysicsTaskScheduler::applyObjectImpulse(const std::shared_ptr<Object>& object,
+    osg::Vec3f PhysicsTaskScheduler::applyObjectImpulse(const std::shared_ptr<Object>& object,
         const osg::Vec3f& impulse, float mass, const std::optional<osg::Vec3f>& contactOrigin,
         const std::vector<osg::Vec3f>& vertices)
     {
@@ -505,6 +547,7 @@ namespace MWPhysics
                 = authoredWallOffset(mWorld, *body, contactOrigin) + authoredFloorOffset(mWorld, *body);
         }
         auto* body = object->getCollisionObject();
+        const JPH::Vec3 appliedOffset = mDynamicTransforms.at(body).wallOffset;
         placeWakingProp(*body, mDynamicTransforms.at(body));
         wakePropsAbove(*body);
         if (const auto* tip = object->getSackTip())
@@ -513,6 +556,7 @@ namespace MWPhysics
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
             mSettlingMissiles.insert(body);
+        return Misc::Convert::toOsg(appliedOffset);
     }
 
     JPH::ShapeRefC PhysicsTaskScheduler::getItemHull(
@@ -813,7 +857,12 @@ namespace MWPhysics
     void PhysicsTaskScheduler::wakeDynamicProp(const std::shared_ptr<Object>& object)
     {
         if (object && object->isDynamic() && object->getCollisionObject()->IsDynamic())
+        {
+            auto* body = object->getCollisionObject();
+            if (auto it = mDynamicTransforms.find(body); it != mDynamicTransforms.end())
+                placeWakingProp(*body, it->second);
             bodies().ActivateBody(object->getPhysicsBody());
+        }
     }
 
     void PhysicsTaskScheduler::wakePropsAbove(const JPH::Body& body)

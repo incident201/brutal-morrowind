@@ -573,12 +573,13 @@ namespace MWPhysics
                 if (!isActorTarget && !isWorldTarget)
                     continue;
                 const auto velocity = reverse ? contact.velocityB : contact.velocityA;
+                const auto preRot = reverse ? contact.rotB : contact.rotA;
                 mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
                     Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
                     !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
                     flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength,
                     flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat, flight.spear.shaftOffset,
-                    flight.spear.pinAim, targetLayer, target->IsDynamic() });
+                    flight.spear.pinAim, targetLayer, target->IsDynamic(), Misc::Convert::toOsg(preRot), true });
                 if (isActorTarget)
                 {
                     // Preserve the forward component on a glancing flesh hit. If the
@@ -614,8 +615,16 @@ namespace MWPhysics
                     || std::find(flight.parts.begin(), flight.parts.end(), target) != flight.parts.end())
                     continue;
                 const auto velocity = reverse ? contact.velocityB : contact.velocityA;
-                mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
-                    Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline });
+                FlyingObjectHit hit{};
+                hit.item = flight.body;
+                hit.actor = target;
+                hit.owner = flight.owner;
+                hit.hitPos = Misc::Convert::toOsg(contact.point);
+                hit.velocity = Misc::Convert::toOsg(velocity);
+                hit.hitNormal = Misc::Convert::toOsg(normal);
+                hit.mass = flight.mass;
+                hit.adrenaline = flight.adrenaline;
+                mFlyingHits.push_back(hit);
                 // Keep the familiar low-energy bounce after a gameplay hit.
                 const auto bounce = velocity * .02f + normal * 28.f + JPH::Vec3(0, 0, 18);
                 for (auto* part : flight.parts)

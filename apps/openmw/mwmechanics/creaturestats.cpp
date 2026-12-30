@@ -691,6 +691,7 @@ namespace MWMechanics
         mBrutalActiveHealed = 0.0;
         mBrutalStrikeCommitted = mBrutalCombatAction = false;
         mBrutalCarryingObject = false;
+        mBrutalThrowWindup = false;
         mBrutalBlockRequested = mBrutalBlockRaised = mBrutalBlockImpact = false;
         mBrutalPerfectShieldBlock = mBrutalParry = mBrutalParried = false;
         mBrutalGuardBreakRecoil = mBrutalInterruptMelee = false;

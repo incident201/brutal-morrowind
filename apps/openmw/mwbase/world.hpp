@@ -361,6 +361,10 @@ namespace MWBase
         {
             return false;
         }
+        virtual void registerStuckSurfaceWeapon(const MWWorld::Ptr& weapon, const MWWorld::Ptr& surface,
+            const osg::Vec3f& origin, const osg::Quat& rot)
+        {
+        }
         virtual MWWorld::RagdollStatus getNpcRagdollStatus(const MWWorld::Ptr& ptr) const = 0;
         virtual bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity) = 0;
         // knockDown: a living ragdoll fall on open ground (Dark Messiah's chancetofall).

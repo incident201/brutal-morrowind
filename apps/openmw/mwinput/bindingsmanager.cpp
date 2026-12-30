@@ -766,10 +766,11 @@ namespace MWInput
                     || type == ESM::WeaponType::BluntOneHand || type == ESM::WeaponType::AxeOneHand
                     || (MWMechanics::brutalDmFirstPerson()
                         && (MWMechanics::brutalStaffWeapon(type) || MWMechanics::brutalPairedWeapon(type)));
-                if (stats.getDrawState() == MWMechanics::DrawState::Weapon && !stats.isDead() && !stats.isParalyzed()
-                    && readyToBlock
-                    && ((shield && Settings::game().mPlayerActiveShieldBlock)
-                        || (!shield && parryWeapon && Settings::game().mDarkMessiahSwordParry)))
+                if (!stats.isDead() && !stats.isParalyzed()
+                    && ((stats.mBrutalCarryingObject && stats.mBrutalThrowWindup)
+                        || (stats.getDrawState() == MWMechanics::DrawState::Weapon && readyToBlock
+                            && ((shield && Settings::game().mPlayerActiveShieldBlock)
+                                || (!shield && parryWeapon && Settings::game().mDarkMessiahSwordParry)))))
                 {
                     mSwallowedMouseButton = arg.button;
                     return;

@@ -1401,10 +1401,10 @@ namespace MWPhysics
         return 0.f;
     }
 
-    void PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
+    osg::Vec3f PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin)
     {
-        if (!Settings::game().mBrutalDynamicProps) return;
+        if (!Settings::game().mBrutalDynamicProps) return {};
         auto found = mObjects.find(ptr.mRef);
         const bool existed = found != mObjects.end();
         const auto* baseNode = ptr.getRefData().getBaseNode();
@@ -1441,7 +1441,7 @@ namespace MWPhysics
         }
         if (found == mObjects.end() || found->second->isAnimated() || !found->second->isSolid())
             throw std::runtime_error("Dynamic prop requires a solid, non-animated collision shape");
-        mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices);
+        return mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices);
     }
 
     std::shared_ptr<PendingEquipmentHull> PhysicsSystem::prepareReleasedEquipment(
@@ -7302,7 +7302,9 @@ namespace MWPhysics
                 else if (entry.worldHit)
                 {
                     if (const auto foundObj = mObjects.find(victimPtr.mRef);
-                        foundObj != mObjects.end() && foundObj->second->getCollisionObject() == entry.actor)
+                        foundObj != mObjects.end()
+                        && (foundObj->second->getCollisionObject() == entry.actor
+                            || foundObj->second->getSackTip() == entry.actor))
                         hit.worldTarget = foundObj->second->getPtr();
                 }
             }
@@ -7319,6 +7321,8 @@ namespace MWPhysics
             hit.pinWeapon = entry.pinWeapon;
             hit.targetLayer = entry.targetLayer;
             hit.targetDynamic = entry.targetDynamic;
+            hit.preImpactRot = entry.preImpactRot;
+            hit.hasPreImpactRot = entry.hasPreImpactRot;
             hit.weaponWeight = entry.weaponWeight;
             hit.weaponTipY = entry.weaponTipY;
             hit.weaponLength = entry.weaponLength;

@@ -70,7 +70,7 @@ namespace MWPhysics
         void resetSimulation(const ActorMap& actors);
         JPH::ShapeRefC getItemHull(
             const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
-        void applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
+        osg::Vec3f applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
             const std::vector<osg::Vec3f>& vertices = {});
         std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
@@ -296,6 +296,8 @@ namespace MWPhysics
             osg::Vec3f pinAim{};
             int targetLayer = 0;
             bool targetDynamic = false;
+            osg::Quat preImpactRot;
+            bool hasPreImpactRot = false;
         };
         std::vector<FlyingObjectHit> takeFlyingObjectHits();
 

@@ -368,9 +368,11 @@ namespace MWPhysics
                 }
             }
         };
+        const bool exterior = ptr.isInCell() && ptr.getCell()->isExterior();
         Support support;
         support.mOrigin = transform.GetTranslation();
-        support.mLimit = bounds.mMin.GetZ() - support.mOrigin.GetZ() + std::min(12.f, .3f * bounds.GetSize().GetZ());
+        support.mLimit = bounds.mMin.GetZ() - support.mOrigin.GetZ()
+            + std::min(exterior ? 14.f : 12.f, .3f * bounds.GetSize().GetZ());
         const auto& world = mTaskScheduler->world();
         const auto& physics = world.GetPhysicsSettings();
         support.mTolerance = physics.mSpeculativeContactDistance + physics.mManifoldTolerance;
@@ -393,7 +395,7 @@ namespace MWPhysics
         // down from above the embedded band and require an upward-facing surface.
         const float maxEmbed = legged ? std::min(8.f, .25f * height)
             : mScenery->type == Furnishing::Sack ? std::min(24.f, .45f * height)
-                                                 : std::min(11.f, .25f * height);
+                                                 : std::min(exterior ? 14.f : 11.f, .25f * height);
         auto start = support.mOrigin;
         start.SetZ(std::min<double>(support.mOrigin.GetZ(), bounds.mMin.GetZ() + maxEmbed));
         const float reach
@@ -470,9 +472,10 @@ namespace MWPhysics
                                                                    : std::min(2.f, .08f * thickness);
             const float horizExtent = std::min(baseBounds.GetSize().GetX(), baseBounds.GetSize().GetY());
             const float maxHorizShift = std::min(10.f, .32f * std::max(thickness, horizExtent));
+            const bool exterior = current.isInCell() && current.getCell()->isExterior();
             const float maxFloorLift = legged ? std::min(8.f, .25f * worldHeight)
                 : profile->type == Furnishing::Sack ? std::min(22.f, .35f * worldHeight)
-                                                    : std::min(10.f, .25f * worldHeight);
+                                                    : std::min(exterior ? 14.f : 10.f, .25f * worldHeight);
             const auto isMovableOther = [&](const JPH::Body* other) {
                 if (!other)
                     return false;
@@ -520,6 +523,15 @@ namespace MWPhysics
                     const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                     if (!other)
                         continue;
+                    if (!other->IsDynamic())
+                    {
+                        if (const auto* holder = mTaskScheduler->getUserPointer(other))
+                        {
+                            const auto np = holder->getPtr();
+                            if (!np.isEmpty() && np.getClass().isItem(np) && canHoldObject(np))
+                                continue;
+                        }
+                    }
                     const auto axis = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
                     const float vertical = axis.GetZ();
                     const bool fixedLayer = FixedScenery().ShouldCollide(other->GetObjectLayer());
@@ -551,6 +563,15 @@ namespace MWPhysics
                     // cannot require a correction if the actual bounds are apart.
                     if (hit.mPenetrationDepth <= 0.f || !bounds.Overlaps(other->GetWorldSpaceBounds()))
                         continue;
+                    if (!other->IsDynamic())
+                    {
+                        if (const auto* holder = mTaskScheduler->getUserPointer(other))
+                        {
+                            const auto np = holder->getPtr();
+                            if (!np.isEmpty() && np.getClass().isItem(np) && canHoldObject(np))
+                                continue;
+                        }
+                    }
                     const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const float allow = terrain ? maxTerrainInset
                         : std::abs(vertical) < .85f ? std::min(1.25f, settle)
@@ -576,10 +597,12 @@ namespace MWPhysics
                     {
                         if (!movable)
                         {
-                            // A tilted soft sack leaning against a bed/shelf edge has a strong
-                            // horizontal separation component; nudge it horizontally instead of
-                            // rejecting a minor corner graze as embedded under a flat ceiling.
-                            if (profile->type == Furnishing::Sack && sepNormal.GetZ() > -.85f && dist <= 6.f)
+                            // A tilted soft sack or a crate/barrel grazing a curved wall molding,
+                            // pillar bevel or sloped step has a strong horizontal separation
+                            // component; nudge it horizontally instead of rejecting as a ceiling.
+                            const float maxBevelZ = profile->type == Furnishing::Sack ? -.85f : -.80f;
+                            const float maxBevelDist = profile->type == Furnishing::Sack ? 6.f : 5.f;
+                            if (sepNormal.GetZ() > maxBevelZ && dist <= maxBevelDist)
                             {
                                 JPH::Vec3 h(sepNormal.GetX(), sepNormal.GetY(), 0.f);
                                 const float len = h.Length();
@@ -702,6 +725,15 @@ namespace MWPhysics
                     const auto* other = world.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
                     if (!other)
                         continue;
+                    if (!other->IsDynamic())
+                    {
+                        if (const auto* holder = mTaskScheduler->getUserPointer(other))
+                        {
+                            const auto np = holder->getPtr();
+                            if (!np.isEmpty() && np.getClass().isItem(np) && canHoldObject(np))
+                                continue;
+                        }
+                    }
                     const float vertical = hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetZ();
                     const bool terrain = other->GetObjectLayer() == ObjectLayers::HEIGHTMAP && vertical < -.75f;
                     const bool movable = isMovableOther(other);

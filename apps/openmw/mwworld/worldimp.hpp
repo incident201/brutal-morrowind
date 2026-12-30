@@ -541,6 +541,8 @@ namespace MWWorld
         std::string getNpcWallPinData(const Ptr& ptr, Ptr& outWeapon, Ptr& outSurface) const override;
         bool restoreNpcWallPin(
             const Ptr& ptr, std::string_view data, const Ptr& weapon, const Ptr& surface) override;
+        void registerStuckSurfaceWeapon(
+            const Ptr& weapon, const Ptr& surface, const osg::Vec3f& origin, const osg::Quat& rot) override;
         MWWorld::RagdollStatus getNpcRagdollStatus(const Ptr& ptr) const override;
         bool throwPlayer(const MWWorld::Ptr& attacker, const osg::Vec3f& velocity) override;
         bool applyNpcKick(const MWWorld::Ptr& ptr, const osg::Vec3f& kick, const MWWorld::Ptr& attacker,

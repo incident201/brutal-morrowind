@@ -39,6 +39,8 @@ namespace MWPhysics
             JPH::Vec3 normal;
             JPH::Vec3 velocityA;
             JPH::Vec3 velocityB;
+            JPH::Quat rotA;
+            JPH::Quat rotB;
             float closingSpeed;
             float depth;
             bool fallingImpact;
@@ -481,8 +483,8 @@ namespace MWPhysics
             auto& queue = mQueues[shardIndex];
             std::lock_guard lock(queue.mutex);
             queue.contacts.push_back({ &a, &b, point, normal, a.GetLinearVelocity(),
-                b.GetLinearVelocity(), speed, manifold.mPenetrationDepth, falling, direct, sourceIntoActor, propNudge,
-                seq });
+                b.GetLinearVelocity(), a.GetRotation(), b.GetRotation(), speed, manifold.mPenetrationDepth, falling,
+                direct, sourceIntoActor, propNudge, seq });
         }
 
         std::atomic<std::uint64_t> mSequence{ 0 };

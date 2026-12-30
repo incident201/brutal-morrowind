@@ -572,18 +572,22 @@ namespace MWWorld
                 }();
                 if (surface.mHit && (surface.mPosition - hit.hitPos).length2() > 16.f * 16.f)
                     surface = {};
-                if (surface.mHit && !hit.worldTarget.isEmpty() && !surface.mObject.isEmpty()
-                    && surface.mObject != hit.worldTarget && hit.targetLayer != MWPhysics::Layers::CAMERA_ONLY)
+                if (surface.mHit && !hit.worldTarget.isEmpty() && hit.targetLayer != MWPhysics::Layers::CAMERA_ONLY
+                    && (surface.mObject.isEmpty() || surface.mObject != hit.worldTarget))
                     surface = {};
 
                 const MWWorld::Ptr struck = !surface.mObject.isEmpty() ? surface.mObject : hit.worldTarget;
                 const bool door = !struck.isEmpty() && struck.getClass().isDoor();
                 const bool terrain = surface.mTerrain || hit.targetLayer == MWPhysics::Layers::HEIGHTMAP;
+                const bool softFallback = !struck.isEmpty()
+                    && (struck.getType() == ESM::REC_CLOT || struck.getType() == ESM::REC_BOOK);
                 const std::string structure = !struck.isEmpty()
                     ? std::string(struck.getClass().getCorrectedModel(struck).value()) : std::string();
                 MWWorld::SurfaceMaterial material = MWWorld::classifySurface(surface.mTexture, structure,
                     door ? MWWorld::SurfaceMaterial::Wood
-                         : (terrain ? MWWorld::SurfaceMaterial::Earth : MWWorld::SurfaceMaterial::Stone));
+                         : (terrain ? MWWorld::SurfaceMaterial::Earth
+                                    : (softFallback ? MWWorld::SurfaceMaterial::Cloth
+                                                    : MWWorld::SurfaceMaterial::Stone)));
                 const osg::Vec3f point = surface.mHit ? surface.mPosition : hit.hitPos;
                 osg::Vec3f normal = surface.mHit ? surface.mNormal : hit.hitNormal;
                 if (normal.normalize() < 1e-4f)
@@ -591,39 +595,78 @@ namespace MWWorld
                 if (normal * flight > 0.f)
                     normal = -normal;
 
-                // A thin wall hanging or floor rug (CAMERA_ONLY or tapestry/banner/rug/carpet)
-                // backed immediately by stone or metal must not let a thrown weapon embed into stone.
+                // A thin static cloth wall hanging or floor rug (tapestry, banner, rug, carpet,
+                // curtain, drape) cannot support an embedded weapon on its own and must never
+                // let a weapon embed into stone/metal behind it.
                 bool thinOverlayOnHardSurface = false;
                 if (material == MWWorld::SurfaceMaterial::Cloth)
                 {
-                    static constexpr std::string_view overlayWords[]
-                        = { "tapestry", "tapestries", "banner", "banners", "rug", "rugs", "carpet", "carpets" };
-                    const bool isOverlay = hit.targetLayer == MWPhysics::Layers::CAMERA_ONLY
-                        || MWWorld::hasSurfaceToken(MWWorld::surfaceFileName(surface.mTexture), overlayWords)
-                        || MWWorld::hasSurfaceToken(MWWorld::surfaceFileName(structure), overlayWords);
-                    if (isOverlay)
+                    const bool holdableSoft = !struck.isEmpty()
+                        && (hit.targetDynamic || mPhysics->isDynamicObject(struck) || mPhysics->canHoldObject(struck));
+                    if (!holdableSoft)
                     {
-                        const auto backing = mPhysics->castRay(hit.hitPos - flight * 2.f, hit.hitPos + flight * 10.f,
-                            { hit.item, struck }, {}, MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR);
-                        if (backing.mHit)
+                        // If the struck object's own structural model is hard (e.g. a stone wall
+                        // mesh with a carpet/tapestry texture sub-mesh), reject immediately.
+                        const MWWorld::SurfaceMaterial modelMat
+                            = MWWorld::classifySurface({}, structure, MWWorld::SurfaceMaterial::Unknown);
+                        if (modelMat != MWWorld::SurfaceMaterial::Unknown && !MWWorld::takesMissiles(modelMat))
                         {
-                            auto backingSurface = [&] {
-                                ScopedNodeMask hideItem(itemNode, 0);
-                                ScopedNodeMask hideOverlay(
-                                    !struck.isEmpty() ? struck.getRefData().getBaseNode() : nullptr, 0);
-                                return mRendering->castRayForSurface(
-                                    backing.mHitPos - flight * 6.f, backing.mHitPos + flight * 12.f);
-                            }();
-                            const MWWorld::Ptr backObj = !backingSurface.mObject.isEmpty()
-                                ? backingSurface.mObject : backing.mHitObject;
-                            const std::string backModel = !backObj.isEmpty()
-                                ? std::string(backObj.getClass().getCorrectedModel(backObj).value()) : std::string();
-                            const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(
-                                backingSurface.mTexture, backModel, MWWorld::SurfaceMaterial::Stone);
-                            if (!MWWorld::takesMissiles(backMat))
+                            thinOverlayOnHardSurface = true;
+                            material = modelMat;
+                        }
+                        else
+                        {
+                            // Separate static cloth hanging/rug: probe behind it along both flight
+                            // and -normal (up to 28u) and only allow sticking if backed by a solid
+                            // missile-taking surface (e.g. wood). Ignore `struck` only when `struck`
+                            // itself is the cloth overlay, never ignoring a structural wall.
+                            std::vector<MWWorld::ConstPtr> backIgnore{ hit.item };
+                            const bool struckIsClothOverlay = !struck.isEmpty()
+                                && (hit.targetLayer == MWPhysics::Layers::CAMERA_ONLY
+                                    || modelMat == MWWorld::SurfaceMaterial::Cloth);
+                            if (struckIsClothOverlay)
+                                backIgnore.push_back(struck);
+                            const int backMask
+                                = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP;
+                            auto backing = mPhysics->castRay(
+                                point - flight * 2.f, point + flight * 28.f, backIgnore, {}, backMask);
+                            if (!backing.mHit)
+                                backing = mPhysics->castRay(
+                                    point + normal * 2.f, point - normal * 28.f, backIgnore, {}, backMask);
+                            if (!backing.mHit)
                             {
                                 thinOverlayOnHardSurface = true;
-                                material = backMat;
+                            }
+                            else
+                            {
+                                const osg::Vec3f probeDir = (backing.mHitPos - point).length2() > 1e-4f
+                                    ? [&] { osg::Vec3f d = backing.mHitPos - point; d.normalize(); return d; }()
+                                    : flight;
+                                auto backingSurface = [&] {
+                                    ScopedNodeMask hideItem(itemNode, 0);
+                                    ScopedNodeMask hideOverlay(
+                                        struckIsClothOverlay ? struck.getRefData().getBaseNode() : nullptr, 0);
+                                    return mRendering->castRayForSurface(
+                                        backing.mHitPos - probeDir * 6.f, backing.mHitPos + probeDir * 12.f);
+                                }();
+                                const MWWorld::Ptr backObj = !backingSurface.mObject.isEmpty()
+                                    ? backingSurface.mObject : backing.mHitObject;
+                                const bool backDoor = !backObj.isEmpty() && backObj.getClass().isDoor();
+                                const bool backTerrain = backingSurface.mTerrain
+                                    || backing.mCollisionGroup == MWPhysics::Layers::HEIGHTMAP;
+                                const std::string backModel = !backObj.isEmpty()
+                                    ? std::string(backObj.getClass().getCorrectedModel(backObj).value())
+                                    : std::string();
+                                const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(
+                                    backingSurface.mTexture, backModel,
+                                    backDoor ? MWWorld::SurfaceMaterial::Wood
+                                             : (backTerrain ? MWWorld::SurfaceMaterial::Earth
+                                                            : MWWorld::SurfaceMaterial::Stone));
+                                if (!MWWorld::takesMissiles(backMat))
+                                {
+                                    thinOverlayOnHardSurface = true;
+                                    material = backMat;
+                                }
                             }
                         }
                     }
@@ -631,8 +674,9 @@ namespace MWWorld
 
                 const float closingSpeed = std::max(0.f, -(hit.velocity * normal));
                 const bool grazing = std::abs(flight * normal) < 0.22f;
-                const osg::Quat curRot = itemNode ? itemNode->getAttitude() : osg::Quat();
-                const bool pointFirst = !itemNode || (curRot * hit.weaponAxis) * flight > 0.45f;
+                const osg::Quat curRot = hit.hasPreImpactRot
+                    ? hit.preImpactRot : (itemNode ? itemNode->getAttitude() : osg::Quat());
+                const bool pointFirst = (!hit.hasPreImpactRot && !itemNode) || (curRot * hit.weaponAxis) * flight > 0.45f;
 
                 if (hit.sharpWeapon && !thinOverlayOnHardSurface && MWWorld::takesMissiles(material)
                     && !grazing && pointFirst && speed >= 320.f)
@@ -672,23 +716,7 @@ namespace MWWorld
                             && ((door && !loadDoor) || hit.targetDynamic || mPhysics->isDynamicObject(struck)
                                 || mPhysics->canHoldObject(struck));
                         if (trackSurface)
-                        {
-                            mPhysics->excludeObjectCollision(movedItem, struck);
-                            std::erase_if(mStuckSurfaceWeapons, [&](const StuckSurfaceWeapon& existing) {
-                                return existing.weapon.ptrOrEmpty() == movedItem;
-                            });
-                            StuckSurfaceWeapon rec;
-                            rec.weapon = SafePtr(movedItem);
-                            rec.surface = SafePtr(struck);
-                            rec.weaponOrigin = origin;
-                            rec.weaponRot = stuckRot;
-                            if (const auto tm = mPhysics->getObjectTransform(struck))
-                            {
-                                rec.surfaceLastTransform = *tm;
-                                rec.hasSurfaceTransform = true;
-                            }
-                            mStuckSurfaceWeapons.push_back(std::move(rec));
-                        }
+                            registerStuckSurfaceWeapon(movedItem, struck, origin, stuckRot);
                     }
                     playSound(point, material == MWWorld::SurfaceMaterial::Wood ? "Brutal Arrow Wood" : "Brutal Arrow Flesh");
                 }
@@ -1244,7 +1272,7 @@ namespace MWWorld
 
     void World::updateWallPins()
     {
-        if (!mPhysics || mWallPins.empty())
+        if (!mPhysics || (mWallPins.empty() && mStuckSurfaceWeapons.empty()))
             return;
 
         for (auto it = mWallPins.begin(); it != mWallPins.end();)
@@ -1556,6 +1584,8 @@ namespace MWWorld
             }
             if (const auto curTm = mPhysics->getObjectTransform(surfPtr))
             {
+                if (mPhysics->isDynamicObject(surfPtr))
+                    mPhysics->excludeObjectCollision(weapon, surfPtr);
                 if (rec.hasSurfaceTransform)
                 {
                     const osg::Vec3d oldTrans = rec.surfaceLastTransform.getTrans();
@@ -1574,7 +1604,8 @@ namespace MWWorld
                         weapon = rec.weapon.ptrOrEmpty();
                         if (!weapon.isEmpty() && weapon.isInCell() && !weapon.mRef->isDeleted())
                         {
-                            mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
+                            if (mPhysics->getObject(weapon))
+                                mPhysics->stickDynamicObject(weapon, rec.weaponOrigin, rec.weaponRot);
                             mPhysics->excludeObjectCollision(weapon, surfPtr);
                         }
                     }
@@ -1697,12 +1728,39 @@ namespace MWWorld
         return true;
     }
 
+    void World::registerStuckSurfaceWeapon(
+        const Ptr& weapon, const Ptr& surface, const osg::Vec3f& origin, const osg::Quat& rot)
+    {
+        if (!mPhysics || weapon.isEmpty() || !weapon.isInCell() || weapon.mRef->isDeleted() || surface.isEmpty()
+            || !surface.isInCell() || surface.mRef->isDeleted())
+            return;
+        mPhysics->excludeObjectCollision(weapon, surface);
+        std::erase_if(mStuckSurfaceWeapons, [&](const StuckSurfaceWeapon& existing) {
+            return existing.weapon.ptrOrEmpty() == weapon;
+        });
+        StuckSurfaceWeapon rec;
+        rec.weapon = SafePtr(weapon);
+        rec.surface = SafePtr(surface);
+        rec.weaponOrigin = origin;
+        rec.weaponRot = rot;
+        if (const auto tm = mPhysics->getObjectTransform(surface))
+        {
+            rec.surfaceLastTransform = *tm;
+            rec.hasSurfaceTransform = true;
+        }
+        mStuckSurfaceWeapons.push_back(std::move(rec));
+    }
+
     bool World::isPinAttachment(const Ptr& item) const
     {
         if (item.getType() != ESM::REC_WEAP)
             return false;
+        const ESM::RefNum refNum = item.getCellRef().getRefNum();
         for (const auto& pin : mWallPins)
-            if (pin.weapon.id() == item.getCellRef().getRefNum())
+            if (pin.weapon.id() == refNum)
+                return true;
+        for (const auto& stuck : mStuckSurfaceWeapons)
+            if (stuck.weapon.id() == refNum)
                 return true;
         return false;
     }

@@ -8848,6 +8848,53 @@ namespace MWRender
         }
     }
 
+    namespace
+    {
+        std::optional<osg::Vec3f> getFirstPersonBowAimPoint(float minDist = 95.f)
+        {
+            auto world = MWBase::Environment::get().getWorld();
+            if (!world)
+                return std::nullopt;
+            MWRender::Camera* camera = world->getCamera();
+            if (!camera || camera->getMode() != MWRender::Camera::Mode::FirstPerson)
+                return std::nullopt;
+            const osg::Vec3f eye(camera->getViewPosition());
+            osg::Vec3f camFwd = camera->getOrient() * osg::Vec3f(0.f, 1.f, 0.f);
+            if (camFwd.normalize() < 1e-4f)
+                return std::nullopt;
+            const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
+            auto* rendering = world->getRenderingManager();
+            if (!rendering)
+                return std::nullopt;
+            const auto aim = rendering->castCameraToViewportRay(0.5f, 0.5f, maxRange, true);
+            float aimDist = 4096.f;
+            if (aim.mHit)
+            {
+                const float hitDist = (aim.mHitPointWorld - eye) * camFwd;
+                if (hitDist > 1.f)
+                    aimDist = std::clamp(hitDist, minDist, maxRange);
+            }
+            return eye + camFwd * aimDist;
+        }
+
+        osg::Vec3f rotateDirectionToward(const osg::Vec3f& fromDir, const osg::Vec3f& toDir, float weight, float maxRad)
+        {
+            if (weight <= 1e-4f)
+                return fromDir;
+            const float dot = std::clamp(fromDir * toDir, -1.f, 1.f);
+            const float angle = std::acos(dot);
+            if (angle < 1e-4f)
+                return fromDir;
+            const float applyAngle = std::min(angle, maxRad) * std::clamp(weight, 0.f, 1.f);
+            osg::Vec3f axis = fromDir ^ toDir;
+            if (axis.normalize() < 1e-4f)
+                return fromDir;
+            osg::Vec3f out = osg::Quat(applyAngle, axis) * fromDir;
+            out.normalize();
+            return out;
+        }
+    }
+
     void NpcAnimation::fitBowArm()
     {
         if (!mArrowMount || mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
@@ -8919,6 +8966,33 @@ namespace MWRender
         const osg::Vec3f pEl = wForearm.getTrans();
         const osg::Vec3f pHa = wHand.getTrans();
 
+        // Steer the bow hand and bow gently onto the player's crosshair sightline as the draw
+        // completes so the arrow shaft stays seated on the bow rest while pointing at the reticle.
+        osg::Vec3f pHaTarget = pHa;
+        osg::Quat qBowAim;
+        if (const auto nockOpt = getBowNockWorld())
+        {
+            if (const auto restOpt = getBowRestWorld())
+            {
+                if (const auto aimPt = getFirstPersonBowAimPoint(95.f))
+                {
+                    osg::Vec3f rawDir = *restOpt - *nockOpt;
+                    const float restDist = rawDir.normalize();
+                    osg::Vec3f aimDir = *aimPt - *nockOpt;
+                    if (restDist > 4.f && aimDir.normalize() > 1e-3f)
+                    {
+                        const osg::Vec3f alignedDir = rotateDirectionToward(rawDir, aimDir, w, osg::DegreesToRadians(12.f));
+                        osg::Vec3f restShift = (*nockOpt + alignedDir * restDist) - *restOpt;
+                        const float shiftLen = restShift.length();
+                        if (shiftLen > 6.5f)
+                            restShift *= (6.5f / shiftLen);
+                        pHaTarget = pHa + restShift;
+                        qBowAim.makeRotate(rawDir, alignedDir);
+                    }
+                }
+            }
+        }
+
         // Shift the left shoulder slightly outward (closer to true shoulder width) at full draw
         // so the straightened left sleeve clears the arrow fletching and bowstring cleanly.
         const float actorYaw = mPtr.getRefData().getPosition().rot[2];
@@ -8926,7 +9000,7 @@ namespace MWRender
         const osg::Vec3f pSh = pShOrig + leftDir * (2.6f * w);
 
         osg::Vec3f dShEl = pEl - pShOrig;
-        osg::Vec3f dStraight = pHa - pSh;
+        osg::Vec3f dStraight = pHaTarget - pSh;
         if (dShEl.normalize() < 1e-3f || dStraight.normalize() < 1e-3f)
             return;
 
@@ -8985,7 +9059,7 @@ namespace MWRender
         const osg::Matrixf mBowOrig = bowBone->getMatrix();
         const osg::Vec3f gripLocal(0.5f, 3.6f, -0.10f);
         const osg::Vec3f pGripNew = (gripLocal * mBowOrig) * wHandNew;
-        osg::Matrixf wBowNew = wBow;
+        osg::Matrixf wBowNew = rotateWorldInPlace(wBow, qBowAim);
         wBowNew.setTrans(0.f, 0.f, 0.f);
         wBowNew.setTrans(pGripNew - osg::Matrixf::transform3x3(gripLocal, wBowNew));
         const osg::Matrixf mBowNew = wBowNew * osg::Matrixf::inverse(wHandNew);
@@ -9074,6 +9148,21 @@ namespace MWRender
                         forward = held * (1.f - onBow) + forward * onBow;
                         if (forward.normalize() < 1e-3f)
                             validForward = false;
+                    }
+                    if (validForward && !mNpcBowEquipped && mViewMode == VM_FirstPerson
+                        && mViewmodelSet == BrutalViewmodel_Bow && maxAttack > pull && time >= pull)
+                    {
+                        const float u = std::clamp((time - pull) / (maxAttack - pull), 0.f, 1.f);
+                        const float aimW = u * u * (3.f - 2.f * u);
+                        if (aimW > 1e-4f)
+                        {
+                            if (const auto aimPt = getFirstPersonBowAimPoint(95.f))
+                            {
+                                osg::Vec3f aimDir = *aimPt - nock;
+                                if (aimDir.normalize() > 1e-3f)
+                                    forward = rotateDirectionToward(forward, aimDir, aimW, osg::DegreesToRadians(6.f));
+                            }
+                        }
                     }
                     if (validForward)
                     {

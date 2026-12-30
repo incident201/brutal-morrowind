@@ -160,6 +160,7 @@ namespace MWMechanics
         bool mBrutalStrikeCommitted = false;
         bool mBrutalCombatAction = false;
         bool mBrutalCarryingObject = false; // Player is gripping/throwing a physics world object.
+        bool mBrutalThrowWindup = false; // Player is winding up a held-object throw (RMB cancels instead of inventory).
         bool mBrutalBlockRequested = false; // Player is holding the block control (Lua).
         bool mBrutalBlockRaised = false; // Controller-owned: the shield is up this frame.
         bool mBrutalBlockImpact = false; // A blow landed on the raised shield; consumed by the controller.

@@ -288,6 +288,8 @@ namespace MWPhysics
         MWWorld::Ptr worldTarget;
         int targetLayer = 0;
         bool targetDynamic = false;
+        osg::Quat preImpactRot;
+        bool hasPreImpactRot = false;
     };
 
     struct DynamicObjectImpact
@@ -482,7 +484,7 @@ namespace MWPhysics
 
         /// Apply new positions to actors
         void moveActors();
-        void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
+        osg::Vec3f applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         float getDynamicMass(const MWWorld::ConstPtr& ptr) const;
         // Keep the ticket alive until the item is inserted or the transfer is abandoned.

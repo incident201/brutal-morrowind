@@ -73,6 +73,8 @@
 #include "../mwbase/scriptmanager.hpp"
 #include "../mwbase/soundmanager.hpp"
 #include "../mwbase/statemanager.hpp"
+#include "../mwmechanics/brutaloptions.hpp"
+#include "../mwmechanics/combat.hpp"
 #include "../mwbase/windowmanager.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
@@ -3444,7 +3446,29 @@ namespace MWWorld
         // the projectile. So we cast a 1-yard-length ray from shooter to launch position and check if there are
         // collisions in this area.
         // TODO: as a better solutuon we should handle projectiles during physics update, not during world update.
-        const osg::Vec3f forward = orient * osg::Vec3f(0, 1, 0);
+        osg::Vec3f forward = orient * osg::Vec3f(0, 1, 0);
+        const bool physical = MWMechanics::physicalProjectiles();
+        const auto* projType = projectile.getType() == ESM::Weapon::sRecordId
+            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
+            : nullptr;
+        const bool thrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
+        const bool missileAmmo = projType != nullptr
+            && (projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow
+                || projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt);
+        if (physical && missileAmmo && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
+            && !MWBase::Environment::get().getWindowManager()->isGuiMode()
+            && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
+        {
+            const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
+            const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, maxRange, true);
+            if (aim.mHit && (aim.mHitObject.isEmpty()
+                    || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject())))
+            {
+                osg::Vec3f toAim = aim.mHitPointWorld - worldPos;
+                if (toAim.normalize() >= 12.f && toAim * forward > 0.80f)
+                    forward = toAim;
+            }
+        }
         const osg::Vec3f sourcePos = worldPos - forward * 64.f;
 
         // For AI actors, get combat targets to use in the ray cast. Only those targets will return a positive hit
@@ -3464,13 +3488,8 @@ namespace MWWorld
             promoteUntouchedPropsInBoxes({ { lo - pad, hi + pad } });
         }
 
-        const bool physical = MWMechanics::physicalProjectiles();
         const auto waterHeight = mPhysics->getWaterHeight();
         const bool startUnderwater = physical && waterHeight && worldPos.z() < *waterHeight;
-        const auto* projType = projectile.getType() == ESM::Weapon::sRecordId
-            ? MWMechanics::getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)
-            : nullptr;
-        const bool thrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
         const float airLaunchSpeed = speed;
         if (startUnderwater)
             speed *= MWPhysics::getProjectileWaterProfile(thrown).mLaunchSpeedScale;
