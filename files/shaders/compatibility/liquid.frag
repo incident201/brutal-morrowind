@@ -16,6 +16,27 @@ varying vec2 shapeUv;
 #if @liquidPass == 4
 varying vec4 wetState;
 varying vec4 footprint;
+
+// Evaluate smooth angular harmonics without a seam at +/- pi. A pool has
+// a few broad lobes. A tiny bead needs a much simpler, rounded silhouette.
+vec2 turn(vec2 a, vec2 b)
+{
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+float poolDistance(vec2 uv, float phase)
+{
+    float r = length(uv);
+    vec2 a = uv / max(r, 0.0001);
+    vec2 b = turn(a, a);
+    vec2 c = turn(a, b);
+    vec2 e = turn(b, c);
+    vec2 g = turn(b, e);
+    vec2 axis = vec2(cos(phase), sin(phase));
+    float broad = 0.092 * dot(b, axis) + 0.065 * dot(c, axis.yx);
+    float lobes = (0.054 + 0.013 * axis.y) * dot(e, turn(axis, axis)) + 0.024 * g.y;
+    return r / (0.955 + broad + lobes);
+}
 #endif
 
 void main()
@@ -35,17 +56,11 @@ void main()
     float tip = footprint.z;
     float front = halfLength * mix(1.0, 2.0 * footprint.y - 1.0, tip);
     vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip : shapeUv.x, shapeUv.y);
-    if (!trail)
-        uv.y *= 1.12 + 0.22 * sin(phase * 2.0);
-    // A broken meniscus and a thicker leading edge on a running film.
+    // Round the advancing tip. The static edge is pinned to the wet surface.
     float reach = trail ? 0.54 + 0.46 * tip * smoothstep(front - 0.66, front, shapeUv.x) :
         0.23 + 0.77 * wetState.z;
-    float wave = sin(shapeUv.x * 6.7 + phase) * sin(shapeUv.y * 5.3 - phase);
-    float edge = 0.13 * wave + 0.085 * sin(shapeUv.x * 3.0 - shapeUv.y * 2.0 + phase)
-        + 0.06 * sin(16.0 * shapeUv.y + 11.0 * shapeUv.x + wave * 2.0)
-        + 0.027 * sin(28.0 * shapeUv.y - 51.0 * shapeUv.x + phase);
-    float d = length(uv) / reach + edge * (trail ? 0.39 : 1.0);
-    float aa = clamp(fwidth(d), 0.025, 0.22);
+    float d = (trail ? length(uv) : poolDistance(uv, phase)) / reach;
+    float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
     float coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
     if (trail)
     {
@@ -54,7 +69,7 @@ void main()
         coverage *= 1.0 - (1.0 - tip) * smoothstep(halfLength - join, halfLength + join, shapeUv.x);
     }
     float moisture = optics.w * (1.0 - smoothstep(0.03, 0.8, age));
-    float rim = smoothstep(0.76, 0.99, d);
+    float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
     N = normalize(N);
     if (dot(N,V) < 0.0)
         N = -N;
@@ -66,17 +81,18 @@ void main()
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
     vec3 B = cross(N, T);
-    N = normalize(N + (T * uv.x + B * uv.y) * (rim * 0.19 * moisture)
-        + (T * wave + B * edge) * (0.055 * moisture));
+    float wave = sin(shapeUv.x * 3.1 + phase) * cos(shapeUv.y * 2.7 - phase);
+    N = normalize(N + (T * uv.x + B * uv.y) * (rim * 0.16 * moisture)
+        + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), 1.0, diffuse, ambient, specular);
     vec3 reflection = ambient + sun.diffuse.rgb * 0.45;
-    color = tint.rgb * (ambient + diffuse) * (0.32 - 0.16 * moisture);
-    color += (specular * 1.35 + reflection * (0.055 + 0.65 * fresnel + 0.13 * rim)) * moisture;
+    color = tint.rgb * (ambient + diffuse) * (0.27 - 0.11 * moisture);
+    color += (specular * 1.35 + reflection * (0.055 + 0.73 * fresnel + 0.042 * rim)) * moisture;
     color += tint.rgb * optics.y + vec3(1.5, 0.37, 0.03) * glow * (1.0 + 0.14 * wave);
     float fade = 1.0 - smoothstep(0.44, 1.0, age);
-    opacity *= coverage * max(fade, glow) * (0.53 + 0.23 * moisture + 0.17 * rim);
+    opacity *= coverage * max(fade, glow) * (0.53 + 0.21 * moisture);
     opacity = min(1.0, opacity * (1.0 + 0.55 * glow));
 #elif @liquidPass == 2
     vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5);

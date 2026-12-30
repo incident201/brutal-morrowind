@@ -500,10 +500,13 @@ namespace MWRender
                 const auto& e = decal.wetting;
                 const auto& spot = e.spot;
                 const auto& m = *spot.material;
-                const float size = std::min(spot.size, decal.scale * .82f);
-                const osg::Vec4f tint(m.color, m.opacity);
-                const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
                 const float phase = float(spot.seed % 1024) * .006135923f;
+                // Thin splatter beads up on the surface. Vary the contact
+                // angle rather than giving every fleck a full pool's opacity.
+                const float spread = e.small ? .76f + .23f * std::cos(phase * 7) : 1.f;
+                const float size = spread * std::min(spot.size, decal.scale * .82f);
+                const osg::Vec4f tint(m.color, m.opacity * (e.small ? .72f : 1.f));
+                const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
                 // Negative phase marks an interior segment. Only the leading
                 // end of a connected trail should carry a rounded meniscus.
                 const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, decal.continued ? -1.f - phase : phase);
