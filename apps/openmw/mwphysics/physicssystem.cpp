@@ -483,9 +483,10 @@ namespace MWPhysics
                 return layer == ObjectLayers::ACTOR || layer == ObjectLayers::RAGDOLL;
             }
         };
+        constexpr std::size_t bodyBudget = 96;
         struct Candidates final : JPH::CollideShapeBodyCollector
         {
-            std::array<JPH::BodyID, 96> ids;
+            std::array<JPH::BodyID, bodyBudget> ids;
             std::size_t count = 0;
             void AddHit(const JPH::BodyID& id) override
             {
@@ -500,6 +501,16 @@ namespace MWPhysics
             box, found, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Actors{});
         // Release the broad-phase tree before acquiring any body locks.
         truncated = found.count == found.ids.size();
+        if (storage.empty())
+        {
+            truncated = found.count != 0;
+            return {};
+        }
+        // Jolt traversal order changes as bodies move. When the search
+        // margin contains a crowd, favour hulls near the query centre.
+        // The hull is only a priority hint, never a contact surface.
+        const bool rank = found.count > storage.size();
+        std::array<float, bodyBudget> distances;
         std::size_t count = 0;
         for (std::size_t i = 0; i < found.count; ++i)
         {
@@ -514,17 +525,29 @@ namespace MWPhysics
             if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
                 continue;
             const bool ragdoll = body.GetObjectLayer() == ObjectLayers::RAGDOLL;
+            const float distance = rank ? body.GetWorldSpaceBounds().GetSqDistanceTo(box.GetCenter()) : 0.f;
             auto filled = storage.first(count);
             auto it = std::ranges::find(filled, ptr, &ActorCandidate::actor);
             if (it != filled.end())
+            {
                 it->ragdoll |= ragdoll;
-            else if (count < storage.size())
-                storage[count++] = { ptr, ragdoll };
-            else
+                auto& nearest = distances[it - filled.begin()];
+                nearest = std::min(nearest, distance);
+                continue;
+            }
+            auto slot = count;
+            if (count == storage.size())
             {
                 truncated = true;
-                break;
+                auto farthest = std::max_element(distances.begin(), distances.begin() + count);
+                if (distance >= *farthest)
+                    continue;
+                slot = farthest - distances.begin();
             }
+            else
+                ++count;
+            distances[slot] = distance;
+            storage[slot] = { ptr, ragdoll };
         }
         return storage.first(count);
     }
