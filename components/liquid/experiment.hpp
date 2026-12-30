@@ -24,6 +24,7 @@ namespace Liquid
         std::string execute(std::string_view args, std::optional<Aim> aim);
         std::string stats() const;
         void clear();
+        void unload(float minX, float minY, float maxX, float maxY);
         bool idle() const { return mPending.empty() && mSimulation.empty(); }
         unsigned pending() const { return static_cast<unsigned>(mPending.size()); }
         bool overlay() const { return mOverlay; }

@@ -20,6 +20,7 @@ namespace MWRender
     public:
         LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders);
         void clear();
+        void removeCell(const MWWorld::CellStore& store);
         std::string command(std::string_view args, const Camera& camera, float nearClip);
         void repeat(int scan, const Camera& camera, float nearClip);
         void update(float dt, const Camera& camera, float nearClip);

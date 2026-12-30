@@ -124,6 +124,15 @@ namespace Liquid
         mSimulation.clear();
     }
 
+    void Experiment::unload(float minX, float minY, float maxX, float maxY)
+    {
+        std::erase_if(mPending, [&](const Command& cmd) {
+            const auto& p = cmd.aim.eye;
+            return p.x() >= minX && p.x() < maxX && p.y() >= minY && p.y() < maxY;
+        });
+        mSimulation.unload(minX, minY, maxX, maxY);
+    }
+
     std::string Experiment::help(std::string_view command)
     {
         std::string result;
@@ -172,12 +181,14 @@ namespace Liquid
         const auto& c = s.counters();
         std::string result = std::format(
             "{} drops, {} spray, {} mist, {} links, {} crowns, {} sources, {} pending\n"
-            "{:.1f} ml emitted, {:.1f} flying, {:.1f} dispersed, {:.1f} rejected\n"
-            "{} spheres, {} rays, {:.3f} ms, {} query limits\n"
+            "{} pools / {} marks, {} merged / {} evicted, {} flow samples\n"
+            "{:.1f} ml emitted, {:.1f} flying, {:.1f} on surfaces, {:.1f} dried, {:.1f} dispersed, {:.1f} rejected\n"
+            "{} spheres, {} rays ({} support), {:.3f} ms, {} query limits\n"
             "Contacts (static / terrain / door / prop / actor / ragdoll / water / invalid)",
             s.drops().size(), s.fine().size(), s.mist().size(), s.links().size(), s.crowns().size(), s.sources().size(),
-            pending(), c.emitted, s.flying(), c.dispersed, c.rejected, c.spheres, c.rays, c.queryMs,
-            c.sphereLimit + c.rayLimit);
+            pending(), s.patches().size(), s.marks().size(), c.merged, c.evicted, c.flowSamples, c.emitted, s.flying(),
+            c.deposited, c.dried, c.dispersed, c.rejected, c.spheres, c.rays, c.support, c.queryMs,
+            c.sphereLimit + c.rayLimit + c.supportLimit);
         for (std::size_t i = 1; i < c.hits.size(); ++i)
             result += std::format(" {}", c.hits[i]);
         return result;

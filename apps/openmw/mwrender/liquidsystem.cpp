@@ -147,6 +147,18 @@ namespace MWRender
         mRenderer.hide();
     }
 
+    void LiquidSystem::removeCell(const MWWorld::CellStore& store)
+    {
+        if (mExperiment.idle() || !store.isExterior())
+            return;
+        const auto location = store.getCell()->getExteriorCellLocation();
+        const auto p = ESM::indexToPosition(location);
+        const auto size = ESM::getCellSize(location.mWorldspace);
+        mExperiment.unload(p.x(), p.y(), p.x() + size, p.y() + size);
+        if (mExperiment.idle())
+            mRenderer.hide();
+    }
+
     std::string LiquidSystem::command(std::string_view args, const Camera& camera, float nearClip)
     {
         if (args.starts_with("bind "))
