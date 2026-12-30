@@ -424,6 +424,7 @@ namespace MWMechanics
     {
         if (mPtr == getPlayer())
             endBrutalAdrenalineClash(mPtr, "cancelled");
+        mPendingAdrenalineCounter.reset();
         finalizeMeleeStroke(true);
         cancelBrutalCombo();
         cancelBrutalWeaponWipe();
@@ -3049,7 +3050,7 @@ namespace MWMechanics
 
                 const float releaseSpeed = (mPtr == getPlayer()
                     && mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineClashCountered)
-                    ? weapSpeed * 0.72f
+                    ? std::clamp(weapSpeed * 0.72f, 0.62f, 0.88f)
                     : weapSpeed;
                 mAnimation->disable(mCurrentWeapon);
                 playBlendedAnimation(mCurrentWeapon, priorityWeapon, attackMask, false, releaseSpeed,
@@ -4236,6 +4237,7 @@ namespace MWMechanics
                     movestate = CharState_None;
                 refreshCurrentAnims(idlestate, movestate, jumpstate, forceWeapon);
                 sprintReset.reset();
+                updatePendingAdrenalineCounter(duration);
                 updateBrutalNpcAction();
                 updateBrutalShieldBlock(duration);
                 updateIdleStormState(inwater);

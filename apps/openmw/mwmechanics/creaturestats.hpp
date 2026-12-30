@@ -142,6 +142,7 @@ namespace MWMechanics
         bool mBrutalAdrenalineStrikeActive = false;
         uint64_t mBrutalAdrenalineClashId = 0;
         bool mBrutalAdrenalineClashCountered = false;
+        bool mBrutalAdrenalineClashGuard = false;
         bool mBrutalCombatAction = false;
         bool mBrutalCarryingObject = false; // Player is gripping/throwing a physics world object.
         bool mBrutalThrowWindup = false; // Player is winding up a held-object throw (RMB cancels instead of inventory).

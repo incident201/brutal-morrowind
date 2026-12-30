@@ -2090,19 +2090,26 @@ namespace MWMechanics
             const bool backOk = allowBack && clear(-toAttacker, 74.f);
             const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
             const bool wideSlash = attackerStats.mBrutalAttackKind == ESM::Weapon::AT_Slash;
-            if (backOk && wideSlash && Misc::Rng::rollProbability(world->getPrng()) < 0.40f
+            const bool isThrust = attackerStats.mBrutalAttackKind == ESM::Weapon::AT_Thrust;
+            // Against a wide horizontal slash, stepping back clears the entire arc cleanly.
+            // Against a thrust or overhead chop, sidestepping off the centerline works far better
+            // than backing straight along the thrust line.
+            if (backOk && wideSlash && Misc::Rng::rollProbability(world->getPrng()) < 0.62f
                 && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
                 return true;
             if (leftOk || rightOk)
             {
                 // Against a right-to-left horizontal slash, stepping to the defender's left (behind
-                // the blade's entry) or back clears the arc fastest without moving along the sweep.
-                const float leftBias = wideSlash ? (attackerStats.mBrutalSlashRight ? 0.70f : 0.30f) : 0.50f;
+                // the blade's entry) clears the arc fastest without moving along the sweep.
+                const float leftBias = wideSlash ? (attackerStats.mBrutalSlashRight ? 0.75f : 0.25f) : 0.50f;
                 const bool pickLeft = leftOk && (!rightOk || Misc::Rng::rollProbability(world->getPrng()) < leftBias);
                 const BrutalNpcAction act = pickLeft ? BrutalNpcAction::DodgeLeft : BrutalNpcAction::DodgeRight;
                 if (mech->tryStartBrutalNpcCounterAction(victim, attacker, act))
                     return true;
             }
+            if (backOk && !isThrust
+                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
+                return true;
             if (backOk
                 && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
                 return true;
@@ -2134,8 +2141,7 @@ namespace MWMechanics
             MWBase::Environment::get().getLuaManager()->adrenalineClashEnd(player, clashId, reason);
     }
 
-    bool tryBeginBrutalAdrenalineReleaseCounter(
-        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit)
+    bool shouldBeginBrutalAdrenalineReleaseCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
     {
         const float chance = getBrutalAdrenalineCounterChance(victim, attacker);
         if (chance <= 0.f)
@@ -2144,28 +2150,71 @@ namespace MWMechanics
         const float releaseChance = std::min(0.85f, chance);
         if (Misc::Rng::rollProbability(world->getPrng()) >= releaseChance)
             return false;
+        return canAttemptActiveAdrenalineCounter(attacker, victim);
+    }
+
+    bool executeBrutalAdrenalineReleaseCounter(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit)
+    {
+        if (attacker.isEmpty() || victim.isEmpty() || !victim.isInCell() || !victim.getClass().isActor()
+            || victim.getClass().getCreatureStats(victim).isDead())
+            return false;
         if (!canAttemptActiveAdrenalineCounter(attacker, victim))
             return false;
+        auto world = MWBase::Environment::get().getWorld();
 
         auto mech = MWBase::Environment::get().getMechanicsManager();
         auto& victimStats = victim.getClass().getCreatureStats(victim);
+        if (!victimStats.getAiSequence().isInCombat())
+            mech->actorAttacked(victim, attacker);
         const bool drawn = victimStats.getDrawState() == DrawState::Weapon;
         bool carriesShield = false, twoHanded = false;
         inspectVictimHands(victim, carriesShield, twoHanded);
 
-        // Inside full 0.10x slow-motion, pace the counter gently (~0.15-0.195x real time) so
-        // both player and defender visibly move in slow-mo while the counter still arrives first.
-        const float targetContact = std::clamp((playerTimeToHit / 0.72f) * 0.76f, 0.19f, 0.25f);
+        // Inside full 0.10x slow-motion, target breaker contact ahead of the incoming blade
+        // (playerTimeToHit already accounts for weapon speed and clash pacing).
+        const float targetContact = std::clamp(playerTimeToHit * 0.64f, 0.15f, 0.21f);
         const float victimStr = victimStats.getAttribute(ESM::Attribute::Strength).getModified();
         const bool canTryGrab = !carriesShield && victimStr >= BrutalGrab::MinimumStrength;
         const bool unarmed = !victim.getClass().hasInventoryStore(victim)
             || victim.getClass().getInventoryStore(victim).getSlot(MWWorld::InventoryStore::Slot_CarriedRight)
                 == victim.getClass().getInventoryStore(victim).end();
+        const int attackKind = attacker.getClass().getCreatureStats(attacker).mBrutalAttackKind;
+        const bool isSlash = attackKind == ESM::Weapon::AT_Slash;
+        const bool isThrust = attackKind == ESM::Weapon::AT_Thrust;
+        const float distBounds = getDistanceToBounds(attacker, victim);
+        const bool closeRange = distBounds <= 38.f;
+        const bool canShoulder = !carriesShield && victimStr >= 75.f;
+
+        const auto tryGuard = [&]() {
+            return mech->tryRaiseBrutalNpcGuard(victim, 1.05, false, true);
+        };
+        const auto tryKickOrCloseBreaker = [&]() {
+            // At point-blank against a horizontal slash, a slow leg kick extends the shin straight
+            // into the blade arc; prefer a fast shoulder check / palm shove in close quarters.
+            if (closeRange && isSlash)
+            {
+                if (canShoulder
+                    && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShoulderBash, targetContact))
+                    return true;
+                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::Shove, targetContact))
+                    return true;
+            }
+            if (closeRange && canShoulder && Misc::Rng::rollProbability(world->getPrng()) < 0.45f
+                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShoulderBash, targetContact))
+                return true;
+            if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                return true;
+            if (canShoulder
+                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShoulderBash, targetContact))
+                return true;
+            return false;
+        };
 
         const float roll = Misc::Rng::rollProbability(world->getPrng());
 
-        // High-strength shieldless fighter: occasional grab (~25% armed, ~55% unarmed/sheathed).
-        const float grabPref = (!drawn || unarmed) ? 0.55f : 0.25f;
+        // High-strength shieldless fighter: grab shines unarmed/sheathed or at close range.
+        const float grabPref = (!drawn || unarmed) ? 0.60f : closeRange ? 0.28f : 0.16f;
         if (canTryGrab && roll < grabPref && mech->tryStartAdrenalineCounterGrab(victim, attacker, targetContact))
             return true;
 
@@ -2173,54 +2222,87 @@ namespace MWMechanics
         {
             if (carriesShield)
             {
-                // Shield-bearer: balanced mix of shield bash, genuine shield raise, and rare sidestep.
-                if (roll < 0.45f
+                // Shield-bearer: react to attack geometry — against thrusts, shield block and
+                // lateral sidestep shine; against chops/slashes, mix shield block and shield bash.
+                if (isThrust)
+                {
+                    if (roll < 0.50f && tryGuard())
+                        return true;
+                    if (roll < 0.80f && tryStartAdrenalineDodge(attacker, victim, false))
+                        return true;
+                    if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShieldBash, targetContact))
+                        return true;
+                    if (tryGuard())
+                        return true;
+                    return tryStartAdrenalineDodge(attacker, victim, true);
+                }
+                if (roll < 0.48f && tryGuard())
+                    return true;
+                if (roll < 0.88f
                     && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShieldBash, targetContact))
                     return true;
-                if (roll < 0.88f && !victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                if (tryGuard())
                     return true;
                 if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::ShieldBash, targetContact))
-                    return true;
-                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
                     return true;
                 return tryStartAdrenalineDodge(attacker, victim, true);
             }
 
-            // Shieldless armed fighter: mix IK weapon guard (2H/1H blade parry with real
-            // blade-on-blade WeaponSweep contact), melee kick, and slow-mo dodge.
-            if (twoHanded)
+            // Shieldless armed fighter (2H/2W and 1H): match counter to incoming attack geometry!
+            // - Chop: blade is high overhead -> IK weapon parry & kick both excel.
+            // - Slash: horizontal arc -> flank-tracking IK weapon parry & backstep/side dodge excel;
+            //   close-range breakers use ShoulderBash instead of sticking a leg into the blade.
+            // - Thrust: narrow point lunge -> lateral sidestep excels, backed by cross-axis IK parry.
+            if (isThrust)
             {
-                if (roll < 0.55f && !victimStats.mBrutalBlockRaised
-                    && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                if (roll < 0.52f && tryStartAdrenalineDodge(attacker, victim, false))
                     return true;
-                if (roll < 0.80f
-                    && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                if (roll < 0.86f && tryGuard())
                     return true;
-                if (tryStartAdrenalineDodge(attacker, victim, true))
+                if (tryKickOrCloseBreaker())
                     return true;
-                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                if (tryGuard())
                     return true;
-                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
-                    return true;
+                return tryStartAdrenalineDodge(attacker, victim, true);
             }
-            else
+            if (isSlash)
             {
-                if (roll >= 0.72f && tryStartAdrenalineDodge(attacker, victim, true))
+                const float parryWeight = twoHanded ? 0.58f : 0.50f;
+                const float dodgeCutoff = twoHanded ? 0.84f : 0.80f;
+                if (roll < parryWeight && tryGuard())
                     return true;
-                if (roll >= 0.48f && !victimStats.mBrutalBlockRaised
-                    && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                if (roll < dodgeCutoff && tryStartAdrenalineDodge(attacker, victim, true))
                     return true;
-                if (mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::MeleeKick, targetContact))
+                if (tryKickOrCloseBreaker())
                     return true;
-                if (!victimStats.mBrutalBlockRaised && mech->tryRaiseBrutalNpcGuard(victim, 1.05, false))
+                if (tryGuard())
                     return true;
-                if (tryStartAdrenalineDodge(attacker, victim, true))
-                    return true;
+                return tryStartAdrenalineDodge(attacker, victim, true);
             }
+            // Chop (or other overhead strike):
+            const float parryWeight = twoHanded ? 0.52f : 0.44f;
+            const float kickCutoff = twoHanded ? 0.84f : 0.78f;
+            if (roll < parryWeight && tryGuard())
+                return true;
+            if (roll < kickCutoff && tryKickOrCloseBreaker())
+                return true;
+            if (tryStartAdrenalineDodge(attacker, victim, true))
+                return true;
+            if (tryGuard())
+                return true;
+            if (tryKickOrCloseBreaker())
+                return true;
         }
         if (canTryGrab && mech->tryStartAdrenalineCounterGrab(victim, attacker, targetContact))
             return true;
         return false;
+    }
+
+    bool tryBeginBrutalAdrenalineReleaseCounter(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit)
+    {
+        return shouldBeginBrutalAdrenalineReleaseCounter(attacker, victim)
+            && executeBrutalAdrenalineReleaseCounter(attacker, victim, playerTimeToHit);
     }
 
     void interruptPlayerAdrenalineStrike(const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty)

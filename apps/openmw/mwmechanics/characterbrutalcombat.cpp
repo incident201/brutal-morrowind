@@ -46,6 +46,7 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/inventorystore.hpp"
 
@@ -103,25 +104,83 @@ namespace MWMechanics
             || victim.getClass().getCreatureStats(victim).isDead())
             return;
 
-        float playerTimeToHit = 0.22f;
+        float rawSpan = 0.22f;
         if (mAnimation && !mCurrentWeapon.empty())
         {
             const std::string prefix = mCurrentWeapon + ": " + getAttackAnimationType();
             const float maxAtk = mAnimation->getTextKeyTime(prefix + " max attack");
             const float hitT = mAnimation->getTextKeyTime(prefix + " hit");
             if (maxAtk >= 0.f && hitT > maxAtk)
-                playerTimeToHit = std::clamp(hitT - maxAtk, 0.14f, 0.45f);
+                rawSpan = hitT - maxAtk;
         }
+        const float weapSpeed = mWeapon.getType() == ESM::Weapon::sRecordId
+            ? std::max(0.5f, mWeapon.get<ESM::Weapon>()->mBase->mData.mSpeed) : 1.f;
+        // Match the normalized clash release speed (clamp(weapSpeed * 0.72, 0.62, 0.88)) so fast
+        // blades still feel snappier than heavy claymores without outrunning physical counters.
+        const float clashReleaseSpeed = std::clamp(weapSpeed * 0.72f, 0.62f, 0.88f);
+        const float playerTimeToHit = std::clamp(rawSpan / clashReleaseSpeed, 0.16f, 0.45f);
+
+        // Keep the player's attack kind in sync before selecting a context-aware counter.
+        stats.mBrutalAttackKind = mAttackType == "chop" ? ESM::Weapon::AT_Chop
+            : mAttackType == "thrust"                   ? ESM::Weapon::AT_Thrust
+                                                        : ESM::Weapon::AT_Slash;
 
         // Enter release slow-motion clash immediately for any adrenaline melee strike aimed at
-        // an enemy in range, and give eligible strong enemies a fair physical counter window.
+        // an enemy in range. Defer starting the NPC's counter animation by 1-2 frames until
+        // slow-motion timescale (< 0.5x) actually engages so 0% of the guard crossfade or
+        // counter windup burns at 1.0x full speed!
         stats.mBrutalPowerCounter = {};
         stats.mBrutalPowerCounter.token = armed.token;
         stats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
         stats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(mWeapon);
+        mPendingAdrenalineCounter.reset();
         beginBrutalAdrenalineClash(mPtr, victim);
-        stats.mBrutalAdrenalineClashCountered
-            = tryBeginBrutalAdrenalineReleaseCounter(mPtr, victim, playerTimeToHit);
+        if (shouldBeginBrutalAdrenalineReleaseCounter(mPtr, victim))
+        {
+            // Always defer to updatePendingAdrenalineCounter(duration) so the counter only starts
+            // on a frame whose actual engine dt is already scaled down by slow-motion (<= 0.008s).
+            // Starting on the exact frame Lua calls setSimulationTimeScale(0.10) would still advance
+            // renderingSimulationTime by the pre-computed 1.0x dt (~16-33ms) at frame end, burning
+            // 50-90% of the guard crossfade in a single visible snap frame!
+            const auto world = MWBase::Environment::get().getWorld();
+            stats.mBrutalAdrenalineClashCountered = true;
+            mPendingAdrenalineCounter = PendingAdrenalineCounter{
+                MWWorld::SafePtr(victim),
+                stats.mBrutalAdrenalineClashId,
+                playerTimeToHit,
+                world->getTimeManager()->getSimulationTime(),
+            };
+        }
+    }
+
+    void CharacterController::updatePendingAdrenalineCounter(float duration)
+    {
+        if (!mPendingAdrenalineCounter)
+            return;
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const auto world = MWBase::Environment::get().getWorld();
+        const double nowSim = world->getTimeManager()->getSimulationTime();
+        const MWWorld::Ptr target = mPendingAdrenalineCounter->mTarget.ptrOrEmpty();
+        if (mPtr != getPlayer() || stats.isDead()
+            || stats.mBrutalAdrenalineClashId == 0
+            || stats.mBrutalAdrenalineClashId != mPendingAdrenalineCounter->mClashId
+            || target.isEmpty() || !target.isInCell()
+            || target.getClass().getCreatureStats(target).isDead())
+        {
+            mPendingAdrenalineCounter.reset();
+            return;
+        }
+        const float curScale = world->getTimeManager()->getSimulationTimeScale();
+        const float elapsedSim = static_cast<float>(std::max(0.0, nowSim - mPendingAdrenalineCounter->mQueuedAtSim));
+        // Wait until slow-motion is active AND the current frame is actually stepping at slow-mo dt
+        // (<= 8ms sim), with a bounded fallback if slow-motion is disabled externally.
+        const bool slowMoStepping = curScale < 0.5f && duration <= 0.008f;
+        if (!slowMoStepping && elapsedSim < 0.055f)
+            return;
+        const auto pending = *std::exchange(mPendingAdrenalineCounter, std::nullopt);
+        const float remainingHit = std::clamp(pending.mPlayerTimeToHit - elapsedSim, 0.14f, 0.45f);
+        if (!executeBrutalAdrenalineReleaseCounter(mPtr, target, remainingHit))
+            stats.mBrutalAdrenalineClashCountered = false;
     }
 
     void CharacterController::resolveMeleeHit()

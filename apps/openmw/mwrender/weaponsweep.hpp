@@ -222,8 +222,8 @@ namespace MWRender
     bool segmentIntersectsSolidCylinder(const osg::Vec3f& a, const osg::Vec3f& b, const osg::Vec3f& basePos,
         float radius, float height, const osg::Vec3f& sweepDir, float& outRatio, osg::Vec3f& outPos,
         osg::Vec3f& outNormal);
-    void mergeActorContact(
-        std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop);
+    void mergeActorContact(std::vector<SweepContact>& contacts, const SweepContact& candidate,
+        bool allowFollowThrough, float& earliestStop, float guardTieWindow = 0.025f);
     bool hasPropBeforeOrAtWall(const WeaponSweepResult& result);
     bool hasRagdollBeforeOrAtWall(const WeaponSweepResult& result);
     void pruneAndSortSweepContacts(WeaponSweepResult& result);

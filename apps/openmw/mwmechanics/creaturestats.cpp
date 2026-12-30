@@ -692,6 +692,7 @@ namespace MWMechanics
         mBrutalStrikeCommitted = mBrutalAdrenalineStrikeActive = mBrutalCombatAction = false;
         mBrutalAdrenalineClashId = 0;
         mBrutalAdrenalineClashCountered = false;
+        mBrutalAdrenalineClashGuard = false;
         mBrutalCarryingObject = false;
         mBrutalThrowWindup = false;
         mBrutalBlockRequested = mBrutalBlockRaised = mBrutalBlockImpact = false;

@@ -3036,11 +3036,12 @@ namespace MWMechanics
                 action, target, BrutalNpcCombat::Intent::AdrenalineCounter, nullptr, false, targetContact);
     }
 
-    bool Actors::tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile) const
+    bool Actors::tryRaiseBrutalNpcGuard(
+        const MWWorld::Ptr& npc, double duration, bool missile, bool adrenalineClash) const
     {
         const auto iter = mIndex.find(npc.mRef);
         return iter != mIndex.end()
-            && iter->second->getCharacterController().tryRaiseBrutalNpcGuard(duration, missile);
+            && iter->second->getCharacterController().tryRaiseBrutalNpcGuard(duration, missile, adrenalineClash);
     }
 
     bool Actors::tryForceBrutalNpcMove(

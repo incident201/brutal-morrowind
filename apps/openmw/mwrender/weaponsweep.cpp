@@ -52,9 +52,12 @@ namespace MWRender
         }
 
         bool isBetterActorContact(float candidateWhen, SweepContactKind candidateKind, WeaponZone candidateZone,
-            const SweepContact& existing)
+            const SweepContact& existing, float guardTieWindow = 0.025f)
         {
-            if (std::abs(candidateWhen - existing.when) <= 0.025f)
+            const bool involvesGuard
+                = candidateKind == SweepContactKind::Guard || existing.kind == SweepContactKind::Guard;
+            const float tieWindow = involvesGuard ? guardTieWindow : 0.025f;
+            if (std::abs(candidateWhen - existing.when) <= tieWindow)
             {
                 const int candidatePrio = (candidateKind == SweepContactKind::Guard ? 2 : 0)
                     + (candidateZone == WeaponZone::Blade ? 1 : 0);
@@ -64,7 +67,7 @@ namespace MWRender
                     return candidatePrio > existingPrio;
                 return candidateWhen + 0.001f < existing.when;
             }
-            return candidateWhen + 0.025f < existing.when;
+            return candidateWhen + tieWindow < existing.when;
         }
 
         bool isDynamicProp(MWBase::World& world, const MWWorld::Ptr& ptr)
@@ -713,14 +716,14 @@ namespace MWRender
         return true;
     }
 
-    void mergeActorContact(
-        std::vector<SweepContact>& contacts, const SweepContact& candidate, bool allowFollowThrough, float& earliestStop)
+    void mergeActorContact(std::vector<SweepContact>& contacts, const SweepContact& candidate,
+        bool allowFollowThrough, float& earliestStop, float guardTieWindow)
     {
         auto existing = std::find_if(
             contacts.begin(), contacts.end(), [&](const SweepContact& c) { return c.target == candidate.target; });
         if (existing != contacts.end())
         {
-            if (isBetterActorContact(candidate.when, candidate.kind, candidate.zone, *existing))
+            if (isBetterActorContact(candidate.when, candidate.kind, candidate.zone, *existing, guardTieWindow))
                 *existing = candidate;
         }
         else
@@ -1350,10 +1353,22 @@ namespace MWRender
             || (config.isPlayer && !config.attacker.isEmpty() && config.attacker.getClass().isActor()
                 && config.attacker.getClass().getCreatureStats(config.attacker).mBrutalAdrenalineClashId != 0);
         const double sweepSimNow = world->getTimeManager()->getSimulationTime();
-        const auto isGuardParryStillRaising = [&](const MWMechanics::CreatureStats& stats) {
-            return slowMoPrecision && stats.mBrutalParry && !stats.mBrutalBlockAttackBracing
-                && (sweepSimNow - stats.mBrutalBlockRaisedAt) < 0.085;
-        };
+        const float guardTieWindow = slowMoPrecision ? 0.060f : 0.025f;
+        const auto isGuardParryStillRaising
+            = [&](const MWMechanics::CreatureStats& stats, const WeaponActorAnimation* anim) {
+                  if (!slowMoPrecision || !stats.mBrutalParry || stats.mBrutalBlockAttackBracing)
+                      return false;
+                  const double age = sweepSimNow - stats.mBrutalBlockRaisedAt;
+                  if (stats.mBrutalAdrenalineClashGuard)
+                  {
+                      if (age < 0.032)
+                          return true;
+                      if (anim && anim->getNpcGuardGeometryForAudit().sourceBlendActive)
+                          return true;
+                      return false;
+                  }
+                  return age < 0.085;
+              };
 
         struct PlayerShieldTri
         {
@@ -1530,14 +1545,14 @@ namespace MWRender
                         osg::BoundingBoxf coarseBox;
                         coarseBox.expandBy(pos - osg::Vec3f(ext.x() + 56.f, ext.y() + 56.f, 16.f));
                         coarseBox.expandBy(pos + osg::Vec3f(ext.x() + 56.f, ext.y() + 56.f, ext.z() * 2.f + 42.f));
-                        if (coarseBox.intersects(sweepBox) && !isGuardParryStillRaising(stats))
+                        if (coarseBox.intersects(sweepBox) && !isGuardParryStillRaising(stats, anim))
                         {
                             GuardTarget gt;
                             gt.actor = actor;
                             gt.anim = anim;
                             gt.isParry = stats.mBrutalParry;
                             gt.guardMargin = slowMoPrecision
-                                ? (gt.isParry ? 4.0f : 3.5f)
+                                ? (gt.isParry ? 6.5f : 4.0f)
                                 : std::max(MWMechanics::sNpcGuardContactMargin, npcGuardSweepMargin(gt.isParry));
                             if (anim->prepareNpcGuardMeshForCombat(gt.mesh, gt.guardMargin)
                                 && gt.mesh.bounds.intersects(sweepBox))
@@ -1695,7 +1710,7 @@ namespace MWRender
         };
 
         const auto recordActorContact = [&](const SweepContact& candidate) {
-            mergeActorContact(result.actorContacts, candidate, config.allowFollowThrough, earliestStop);
+            mergeActorContact(result.actorContacts, candidate, config.allowFollowThrough, earliestStop, guardTieWindow);
         };
 
         const auto canImproveActorContact
@@ -1705,7 +1720,7 @@ namespace MWRender
                   if (existing == result.actorContacts.end())
                       return true;
                   return isBetterActorContact(
-                      when, isGuard ? SweepContactKind::Guard : SweepContactKind::Actor, zone, *existing);
+                      when, isGuard ? SweepContactKind::Guard : SweepContactKind::Actor, zone, *existing, guardTieWindow);
               };
 
         const auto canImproveAuxContact = [](const std::vector<SweepContact>& list, const MWWorld::Ptr& target,
@@ -2284,8 +2299,11 @@ namespace MWRender
                             bool blocksRay = false;
                             if (eligible && when <= earliestWall + 1e-3f)
                             {
+                                const auto* targetAnim
+                                    = dynamic_cast<const WeaponActorAnimation*>(world->getAnimation(hitObj));
                                 const bool guardActive
-                                    = (targetStats.mBrutalBlockRaised && !isGuardParryStillRaising(targetStats))
+                                    = (targetStats.mBrutalBlockRaised
+                                          && !isGuardParryStillRaising(targetStats, targetAnim))
                                     || targetStats.mBrutalBlockAttackBracing;
                                 hitGuardSurface = guardActive
                                     && (layer.hitPart == ESM::PRT_Shield || layer.hitPart == ESM::PRT_Weapon);
@@ -2430,8 +2448,10 @@ namespace MWRender
                         bool blocksRay = false;
                         if (eligible && when <= earliestWall + 1e-3f)
                         {
+                            const auto* targetAnim
+                                = dynamic_cast<const WeaponActorAnimation*>(world->getAnimation(hit.mHitObject));
                             const bool guardActive
-                                = (targetStats.mBrutalBlockRaised && !isGuardParryStillRaising(targetStats))
+                                = (targetStats.mBrutalBlockRaised && !isGuardParryStillRaising(targetStats, targetAnim))
                                 || targetStats.mBrutalBlockAttackBracing;
                             hitGuardSurface = guardActive
                                 && (hit.mHitPart == ESM::PRT_Shield || hit.mHitPart == ESM::PRT_Weapon);

@@ -591,8 +591,18 @@ namespace MWMechanics
 
         std::string_view getDesiredAttackType() const;
 
+        struct PendingAdrenalineCounter
+        {
+            MWWorld::SafePtr mTarget;
+            uint64_t mClashId = 0;
+            float mPlayerTimeToHit = 0.22f;
+            double mQueuedAtSim = 0.0;
+        };
+        std::optional<PendingAdrenalineCounter> mPendingAdrenalineCounter;
+
         void prepareHit();
         void tryBeginInFlightAdrenalineCounter();
+        void updatePendingAdrenalineCounter(float duration);
         void resolveMeleeHit();
         void applyMeleeImpact(int attackType, const std::string* swordKey = nullptr);
         bool canPlayGroundFinisher() const;
@@ -825,8 +835,8 @@ namespace MWMechanics
         bool readyToStartAttack() const;
         bool isBrutalMeleeAttackActive() const;
         // Adaptive defence may replace a small upper-body flinch, never a full stagger.
-        bool readyToStartBrutalGuard() const;
-        bool tryRaiseBrutalNpcGuard(double duration, bool missile = false);
+        bool readyToStartBrutalGuard(bool adrenalineClash = false) const;
+        bool tryRaiseBrutalNpcGuard(double duration, bool missile = false, bool adrenalineClash = false);
 
         float calculateWindUp() const;
         /// Longest full melee swing of the currently selected animation set, in seconds.

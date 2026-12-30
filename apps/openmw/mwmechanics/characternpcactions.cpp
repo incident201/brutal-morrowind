@@ -1461,13 +1461,20 @@ namespace MWMechanics
         float counterContactOverride)
     {
         const bool adrenalineCounter = intent == BrutalNpcCombat::Intent::AdrenalineCounter;
+        const bool cancelableOffensiveAction = adrenalineCounter
+            && (mBrutalNpcAction == BrutalNpcAction::AttackFast || mBrutalNpcAction == BrutalNpcAction::AttackRight
+                || mBrutalNpcAction == BrutalNpcAction::AttackLong || mBrutalNpcAction == BrutalNpcAction::AttackForward
+                || mBrutalNpcAction == BrutalNpcAction::RetreatThrust
+                || mBrutalNpcAction == BrutalNpcAction::BlockAttack
+                || (mBrutalNpcAction == BrutalNpcAction::AttackJump
+                    && MWBase::Environment::get().getWorld()->isOnGround(mPtr)));
         if (action == BrutalNpcAction::None || !Settings::game().mBrutalEnabled || !Settings::game().mDarkMessiahNpcCombat
             || (!usesNpcMeleeRig() && !(usesCreatureSpecials()
                 && (action == BrutalNpcAction::AttackJump || action == BrutalNpcAction::MeleeKick
                     || action == BrutalNpcAction::ShieldBash || isShove(action))))
             || mPtr == getPlayer()
             || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf()) || !mAnimation
-            || (mBrutalNpcAction != BrutalNpcAction::None && !forced))
+            || (mBrutalNpcAction != BrutalNpcAction::None && !forced && !cancelableOffensiveAction))
             return false;
         // A kick/bash cannot displace an immobile creature. Reject before
         // taking fatigue or replacing its weapon pose so AI can choose a blow.
@@ -1650,7 +1657,8 @@ namespace MWMechanics
             stride = std::max(1.f, std::min(advance, maxStep) / travel);
         }
 
-        if (forced && mBrutalNpcAction != BrutalNpcAction::None)
+        MWRender::Animation::ScopedDeferActiveGroupReset deferActionReset(*mAnimation);
+        if ((forced || cancelableOffensiveAction) && mBrutalNpcAction != BrutalNpcAction::None)
             cancelBrutalNpcAction();
         finalizeMeleeStroke(true);
         mBrutalCounterStride = stride;
@@ -1755,17 +1763,20 @@ namespace MWMechanics
             const float stopT = mAnimation->getTextKeyTime(group, "stop");
             const float contact = hitT - startT;
             const float length = stopT - startT;
-            // Inside full 0.10x adrenaline slow-motion, trim only the initial ~0.08s idle-shift
-            // pre-roll and keep speed gently bounded (<= 1.95x, i.e. <= 0.195x real time) so
-            // the counter looks genuinely slow-mo while still reaching impact ahead of the blade.
-            const float preTrim = contact > 0.25f ? 0.08f : 0.f;
+            // Inside full 0.10x adrenaline slow-motion, trim only the initial idle-shift
+            // pre-roll (before leg lift / shoulder drive) and keep speed gently bounded
+            // (<= 2.35x, i.e. <= 0.235x real time) so the counter stays clearly slow-mo
+            // while still reaching impact ahead of fast and medium weapons.
+            const float preTrim = action == BrutalNpcAction::MeleeKick ? (contact > 0.30f ? 0.11f : 0.f)
+                : action == BrutalNpcAction::ShieldBash                ? (contact > 0.28f ? 0.09f : 0.f)
+                                                                       : (contact > 0.22f ? 0.06f : 0.f);
             if (preTrim > 0.f && length > preTrim)
-                actionStartPoint = std::clamp(preTrim / length, 0.f, 0.12f);
+                actionStartPoint = std::clamp(preTrim / length, 0.f, 0.16f);
             const float actualTrim = actionStartPoint > 0.f ? actionStartPoint * length : 0.f;
             const float remaining = std::max(0.10f, contact - actualTrim);
-            const float aimContact = counterContactOverride > 0.05f ? counterContactOverride : 0.22f;
+            const float aimContact = counterContactOverride > 0.05f ? counterContactOverride : 0.18f;
             if (remaining > aimContact)
-                actionSpeed = std::clamp(remaining / aimContact, 1.35f, 1.95f);
+                actionSpeed = std::clamp(remaining / aimContact, 1.35f, 2.35f);
             else
                 actionSpeed = 1.35f;
         }
@@ -2745,6 +2756,8 @@ namespace MWMechanics
                     ? (right * mBrutalGuardLatch.strokeLat + aimUp * mBrutalGuardLatch.strokeUp)
                     : osg::Vec3f();
             };
+            const bool clashTrack = mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineClashGuard
+                || oppStats.mBrutalAdrenalineClashId != 0;
             const auto authoredStrokeFor = [&](int k, bool sr) -> osg::Vec3f {
                 if (k == 0)
                     return -aimUp;
@@ -2752,6 +2765,14 @@ namespace MWMechanics
                     // mBrutalSlashRight == true (slashright / bigslash_*_R) enters from attacker's RIGHT
                     // and sweeps LEFTWARD (-aimRight); false enters from attacker's LEFT and sweeps RIGHTWARD (+aimRight).
                     return sr ? -aimRight : aimRight;
+                if (clashTrack)
+                {
+                    // Against a slow-mo thrust, cross the thrust axis diagonally so the parrying blade
+                    // sweeps cleanly across the incoming point instead of sitting parallel to it.
+                    osg::Vec3f diag = aimRight * 0.72f - aimUp * 0.69f;
+                    diag.normalize();
+                    return diag;
+                }
                 return osg::Vec3f(); // Thrust: clean authored cross-body diagonal parry.
             };
             const float safeDt = std::clamp(duration, 0.f, 0.05f);
@@ -2761,61 +2782,99 @@ namespace MWMechanics
                 urgent = true;
                 const bool newSwing = !mBrutalGuardLatch.valid || mBrutalGuardLatch.phase != 2
                     || mBrutalGuardLatch.swingId != threat.swingId;
-                const bool refineWindow = newSwing || (now - mBrutalGuardLatch.latchedAt <= 0.065);
+                // During slow-mo adrenaline clashes, keep tracking the live 3D blade path continuously
+                // instead of freezing at 0.065s sim, so camera drags and wide slash arcs stay covered.
+                const bool refineWindow = clashTrack || newSwing || (now - mBrutalGuardLatch.latchedAt <= 0.065);
                 if (refineWindow)
                 {
                     float targetLat = neutralLat;
                     float targetRelZ = neutralRelZ;
                     osg::Vec3f targetStroke = authoredStrokeFor(threat.attackKind, threat.slashRight);
 
+                    const bool isTwoHandedParry = !shield && (mBrutalNpcGuardGroup == "brutal_weapon_guard_2c"
+                        || mBrutalNpcGuardGroup == "brutal_weapon_guard_2w");
+                    const bool isWideParry = !shield && mBrutalNpcGuardGroup == "brutal_weapon_guard_2w";
+                    const bool isOneHandParry = !shield && !isTwoHandedParry;
+
                     if (threat.attackKind == 0)
                     {
-                        // Overhead chop: lift both sword and shield decisively to crown/brow height!
-                        targetLat = neutralLat * 0.35f;
-                        targetRelZ = std::max(neutralPoint.z(), headGuardZ) - base.z();
+                        // Overhead chop: lift both sword and shield decisively to brow/helmet height.
+                        // During slow-mo clash, keep the intercept inside the upper-center camera band
+                        // so 2H blade contact and sparks stay clearly visible in first-person view.
+                        targetLat = neutralLat * (clashTrack ? 0.65f : 0.35f);
+                        if (clashTrack && threat.valid)
+                        {
+                            const float bladeLat = std::clamp((threat.mid - front) * right, -half.x() * 0.85f, half.x() * 0.85f);
+                            targetLat = targetLat * 0.45f + bladeLat * 0.55f;
+                        }
+                        const float chopGuardZ = clashTrack
+                            ? std::clamp(std::max(neutralPoint.z() + 4.f, base.z() + half.z() * 1.44f),
+                                base.z() + 85.f, std::min(headGuardZ, neutralPoint.z() + 18.f))
+                            : std::max(neutralPoint.z(), headGuardZ);
+                        targetRelZ = chopGuardZ - base.z();
                     }
                     else if (threat.attackKind == 1)
                     {
-                        // Lateral slash: bias around aim ray toward incoming entry side at blade/chest height!
-                        // `right = outward ^ Z` points to defender's right (= attacker's left).
-                        // `slashRight == true` enters from attacker's right (-right) and sweeps leftward (+right).
+                        // Lateral slash: intercept on the incoming entry flank at real blade height so
+                        // wide 1st-person slashes meet the parrying blade before clipping shoulder/ribs.
+                        // Keep 1H sword parries inside the right arm's natural reach envelope so the
+                        // elbow stays low instead of winging horizontally across the chest.
                         const float sideSign = threat.slashRight ? -1.f : 1.f;
-                        targetLat = std::clamp(neutralLat + sideSign * (half.x() * 0.30f),
-                            -half.x() * 0.95f, half.x() * 0.95f);
+                        const float flankBias = isOneHandParry
+                            ? (clashTrack ? 0.28f : 0.25f)
+                            : (clashTrack ? 0.50f : 0.30f);
+                        const float minLat = isOneHandParry ? -half.x() * 0.55f : -half.x() * 1.05f;
+                        const float maxLat = isOneHandParry ? half.x() * 0.80f : half.x() * 1.05f;
+                        targetLat = std::clamp(neutralLat + sideSign * (half.x() * flankBias), minLat, maxLat);
                         float z = neutralPoint.z();
+                        const float maxSlashZ = (clashTrack && (isOneHandParry || isWideParry))
+                            ? std::min(top - 14.f, base.z() + half.z() * 1.44f)
+                            : (top - 2.f);
                         if (threat.valid)
                         {
-                            const float bladeZ = std::clamp(threat.mid.z(), base.z() + 26.f, top - 2.f);
-                            z = z * 0.45f + bladeZ * 0.55f;
-                            if (threat.swinging && threat.hasMotion && threat.speed > 72.f)
+                            const osg::Vec3f bladeRef = clashTrack ? (threat.mid * 0.55f + threat.tip * 0.45f) : threat.mid;
+                            const float bladeZ = std::clamp(bladeRef.z(), base.z() + 26.f, maxSlashZ);
+                            z = clashTrack ? (z * 0.25f + bladeZ * 0.75f) : (z * 0.45f + bladeZ * 0.55f);
+                            if (threat.swinging && threat.hasMotion && threat.speed > (clashTrack ? 30.f : 72.f))
                             {
                                 const float velInto = threat.velocityDir * outward;
                                 osg::Vec3f est = front + right * targetLat + osg::Vec3f(0.f, 0.f, z - base.z());
                                 if (velInto < -0.15f)
                                 {
-                                    const float tPlane = ((front - threat.mid) * outward) / velInto;
+                                    const float tPlane = ((front - bladeRef) * outward) / velInto;
                                     if (tPlane >= -6.f && tPlane <= 95.f)
-                                        est = threat.mid + threat.velocityDir * std::max(tPlane, 0.f);
+                                        est = bladeRef + threat.velocityDir * std::max(tPlane, 0.f);
                                 }
                                 else
                                 {
                                     const osg::Vec3f lead
-                                        = threat.mid + threat.velocityDir * std::min(threat.speed * 0.033f, 14.f);
+                                        = bladeRef + threat.velocityDir * std::min(threat.speed * 0.033f, 16.f);
                                     est = lead - outward * ((lead - front) * outward);
                                 }
-                                const float estLat = std::clamp((est - front) * right, -half.x() * 0.90f, half.x() * 0.90f);
-                                const float estZ = std::clamp(est.z(), base.z() + 24.f, top - 2.f);
-                                targetLat = targetLat * 0.45f + estLat * 0.55f;
-                                z = z * 0.40f + estZ * 0.60f;
+                                const float estLat = std::clamp((est - front) * right, minLat, maxLat);
+                                const float estZ = std::clamp(est.z(), base.z() + 24.f, maxSlashZ);
+                                targetLat = clashTrack ? (targetLat * 0.30f + estLat * 0.70f)
+                                                       : (targetLat * 0.45f + estLat * 0.55f);
+                                z = clashTrack ? (z * 0.25f + estZ * 0.75f) : (z * 0.40f + estZ * 0.60f);
                             }
                         }
-                        targetRelZ = z - base.z();
+                        targetRelZ = std::min(z, maxSlashZ) - base.z();
                     }
                     else if (threat.valid)
                     {
-                        // Thrust: center intercept on aim line, subtly matching real blade height.
-                        const float bladeZ = std::clamp(threat.mid.z(), base.z() + 24.f, top - 4.f);
-                        targetRelZ = (neutralPoint.z() * 0.60f + bladeZ * 0.40f) - base.z();
+                        // Thrust: the point drives along the attacker's aim ray (neutralPoint).
+                        // Do not dip below neutralPoint just because the weapon hilt starts lower
+                        // than the camera; cover the aim line height while tracking lateral drift.
+                        const osg::Vec3f bladeRef = clashTrack ? (threat.mid * 0.35f + threat.tip * 0.65f) : threat.mid;
+                        const float bladeZ = std::clamp(bladeRef.z(), base.z() + 24.f, top - 4.f);
+                        const float aimZ = clashTrack ? std::max(neutralPoint.z(), bladeZ)
+                                                      : (neutralPoint.z() * 0.60f + bladeZ * 0.40f);
+                        targetRelZ = aimZ - base.z();
+                        if (clashTrack)
+                        {
+                            const float bladeLat = std::clamp((bladeRef - front) * right, -half.x() * 0.90f, half.x() * 0.90f);
+                            targetLat = neutralLat * 0.65f + bladeLat * 0.35f;
+                        }
                     }
 
                     // Refine stroke angle with real 3D blade motion ONLY if coherent with authored stroke
@@ -3022,7 +3081,8 @@ namespace MWMechanics
             && hasGuardPose && !MWBase::Environment::get().getWorld()->isSwimming(mPtr)
             && (!(Settings::game().mBrutalEnabled && Settings::game().mBrutalStamina && Settings::game().mBrutalStaminaCombat)
                 || (stats.getFatigue().getCurrent() > 0.f && (wasRaised
-                    || stats.mBrutalMissileGuard || stats.getFatigue().getCurrent()
+                    || stats.mBrutalMissileGuard || stats.mBrutalAdrenalineClashGuard
+                    || stats.getFatigue().getCurrent()
                         >= stats.getFatigue().getBase() * BrutalNpcCombat::GuardReserve)));
         if (able)
         {
@@ -3058,8 +3118,19 @@ namespace MWMechanics
                 // Paired clips raise once and then cycle above the current gait.
                 // The shield and one-handed sources still have a single hold key.
                 if (twoHandedGuard && !hasShield && mAnimation->hasNpcPairedGroup(group))
+                {
+                    float startPoint = 0.f;
+                    if (stats.mBrutalAdrenalineClashGuard)
+                    {
+                        const float startT = mAnimation->getTextKeyTime(group, "start");
+                        const float holdT = mAnimation->getTextKeyTime(group, "brutal guard hold");
+                        const float stopT = mAnimation->getTextKeyTime(group, "stop");
+                        if (startT >= 0.f && holdT > startT && stopT > holdT)
+                            startPoint = std::clamp((holdT - startT) / (stopT - startT), 0.f, 0.9f);
+                    }
                     playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody, false, 1.f,
-                        "start", "stop", 0.f, std::numeric_limits<uint32_t>::max());
+                        "start", "stop", startPoint, std::numeric_limits<uint32_t>::max());
+                }
                 else
                     playBlendedAnimation(group, Priority_Block, MWRender::BlendMask_UpperBody,
                         false, 0.f, "brutal guard hold", hasShield ? "block stop" : "stop", 0.f, 0);
@@ -3084,6 +3155,7 @@ namespace MWMechanics
             if (wasRaised)
                 stats.mBrutalBlockLoweredAt = now;
             stats.mBrutalBlockRaised = stats.mBrutalParry = false;
+            stats.mBrutalAdrenalineClashGuard = false;
             mBrutalBlock = BrutalBlock::None;
             // Clear any guard request the controller cannot currently fulfill.
             stats.mBrutalNpcGuardRequested = false;
@@ -3109,12 +3181,23 @@ namespace MWMechanics
             forceStateUpdate();
     }
 
-    bool CharacterController::readyToStartBrutalGuard() const
+    bool CharacterController::readyToStartBrutalGuard(bool adrenalineClash) const
     {
         const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const bool cancelableOffensiveAction = adrenalineClash
+            && (mBrutalNpcAction == BrutalNpcAction::AttackFast || mBrutalNpcAction == BrutalNpcAction::AttackRight
+                || mBrutalNpcAction == BrutalNpcAction::AttackLong || mBrutalNpcAction == BrutalNpcAction::AttackForward
+                || mBrutalNpcAction == BrutalNpcAction::RetreatThrust
+                || mBrutalNpcAction == BrutalNpcAction::BlockAttack
+                || (mBrutalNpcAction == BrutalNpcAction::AttackJump
+                    && MWBase::Environment::get().getWorld()->isOnGround(mPtr)));
+        const bool cancelableWeaponAttack = adrenalineClash
+            && (mUpperBodyState == UpperBodyState::AttackWindUp || mUpperBodyState == UpperBodyState::AttackRelease
+                || mUpperBodyState == UpperBodyState::AttackEnd
+                || (mUpperBodyState == UpperBodyState::Equipping && mAnimation && mAnimation->getWeaponsShown()));
         if (!(usesNpcMeleeRig() || canCreatureSpecialGuard()) || !Settings::game().mBrutalEnabled
             || !Settings::game().mDarkMessiahNpcCombat
-            || mBrutalNpcAction != BrutalNpcAction::None
+            || (mBrutalNpcAction != BrutalNpcAction::None && !cancelableOffensiveAction)
             || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown()
             || isDead() || isKnockedOut() || isKnockedDown() || isScriptedAnimPlaying()
             || stats.inPairedAnimation() || !mAnimation || mAnimation->isRagdollPose()
@@ -3122,8 +3205,10 @@ namespace MWMechanics
             || !stats.getAiSequence().isInCombat() || stats.getDrawState() != DrawState::Weapon
             || mWeaponTypeId == ESM::WeaponType::HandToHand
             || mWeaponTypeId == ESM::WeaponType::Spell || mWeaponTypeId == ESM::RefId{}
-            || mUpperBodyState < UpperBodyState::WeaponEquipped || !mAnimation->getWeaponsShown()
-            || !(readyToPrepareAttack() || isUpperBodyRecovery())
+            || (mUpperBodyState < UpperBodyState::WeaponEquipped && !cancelableWeaponAttack)
+            || !mAnimation->getWeaponsShown()
+            || !(readyToPrepareAttack() || isUpperBodyRecovery() || cancelableWeaponAttack
+                || cancelableOffensiveAction)
             || MWBase::Environment::get().getWorld()->isSwimming(mPtr))
             return false;
         bool hasShield = false;
@@ -3144,22 +3229,52 @@ namespace MWMechanics
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
     }
 
-    bool CharacterController::tryRaiseBrutalNpcGuard(double duration, bool missile)
+    bool CharacterController::tryRaiseBrutalNpcGuard(double duration, bool missile, bool adrenalineClash)
     {
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         const double now = CharacterBrutal::brutalSimulationTime();
-        if (now < stats.mBrutalGuardCooldownUntil || now < stats.mBrutalGuardBrokenUntil)
+        if (now < stats.mBrutalGuardBrokenUntil || (!adrenalineClash && now < stats.mBrutalGuardCooldownUntil))
             return false;
-        if (!readyToStartBrutalGuard())
+        if (!readyToStartBrutalGuard(adrenalineClash))
             return false;
         const auto& game = Settings::game();
         if (game.mBrutalEnabled && game.mBrutalStamina && game.mBrutalStaminaCombat)
         {
             const float current = stats.getFatigue().getCurrent();
             if (current <= 0.f
-                || (!stats.mBrutalBlockRaised && !missile
+                || (!stats.mBrutalBlockRaised && !missile && !adrenalineClash
                     && current < stats.getFatigue().getBase() * BrutalNpcCombat::GuardReserve))
                 return false;
+        }
+        if (adrenalineClash)
+        {
+            // Defer active-group teardown until updateBrutalNpcGuard() installs the new guard
+            // layer so AnimBlendController blends directly from the NPC's live attack/action
+            // pose instead of snapping through idle for one reset!
+            MWRender::Animation::ScopedDeferActiveGroupReset deferGuardReset(*mAnimation);
+            if (mBrutalNpcAction != BrutalNpcAction::None)
+                cancelBrutalNpcAction();
+            if (mUpperBodyState != UpperBodyState::WeaponEquipped)
+            {
+                finalizeMeleeStroke(true);
+                if (!mCurrentWeapon.empty())
+                    mAnimation->disable(mCurrentWeapon);
+                mUpperBodyState = UpperBodyState::WeaponEquipped;
+                mReadyToHit = false;
+                mAttackStrength = mAttackWindUp = -1.f;
+                mAttackVictim = MWWorld::Ptr();
+                mAttackSuccess = false;
+                stats.mBrutalGuardBreakingAttack = false;
+                stats.setAttackingOrSpell(false);
+            }
+            stats.mBrutalAdrenalineClashGuard = true;
+            stats.mBrutalNpcGuardRequested = true;
+            stats.mBrutalMissileGuard = missile;
+            stats.mBrutalGuardUntil = std::max(stats.mBrutalGuardUntil, now + duration);
+            updateBrutalNpcGuard(0.f);
+            if (!stats.mBrutalBlockRaised)
+                stats.mBrutalAdrenalineClashGuard = false;
+            return stats.mBrutalBlockRaised;
         }
         stats.mBrutalNpcGuardRequested = true;
         stats.mBrutalMissileGuard = missile;

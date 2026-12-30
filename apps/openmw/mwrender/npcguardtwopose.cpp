@@ -407,10 +407,10 @@ namespace MWRender
         bool solvePairedStep(const std::array<GuardJointSource, 2>& rigs, const osg::Matrixf& itemActor,
             const std::array<osg::Matrixf, 2>& handFromItem, const WideHeadStyle& style, const PairedSolution& previous,
             const std::array<std::array<osg::Quat, 3>, 2>& previousRotations, float duration, bool urgent,
-            unsigned& evaluations, PairedSolution& result)
+            bool clashGuard, unsigned& evaluations, PairedSolution& result)
         {
-            const float upperSpeed = urgent ? 420.f : 240.f;
-            const float lowerSpeed = urgent ? 600.f : 360.f;
+            const float upperSpeed = clashGuard ? 680.f : urgent ? 420.f : 240.f;
+            const float lowerSpeed = clashGuard ? 940.f : urgent ? 600.f : 360.f;
             result.itemActor = itemActor;
             unsigned calls = 0;
             for (unsigned side = 0; side < 2; ++side)
@@ -1284,7 +1284,9 @@ namespace MWRender
         }
         else
         {
-            pose.weight = std::clamp(pose.weight + duration / (pose.urgent ? .045f : .09f), 0.f, 1.f);
+            const bool clashGuard = stats.mBrutalAdrenalineClashGuard;
+            pose.weight = std::clamp(
+                pose.weight + duration / (clashGuard ? .032f : pose.urgent ? .045f : .09f), 0.f, 1.f);
             audit.weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
             // A blow can hit the actual crossguard even when the ideal
             // intercept is out of reach, especially on a shot at the hands.
@@ -1831,9 +1833,9 @@ namespace MWRender
             const float angular = rotationDistanceDegrees(
                 rotationOnly(pose.currentItemActor).getRotate(), rotationOnly(targetItem).getRotate());
             const float travel = osg::Vec3f(targetItem.getTrans() - pose.currentItemActor.getTrans()).length();
-            const float upperSpeed = pose.urgent ? 420.f : 240.f;
-            const float lowerSpeed = pose.urgent ? 600.f : 360.f;
-            const float travelSpeed = pose.urgent ? 315.f : 180.f;
+            const float upperSpeed = clashGuard ? 680.f : pose.urgent ? 420.f : 240.f;
+            const float lowerSpeed = clashGuard ? 940.f : pose.urgent ? 600.f : 360.f;
+            const float travelSpeed = clashGuard ? 520.f : pose.urgent ? 315.f : 180.f;
             float amount = 1.f;
             if (angular > .001f)
                 amount = std::min(amount, upperSpeed * duration / angular);
@@ -1862,7 +1864,7 @@ namespace MWRender
             const auto tryStep = [&](float fraction, PairedSolution& candidate) {
                 if (continueElbows)
                     return solvePairedStep(rigs, interpolateItem(pose.currentItemActor, targetItem, fraction),
-                        handFromItem, wideStyle, previous, previousRotations, duration, pose.urgent,
+                        handFromItem, wideStyle, previous, previousRotations, duration, pose.urgent, clashGuard,
                         audit.searchCandidates, candidate);
                 std::array<float, 2> swivel, pronation;
                 for (unsigned side = 0; side < 2; ++side)

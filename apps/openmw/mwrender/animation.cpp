@@ -444,6 +444,18 @@ namespace
         return rules;
     }
 
+    std::shared_ptr<const SceneUtil::AnimBlendRules> npcClashGuardRaiseBlendRules()
+    {
+        // Inside 0.10x adrenaline clash slow-motion (started only once slow-mo dt is active),
+        // 0.045s sim is 0.45s of smooth real-time motion with zero-slope sineInOut entry/exit
+        // directly from the NPC's live pose.
+        static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
+            std::vector<SceneUtil::AnimBlendRules::BlendRule>{
+                { "*", "*", "*", "*", .045f, "sineInOut" },
+            });
+        return rules;
+    }
+
     std::shared_ptr<const SceneUtil::AnimBlendRules> npcFallbackPoseRules(bool locomotion, bool weapon)
     {
         static const std::shared_ptr<const SceneUtil::AnimBlendRules> movement = std::make_shared<SceneUtil::AnimBlendRules>(
@@ -3406,9 +3418,14 @@ namespace MWRender
                     || stateData.mGroupname.starts_with("idle") || stateData.mGroupname.starts_with("sneak");
                 const bool npcAdaptiveGuardRaise = !player && !mPtr.isEmpty()
                     && (mPtr.getClass().isNpc() || mCreatureMelee || hasCreatureSpecialCap(CreatureSpecial_Guard))
-                    && stateData.mStartKey == "brutal guard hold";
+                    && (stateData.mStartKey == "brutal guard hold"
+                        || stateData.mGroupname == "brutal_weapon_guard_2c"
+                        || stateData.mGroupname == "brutal_weapon_guard_2w");
+                const bool npcClashGuardRaise = npcAdaptiveGuardRaise
+                    && mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineClashGuard;
                 const auto poseRules = npcFallbackHistory
                     ? npcFallbackPoseRules(npcLocomotion, blendMask == 0 && stateData.mGroupname.starts_with("weapon"))
+                    : npcClashGuardRaise ? npcClashGuardRaiseBlendRules()
                     : npcAdaptiveGuardRaise ? npcGuardRaiseBlendRules()
                     : animsrc->mAnimBlendRules;
                 const bool useSmoothAnims = (Settings::game().mSmoothAnimTransitions

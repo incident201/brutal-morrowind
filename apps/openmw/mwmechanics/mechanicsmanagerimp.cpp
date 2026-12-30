@@ -782,9 +782,10 @@ namespace MWMechanics
         return mActors.tryStartBrutalNpcCounterAction(npc, target, action, targetContact);
     }
 
-    bool MechanicsManager::tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile)
+    bool MechanicsManager::tryRaiseBrutalNpcGuard(
+        const MWWorld::Ptr& npc, double duration, bool missile, bool adrenalineClash)
     {
-        return mActors.tryRaiseBrutalNpcGuard(npc, duration, missile);
+        return mActors.tryRaiseBrutalNpcGuard(npc, duration, missile, adrenalineClash);
     }
 
     bool MechanicsManager::tryForceBrutalNpcMove(

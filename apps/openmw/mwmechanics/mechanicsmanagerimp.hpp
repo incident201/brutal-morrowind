@@ -147,7 +147,8 @@ namespace MWMechanics
             const MWWorld::Ptr& npc, const MWWorld::Ptr& player, float targetContact = 0.f) override;
         bool tryStartBrutalNpcCounterAction(const MWWorld::Ptr& npc, const MWWorld::Ptr& target,
             BrutalNpcAction action, float targetContact = 0.f) override;
-        bool tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile = false) override;
+        bool tryRaiseBrutalNpcGuard(
+            const MWWorld::Ptr& npc, double duration, bool missile = false, bool adrenalineClash = false) override;
         bool tryForceBrutalNpcMove(
             const MWWorld::Ptr& npc, const MWWorld::Ptr& target, std::string_view move, std::string& reason) override;
         void cancelPlayerAttackForKick() override;

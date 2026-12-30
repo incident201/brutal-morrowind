@@ -188,7 +188,8 @@ namespace MWBase
         {
             return false;
         }
-        virtual bool tryRaiseBrutalNpcGuard(const MWWorld::Ptr& npc, double duration, bool missile = false)
+        virtual bool tryRaiseBrutalNpcGuard(
+            const MWWorld::Ptr& npc, double duration, bool missile = false, bool adrenalineClash = false)
         {
             return false;
         }

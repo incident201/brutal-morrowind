@@ -124,6 +124,9 @@ namespace MWMechanics
     float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     void beginBrutalAdrenalineClash(const MWWorld::Ptr& player, const MWWorld::Ptr& target);
     void endBrutalAdrenalineClash(const MWWorld::Ptr& player, std::string_view reason);
+    bool shouldBeginBrutalAdrenalineReleaseCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim);
+    bool executeBrutalAdrenalineReleaseCounter(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit = 0.22f);
     bool tryBeginBrutalAdrenalineReleaseCounter(
         const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, float playerTimeToHit = 0.22f);
     void interruptPlayerAdrenalineStrike(const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty = 20.f);

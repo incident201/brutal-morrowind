@@ -846,6 +846,7 @@ namespace MWRender
         const auto turnToMetric = [&](const osg::Quat& rotation) {
             return metricToActorRotation * osg::Matrixf::rotate(rotation) * actorToMetricRotation;
         };
+        const bool clashGuard = stats.mBrutalAdrenalineClashGuard;
         if (pose.enabled)
         {
             const auto localPoint = pose.point * actorInverse;
@@ -860,7 +861,7 @@ namespace MWRender
                 pose.localStroke = localStroke;
                 pose.prepared = true;
             }
-            const float response = 1.f - std::exp(-duration / (pose.urgent ? .020f : .055f));
+            const float response = 1.f - std::exp(-duration / (clashGuard ? .012f : pose.urgent ? .020f : .055f));
             pose.localPoint += (localPoint - pose.localPoint) * response;
             pose.localDirection += (localDirection - pose.localDirection) * response;
             if (pose.localDirection.normalize() < 1e-4f)
@@ -871,7 +872,7 @@ namespace MWRender
             pose.localStroke = localStroke;
         }
         if (pose.enabled)
-            pose.weight = std::clamp(pose.weight + duration / .09f, 0.f, 1.f);
+            pose.weight = std::clamp(pose.weight + duration / (clashGuard ? .032f : .09f), 0.f, 1.f);
         float weight = pose.weight * pose.weight * (3.f - 2.f * pose.weight);
         if (pose.releasing)
         {
@@ -1099,8 +1100,13 @@ namespace MWRender
             if (high)
                 cost += squared(std::max(elbowActor.z() - wristActor.z() + 3.f, 0.f)) * .20f;
             else
+            {
                 cost += squared(std::max((elbowActor - shoulderActor) * outwardActor - rig.upperLength * .65f, 0.f))
                     * .08f;
+                // Keep a chest-level 1H parry hilt in front of the torso instead of shoving the
+                // hand up behind the neck/shoulder with an inverted blade cutting across the throat.
+                cost += squared(std::max(wristActor.z() - shoulderActor.z() + 2.f, 0.f)) * .16f;
+            }
             cost += squared(excess(solution.metrics.palmFlex, 20.f)) * .012f
                 + squared(excess(solution.metrics.palmSide, 15.f)) * .01f
                 + squared(excess(solution.metrics.wristSwing, 20.f)) * .01f
@@ -1232,8 +1238,10 @@ namespace MWRender
                     {
                         auto incumbentMetricAxis = osg::Matrixf::transform3x3(chosenAxis, worldToMetric);
                         incumbentMetricAxis.normalize();
-                        const float incumbentUpsideDown
-                            = (hasRealStroke && chosenAxis.z() < -0.25f) ? 0.45f : 0.f;
+                        const float incumbentUpsideDown = !hasRealStroke ? 0.f
+                            : chosenAxis.z() < 0.0f ? 6.0f
+                            : chosenAxis.z() < 0.25f ? 1.5f
+                            : 0.f;
                         const float incumbentAlign = hasRealStroke
                             ? (std::abs(chosenAxis * strokeUnit) * 1.8f
                                 + (1.f - sourceAxis * incumbentMetricAxis) * .15f + incumbentUpsideDown)
@@ -1285,8 +1293,10 @@ namespace MWRender
                     const auto correction = osg::Matrixf::translate(-(candidate * sourceItem)) * rotation
                         * osg::Matrixf::translate(goalWorld * worldToMetric);
                     const auto handGoal = canonicalHand * correction;
-                    const float upsideDownPenalty
-                        = (!pose.shield && hasRealStroke && candidateWorldAxis.z() < -0.25f) ? 0.45f : 0.f;
+                    const float upsideDownPenalty = (pose.shield || !hasRealStroke) ? 0.f
+                        : candidateWorldAxis.z() < 0.0f ? 6.0f
+                        : candidateWorldAxis.z() < 0.25f ? 1.5f
+                        : 0.f;
                     const float alignPenalty = (!pose.shield && hasRealStroke)
                         ? (std::abs(candidateWorldAxis * strokeUnit) * 1.8f + (1.f - sourceAxis * candidateAxis) * .15f
                             + upsideDownPenalty)
@@ -1365,20 +1375,30 @@ namespace MWRender
                         // previously exhausted the budget before reaching it.
                         for (unsigned i = 0; i < pose.witnesses.size(); ++i)
                             for (const auto& axis : axisCandidates)
-                                for (int sign : { 1, -1 })
+                            {
+                                const std::array<int, 2> signs
+                                    = (hasRealStroke && axis.z() < 0.f) ? std::array<int, 2>{ -1, 1 }
+                                                                        : std::array<int, 2>{ 1, -1 };
+                                for (int sign : signs)
                                     for (float offset : { 0.f, 8.f, 16.f })
                                         if (tryCandidate(axis, sign, 0.f, i, offset, 0.f))
                                             return;
+                            }
                         // Give near-hilt contacts real roll alternatives before
                         // refining only one orientation. Total search remains
                         // bounded by the same maxCandidates counter.
                         for (unsigned i = 0; i < std::min<unsigned>(2, pose.witnesses.size()); ++i)
                             for (const auto& axis : axisCandidates)
-                                for (int sign : { 1, -1 })
+                            {
+                                const std::array<int, 2> signs
+                                    = (hasRealStroke && axis.z() < 0.f) ? std::array<int, 2>{ -1, 1 }
+                                                                        : std::array<int, 2>{ 1, -1 };
+                                for (int sign : signs)
                                     for (float roll : { -60.f, 60.f })
                                         for (float swivel : { 0.f, -60.f, 60.f })
                                             if (tryCandidate(axis, sign, roll, i, 0.f, swivel))
                                                 return;
+                            }
                         return;
                     }
                     for (const auto& axis : axisCandidates)
@@ -1525,7 +1545,7 @@ namespace MWRender
             }
             else
             {
-                const float response = 1.f - std::exp(-duration / (pose.urgent ? .025f : .065f));
+                const float response = 1.f - std::exp(-duration / (clashGuard ? .012f : pose.urgent ? .025f : .065f));
                 osg::Quat filtered;
                 filtered.slerp(response, pose.filteredTurn, chosenTurn);
                 pose.filteredTurn = filtered;
@@ -1539,8 +1559,8 @@ namespace MWRender
                 pose.witnessPrepared = true;
             }
             else
-                pose.filteredWitness
-                    += (witness - pose.filteredWitness) * (1.f - std::exp(-duration / (pose.urgent ? .025f : .055f)));
+                pose.filteredWitness += (witness - pose.filteredWitness)
+                    * (1.f - std::exp(-duration / (clashGuard ? .012f : pose.urgent ? .025f : .055f)));
             if (const auto material = materialWitness(pose.triangles, pose.filteredWitness, pose.axis,
                     pose.minimumMaterialCoordinate, pose.maximumMaterialCoordinate))
                 witness = *material;
@@ -1659,10 +1679,11 @@ namespace MWRender
             previous.metrics = rig.measure(previous.local, previous.world, 0.f);
             const float stepDuration = std::clamp(duration, 0.f, .05f);
             const std::array<float, 3> speed
-                = pose.urgent ? std::array<float, 3>{ 420.f, 600.f, 600.f }
+                = clashGuard ? std::array<float, 3>{ 680.f, 940.f, 940.f }
+                : pose.urgent ? std::array<float, 3>{ 420.f, 600.f, 600.f }
                               : std::array<float, 3>{ 240.f, 360.f, 360.f };
-            const float handSpeed = pose.urgent ? 600.f : 360.f;
-            const float handLinearSpeed = pose.urgent ? 600.f : 360.f;
+            const float handSpeed = clashGuard ? 940.f : pose.urgent ? 600.f : 360.f;
+            const float handLinearSpeed = clashGuard ? 940.f : pose.urgent ? 600.f : 360.f;
             float fraction = 1.f;
             for (unsigned joint = 0; joint < 3; ++joint)
             {
