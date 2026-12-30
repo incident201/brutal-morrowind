@@ -206,11 +206,17 @@ namespace MWRender
         if (env.getStateManager()->getState() == MWBase::StateManager::State_Running
             && env.getWorld()->getPlayerPtr().isInCell())
             aim = view(camera, nearClip);
+        const auto& sim = mExperiment.simulation();
+        const bool overlay = mExperiment.overlay();
+        const auto before = sim.options;
         auto result = mExperiment.execute(args, aim);
-        if (args == "stats off")
+        if (overlay && !mExperiment.overlay())
             mDiagnostics.hide();
         if (args == "clear")
+        {
             mDiagnostics.reset();
+            mRecentCost = 0;
+        }
         if (args == "stats")
         {
             const auto& r = mRenderer.stats();
@@ -220,11 +226,13 @@ namespace MWRender
                 r.instanced ? "instanced" : "quads");
             result += mDiagnostics.timing();
         }
-        if (args == "clear" || args == "decals off" || args == "render off")
+        if (args == "clear" || (before.decals && !sim.options.decals) || (before.render && !sim.options.render))
         {
             mProjection.clear();
             mRenderer.hide();
         }
+        else if (sim.options.render && sim.options.decals && (!before.render || !before.decals))
+            mProjection.resume(sim);
         if (args == "show" && mKey)
             result += std::format("\nbind {}", SDL_GetScancodeName(static_cast<SDL_Scancode>(mKey)));
         return result;

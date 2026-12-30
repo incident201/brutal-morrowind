@@ -86,6 +86,42 @@ namespace Liquid
         retire(sim);
     }
 
+    void Projection::resume(const Simulation& sim)
+    {
+        // Rebuild visible film from live samples, never by replaying the
+        // source. Prioritise pools over trails and individual flecks. The
+        // usual per-frame projection and queue limits still apply.
+        clear();
+        const auto queue = [&](const Wetting& e) {
+            if (expiry(e.spot) > sim.time())
+                enqueue(e, sim.time());
+        };
+        for (const auto& p : sim.patches())
+            queue({ p, p.point, p.birth, 0, false });
+        for (const auto& p : sim.patches())
+        {
+            Vec from = p.point;
+            double start = p.birth;
+            for (unsigned i = 0; i < p.count; ++i)
+            {
+                if (mPending.size() == Limits::projections)
+                    return;
+                const auto& t = p.trail[i];
+                WetSpot sample{ { p.surface, t.point, t.normal, p.receiver }, p.id, p.emission, p.material, p.layer,
+                    p.seed, start, t.wetted, 0, t.size };
+                queue({ sample, from, start, i + 1, false });
+                from = t.point;
+                start = t.wetted;
+            }
+        }
+        for (const auto& mark : sim.marks())
+        {
+            if (mPending.size() == Limits::projections)
+                return;
+            queue({ mark, mark.point, mark.birth, 0, true });
+        }
+    }
+
     void Projection::retire(const Simulation& sim)
     {
         if (sim.time() < mNextExpiry && sim.retired() == mRetired)

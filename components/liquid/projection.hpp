@@ -130,6 +130,7 @@ namespace Liquid
         Projection();
         void update(const Simulation& sim, Collector& collector);
         void clear();
+        void resume(const Simulation& sim);
         void invalidate(const Simulation& sim);
         std::span<const Decal> decals() const { return mDecals; }
         std::span<const DecalVertex> vertices() const { return mVertices; }
