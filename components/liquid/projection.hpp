@@ -44,7 +44,7 @@ namespace Liquid
             return { triangles.data(), neighbours[0].receiver ? neighbours[0].first : triangles.size() };
         }
 
-        bool add(const Triangle& triangle);
+        bool add(const Triangle& triangle, bool twoSided = true);
         bool covers(const Vec& point, float margin) const;
     };
 

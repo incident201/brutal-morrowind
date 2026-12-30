@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <osg/FrontFace>
 #include <osg/Geometry>
 #include <osg/Switch>
 #include <osg/TriangleIndexFunctor>
@@ -28,11 +29,31 @@ namespace MWRender
     {
         using namespace Liquid;
 
+        struct Facing
+        {
+            // RenderingManager enables face culling at the scene root.
+            unsigned cull = osg::StateAttribute::ON;
+            bool clockwise = false;
+
+            void inherit(const osg::StateSet* state)
+            {
+                if (!state)
+                    return;
+                using S = osg::StateAttribute;
+                const auto mode = state->getMode(GL_CULL_FACE);
+                if (!(mode & S::INHERIT) && (!(cull & S::OVERRIDE) || (mode & S::PROTECTED)))
+                    cull = mode;
+                if (const auto* side = dynamic_cast<const osg::FrontFace*>(state->getAttribute(S::FRONTFACE)))
+                    clockwise = side->getMode() == osg::FrontFace::CLOCKWISE;
+            }
+        };
+
         struct Triangles
         {
             Area* area;
             const osg::Vec3Array* positions;
             osg::Matrixd matrix;
+            Facing facing;
 
             void operator()(unsigned a, unsigned b, unsigned c)
             {
@@ -40,7 +61,9 @@ namespace MWRender
                     || c >= positions->size())
                     return;
                 const auto transform = [&](unsigned i) { return Vec(osg::Vec3d((*positions)[i]) * matrix); };
-                area->add({ transform(a), transform(b), transform(c) });
+                if (facing.clockwise)
+                    std::swap(b, c);
+                area->add({ transform(a), transform(b), transform(c) }, !(facing.cull & osg::StateAttribute::ON));
             }
         };
 
@@ -52,7 +75,7 @@ namespace MWRender
             unsigned nodes = Limits::areaNodes, indices = Limits::areaIndices;
             bool truncated = false;
 
-            void visit(const osg::Node& node, osg::Matrixd matrix)
+            void visit(const osg::Node& node, osg::Matrixd matrix, Facing facing = {})
             {
                 if (!nodes || !indices || area.triangles.size() >= Limits::areaTriangles)
                 {
@@ -62,6 +85,7 @@ namespace MWRender
                 --nodes;
                 if (!(node.getNodeMask() & (Mask_Object | Mask_Static)))
                     return;
+                facing.inherit(node.getStateSet());
                 if (auto* drawable = node.asDrawable())
                 {
                     auto* geo = drawable->asGeometry();
@@ -89,6 +113,7 @@ namespace MWRender
                     gather.area = &area;
                     gather.positions = positions;
                     gather.matrix = matrix;
+                    gather.facing = facing;
                     geo->accept(gather);
                     return;
                 }
@@ -106,7 +131,7 @@ namespace MWRender
                         return;
                     }
                     if (!sw || sw->getValue(i))
-                        visit(*group->getChild(i), matrix);
+                        visit(*group->getChild(i), matrix, facing);
                 }
             }
         };

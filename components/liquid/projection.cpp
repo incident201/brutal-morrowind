@@ -40,23 +40,34 @@ namespace Liquid
         {
             double front = -2.5;
             bool supported = false;
+            std::optional<double> reverse;
             for (const auto& t : triangles)
             {
                 const osg::Vec3d a(t[0]), b(t[1]), c(t[2]);
                 const auto n = (b - a) ^ (c - a);
                 const double alignment = n * outward;
-                if (alignment <= 0 || alignment * alignment < .72 * .72 * n.length2())
+                if (alignment == 0 || alignment * alignment < .72 * .72 * n.length2())
                     continue;
                 const double height = ((a - point) * n) / alignment;
                 if (height < -2.5 || height > .075 * meter || (supported && height <= front))
                     continue;
                 if (squaredDistance(t, point + outward * height) > 1e-8)
                     continue;
+                if (alignment < 0)
+                {
+                    // The projector supports double-sided panels. Preserve
+                    // their nearest face, but never seek relief on the back.
+                    if (std::abs(height) <= 2.5 && (!reverse || std::abs(height) < std::abs(*reverse)))
+                        reverse = height;
+                    continue;
+                }
                 supported |= height <= 2.5;
                 front = std::max(front, height);
             }
             if (supported)
                 return point + outward * front;
+            if (reverse)
+                return point + outward * reverse.value();
             return {};
         }
     }
@@ -107,12 +118,15 @@ namespace Liquid
         return true;
     }
 
-    bool Area::add(const Triangle& t)
+    bool Area::add(const Triangle& t, bool twoSided)
     {
         if (triangles.size() >= Limits::areaTriangles)
             return false;
         Vec n = (t[1] - t[0]) ^ (t[2] - t[0]);
-        if (n.normalize() < 1e-5f || std::abs(n * hit.normal) < .55f)
+        if (n.normalize() < 1e-5f)
+            return true;
+        const float side = n * hit.normal;
+        if (side < .55f && (!twoSided || side > -.55f))
             return true;
         if (squaredDistance(t, hit.point) <= reach * reach * 2)
             triangles.push_back(t);
@@ -512,7 +526,8 @@ namespace Liquid
             const auto& c = mPositions[v.indices[2]];
             osg::Vec3d n = (b - a) ^ (c - a);
             n.normalize();
-            if (n * clip.normal < 0)
+            const bool reverse = n * clip.normal < 0;
+            if (reverse)
                 n = -n;
             const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * .075;
             const osg::Vec2f uv{ (2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale };
@@ -536,6 +551,9 @@ namespace Liquid
                 existing->normal += Vec(n);
             lastFace[relative] = v.indices[0];
             mIndices.push_back(static_cast<unsigned short>(relative));
+            // Even a two-sided receiver is only wet on the struck side.
+            if (reverse && mIndices.size() % 3 == 0)
+                std::iter_swap(mIndices.end() - 2, mIndices.end() - 1);
         }
         for (auto j = first; j < mVertices.size(); ++j)
         {

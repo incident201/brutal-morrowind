@@ -408,21 +408,36 @@ namespace
         verify(-.5f);
     }
 
+    TEST(LiquidDecals, HiddenBackfacesCannotSupportFilm)
+    {
+        Area area;
+        area.hit = { Surface::Static, {}, { 0, 0, 1 }, 1 };
+        area.reach = meter;
+        const Vec a(-meter, -meter, 0), b(meter, -meter, 0), c(0, meter, 0);
+        area.add({ a, c, b }, false);
+        EXPECT_TRUE(area.triangles.empty());
+        area.add({ a, b, c }, false);
+        EXPECT_EQ(area.triangles.size(), 1);
+        area.add({ a, c, b }, true);
+        EXPECT_EQ(area.triangles.size(), 2);
+    }
+
     struct Joint final : Receiver
     {
         float gap = 0, slope = 0;
         bool along = true;
+        bool flipLeft = false, flipRight = false;
         void collect(Area& area) override
         {
             // Different references on each side. The two triangles touching
             // the common edge have opposite edge winding, as in a wall kit.
-            const auto part = [&](float x0, float x1, float z) {
+            const auto part = [&](float x0, float x1, float z, bool reverse) {
                 const Vec a(x0, -meter, 0), b(x1, -meter, z), c(x1, meter, z), d(x0, meter, 0);
-                area.add({ a, b, c });
-                area.add({ a, c, d });
+                area.add(reverse ? Area::Triangle{ a, c, b } : Area::Triangle{ a, b, c });
+                area.add(reverse ? Area::Triangle{ a, d, c } : Area::Triangle{ a, c, d });
             };
-            const auto left = [&]() { part(-meter, 0, 0); };
-            const auto right = [&]() { part(gap, gap + meter, slope * meter); };
+            const auto left = [&]() { part(-meter, 0, 0, flipLeft); };
+            const auto right = [&]() { part(gap, gap + meter, slope * meter, flipRight); };
             const bool first = area.hit.receiver == 1;
             if (first)
                 left();
@@ -452,12 +467,26 @@ namespace
             ASSERT_FALSE(p.vertices().empty());
             const auto xmax = std::max_element(p.vertices().begin(), p.vertices().end(),
                 [](const auto& a, const auto& b) { return a.position.x() < b.position.x(); });
+            for (unsigned j = 0; j < p.indices().size(); j += 3)
+            {
+                const Vec a = p.vertices()[p.indices()[j]].position;
+                const Vec b = p.vertices()[p.indices()[j + 1]].position;
+                const Vec c = p.vertices()[p.indices()[j + 2]].position;
+                EXPECT_GT(((b - a) ^ (c - a)).z(), 0.f);
+            }
             if (crosses)
                 EXPECT_GT(xmax->position.x(), 5);
             else
                 EXPECT_LE(xmax->position.x(), .001f);
         };
         verify(true);
+        // A two-sided kit may be used upside down. Both faces must
+        // still agree on the winding of the common surface.
+        joint.flipLeft = true;
+        verify(false);
+        joint.flipRight = true;
+        verify(true);
+        joint.flipRight = joint.flipLeft = false;
         joint.gap = .03125f;
         verify(false);
         joint.gap = 0;

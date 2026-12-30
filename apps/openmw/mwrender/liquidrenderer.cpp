@@ -549,7 +549,7 @@ namespace MWRender
                     .5f / FlowProfile::samples)));
             surface->addUniform(time);
             surface->addUniform(layer);
-            surface->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+            surface->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
             wet.mesh->setNodeMask(0);
             renderer.mTimer.attach(*drops.mesh, 0);
             renderer.mTimer.attach(*sheet.mesh, 1);
