@@ -404,7 +404,9 @@ namespace MWPhysics
             const JPH::Quat aligned = (JPH::Quat::sFromTo(curY, dir) * curQ).Normalized();
             bodies().SetRotation(held.body->GetID(), aligned, JPH::EActivation::DontActivate);
         }
-        FlyingObjectState flight{ held.body, actor, 0.f, mass, adrenaline, thrown ? spear : SpearFlightParams{}, {} };
+        FlyingObjectState flight{
+            held.body, actor, 0.f, mass, adrenaline, thrown, thrown ? spear : SpearFlightParams{}, {}
+        };
         const auto launch = [&](JPH::Body* body) {
             const auto id = body->GetID();
             bodies().SetMotionType(id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
@@ -576,10 +578,11 @@ namespace MWPhysics
                 const auto preRot = reverse ? contact.rotB : contact.rotA;
                 mFlyingHits.push_back({ flight.body, target, flight.owner, Misc::Convert::toOsg(contact.point),
                     Misc::Convert::toOsg(velocity), Misc::Convert::toOsg(normal), flight.mass, flight.adrenaline,
-                    !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon, flight.spear.weaponWeight,
-                    flight.spear.weaponTipY, flight.spear.weaponLength, flight.spear.weaponBladeLength,
-                    flight.spear.weaponEdge, flight.spear.weaponAxis, flight.spear.weaponFlat, flight.spear.shaftOffset,
-                    flight.spear.pinAim, targetLayer, target->IsDynamic(), Misc::Convert::toOsg(preRot), true });
+                    flight.thrown, !isActorTarget, true, flight.spear.sharpWeapon, flight.spear.pinWeapon,
+                    flight.spear.weaponWeight, flight.spear.weaponTipY, flight.spear.weaponLength,
+                    flight.spear.weaponBladeLength, flight.spear.weaponEdge, flight.spear.weaponAxis,
+                    flight.spear.weaponFlat, flight.spear.shaftOffset, flight.spear.pinAim, targetLayer,
+                    target->IsDynamic(), Misc::Convert::toOsg(preRot), true });
                 if (isActorTarget)
                 {
                     // Preserve the forward component on a glancing flesh hit. If the
@@ -615,6 +618,9 @@ namespace MWPhysics
                     || std::find(flight.parts.begin(), flight.parts.end(), target) != flight.parts.end())
                     continue;
                 const auto velocity = reverse ? contact.velocityB : contact.velocityA;
+                if (!flight.thrown
+                    && !FallingImpact::kickedImpact(velocity.Length(), velocity.Dot(-normal), contact.closingSpeed))
+                    continue;
                 FlyingObjectHit hit{};
                 hit.item = flight.body;
                 hit.actor = target;
@@ -624,6 +630,7 @@ namespace MWPhysics
                 hit.hitNormal = Misc::Convert::toOsg(normal);
                 hit.mass = flight.mass;
                 hit.adrenaline = flight.adrenaline;
+                hit.thrown = flight.thrown;
                 mFlyingHits.push_back(hit);
                 // Keep the familiar low-energy bounce after a gameplay hit.
                 const auto bounce = velocity * .02f + normal * 28.f + JPH::Vec3(0, 0, 18);
@@ -687,11 +694,22 @@ namespace MWPhysics
         for (auto& flight : mFlyingObjects)
         {
             flight.age += dt;
-            if (flight.body && flight.age <= 4.f && flight.body->IsActive()
-                && (flight.age <= .18f || flight.body->GetLinearVelocity().LengthSq() >= 65.f * 65.f))
+            bool moving = false;
+            for (const auto* part : flight.parts)
+            {
+                if (part && part->IsActive()
+                    && (flight.age <= .18f
+                        || part->GetLinearVelocity().LengthSq()
+                            >= FallingImpact::KickedMinimumSpeed * FallingImpact::KickedMinimumSpeed))
+                {
+                    moving = true;
+                    break;
+                }
+            }
+            if (flight.body && flight.age <= 4.f && moving)
                 continue;
-            for (auto* part : flight.parts)
-                if (flight.owner)
+            if (flight.thrown && flight.owner)
+                for (auto* part : flight.parts)
                     mContacts->exclude(mWorld, *part, *flight.owner, flight.body ? .1f : .25f);
             flight.body = nullptr;
         }

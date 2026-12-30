@@ -1199,7 +1199,7 @@ namespace MWLua
             }, "KickNpcRagdoll");
         };
         api["applyObjectImpulse"] = [context](const GObject& object, Misc::FiniteVec3f value, Misc::FiniteFloat massValue,
-            sol::optional<Misc::FiniteVec3f> originValue) {
+            sol::optional<Misc::FiniteVec3f> originValue, sol::optional<GObject> attackerValue) {
             const std::optional<osg::Vec3f> contactOrigin = originValue
                 ? std::optional<osg::Vec3f>(*originValue) : std::nullopt;
             const osg::Vec3f impulse = value;
@@ -1216,10 +1216,19 @@ namespace MWLua
                 && type != ESM::REC_APPA && type != ESM::REC_INGR && type != ESM::REC_LIGH
                 && type != ESM::REC_LOCK && type != ESM::REC_PROB && type != ESM::REC_REPA)
                 throw std::runtime_error("Dynamic prop: expected a loose inventory item or movable furnishing");
-            context.mLuaManager->addAction([object, impulse, mass, contactOrigin] {
+            context.mLuaManager->addAction([object, impulse, mass, contactOrigin, attackerValue] {
                 const auto target = object.ptrOrEmpty();
-                if (!target.isEmpty())
-                    MWBase::Environment::get().getWorld()->applyObjectImpulse(target, impulse, mass, contactOrigin);
+                if (target.isEmpty())
+                    return;
+                MWWorld::Ptr attacker;
+                if (attackerValue)
+                {
+                    const auto candidate = attackerValue->ptrOrEmpty();
+                    if (!candidate.isEmpty() && candidate.getClass().isActor())
+                        attacker = candidate;
+                }
+                MWBase::Environment::get().getWorld()->applyObjectImpulse(
+                    target, impulse, mass, contactOrigin, attacker);
             }, "ApplyObjectImpulse");
         };
         api["canHoldObject"] = [](const GObject& object) {

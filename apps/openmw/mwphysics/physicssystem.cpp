@@ -1402,7 +1402,7 @@ namespace MWPhysics
     }
 
     osg::Vec3f PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
-        const std::optional<osg::Vec3f>& contactOrigin)
+        const std::optional<osg::Vec3f>& contactOrigin, const MWWorld::Ptr& attacker)
     {
         if (!Settings::game().mBrutalDynamicProps) return {};
         auto found = mObjects.find(ptr.mRef);
@@ -1441,7 +1441,9 @@ namespace MWPhysics
         }
         if (found == mObjects.end() || found->second->isAnimated() || !found->second->isSolid())
             throw std::runtime_error("Dynamic prop requires a solid, non-animated collision shape");
-        return mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices);
+        const Actor* attackerActor = (!attacker.isEmpty() && attacker.getClass().isActor()) ? getActor(attacker) : nullptr;
+        const JPH::Body* owner = attackerActor ? attackerActor->getCollisionObject() : nullptr;
+        return mTaskScheduler->applyObjectImpulse(found->second, impulse, mass, contactOrigin, vertices, owner);
     }
 
     std::shared_ptr<PendingEquipmentHull> PhysicsSystem::prepareReleasedEquipment(
@@ -6776,11 +6778,13 @@ namespace MWPhysics
             osg::Vec3f launchDir = aimPoint - curCenter;
             if ((aimPoint - eyePos).length() < 35.f || launchDir.normalize() < 1e-3f)
                 launchDir = aim;
-            // Weight-scaled spear launch: lighter blades travel faster and farther, heavy hammers fly shorter/heavier.
+            // Weight- and strength-scaled spear launch: lighter blades travel faster and farther,
+            // heavy hammers fly shorter/heavier, and Strength raises launch velocity like other throws.
+            const float effort = holderActor ? propStrengthScale(holder) : 1.f;
             const float w = std::clamp(grip.weaponWeight, 1.f, 90.f);
-            float speed = std::clamp(1620.f / std::pow(1.f + w / 14.f, .50f), 540.f, 1580.f);
+            float speed = std::clamp(1620.f * effort / std::pow(1.f + w / 14.f, .50f), 420.f, 1700.f);
             if (adrenaline)
-                speed = std::clamp(speed * 1.32f, 950.f, 1850.f);
+                speed = std::clamp(speed * 1.32f, 950.f, 1900.f);
             vel = launchDir * speed + osg::Vec3f(0, 0, adrenaline ? 14.f : 36.f) + carrierVel;
             // Preserve fine release-frame wrist motion relative to the carrier without
             // letting carrier speed be double-counted or windup kill forward throws.
@@ -6818,13 +6822,13 @@ namespace MWPhysics
             else if (adrenaline)
             {
                 const float massFactor = std::clamp(1.18f - std::log10(std::max(1.f, mass)) * .12f, .88f, 1.15f);
-                const float speed = std::clamp(throwSpeed * effort * 1.45f * massFactor, 1250.f, 1750.f);
+                const float speed = std::clamp(throwSpeed * effort * 1.45f * massFactor, 1250.f, 1850.f);
                 vel = launchDir * speed + osg::Vec3f(0, 0, 18.f);
             }
             else
             {
                 const float massFactor = std::clamp(1.15f - std::log10(std::max(1.f, mass)) * .25f, .68f, 1.12f);
-                const float speed = std::clamp(throwSpeed * effort * massFactor, 650.f, 1300.f);
+                const float speed = std::clamp(throwSpeed * effort * massFactor, 450.f, 1450.f);
                 vel = launchDir * speed + osg::Vec3f(0, 0, 55.f);
             }
             // Galilean velocity composition: add the holder's real world velocity
@@ -7322,6 +7326,7 @@ namespace MWPhysics
             hit.hitNormal = entry.hitNormal;
             hit.mass = entry.mass;
             hit.adrenaline = entry.adrenaline;
+            hit.thrown = entry.thrown;
             hit.worldHit = entry.worldHit;
             hit.spearWeapon = entry.spearWeapon;
             hit.sharpWeapon = entry.sharpWeapon;
@@ -7448,8 +7453,18 @@ namespace MWPhysics
                 return result;
             }
             ragIt->second->applyKick(part, hit.velocity * std::clamp(hit.mass * .12f, .2f, .5f), hit.hitPos);
+            const ESM::RefId objId = hit.item.isEmpty() ? ESM::RefId() : hit.item.getCellRef().getRefId();
+            const float damage = hit.spearWeapon
+                ? FallingImpact::weaponHitDamage(hit.weaponWeight, speed, false, hit.adrenaline)
+                : FallingImpact::objectHitDamage(hit.mass, speed, false, hit.adrenaline);
+            const float fatigueDamage = hit.spearWeapon
+                ? (hit.sharpWeapon ? 24.f : 42.f) * (hit.adrenaline ? 1.4f : 1.f)
+                : FallingImpact::objectHitFatigueDamage(hit.mass, speed, false, hit.adrenaline);
+            hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
+                objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
             if (hit.attacker == MWMechanics::getPlayer())
                 MWBase::Environment::get().getWindowManager()->setEnemy(hit.victim);
+            result.damage = damage;
             result.applied = true;
             result.knockedDown = true;
             return result;
@@ -7469,47 +7484,52 @@ namespace MWPhysics
             horiz = osg::Vec3f(0, 1, 0);
 
         const float speed = hit.velocity.length();
-        const float kinetic = hit.mass * (speed / 900.f);
         const ESM::RefId objId = hit.item.isEmpty() ? ESM::RefId() : hit.item.getCellRef().getRefId();
 
         result.reaction = chooseThrownReaction(hit.victim, hit.attacker, hit.hitPos, horiz, hit.mass);
         result.headHit = result.reaction.find("head_") != std::string::npos;
-        // An ordinary throw hurts in proportion to the object's momentum; the head takes
-        // more. Thrown melee weapons scale explicitly with weapon weight and impact speed.
+        // Damage scales with object mass and impact speed (and indirectly with Strength via
+        // throw/kick launch speed); head hits deal additional damage.
         float damage = 0.f;
         float fatigueDamage = 0.f;
         if (hit.spearWeapon)
         {
-            const float w = std::clamp(hit.weaponWeight, 1.f, 90.f);
-            const float speedScale = std::clamp(speed / 1200.f, .35f, 1.45f);
-            damage = (12.f + std::sqrt(w) * 4.8f) * speedScale;
-            if (result.headHit)
-                damage *= 1.75f;
-            if (hit.adrenaline)
-                damage *= 1.45f;
-            damage = std::clamp(damage, 8.f, 88.f);
+            damage = FallingImpact::weaponHitDamage(hit.weaponWeight, speed, result.headHit, hit.adrenaline);
             fatigueDamage = (hit.sharpWeapon ? 24.f : 42.f) * (result.headHit ? 1.4f : 1.f)
                 * (hit.adrenaline ? 1.4f : 1.f);
         }
         else
         {
-            damage = hit.adrenaline
-                ? std::clamp(14.f + kinetic * 9.f, 14.f, 45.f)
-                : std::clamp(6.f + kinetic * 6.f, 6.f, 30.f) * (result.headHit ? 1.75f : 1.f);
-            fatigueDamage = hit.adrenaline ? 40.f : (result.headHit ? 35.f : 22.f);
+            damage = FallingImpact::objectHitDamage(hit.mass, speed, result.headHit, hit.adrenaline);
+            fatigueDamage = FallingImpact::objectHitFatigueDamage(hit.mass, speed, result.headHit, hit.adrenaline);
         }
         result.damage = damage;
         result.applied = true;
-        // A head hit usually fells the victim; heavy blunt melee weapons can also knock down on body hits.
+        float targetMass = FallingImpact::StandingMass;
+        if (hit.victim.getType() == ESM::REC_CREA)
+        {
+            if (const auto* rig = findCreatureRig(hit.victim))
+            {
+                const auto* baseNode = hit.victim.getRefData().getBaseNode();
+                const float kScale = std::clamp(
+                    rig->kickScale(baseNode ? baseNode->getScale().x() : 1.f), 0.2f, 2.f);
+                targetMass = FallingImpact::StandingMass / kScale;
+            }
+        }
+        // A head hit usually fells the victim; heavy blunt melee weapons or heavy high-momentum
+        // props (e.g. a kicked or thrown crate/barrel) can also knock down on body hits.
         const bool bluntHeavyKnockdown = !hit.adrenaline && hit.spearWeapon && !hit.sharpWeapon
             && hit.weaponWeight >= 18.f && speed >= 650.f
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
                 < std::clamp(.35f + (hit.weaponWeight - 18.f) * .012f, .35f, .80f);
+        const bool overhead = hit.hitNormal.z() >= 0.4f && -hit.velocity.z() >= FallingImpact::MinimumSpeed;
+        const bool heavyObjectKnockdown = !hit.adrenaline
+            && FallingImpact::evaluate(hit.mass, speed, overhead, targetMass) == FallingImpact::Reaction::Knockdown;
         // A body hit with enough momentum can interrupt a committed leap.
         // Use the ordinary falling-object threshold to exclude light clutter.
         const bool interruptLeap = stats.mBrutalNpcLeapDrop && !isOnGround(hit.victim)
-            && FallingImpact::transfer(hit.mass, speed) > 0.f;
-        const bool headKnockdown = (!hit.adrenaline && result.headHit
+            && FallingImpact::transfer(hit.mass, speed, targetMass) > 0.f;
+        const bool headKnockdown = (!hit.adrenaline && result.headHit && hit.mass * speed >= 200.f
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
                 < std::clamp(.6f + hit.mass * .1f, .6f, .9f)) || bluntHeavyKnockdown;
 
@@ -7529,9 +7549,9 @@ namespace MWPhysics
             hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
                 objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
         }
-        else if ((headKnockdown || interruptLeap)
+        else if ((headKnockdown || interruptLeap || heavyObjectKnockdown)
             && (result.knockedDown = applyNpcKickImpl(hit.victim,
-                    horiz * std::clamp(300.f + hit.mass * 10.f, 300.f, 440.f) + osg::Vec3f(0, 0, 70.f), hit.attacker,
+                    horiz * std::clamp(240.f + hit.mass * 10.f, 240.f, 440.f) + osg::Vec3f(0, 0, 70.f), hit.attacker,
                     false, true, false, false, {}, &hit.hitPos)))
         {
             hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },

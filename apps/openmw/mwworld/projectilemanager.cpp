@@ -1118,7 +1118,9 @@ namespace MWWorld
             const osg::Vec3f impulse = (pushDir * pushSpeed + osg::Vec3f(0.f, 0.f, lift)) * itemMass;
             try
             {
-                world->applyObjectImpulse(struck, impulse, itemMass, contactPos);
+                const MWWorld::Ptr impulseAttacker
+                    = (!liveCaster.isEmpty() && liveCaster.getClass().isActor()) ? liveCaster : MWWorld::Ptr();
+                world->applyObjectImpulse(struck, impulse, itemMass, contactPos, impulseAttacker);
                 return true;
             }
             catch (const std::exception&)

@@ -153,7 +153,7 @@ namespace MWBase
         virtual void thrownObjectHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& item,
             const MWWorld::Ptr& victim, const osg::Vec3f& hitPos, const osg::Vec3f& normal,
             const osg::Vec3f& velocity, float mass, bool adrenaline, bool headHit, bool knockedDown,
-            std::string_view reaction, float damage) = 0;
+            std::string_view reaction, float damage, bool thrown = true) = 0;
         virtual void dynamicObjectImpact(const MWWorld::Ptr& player, const MWWorld::Ptr& item,
             const osg::Vec3f& position, const osg::Vec3f& normal, float speed) = 0;
         virtual void exteriorCreated(MWWorld::CellStore& cell) = 0;

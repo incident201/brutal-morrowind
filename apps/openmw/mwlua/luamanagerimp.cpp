@@ -1926,7 +1926,7 @@ namespace MWLua
     void LuaManager::thrownObjectHit(const MWWorld::Ptr& attacker, const MWWorld::Ptr& item,
         const MWWorld::Ptr& victim, const osg::Vec3f& hitPos, const osg::Vec3f& normal,
         const osg::Vec3f& velocity, float mass, bool adrenaline, bool headHit, bool knockedDown,
-        std::string_view reaction, float damage)
+        std::string_view reaction, float damage, bool thrown)
     {
         if (attacker.isEmpty())
             return;
@@ -1945,6 +1945,7 @@ namespace MWLua
             data["knockedDown"] = knockedDown;
             data["reaction"] = std::string(reaction);
             data["damage"] = damage;
+            data["thrown"] = thrown;
             sendLocalEvent(attacker, "BrutalThrownObjectHit", data);
         });
     }

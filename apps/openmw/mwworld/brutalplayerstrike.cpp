@@ -1373,7 +1373,7 @@ namespace MWWorld
             }
             try
             {
-                applyObjectImpulse(target, kickDir * impulse, mass, contact);
+                applyObjectImpulse(target, kickDir * impulse, mass, contact, player);
             }
             catch (const std::exception&)
             {
@@ -1537,20 +1537,22 @@ namespace MWWorld
         const float chargeScale = weak ? 0.45f
             : (charged ? 1.45f : (0.70f + 0.45f * std::clamp(attackStrength, 0.f, 1.f)));
 
+        const float effort = attacker.getClass().isActor() ? MWPhysics::propStrengthScale(attacker) : 1.f;
         const float itemWeight
             = sceneryMass > 0.f ? sceneryMass * 2.f : std::max(0.f, target.getClass().getWeight(target));
         const float existingMass = mPhysics->getDynamicMass(target);
         const float mass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
         const float speed = std::clamp(
-            310.f * weightScale * chargeScale / std::sqrt(1.f + itemWeight / 10.f), 130.f, 660.f);
+            310.f * effort * weightScale * chargeScale / std::sqrt(1.f + itemWeight / 10.f), 130.f, 720.f);
         const float lift = std::clamp(speed * (isChop ? 0.34f : 0.28f), 50.f, 165.f);
         const osg::Vec3f impulse = sceneryMass > 0.f
-            ? (pushDir + osg::Vec3f(0.f, 0.f, .12f)) * std::min(sceneryMass * 380.f, 1900.f * weightScale * chargeScale)
+            ? (pushDir + osg::Vec3f(0.f, 0.f, .12f))
+                * std::min(sceneryMass * 380.f * effort, 1900.f * effort * weightScale * chargeScale)
             : (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
         const osg::Vec3f contactOrigin = contactPoint - dir * 4.f;
         try
         {
-            applyObjectImpulse(target, impulse, mass, contactOrigin);
+            applyObjectImpulse(target, impulse, mass, contactOrigin, attacker);
         }
         catch (const std::exception&)
         {
@@ -1754,6 +1756,7 @@ namespace MWWorld
         const float chargeScale = weak ? 0.45f
             : (charged ? 1.45f : (0.70f + 0.45f * std::clamp(attackStrength, 0.f, 1.f)));
 
+        const float effort = attacker.getClass().isActor() ? MWPhysics::propStrengthScale(attacker) : 1.f;
         const PropCandidate* firstHit = nullptr;
         for (std::size_t idx = 0; idx < candidates.size(); ++idx)
         {
@@ -1764,17 +1767,18 @@ namespace MWWorld
             const float mass = existingMass > 0.f ? existingMass : std::clamp(itemWeight * 0.5f, 0.25f, 50.f);
             const float multiDecay = idx == 0 ? 1.f : std::max(0.65f, 1.f - 0.12f * float(idx));
             const float speed = std::clamp(
-                310.f * weightScale * chargeScale * multiDecay / std::sqrt(1.f + itemWeight / 10.f),
-                130.f, 660.f);
+                310.f * effort * weightScale * chargeScale * multiDecay / std::sqrt(1.f + itemWeight / 10.f),
+                130.f, 720.f);
             const float lift = std::clamp(speed * (isChop ? 0.34f : 0.28f), 50.f, 165.f);
             const osg::Vec3f impulse = sceneryMass > 0.f
-                ? (pushDir + osg::Vec3f(0.f, 0.f, .12f)) * std::min(sceneryMass * 380.f, 1900.f * weightScale * chargeScale)
+                ? (pushDir + osg::Vec3f(0.f, 0.f, .12f))
+                    * std::min(sceneryMass * 380.f * effort, 1900.f * effort * weightScale * chargeScale)
                 : (pushDir * speed + osg::Vec3f(0.f, 0.f, lift)) * mass;
             // Slightly pull contact origin toward attacker so ObjectKick::apply computes a clean lever arm.
             const osg::Vec3f contactOrigin = c.contactPoint - dir * 4.f;
             try
             {
-                applyObjectImpulse(c.item, impulse, mass, contactOrigin);
+                applyObjectImpulse(c.item, impulse, mass, contactOrigin, attacker);
                 if (!firstHit)
                     firstHit = &c;
             }

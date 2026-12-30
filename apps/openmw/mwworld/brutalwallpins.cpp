@@ -882,7 +882,8 @@ namespace MWWorld
                 item = safeItem.ptrOrEmpty();
                 victim = safeVictim.ptrOrEmpty();
                 lua->thrownObjectHit(hit.attacker, item, victim, hit.hitPos, hit.hitNormal, hit.velocity,
-                    hit.mass, hit.adrenaline, res.headHit, res.knockedDown || wallPinStarted, res.reaction, res.damage);
+                    hit.mass, hit.adrenaline, res.headHit, res.knockedDown || wallPinStarted, res.reaction,
+                    res.damage, hit.thrown);
 
                 item = safeItem.ptrOrEmpty();
                 victim = safeVictim.ptrOrEmpty();

@@ -271,6 +271,7 @@ namespace MWPhysics
         osg::Vec3f hitNormal;
         float mass = 1.f;
         bool adrenaline = false;
+        bool thrown = true;
         int ragdollPart = -1;
         bool worldHit = false;
         bool spearWeapon = false;
@@ -485,7 +486,8 @@ namespace MWPhysics
         /// Apply new positions to actors
         void moveActors();
         osg::Vec3f applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
-            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
+            const MWWorld::Ptr& attacker = MWWorld::Ptr());
         float getDynamicMass(const MWWorld::ConstPtr& ptr) const;
         // Keep the ticket alive until the item is inserted or the transfer is abandoned.
         std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(

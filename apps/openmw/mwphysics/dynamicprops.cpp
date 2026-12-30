@@ -531,7 +531,7 @@ namespace MWPhysics
 
     osg::Vec3f PhysicsTaskScheduler::applyObjectImpulse(const std::shared_ptr<Object>& object,
         const osg::Vec3f& impulse, float mass, const std::optional<osg::Vec3f>& contactOrigin,
-        const std::vector<osg::Vec3f>& vertices)
+        const std::vector<osg::Vec3f>& vertices, const JPH::Body* owner)
     {
         if (object->commitPositionChange())
             resetDynamicObjectHistory(*object);
@@ -553,6 +553,26 @@ namespace MWPhysics
         if (const auto* tip = object->getSackTip())
             wakePropsAbove(*tip);
         object->applyDynamicImpulse(impulse, mass, contactOrigin);
+        if (owner && body && body->IsDynamic() && body->IsInBroadPhase())
+        {
+            auto* tip = object->getSackTip();
+            std::erase_if(mFlyingObjects, [body, tip](const auto& flight) {
+                return flight.body == body
+                    || std::find(flight.parts.begin(), flight.parts.end(), body) != flight.parts.end()
+                    || (tip && std::find(flight.parts.begin(), flight.parts.end(), tip) != flight.parts.end());
+            });
+            float speedSq = body->GetLinearVelocity().LengthSq();
+            if (tip && tip->IsDynamic())
+                speedSq = std::max(speedSq, tip->GetLinearVelocity().LengthSq());
+            if (speedSq >= FallingImpact::KickedMinimumSpeed * FallingImpact::KickedMinimumSpeed)
+            {
+                const float actualMass = object->getDynamicMass() > 0.f ? object->getDynamicMass() : mass;
+                FlyingObjectState flight{ body, owner, 0.f, actualMass, false, false, SpearFlightParams{}, { body } };
+                if (tip && tip->IsDynamic())
+                    flight.parts.push_back(tip);
+                mFlyingObjects.push_back(std::move(flight));
+            }
+        }
         const auto& item = object->getPtr();
         if (MWMechanics::isMissileItem(item) && !item.getRefData().getReleasedEquipment())
             mSettlingMissiles.insert(body);

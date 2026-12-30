@@ -16,6 +16,10 @@ namespace MWPhysics::FallingImpact
     constexpr float LateralKnockdownMass = 10.f;
     constexpr float LateralKnockdownMomentum = 3400.f;
     constexpr float LateralKnockdownTransfer = 44.f;
+    // Minimum motion required for a kicked/impulsed prop to register a hit on an actor.
+    constexpr float KickedMinimumSpeed = 65.f;
+    constexpr float KickedMinimumApproach = 45.f;
+    constexpr float KickedMinimumClosing = 30.f;
 
     enum class Reaction
     {
@@ -34,6 +38,62 @@ namespace MWPhysics::FallingImpact
     {
         return sourceIntoActor >= MinimumSpeed && closingSpeed >= MinimumSpeed
             && std::isfinite(sourceIntoActor) && std::isfinite(closingSpeed);
+    }
+
+    inline bool kickedImpact(float speed, float intoTarget, float closingSpeed)
+    {
+        return speed >= KickedMinimumSpeed && intoTarget >= KickedMinimumApproach
+            && closingSpeed >= KickedMinimumClosing && std::isfinite(speed) && std::isfinite(intoTarget)
+            && std::isfinite(closingSpeed);
+    }
+
+    // Energy-weighted momentum for thrown/kicked non-weapon props: scales smoothly with
+    // both mass and impact speed (and indirectly with Strength via launch velocity)
+    // without a high flat floor or early saturation cap.
+    inline float objectHitDamage(float mass, float speed, bool headHit, bool adrenaline)
+    {
+        if (!std::isfinite(mass) || !std::isfinite(speed) || mass <= 0.f || speed <= 0.f)
+            return 0.f;
+        const float clampedMass = std::clamp(mass, 0.1f, 500.f);
+        const float raw = 4.2f * std::pow(clampedMass, 0.65f) * std::pow(speed / 500.f, 1.15f);
+        if (adrenaline)
+        {
+            float damage = std::clamp(raw * 1.35f + 4.f, 8.f, 64.f);
+            if (headHit)
+                damage = std::min(88.f, damage * 1.45f);
+            return damage;
+        }
+        float damage = std::clamp(raw, 1.f, 48.f);
+        if (headHit)
+            damage = std::min(72.f, damage * 1.65f);
+        return damage;
+    }
+
+    inline float objectHitFatigueDamage(float mass, float speed, bool headHit, bool adrenaline)
+    {
+        if (!std::isfinite(mass) || !std::isfinite(speed) || mass <= 0.f || speed <= 0.f)
+            return 0.f;
+        const float clampedMass = std::clamp(mass, 0.1f, 500.f);
+        float fatigue = 8.f + 5.5f * std::pow(clampedMass, 0.55f) * std::pow(speed / 500.f, 1.1f);
+        if (headHit)
+            fatigue *= 1.4f;
+        if (adrenaline)
+            fatigue *= 1.35f;
+        return std::clamp(fatigue, 10.f, 65.f);
+    }
+
+    inline float weaponHitDamage(float weaponWeight, float speed, bool headHit, bool adrenaline)
+    {
+        if (!std::isfinite(weaponWeight) || !std::isfinite(speed) || speed <= 0.f)
+            return 0.f;
+        const float w = std::clamp(weaponWeight, 1.f, 90.f);
+        const float speedScale = std::clamp(speed / 1200.f, 0.35f, 1.60f);
+        float damage = (12.f + std::sqrt(w) * 4.8f) * speedScale;
+        if (headHit)
+            damage *= 1.75f;
+        if (adrenaline)
+            damage *= 1.45f;
+        return std::clamp(damage, 8.f, 88.f);
     }
 
     // Momentum along the closing direction. A crate can topple someone from

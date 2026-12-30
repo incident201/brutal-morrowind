@@ -231,7 +231,7 @@ namespace MWWorld
     }
 
     void World::applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
-        const std::optional<osg::Vec3f>& contactOrigin)
+        const std::optional<osg::Vec3f>& contactOrigin, const Ptr& attacker)
     {
         if (!ptr.isInCell() || !ptr.getRefData().getBaseNode() || !ptr.getRefData().isEnabled())
             throw std::runtime_error("Dynamic prop must be enabled in an active scene");
@@ -243,7 +243,7 @@ namespace MWWorld
                 const float speed = impulse.length() / actual;
                 constexpr float maxSpeed = 620.f;
                 const auto bounded = speed > maxSpeed ? impulse * (maxSpeed / speed) : impulse;
-                mPhysics->applyObjectImpulse(ptr, bounded, actual, contactOrigin);
+                mPhysics->applyObjectImpulse(ptr, bounded, actual, contactOrigin, attacker);
             }
             return;
         }
@@ -251,7 +251,7 @@ namespace MWWorld
         std::vector<SupportedProp> cargo;
         if (bounds.valid())
             collectSupportedProps(ptr, bounds, cargo, nullptr);
-        const osg::Vec3f supportLift = mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin);
+        const osg::Vec3f supportLift = mPhysics->applyObjectImpulse(ptr, impulse, mass, contactOrigin, attacker);
         if (supportLift.z() > 0.05f)
             for (auto& entry : cargo)
                 entry.shift.z() = std::max(entry.shift.z(), supportLift.z());

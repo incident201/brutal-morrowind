@@ -447,7 +447,8 @@ namespace MWBase
         virtual MWWorld::Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
             float minimumDot, const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) = 0;
         virtual void applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
-            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt) = 0;
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
+            const MWWorld::Ptr& attacker = MWWorld::Ptr()) = 0;
         // Returns zero for fixed scenery and ordinary inventory items.
         virtual float getSceneryMass(const MWWorld::ConstPtr& ptr) const { return 0.f; }
         virtual bool canHoldObject(const MWWorld::ConstPtr& ptr) const = 0;

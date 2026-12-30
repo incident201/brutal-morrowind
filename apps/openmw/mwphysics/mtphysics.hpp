@@ -72,7 +72,7 @@ namespace MWPhysics
             const std::vector<osg::Vec3f>& vertices, float scale, bool release, JPH::AABox& bounds);
         osg::Vec3f applyObjectImpulse(const std::shared_ptr<Object>& object, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
-            const std::vector<osg::Vec3f>& vertices = {});
+            const std::vector<osg::Vec3f>& vertices = {}, const JPH::Body* owner = nullptr);
         std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
             const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale);
         void addReleasedObject(const std::shared_ptr<Object>& object, const ESM::ReleasedEquipmentState& release);
@@ -281,6 +281,7 @@ namespace MWPhysics
             osg::Vec3f hitNormal;
             float mass = 1.f;
             bool adrenaline = false;
+            bool thrown = true;
             bool worldHit = false;
             bool spearWeapon = false;
             bool sharpWeapon = false;
@@ -490,6 +491,7 @@ namespace MWPhysics
             float age = 0.f;
             float mass = 1.f;
             bool adrenaline = false;
+            bool thrown = true;
             SpearFlightParams spear{};
             std::vector<JPH::Body*> parts;
             bool approachSent = false;

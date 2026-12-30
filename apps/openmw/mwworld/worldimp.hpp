@@ -587,7 +587,8 @@ namespace MWWorld
         Ptr kickNpcRagdoll(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot,
             const osg::Vec3f& velocity, bool& headHit, osg::Vec3f& hitPoint, std::size_t& hitPart) override;
         void applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
-            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt) override;
+            const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
+            const Ptr& attacker = Ptr()) override;
         float getSceneryMass(const ConstPtr& ptr) const override;
         bool canHoldObject(const ConstPtr& ptr) const override;
         std::pair<Ptr, unsigned> findDetachedGrabFragment(const Ptr& player,

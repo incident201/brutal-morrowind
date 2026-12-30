@@ -131,14 +131,21 @@ return {
         if flatDist > C.reach + 35 + margin or delta.z < -40 - margin or delta.z > 175 + margin then return end
         local direction = util.vector3(data.direction.x, data.direction.y, 0)
         if direction:length() < 0.1 then return end
+        local effort = 1.0
+        if types.Actor.stats and types.Actor.stats.attributes and types.Actor.stats.attributes.strength then
+            local ok, str = pcall(function() return types.Actor.stats.attributes.strength(attacker).modified end)
+            if ok and type(str) == 'number' and str == str then
+                effort = math.sqrt(math.max(0.2, math.min(5.0, 0.2 + 0.016 * str)))
+            end
+        end
         if scenery then
             local bash = data.kind == 'bash'
             -- Limit momentum as well as velocity. A heavy cabinet only rocks
             -- under the same impulse that tips a chair or rolls a barrel.
-            local push = math.min(sceneryMass * (bash and 290 or 345), bash and 2700 or 3600)
-            local lift = math.min(push * 0.26, 420)
+            local push = math.min(sceneryMass * (bash and 290 or 345) * effort, (bash and 2700 or 3600) * effort)
+            local lift = math.min(push * 0.26, 420 * effort)
             world.applyObjectImpulse(item, direction:normalize() * push + util.vector3(0, 0, lift),
-                sceneryMass, data.contact or attacker.position + util.vector3(0, 0, bash and 72 or 40))
+                sceneryMass, data.contact or attacker.position + util.vector3(0, 0, bash and 72 or 40), attacker)
             return
         end
         -- Reuse an existing body's mass: released equipment has a lighter proxy
@@ -152,14 +159,14 @@ return {
         -- inventory weight consistently for loose and released copies of an item.
         local isBash = data.kind == 'bash'
         local decay = math.max(0.4, math.min(1.0, tonumber(data.decay) or 1.0))
-        local baseSpeed = isBash and 410 or 500
-        local speed = math.max(isBash and 160 or 220, math.min(isBash and 520 or 650,
+        local baseSpeed = (isBash and 410 or 500) * effort
+        local speed = math.max(isBash and 160 or 220, math.min(isBash and 620 or 780,
             (baseSpeed * decay) / math.sqrt(1 + weight / 12)))
         local liftFrac = isBash and 0.30 or 0.36
         local velocity = direction:normalize() * speed
             + util.vector3(0, 0, math.max(isBash and 75 or 95, math.min(180, speed * liftFrac)))
         local originZ = isBash and 72 or 40
-        world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, originZ))
+        world.applyObjectImpulse(item, velocity * mass, mass, attacker.position + util.vector3(0, 0, originZ), attacker)
     end, BrutalGrabRequest = function(data)
         local item, player = data.object, data.player
         local resume = data.resume == true
