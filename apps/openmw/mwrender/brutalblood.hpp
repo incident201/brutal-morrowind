@@ -65,12 +65,12 @@ namespace MWRender
             std::uint64_t fingerprint = 0;
             std::shared_ptr<const WeaponAnchors> anchors;
             double hour = 0; // game hours when the blood was left
+            double wash = 0; // equivalent hours of wear from rain and immersion
         };
 
         struct ItemBlood
         {
             std::vector<WeaponMark> marks;
-            double wash = 0; // extra game hours of wear from rain
             unsigned revision = 0;
             float dripUntil = 0; // real seconds, not saved
         };
@@ -142,6 +142,7 @@ namespace MWRender
         static constexpr std::size_t MaxWeaponMarkVertices = 3072;
         static constexpr std::size_t MaxSplats = 320;
         static constexpr double WeaponLifetimeHours = 24.;
+        static constexpr int WeaponFadeLevels = 32;
 
         BrutalBlood(Resource::ResourceSystem* resourceSystem, osg::Group* parent, EffectManager* effects,
             SceneAccess access);
@@ -169,9 +170,9 @@ namespace MWRender
         ItemBlood& createItem(ESM::RefNum key);
         void clearItem(ESM::RefNum key);
         bool isBloody(ESM::RefNum key) const;
-        void addWear(ESM::RefNum key, double hours);
+        void addWear(ItemBlood& blood, double hours);
         bool rainReachesActor(const MWWorld::Ptr& actor);
-        static float markFade(double age);
+        static float markFade(double age, double wash);
         static float markDry(double age);
 
         void hit(const MWWorld::Ptr& victim, const MWWorld::Ptr& attacker, osg::Vec3f position, osg::Vec3f direction,

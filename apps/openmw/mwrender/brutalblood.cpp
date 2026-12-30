@@ -945,15 +945,30 @@ namespace MWRender
     {
         if (!hasStyle(style))
             return nullptr;
-        const int f = std::clamp(int(std::lround(fade * FadeLevels)), 0, FadeLevels);
+        const int levels = weapon ? WeaponFadeLevels : FadeLevels;
+        const int f = std::clamp(int(std::lround(fade * levels)), 0, levels);
         const int d = std::clamp(int(std::lround(dry * DryLevels)), 0, DryLevels);
         const std::uint64_t key
             = (std::uint64_t(weapon) << 24) | (std::uint64_t(style) << 16) | (std::uint64_t(f) << 8) | std::uint64_t(d);
         auto& entry = mStates[key];
-        if (!entry)
+        if (entry)
+            return entry;
+        if (weapon && (f || d))
+        {
+            // A dip can cross all fade levels in seconds. Share the texture and
+            // shader across them, keeping the two varying uniforms immutable.
+            const auto* base = state(style, 0.f, 0.f, true);
+            if (!base)
+                return nullptr;
+            entry = new osg::StateSet(*base, osg::CopyOp::SHALLOW_COPY);
+            const auto flags = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
+            entry->addUniform(new osg::Uniform("bloodFade", float(f) / levels), flags);
+            entry->addUniform(new osg::Uniform("bloodDry", float(d) / DryLevels), flags);
+        }
+        else
         {
             const auto image = mResourceSystem->getImageManager()->getImage(VFS::Path::Normalized(texturePath(style)));
-            entry = createState(image, float(f) / FadeLevels, float(d) / DryLevels,
+            entry = createState(image, float(f) / levels, float(d) / DryLevels,
                 weapon ? DecalSurface::Weapon : DecalSurface::World);
         }
         return entry;
@@ -973,10 +988,12 @@ namespace MWRender
         return mAccess.rainReaches(actor.getRefData().getPosition().asVec3() + osg::Z_AXIS * height);
     }
 
-    float BrutalBlood::markFade(double age)
+    float BrutalBlood::markFade(double age, double wash)
     {
-        // Fully visible for most of a day, then wears away.
-        return smooth(float((age - 18.) / (WeaponLifetimeHours - 18.)));
+        // Water thins even fresh stains from the start. Natural fading only
+        // takes over in the last six hours of a mark's lifetime.
+        const double ageFade = (age + wash - 18.) / (WeaponLifetimeHours - 18.);
+        return smooth(float(std::max(ageFade, wash / WeaponLifetimeHours)));
     }
 
     float BrutalBlood::markDry(double age)
@@ -1032,17 +1049,18 @@ namespace MWRender
             return;
         // Keep an empty entry with a new revision, so visible smears are removed.
         found->second.marks.clear();
-        found->second.wash = 0;
         found->second.dripUntil = 0;
         found->second.revision = nextRevision();
     }
 
-    void BrutalBlood::addWear(ESM::RefNum key, double hours)
+    void BrutalBlood::addWear(ItemBlood& blood, double hours)
     {
-        auto* blood = item(key);
-        if (!blood || blood->marks.empty() || hours <= 0)
+        if (hours <= 0.)
             return;
-        blood->wash += hours;
+        for (auto& mark : blood.marks)
+            mark.wash += hours;
+        if (std::erase_if(blood.marks, [](const WeaponMark& mark) { return mark.wash >= WeaponLifetimeHours; }))
+            blood.revision = nextRevision();
     }
 
     std::uint32_t BrutalBlood::random()
@@ -1824,6 +1842,7 @@ namespace MWRender
         mSteps.clear();
         mNextScan = mNextContactScan = mNextItemPrune = mRealTime;
         mLastHour = -1;
+        mElapsedHours = 0.;
     }
 
     void BrutalBlood::invalidateStateCaches()
@@ -1920,7 +1939,7 @@ namespace MWRender
                 const auto before = marks.size();
                 marks.erase(std::remove_if(marks.begin(), marks.end(),
                                 [&](const WeaponMark& m) {
-                                    return hour - m.hour + it->second.wash >= WeaponLifetimeHours;
+                                    return hour - m.hour + m.wash >= WeaponLifetimeHours;
                                 }),
                     marks.end());
                 if (marks.size() != before)
@@ -2162,7 +2181,7 @@ namespace MWRender
                 Writer out;
                 out.u32(key.mIndex);
                 out.u32(std::uint32_t(key.mContentFile));
-                out.f64(std::isfinite(blood.wash) && blood.wash > 0. ? blood.wash : 0.);
+                out.f64(std::isfinite(m.wash) && m.wash > 0. ? m.wash : 0.);
                 out.u32(1);
                 out.u32(m.style);
                 out.string(m.model);
@@ -2307,10 +2326,9 @@ namespace MWRender
                         case BloodRecords::Weapon:
                         {
                             const auto key = readRef(in);
-                            ItemBlood blood;
-                            blood.wash = in.f64();
+                            const double wash = in.f64();
                             const auto marks = in.u32();
-                            if (blood.wash < 0. || marks > MaxWeaponMarks)
+                            if (wash < 0. || marks > MaxWeaponMarks)
                             {
                                 ESM::SaveRecovery::discard("Invalid weapon blood mark");
                                 return;
@@ -2321,6 +2339,7 @@ namespace MWRender
                             for (unsigned j = 0; j < marks; ++j)
                             {
                                 WeaponMark m;
+                                m.wash = wash;
                                 m.style = in.u32();
                                 m.model = in.string();
                                 m.ordinal = in.u32();
@@ -2395,7 +2414,6 @@ namespace MWRender
                             {
                                 remainingGeometry -= pendingBytes;
                                 auto& target = items[key];
-                                target.wash = blood.wash;
                                 for (auto& mark : parsedMarks)
                                     if (target.marks.size() < MaxWeaponMarks)
                                         target.marks.push_back(std::move(mark));
@@ -2460,11 +2478,11 @@ namespace MWRender
             {
                 const auto key = readRef(in);
                 ItemBlood blood;
-                blood.wash = in.f64();
-                if (blood.wash < 0.)
+                double wash = in.f64();
+                if (wash < 0.)
                 {
                     ESM::SaveRecovery::discard("Invalid weapon blood wash");
-                    blood.wash = 0.;
+                    wash = 0.;
                 }
                 const auto marks = in.u32();
                 if (marks > MaxWeaponMarks)
@@ -2472,6 +2490,7 @@ namespace MWRender
                 for (unsigned j = 0; j < marks; ++j)
                 {
                     WeaponMark m;
+                    m.wash = wash;
                     m.style = in.u32();
                     m.model = in.string();
                     m.ordinal = in.u32();
@@ -2535,7 +2554,6 @@ namespace MWRender
                 if (!blood.marks.empty())
                 {
                     auto& target = items[key];
-                    target.wash = blood.wash;
                     for (auto& mark : blood.marks)
                         if (target.marks.size() < MaxWeaponMarks)
                             target.marks.push_back(std::move(mark));

@@ -1931,13 +1931,16 @@ namespace MWRender
             const std::uint64_t cacheGen = store.stateCacheGeneration();
             const bool cacheStale = view.stateCacheGeneration != cacheGen;
             const bool changed = !sameWeapon || view.marks.empty() || view.revision != blood->revision;
-            const double appearanceTime = store.now() + blood->wash;
+            // All marks receive the same increment while equipped, including
+            // when the game clock is stopped during immersion.
+            const double hour = store.now();
+            const double appearanceTime = hour + blood->marks.back().wash;
             if (!changed && !cacheStale && view.appearanceTime == appearanceTime)
                 return;
-            constexpr int weaponFadeLevels = 12, weaponDryLevels = 6;
+            constexpr int weaponFadeLevels = BrutalBlood::WeaponFadeLevels, weaponDryLevels = 6;
             const auto appearanceLevels = [&](const BrutalBlood::WeaponMark& mark) -> std::pair<int, int> {
-                const double age = appearanceTime - mark.hour;
-                const int fade = std::clamp(int(std::lround(BrutalBlood::markFade(age) * weaponFadeLevels)),
+                const double age = hour - mark.hour;
+                const int fade = std::clamp(int(std::lround(BrutalBlood::markFade(age, mark.wash) * weaponFadeLevels)),
                     0, weaponFadeLevels);
                 const int dry = std::clamp(int(std::lround(BrutalBlood::markDry(age) * weaponDryLevels)),
                     0, weaponDryLevels);
@@ -1964,8 +1967,8 @@ namespace MWRender
                 }
             }
             const auto material = [&](const BrutalBlood::WeaponMark& mark) {
-                const double age = appearanceTime - mark.hour;
-                return store.weaponState(mark.style, BrutalBlood::markFade(age), BrutalBlood::markDry(age));
+                const double age = hour - mark.hour;
+                return store.weaponState(mark.style, BrutalBlood::markFade(age, mark.wash), BrutalBlood::markDry(age));
             };
 
             if (changed)
@@ -2608,10 +2611,7 @@ namespace MWRender
             blood->marks = std::move(remaining);
             blood->revision = wipe.revision = store->nextRevision();
             if (blood->marks.empty())
-            {
-                blood->wash = 0.;
                 blood->dripUntil = 0.f;
-            }
             view.sync(view.hands[0], *store, blood, key, ESM::PRT_Weapon, part, mPartModels[ESM::PRT_Weapon],
                 mPtr.getRefData().getBaseNode());
             return;
@@ -2678,10 +2678,7 @@ namespace MWRender
         blood->marks = std::move(remaining);
         blood->revision = wipe.revision = store->nextRevision();
         if (blood->marks.empty())
-        {
-            blood->wash = 0.;
             blood->dripUntil = 0.f;
-        }
         view.sync(view.hands[0], *store, blood, key, ESM::PRT_Weapon, part, mPartModels[ESM::PRT_Weapon],
             mPtr.getRefData().getBaseNode());
     }
@@ -2730,10 +2727,28 @@ namespace MWRender
             // Immersion reaches a sheathed weapon. Rain only reaches a drawn one.
             if (blood && !blood->marks.empty() && mPtr.isInCell())
             {
+                double wear = 0.;
                 if (world->isSwimming(mPtr) || world->isUnderwater(MWWorld::ConstPtr(mPtr), .75f))
-                    store->clearItem(key);
+                {
+                    constexpr double RinseSeconds = 1.5;
+                    blood->dripUntil = 0.f;
+                    wear = dt * BrutalBlood::WeaponLifetimeHours / RinseSeconds;
+                }
                 else if ((left ? mShowCarriedLeft : mShowWeapons) && store->elapsedHours() > 0. && inRain())
-                    store->addWear(key, store->elapsedHours() * BrutalBlood::WeaponLifetimeHours);
+                    wear = store->elapsedHours() * BrutalBlood::WeaponLifetimeHours;
+                if (wear > 0.)
+                {
+                    store->addWear(*blood, wear);
+                    // A wipe re-clips the original marks as the sleeve moves.
+                    // Keep their wash in sync until a revision recaptures them.
+                    if (!left && mWeaponBloodView && mWeaponBloodView->wipe)
+                    {
+                        auto& wipe = *mWeaponBloodView->wipe;
+                        if (wipe.item == key && wipe.revision == blood->revision)
+                            for (auto& original : wipe.original)
+                                original.mark.wash += wear;
+                    }
+                }
             }
 
             osg::Node* part = mObjectParts[partIndex] ? mObjectParts[partIndex]->getNode().get() : nullptr;
@@ -2842,6 +2857,8 @@ namespace MWRender
         {
             const auto& view = *mWeaponBloodView;
             result["attached"] = double(view.hands[0].attached);
+            if (!view.hands[0].marks.empty())
+                result["fade"] = double(view.hands[0].marks.back().fadeLevel) / BrutalBlood::WeaponFadeLevels;
             result["attachedLeft"] = double(view.hands[1].attached);
             result["rebuilds"] = double(view.rebuilds);
             result["materialUpdates"] = double(view.materialUpdates);
@@ -2869,12 +2886,9 @@ namespace MWRender
                 if (const auto* blood = store->item(held.item.getCellRef().getRefNum()))
                 {
                     result["marks"] = double(blood->marks.size());
-                    result["wash"] = blood->wash;
-                    double newest = -1e9;
                     double area = 0.;
                     for (const auto& mark : blood->marks)
                     {
-                        newest = std::max(newest, mark.hour);
                         const auto& anchors = *mark.anchors;
                         for (std::size_t i = 0; i < anchors.size(); i += 3)
                         {
@@ -2885,7 +2899,11 @@ namespace MWRender
                     }
                     result["uvArea"] = area;
                     if (!blood->marks.empty())
-                        result["age"] = store->now() - newest + blood->wash;
+                    {
+                        const auto& newest = blood->marks.back();
+                        result["wash"] = newest.wash;
+                        result["age"] = store->now() - newest.hour + newest.wash;
+                    }
                 }
         }
         return result;

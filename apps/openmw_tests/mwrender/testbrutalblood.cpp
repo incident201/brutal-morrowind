@@ -52,6 +52,28 @@ namespace
         EXPECT_EQ(mBlood.save(), saved);
     }
 
+    TEST_F(BrutalBloodSaveTest, partialRinseDoesNotWashFreshHitsOnTheSameBlade)
+    {
+        const ESM::RefNum key{ 1, 0 };
+        addMark(key, 1., 3);
+        mBlood.addWear(*mBlood.item(key), 12.);
+        addMark(key, 2., 3);
+        const auto saved = mBlood.save();
+        ASSERT_TRUE(mBlood.load(saved));
+        ASSERT_EQ(mBlood.save(), saved);
+        auto* blade = mBlood.item(key);
+        ASSERT_NE(blade, nullptr);
+        ASSERT_EQ(blade->marks.size(), 2u);
+        EXPECT_EQ(BrutalBlood::markFade(1., blade->marks.front().wash), .5f);
+        EXPECT_EQ(BrutalBlood::markFade(0., blade->marks.back().wash), 0.f);
+        mBlood.addWear(*blade, 12.);
+        ASSERT_EQ(blade->marks.size(), 1u);
+        EXPECT_EQ(blade->marks.front().hour, 2.);
+        EXPECT_EQ(blade->marks.front().wash, 12.);
+        mBlood.addWear(*blade, 12.);
+        EXPECT_FALSE(mBlood.isBloody(key));
+    }
+
     TEST_F(BrutalBloodSaveTest, recoversOversizedSavesFromThePreviousWriter)
     {
         for (unsigned i = 0; i < 11; ++i)
