@@ -29,7 +29,7 @@ namespace Liquid
             // A footprint is wider than its spherical source. It saturates
             // under a continuous jet so the projection remains local.
             return std::min((small ? .076f : .45f) * meter,
-                radius(float(volume)) * (small ? 3.9f : 5.4f) * (.93f + .28f * m.adhesion));
+                radius(float(volume)) * (small ? 2.85f : 5.4f) * (.93f + .28f * m.adhesion));
         }
 
         double expires(const Material& m, double last)
@@ -119,11 +119,13 @@ namespace Liquid
             return;
         }
 
-        const auto merge = [&](WetSpot& p) {
+        const auto merge = [&](WetSpot& p, bool mark) {
             if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
                 return false;
             const Vec delta = p.point - c.point;
-            const float width = std::min(.06f * meter, (d.small ? .78f : .38f) * p.size + .24f * size);
+            // A stream can land anywhere in the existing pool, not just
+            // at its centre. Merge flecks on contact with a neighbouring bead.
+            const float width = mark ? .88f * (p.size + size) : .90f * p.size + .11f * std::min(size, p.size);
             if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter
                 || (p.material != d.material && *p.material != m))
                 return false;
@@ -133,48 +135,31 @@ namespace Liquid
                 return false;
 
             // Re-wet only the root. Existing downstream samples keep their age.
-            p.wetted = std::max(p.wetted, c.time);
+            // A speck falling into an older pool contributes mass without
+            // re-igniting the entire surface layer.
+            const bool refresh = !d.small || mark || c.volume >= .05 * p.volume;
+            if (refresh)
+                p.wetted = std::max(p.wetted, c.time);
             p.volume += c.volume;
-            p.size = sizeFor(p.volume, m, d.small);
-            mWettings.push_back({ p, p.point, p.birth, 0, d.small, true });
+            p.size = sizeFor(p.volume, m, mark);
+            mWettings.push_back({ p, p.point, p.birth, 0, mark, true });
             ++mCounters.merged;
             return true;
         };
 
-        if (!d.small)
-        {
-            for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
-                if (merge(*it))
-                {
-                    if (!it->count && it->stop == FlowStop::Rest)
-                        startFlow(*it, c);
-                    return;
-                }
-        }
-        else
-        {
-            // Flecks falling back into a fresh pool add volume without
-            // stacking a second meniscus or restarting its entire glow.
-            for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
+        for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
+            if (merge(*it, false))
             {
-                if (c.time - it->wetted > .35 || it->receiver != c.receiver || it->surface != c.surface
-                    || it->layer != d.layer || it->normal * c.normal < .985f || it->volume < c.volume * 5
-                    || (it->point - c.point).length2() > it->size * it->size * .6f
-                    || (it->material != d.material && *it->material != m))
-                    continue;
-                Hit check;
-                if (options.collision && supported(scene, *it, c.point, check) == FlowStop::Moving)
-                {
-                    it->volume += c.volume;
-                    ++mCounters.merged;
-                    return;
-                }
-                break;
+                if (!d.small && !it->count && it->stop == FlowStop::Rest)
+                    startFlow(*it, c);
+                return;
             }
+        if (d.small)
+        {
             // Only neighbours in a short impact history are merge candidates.
             const auto count = std::min<std::size_t>(mMarks.size(), 128);
             for (std::size_t i = 0; i < count; ++i)
-                if (merge(mMarks[mMarks.size() - i - 1]))
+                if (merge(mMarks[mMarks.size() - i - 1], true))
                     return;
         }
 

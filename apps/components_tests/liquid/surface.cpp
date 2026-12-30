@@ -211,4 +211,41 @@ namespace
         EXPECT_TRUE(s.empty());
         EXPECT_NEAR(s.counters().emitted, s.counters().dispersed, .001);
     }
+
+    TEST(LiquidSurfaces, CoalesceAcrossTheWettedAreaOnly)
+    {
+        Slope floor;
+        floor.normal.set(0, 0, 1);
+        Simulation s;
+        s.options.secondary = false;
+        s.options.quality = Quality::High;
+        s.emit(floor.burst(0, "water"));
+        update(s, floor, 30);
+        const auto start = s.patches().front();
+        s.emit(floor.burst(.14f * meter, "water"));
+        update(s, floor, 1);
+        ASSERT_EQ(s.patches().size(), 1);
+        EXPECT_EQ(s.patches()[0].id, start.id);
+        EXPECT_GT(s.patches()[0].size, start.size);
+        EXPECT_DOUBLE_EQ(s.patches()[0].volume, 1000);
+        EXPECT_DOUBLE_EQ(s.patches()[0].birth, start.birth);
+        // A later speck on wet ground adds to the film, even if the source has stopped.
+        auto bead = floor.burst(-.14f * meter, "water");
+        bead.volume = 1.f;
+        update(s, floor, 60);
+        s.emit(bead);
+        update(s, floor, 1);
+        EXPECT_TRUE(s.marks().empty());
+        EXPECT_DOUBLE_EQ(s.patches()[0].volume, 1001);
+        // Do not join unrelated liquids, or wet separate receivers across a barrier.
+        s.emit(floor.burst(.13f * meter, "oil"));
+        floor.obstacle = true;
+        floor.edge = .055f * meter;
+        auto across = floor.burst(0, "water");
+        across.target.point.y() = across.position.y() = .12f * meter;
+        s.emit(across);
+        update(s, floor, 1);
+        ASSERT_EQ(s.patches().size(), 3);
+        EXPECT_DOUBLE_EQ(s.patches()[0].volume, 1001);
+    }
 }
