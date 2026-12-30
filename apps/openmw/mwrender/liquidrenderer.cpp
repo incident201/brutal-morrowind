@@ -508,12 +508,17 @@ namespace MWRender
                 return;
             }
             wetRevision = projection.revision();
-            wet.begin();
-            ageing->clear();
-            joins->clear();
-            coverA->clear();
-            coverB->clear();
-            film->clear();
+            // The projector has already compacted the output into dense ranges.
+            // Keep each detached array at its previous size until this point.
+            const auto vertices = projection.vertices();
+            const auto indices = projection.indices();
+            wet.bounds->box.init();
+            wet.indices->resize(indices.size());
+            wet.positions->resize(vertices.size());
+            joins->resize(vertices.size());
+            for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get(), ageing.get(),
+                     coverA.get(), coverB.get(), film.get() })
+                values->resize(vertices.size());
             const auto decals = projection.decals();
             // Reconstruct neighbouring UVs relative to the other projection.
             // Subtract the origin on the CPU to retain precision far from (0,0).
@@ -559,21 +564,26 @@ namespace MWRender
                 // for its initial width, negative at an interior join.
                 const float shape = e.index ? (decal.continued ? -decal.startWidth : decal.startWidth) : phase;
                 const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, shape);
-                for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
+                const float extent = e.index ? decal.halfLength / size : -size / meter;
+                for (unsigned j = decal.first; j < decal.first + decal.count; ++j)
                 {
-                    wet.vertex(v.position, v.normal, tint, props);
-                    wet.axes->back().w() = e.index ? decal.halfLength / size : -size / meter;
-                    wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
-                    ageing->push_back(ages);
-                    joins->push_back(e.index ? osg::Vec2f((v.position - e.from) * decal.startPlane,
-                                                   (spot.point - v.position) * decal.endPlane)
-                                             : osg::Vec2f());
-                    coverA->push_back(a.at(v.position));
-                    coverB->push_back(b.at(v.position));
-                    film->push_back(state);
+                    const auto& v = vertices[j];
+                    (*wet.positions)[j] = v.position;
+                    wet.bounds->box.expandBy(v.position);
+                    (*wet.colors)[j] = tint;
+                    (*wet.props)[j] = props;
+                    (*wet.axes)[j] = osg::Vec4f(v.normal, extent);
+                    (*wet.offsets)[j].set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
+                    (*ageing)[j] = ages;
+                    (*joins)[j] = e.index ? osg::Vec2f((v.position - e.from) * decal.startPlane,
+                                                (spot.point - v.position) * decal.endPlane)
+                                          : osg::Vec2f();
+                    (*coverA)[j] = a.at(v.position);
+                    (*coverB)[j] = b.at(v.position);
+                    (*film)[j] = state;
                 }
-                for (auto index : projection.indices().subspan(decal.firstIndex, decal.indexCount))
-                    wet.indices->push_back(static_cast<unsigned short>(decal.first + index));
+                for (unsigned j = decal.firstIndex; j < decal.firstIndex + decal.indexCount; ++j)
+                    (*wet.indices)[j] = static_cast<unsigned short>(decal.first + indices[j]);
             }
             ageing->dirty();
             joins->dirty();
