@@ -75,6 +75,7 @@ vec4 throughDrop(vec3 V, vec3 N, float radius, float fresnel)
 }
 #endif
 #if @liquidPass == 4
+#include "shadows_fragment.glsl"
 varying vec4 wetState;
 varying vec4 footprint;
 varying vec4 coverA;
@@ -319,6 +320,7 @@ void main()
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
     vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
     vec3 T = dp1 * st2.y - dp2 * st1.y;
+    T -= plane * dot(T, plane);
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
     vec3 B = cross(N, T);
     float wave = trail ? 0.5 * sin(path * 1.47) : sin(shapeUv.x * 3.1 + phase) * cos(shapeUv.y * 2.7 - phase);
@@ -353,9 +355,12 @@ void main()
         float across = uv.y + 0.057 * sin(4.0 * uv.x + phase);
         float fold = uv.x + 0.23 * across + 0.14 * sin(6.7 * across + phase);
         float bulge = 1.0 - smoothstep(0.0, 0.29, abs(fold - 0.34));
-        float bank = 1.0 - smoothstep(0.0, 0.19, abs(across + 0.33 + 0.10 * phase));
-        float ridge = bulge * (0.25 + 0.11 * fresh) + bank * (0.12 + 0.17 * envelope);
-        film += ridge * (1.0 - smoothstep(0.49, 0.95, d)) + 0.23 * channel;
+        float acrossBank = across + 0.32 * cos(phase) - 0.095 * sin(5.4 * uv.x + phase);
+        float bank = 1.0 - smoothstep(0.0, 0.24, abs(acrossBank));
+        float shoulder = uv.x + 0.24 - 0.14 * cos(5.7 * across + phase) + 0.17 * across;
+        float back = 1.0 - smoothstep(0.0, 0.28, abs(shoulder));
+        float ridge = bulge * (0.18 + 0.15 * fresh) + bank * (0.13 + 0.10 * envelope) + back * 0.18;
+        film += ridge * (1.0 - smoothstep(0.46, 0.90, d)) + 0.17 * channel;
     }
     thickness *= 0.38 + 0.62 * centre;
     thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
@@ -373,7 +378,8 @@ void main()
         + (T * wave + B * (0.6 - wave)) * (0.029 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
     vec3 diffuse, ambient, specular;
-    doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), 1.0, diffuse, ambient, specular);
+    float light = unshadowedLightRatio(-viewPos.z);
+    doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), light, diffuse, ambient, specular);
     // The thin meniscus catches the sky on a small part of the contour.
     // Use world up so that pitching the camera does not rotate the sky.
     vec3 reflected = mat3(osg_ViewMatrixInverse) * reflect(-V, N);
@@ -394,17 +400,20 @@ void main()
     }
     if (slope > 0.0)
     {
-        // Compact highlight on a curved part of the advancing film.
-        // Use the surface normal, so it travels as the viewer moves.
-        vec3 facet = N - plane;
-        float tilt = dot(facet, T * 0.83 + B * 0.51) + 0.065 * dot(B, V);
-        float facing = smoothstep(0.015, 0.087, tilt) * smoothstep(0.0, 0.59, reflected.z);
-        facing *= (1.0 - smoothstep(0.60, 0.86, d)) * smoothstep(-0.74, 0.03, uv.x);
-        sheen = mix(sheen, trail ? sheen * 0.85 : 0.07 + 0.86 * facing, slope);
+        // Approximate a broad sky reflection plus a smaller highlight
+        // on the wet folds. The impact frame follows gravity on slopes.
+        vec2 tilt = vec2(dot(N, T), dot(N, B));
+        float bend = smoothstep(0.010, 0.110, length(tilt));
+        vec2 halfSlope = vec2(-0.066, 0.039) + vec2(dot(V, T), dot(V, B)) * vec2(0.022, 0.074);
+        vec2 offset = tilt - halfSlope;
+        float lobe = 1.0 / (1.0 + dot(offset, offset) * mix(550.0, 1150.0, optics.x));
+        float face = (1.0 - smoothstep(0.43, 0.81, d)) * (1.0 - 0.35 * channel);
+        float wet = 0.070 + face * (0.084 + 0.168 * bend + lobe * lobe * (0.096 + 0.22 * sky));
+        sheen = mix(sheen, trail ? sheen * 0.82 : wet, slope);
     }
-    sheen *= 1.0 - 0.57 * min(glow, 1.0);
+    sheen *= 1.0 - (0.57 + 0.22 * slope) * min(glow, 1.0);
     float highlight = trail ? 1.0 : mix(0.25, 1.0, smoothstep(0.012, 0.095, footprint.y));
-    color += (min(vec3(1.2), specular * (1.35 * optics.x)) * highlight
+    color += (min(vec3(1.2 - 0.85 * slope), specular * (1.35 * optics.x)) * highlight
         + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
     color += tint.rgb * optics.y + vec3(1.47, 0.39 + 0.10 * thickness, 0.038) * glow * thickness;
 #elif @liquidPass == 2

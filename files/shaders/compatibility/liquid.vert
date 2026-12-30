@@ -15,6 +15,7 @@ varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
 #if @liquidPass == 4
+#include "shadows_vertex.glsl"
 attribute vec4 liquidAgeing;
 attribute vec4 liquidCoverA;
 attribute vec4 liquidCoverB;
@@ -130,6 +131,7 @@ void main()
 #elif @liquidPass == 4
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = modelToView(gl_Vertex).xyz;
+    setupShadowCoords(vec4(viewPos, 1.0), normalize(viewNormal));
     shapeUv = liquidOffset.xy;
     float age = max(0.0, liquidTime - liquidOffset.w);
     float layer = liquidLayer < 0.0 ? optics.z : liquidLayer;
