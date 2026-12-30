@@ -8,7 +8,7 @@
 #include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
 
-#include "../mwworld/ptr.hpp"
+#include "liquidactors.hpp"
 #include "liquiddiagnostics.hpp"
 #include "liquidrenderer.hpp"
 
@@ -32,7 +32,7 @@ namespace MWRender
         Liquid::Experiment mExperiment;
         Liquid::Projection mProjection;
         LiquidRenderer mRenderer;
-        std::vector<MWWorld::ConstPtr> mIgnore;
+        LiquidActors mActors;
         int mKey = 0;
         double mRecentCost = 0;
     };

@@ -35,10 +35,6 @@ namespace MWRender
             using namespace MWPhysics::Layers;
             switch (layer)
             {
-                case ACTOR:
-                    return Surface::Actor;
-                case RAGDOLL:
-                    return Surface::Ragdoll;
                 case PROP:
                     return Surface::Prop;
                 case DOOR:
@@ -56,42 +52,54 @@ namespace MWRender
         class WorldScene final : public Scene
         {
         public:
-            WorldScene(MWBase::World& world, const std::vector<MWWorld::ConstPtr>& ignore)
+            WorldScene(MWBase::World& world, const MWWorld::Ptr& player, LiquidActors& actors, LiquidCosts& costs)
                 : mWorld(world)
                 , mCasts(*world.getRayCasting())
-                , mIgnore(ignore)
-                , mCell(*ignore.front().getCell())
+                , mPlayer(player)
+                , mCell(*player.getCell())
+                , mActors(actors)
+                , mCosts(costs)
             {
             }
+
+            ~WorldScene() override { mActors.reset(); }
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer, QueryBudget&) const override
             {
                 using namespace MWPhysics::Layers;
-                constexpr int mask = SCENERY | ACTOR | DYNAMIC_WORLD;
-                const auto& ignored = ignorePlayer ? mIgnore : mNone;
-                const auto hit = size > 0 ? mCasts.castSphere(from, to, size, mask, 0xff, ignored)
-                                          : mCasts.castRay(from, to, ignored, {}, mask);
+                // SCENERY includes props via WORLD. Standing hulls and individual
+                // ragdoll links only nominate candidates for a posed triangle test.
+                const auto raw
+                    = size > 0 ? mCasts.castSphere(from, to, size, SCENERY) : mCasts.castRay(from, to, SCENERY);
+                Hit hit;
+                if (raw.mHit)
+                {
+                    hit = { classify(raw.mCollisionGroup), raw.mHitPos, raw.mHitNormal };
+                    if (!raw.mHitObject.isEmpty())
+                    {
+                        const auto ref = raw.mHitObject.getCellRef().getRefNum();
+                        hit.receiver = (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
+                    }
+                }
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
                 {
                     const float z = store->getWaterLevel();
-                    if (from.z() < z || (to.z() <= z && (!hit.mHit || hit.mHitPos.z() < z)))
+                    if (from.z() < z)
+                        return { Surface::Water, from, { 0, 0, 1 } };
+                    if (to.z() <= z && (!raw.mHit || raw.mHitPos.z() < z))
                     {
                         const float t = from.z() > z ? (from.z() - z) / (from.z() - to.z()) : 0.f;
-                        return { Surface::Water, from + (to - from) * t, { 0, 0, 1 } };
+                        hit = { Surface::Water, from + (to - from) * t, { 0, 0, 1 } };
                     }
                 }
-                if (!hit.mHit)
-                    return {};
-                Id receiver = 0;
-                if (!hit.mHitObject.isEmpty())
-                {
-                    const auto ref = hit.mHitObject.getCellRef().getRefNum();
-                    receiver = (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
-                }
-                return { classify(hit.mCollisionGroup), hit.mHitPos, hit.mHitNormal, receiver };
+                const auto start = std::chrono::steady_clock::now();
+                mActors.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, hit, mCosts);
+                mCosts.poseMs
+                    += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                return hit;
             }
 
         private:
@@ -110,9 +118,10 @@ namespace MWRender
             }
             MWBase::World& mWorld;
             const MWPhysics::RayCastingInterface& mCasts;
-            const std::vector<MWWorld::ConstPtr>& mIgnore;
-            const std::vector<MWWorld::ConstPtr> mNone;
+            const MWWorld::Ptr& mPlayer;
             const MWWorld::CellStore& mCell;
+            LiquidActors& mActors;
+            LiquidCosts& mCosts;
         };
 
         bool available(int scan)
@@ -139,7 +148,6 @@ namespace MWRender
     LiquidSystem::LiquidSystem(osg::Group& parent, Shader::ShaderManager& shaders)
         : mRenderer(parent, shaders)
     {
-        mIgnore.reserve(1);
         mDiagnostics.activated();
     }
 
@@ -247,8 +255,7 @@ namespace MWRender
             clear();
             return;
         }
-        mIgnore.assign(1, player);
-        const WorldScene scene(world, mIgnore);
+        const WorldScene scene(world, player, mActors, costs);
         const auto aim = view(camera, nearClip);
         const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
         auto& sim = mExperiment.simulation();
@@ -273,7 +280,6 @@ namespace MWRender
         }
         else
             mRenderer.hide();
-        mIgnore.clear();
         costs.total = elapsed(start);
         mRecentCost = std::lerp(mRecentCost, std::min(5., costs.total), .1);
         mDiagnostics.frame(frame, dt, false, world.getTimeManager()->getSimulationTimeScale(), aim, mExperiment,

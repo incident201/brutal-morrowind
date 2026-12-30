@@ -20,6 +20,8 @@ namespace MWRender
     {
         double simulation = 0, projection = 0, total = 0;
         unsigned probes = 0, meshLimits = 0;
+        unsigned poseQueries = 0, poseReused = 0, poseHits = 0, poseFaces = 0, poseLimit = 0;
+        double poseMs = 0;
     };
 
     // Optional measurement client. No file queries, string formatting or UI
