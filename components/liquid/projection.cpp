@@ -441,8 +441,10 @@ namespace Liquid
             ++mStats.vertexLimit;
             return;
         }
-        // Clipping returns independent triples. Only share vertices within
-        // this footprint, and preserve discontinuous faceted normals.
+        // The clipped fan for each receiver face is contiguous. Accumulate
+        // that face only once at a shared vertex, irrespective of how many
+        // triangles the clipper produced. Never weld a sharp corner.
+        std::array<unsigned, Limits::verticesPerStamp> lastFace;
         for (const auto& v : clip.vertices)
         {
             const auto& a = mPositions[v.indices[0]];
@@ -456,7 +458,7 @@ namespace Liquid
             const osg::Vec2f uv{ (2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale };
             const auto existing = std::find_if(mVertices.begin() + first, mVertices.end(), [&](const DecalVertex& d) {
                 return (d.uv - uv).length2() < 1.e-8f && (d.position - p).length2() < 1.e-6f
-                    && d.normal * Vec(n) > .99999f;
+                    && d.normal * Vec(n) > .82f * d.normal.length();
             });
             const unsigned relative = (existing - mVertices.begin()) - first;
             if (existing == mVertices.end())
@@ -470,8 +472,13 @@ namespace Liquid
                 }
                 mVertices.push_back({ p, Vec(n), uv });
             }
+            else if (lastFace[relative] != v.indices[0])
+                existing->normal += Vec(n);
+            lastFace[relative] = v.indices[0];
             mIndices.push_back(static_cast<unsigned short>(relative));
         }
+        for (auto j = first; j < mVertices.size(); ++j)
+            mVertices[j].normal.normalize();
         Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
         axis.normalize();
         const unsigned index = mDecals.size();

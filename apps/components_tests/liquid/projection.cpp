@@ -188,6 +188,48 @@ namespace
         EXPECT_FALSE(profile.build(patch, root));
     }
 
+    TEST(LiquidDecals, WetNormalsBridgeShallowFacetsButKeepSharpCorners)
+    {
+        struct Ridge final : Receiver
+        {
+            float slope = 0;
+            void collect(Area& area) override
+            {
+                const Vec a(2, -meter, 0), b(2, meter, 0);
+                area.add({ a, b, Vec(-meter, 0, 0) });
+                area.add({ b, a, Vec(meter + 2, 0, -slope * meter) });
+            }
+        } floor;
+        for (const float slope : { .4f, 1.25f })
+        {
+            floor.slope = slope;
+            Simulation sim;
+            Projection p;
+            sim.options.secondary = false;
+            sim.emit(floor.burst());
+            sim.advance(floor, .02f);
+            p.update(sim, floor);
+            ASSERT_EQ(p.decals().size(), 1);
+            unsigned seam = 0;
+            bool beyond = false;
+            for (const auto& v : p.vertices())
+            {
+                EXPECT_NEAR(v.normal.length(), 1.f, 1.e-5f);
+                EXPECT_NEAR(v.position.z(), .075f - std::max(0.f, v.position.x() - 2) * slope, .001f);
+                beyond |= v.position.x() > 2.1f;
+                if (std::abs(v.position.x() - 2) > .001f)
+                    continue;
+                ++seam;
+                if (slope < 1.f)
+                    EXPECT_NEAR(v.normal.x(), std::sin(.5f * std::atan(slope)), .001f);
+                else
+                    EXPECT_TRUE(v.normal.x() < .001f || v.normal.x() > .78f);
+            }
+            EXPECT_TRUE(beyond);
+            EXPECT_GE(seam, slope < 1.f ? 2u : 4u);
+        }
+    }
+
     TEST(LiquidDecals, SlopingFilmHasADownhillFrameIndependentOfSeed)
     {
         struct Ramp final : Receiver
