@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <numbers>
 
 #include <osg/BlendFunc>
@@ -368,6 +369,9 @@ namespace MWRender
         std::unique_ptr<Batch> debug;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> joins = new osg::Vec4Array;
+        osg::ref_ptr<osg::Vec4Array> channel = new osg::Vec4Array;
+        osg::ref_ptr<osg::Image> profileData = new osg::Image;
+        unsigned profiles = 0;
         osg::ref_ptr<osg::Vec4Array> coverA = new osg::Vec4Array, coverB = new osg::Vec4Array,
                                      film = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
@@ -377,9 +381,9 @@ namespace MWRender
         std::vector<Order> ordered;
         std::vector<Vec> sprayPoints;
 
-        std::array<osg::Vec4Array*, 5> filmAttributes()
+        std::array<osg::Vec4Array*, 6> filmAttributes() const
         {
-            return { ageing.get(), coverA.get(), coverB.get(), film.get(), joins.get() };
+            return { ageing.get(), coverA.get(), coverB.get(), film.get(), joins.get(), channel.get() };
         }
 
         explicit Frame(const LiquidRenderer& renderer)
@@ -417,6 +421,22 @@ namespace MWRender
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
             }
             auto* surface = wet.mesh->getOrCreateStateSet();
+            // A shared row per draining impact. This is measured path data,
+            // sampled along one axis only, with no colour or normals baked in.
+            profileData->allocateImage(FlowProfile::samples, Limits::patches, 1, GL_RGBA, GL_FLOAT);
+            std::memset(profileData->data(), 0, profileData->getTotalSizeInBytes());
+            osg::ref_ptr<osg::Texture2D> profileMap = new osg::Texture2D(profileData);
+            profileMap->setInternalFormat(GL_RGBA16F);
+            profileMap->setUnRefImageDataAfterApply(false);
+            profileMap->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
+            profileMap->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+            profileMap->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+            profileMap->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+            surface->setTextureAttributeAndModes(0, profileMap);
+            surface->addUniform(new osg::Uniform("liquidSections", 0));
+            surface->addUniform(new osg::Uniform("sectionCoords",
+                osg::Vec2f((FlowProfile::samples - 1.f) / (FlowProfile::samples * FlowProfile::reach),
+                    .5f / FlowProfile::samples)));
             surface->addUniform(time);
             surface->addUniform(layer);
             surface->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
@@ -502,6 +522,41 @@ namespace MWRender
             stats.sprayBytes = spray.finish(stats);
         }
 
+        void fillChannels(const Simulation& sim, std::span<const Decal> decals, LiquidRenderStats& stats)
+        {
+            profiles = 0;
+            bool dirty = false;
+            FlowProfile profile;
+            for (const auto& d : decals)
+            {
+                if (!d.pool())
+                    continue;
+                auto& field = (*channel)[d.first];
+                field = {};
+                if (!d.drainage || profiles >= Limits::patches)
+                    continue;
+                const auto patches = sim.patches();
+                const auto it = std::ranges::find(patches, d.wetting.spot.id, &SurfacePatch::id);
+                if (it == patches.end() || !profile.build(*it, d))
+                    continue;
+                const auto bytes = sizeof(profile.sections);
+                auto* row = profileData->data(0, profiles);
+                if (std::memcmp(row, profile.sections.data(), bytes))
+                {
+                    std::memcpy(row, profile.sections.data(), bytes);
+                    dirty = true;
+                }
+                field.set((profiles + .5f) / Limits::patches, profile.front, profile.speed, float(profile.arrival));
+                ++profiles;
+            }
+            if (dirty)
+            {
+                profileData->dirty();
+                stats.profileBytes = profileData->getTotalSizeInBytes();
+            }
+            stats.profiles = profiles;
+        }
+
         void fillWet(const Simulation& sim, const Projection& projection, LiquidRenderStats& stats)
         {
             if (!projection.decals().empty())
@@ -512,6 +567,7 @@ namespace MWRender
             }
             if (wetRevision == projection.revision())
             {
+                stats.profiles = profiles;
                 if (!wet.indices->empty())
                 {
                     ++stats.batches;
@@ -532,6 +588,7 @@ namespace MWRender
             for (auto* values : filmAttributes())
                 values->resize(vertices.size());
             const auto decals = projection.decals();
+            fillChannels(sim, decals, stats);
             // Reconstruct neighbouring UVs relative to the other projection.
             // Subtract the origin on the CPU to retain precision far from (0,0).
             struct Cover
@@ -564,6 +621,15 @@ namespace MWRender
                         float(d.wetting.spot.wetted), d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
+                osg::Vec4f field;
+                if (decal.pool())
+                    field = (*channel)[decal.first];
+                else if (e.index && decal.covers[0].index != Decal::none)
+                {
+                    const auto& parent = decals[decal.covers[0].index];
+                    if (parent.wetting.spot.id == spot.id)
+                        field = (*channel)[parent.first];
+                }
                 const float phase = decal.phase();
                 // Thin splatter beads up on the surface. Vary the contact
                 // angle rather than giving every fleck a full pool's opacity.
@@ -599,6 +665,7 @@ namespace MWRender
                     (*coverA)[j] = a.at(v.position);
                     (*coverB)[j] = b.at(v.position);
                     (*film)[j] = state;
+                    (*channel)[j] = field;
                 }
                 for (unsigned j = decal.firstIndex; j < decal.firstIndex + decal.indexCount; ++j)
                     (*wet.indices)[j] = static_cast<unsigned short>(decal.first + indices[j]);
@@ -776,6 +843,7 @@ namespace MWRender
         layout->addBindAttribLocation("liquidCoverB", 12);
         layout->addBindAttribLocation("liquidFilm", 13);
         layout->addBindAttribLocation("liquidJoins", 14);
+        layout->addBindAttribLocation("liquidChannel", 15);
         const auto program
             = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
         mDropProgram = program(mStats.instanced ? "0" : "3");
@@ -816,7 +884,11 @@ namespace MWRender
             for (const auto* b : { &f->drops, &f->sheet, &f->spray, &f->wet, f->debug.get() })
                 if (b)
                     b->measure(bytes, live);
-            bytes.add(live && f->wet.mesh->getNodeMask(), *f->ageing, *f->joins, *f->coverA, *f->coverB, *f->film);
+            for (const auto* attribute : f->filmAttributes())
+                bytes.add(live && f->wet.mesh->getNodeMask(), *attribute);
+            bytes.reserved += f->profileData->getTotalSizeInBytes();
+            if (live)
+                bytes.active += f->profiles * f->profileData->getRowSizeInBytes();
             bytes.add(false, f->ordered, f->sprayPoints);
         }
     }

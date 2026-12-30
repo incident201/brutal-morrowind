@@ -20,6 +20,7 @@ attribute vec4 liquidCoverA;
 attribute vec4 liquidCoverB;
 attribute vec4 liquidFilm;
 attribute vec4 liquidJoins;
+attribute vec4 liquidChannel;
 uniform float liquidTime;
 uniform float liquidLayer;
 varying vec4 wetState;
@@ -28,6 +29,7 @@ varying vec4 coverA;
 varying vec4 coverB;
 varying vec4 drainage;
 varying vec4 runoff;
+varying vec4 course;
 
 // All vertices of a footprint share these clocks. A covering footprint
 // keeps its own birth and last wetting, even when the stream moves away.
@@ -138,6 +140,9 @@ void main()
     drainage.w = smoothstep(0.08, 0.92, liquidFilm.z);
     runoff = vec4(liquidTime - liquidOffset.z, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)), liquidJoins.y);
     bool tip = liquidAgeing.w >= 0.0;
+    float head = liquidChannel.y - liquidChannel.z * max(0.0, liquidChannel.w - liquidTime);
+    course = vec4(liquidChannel.x, max(0.0, head), liquidTime - liquidOffset.z,
+        liquidAxis.w > 0.0 ? liquidCoverA.x : shapeUv.x);
     if (liquidAxis.w > 0.0)
     {
         vec3 previous = filmState(max(0.0, liquidTime - liquidOffset.z), layer);
@@ -152,6 +157,7 @@ void main()
     else
     {
         tint.a *= liquidFilm.w;
+        optics.zw = vec2(layer * liquidAgeing.z, liquidAgeing.y);
         drainage.x = drain(liquidJoins.x, liquidOffset.z);
         wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);
         float radius = -liquidAxis.w;

@@ -58,7 +58,7 @@ namespace MWRender
             "peak_drops,peak_fine,peak_mist,peak_links,peak_crowns,peak_patches,peak_marks,peak_decals,peak_queued,"
             "peak_vertices,pose_queries,pose_cached,pose_hits,pose_faces,pose_limit,pose_ms,pose_nodes,pose_checks,"
             "pose_candidates,indices,peak_indices,debug_lines,debug_bytes,debug_limit,trace_limit,active_kb,reserved_"
-            "kb");
+            "kb,profiles,profile_bytes");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment");
@@ -195,7 +195,8 @@ namespace MWRender
                 c.peakCrowns, c.peakPatches, c.peakMarks, p.peakDecals, p.peakQueued, p.peakVertices, costs.poseQueries,
                 costs.poseReused, costs.poseHits, costs.poseFaces, costs.poseLimit, costs.poseMs, costs.poseNodes,
                 costs.poseChecks, costs.poseCandidates, projection.indices().size(), p.peakIndices, r.debugLines,
-                tick ? r.debugBytes : 0, r.debugLimit, c.traceLimit, bytes.active / 1024., bytes.reserved / 1024.);
+                tick ? r.debugBytes : 0, r.debugLimit, c.traceLimit, bytes.active / 1024., bytes.reserved / 1024.,
+                r.profiles, tick ? r.profileBytes : 0);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

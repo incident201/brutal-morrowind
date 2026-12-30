@@ -38,6 +38,9 @@ varying vec4 coverA;
 varying vec4 coverB;
 varying vec4 drainage;
 varying vec4 runoff;
+varying vec4 course;
+uniform sampler2D liquidSections;
+uniform vec2 sectionCoords;
 
 // Always fetch at texel centres. A colour filtered across a depth edge
 // could otherwise bring part of a nearby actor into the wet surface.
@@ -131,6 +134,47 @@ float coverAlpha(vec4 other, float flow, inout float rim)
     rim *= mix(1.0, smoothstep(0.89, 1.08, sampleFilm.x), min(1.0, other.w * 5.0));
     return other.z < 0.0 ? 0.0 : other.w * sampleFilm.z;
 }
+
+float channelWidth(float path, float feed)
+{
+    float width = 0.48 + 0.21 * drainage.w + 0.082 * sin(path * 1.17) + 0.052 * sin(path * 1.98);
+    return mix(width, 0.99, feed);
+}
+
+float channelOffset(float path)
+{
+    return 0.126 * sin(0.47 * path) + 0.042 * cos(1.52 * path);
+}
+
+// Evaluate the measured channel in the same coordinates as the impact.
+// Take the smooth union before evaluating thickness, normal and lighting.
+float joinChannel(inout vec3 area, inout float fresh, inout float glow)
+{
+    vec4 section = texture2D(liquidSections, vec2(clamp(min(shapeUv.x, course.y) * sectionCoords.x
+        + sectionCoords.y, sectionCoords.y, 1.0 - sectionCoords.y), course.x));
+    float path = wetState.w + section.w;
+    float age = max(0.0, course.z - section.z);
+    float feed = 1.0 - smoothstep(0.36, 1.12, length(shapeUv));
+    float width = channelWidth(path, feed) * section.y;
+    float forward = max(0.0, shapeUv.x - course.y);
+    float side = shapeUv.y - section.x + channelOffset(path) * section.y;
+    float front = smoothstep(course.y - 0.08, course.y + 0.02, shapeUv.x);
+    width = max(0.001, mix(width, 0.94 * section.y, front));
+    float d = length(vec2(forward * 0.75, side)) / width;
+    float neck = smoothstep(0.09, 0.60, shapeUv.x) * smoothstep(0.04, 0.38, course.y);
+    float channel = 1.0 - smoothstep(0.06, 1.05, d);
+    float young = 1.0 - smoothstep(0.05, 0.48 + 0.64 * drainage.w, age);
+    float density = min(1.0, 0.46 + 0.24 * drainage.w + 0.30 * young + 0.17 * feed + 0.10 * front);
+    float alpha = neck * density * (0.44 + 0.56 * channel) * edge(d).z;
+    float intersection = min(area.z, alpha);
+    area.z = min(1.0, max(area.z, alpha) + 0.28 * intersection);
+    float join = neck * (1.0 - smoothstep(0.67, 1.22, d));
+    float overlap = max(0.0, 0.57 - abs(area.x - d));
+    area.x = mix(area.x, min(area.x, d) - overlap * overlap / (4.0 * 0.57), join);
+    fresh = mix(fresh, young, join);
+    glow = mix(glow, optics.z * (1.0 - smoothstep(0.0, optics.w, age)), join);
+    return channel * neck;
+}
 #endif
 
 void main()
@@ -171,13 +215,15 @@ void main()
         float stem = (0.205 + 0.19 * drainage.w) * (1.0 + 0.22 * sin(path * 1.15) + 0.14 * cos(path * 1.77));
         // The simulation already tapers the supported width with volume.
         // Keep only small local variations on top of that envelope.
-        float width = 0.48 + 0.21 * drainage.w + 0.082 * sin(path * 1.17) + 0.052 * sin(path * 1.98);
-        stem = mix(stem, mix(width, 0.99, feed), runoff.z);
+        stem = mix(stem, channelWidth(path, feed), runoff.z);
         pooling = tip * smoothstep(0.0, 1.0, along) * smoothstep(front - 0.77, front + 0.18, shapeUv.x);
         reach = mix(stem, 0.94, pooling) * mix(wetState.w, 1.0, along);
-        uv.y += runoff.z * (0.126 * sin(0.47 * path) + 0.042 * cos(1.52 * path));
+        uv.y += runoff.z * channelOffset(path);
     }
     vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x);
+    float channel = 0.0;
+    if (course.x > 0.0 && !trail)
+        channel = joinChannel(area, fresh, glow);
     float d = area.x, aa = area.y, coverage = area.z;
     if (trail)
     {
@@ -189,6 +235,8 @@ void main()
     if (!trail)
         rim *= (1.0 - smoothstep(1.0, 1.06, d)) * (1.0 - 0.69 * drainage.x * (1.0 - drainage.w));
     float covered = coverAlpha(coverA, drainage.y, rim);
+    if (course.x > 0.0 && trail)
+        covered = 0.0;
     covered = max(covered, coverAlpha(coverB, drainage.z, rim));
     // With source-over blending, contribute only the missing opacity.
     // Coincident wet footprints produce max(a,b) instead of a+b-a*b.
@@ -208,6 +256,14 @@ void main()
             opacity *= smoothstep(0.26, 0.86, length(coverA.xy));
         opacity *= weights.x / max(0.0001, 1.0 - opacity * (1.0 - weights.x));
         opacity *= mix(weights.y, 1.0, tip);
+    }
+    if (course.x > 0.0)
+    {
+        float shift = smoothstep(0.87, 1.15, course.w);
+        if (trail)
+            opacity *= shift / max(0.0001, 1.0 - opacity * (1.0 - shift));
+        else
+            opacity *= 1.0 - shift;
     }
     N = normalize(N);
     if (dot(N,V) < 0.0)
@@ -248,13 +304,16 @@ void main()
     {
         // The advancing downhill part of a fan is deeper. A broad fold
         // trails behind it and relaxes as the mobile volume leaves.
-        float fold = uv.x + 0.27 * uv.y + 0.15 * sin(5.1 * uv.y + phase);
-        float bulge = 1.0 - smoothstep(0.02, 0.33, abs(fold - 0.39));
-        film += (0.20 + 0.11 * fresh) * bulge * (1.0 - smoothstep(0.56, 1.0, d));
+        float across = uv.y + 0.057 * sin(4.0 * uv.x + phase);
+        float fold = uv.x + 0.23 * across + 0.14 * sin(6.7 * across + phase);
+        float bulge = 1.0 - smoothstep(0.0, 0.29, abs(fold - 0.34));
+        float bank = 1.0 - smoothstep(0.0, 0.19, abs(across + 0.33 + 0.10 * phase));
+        float ridge = bulge * (0.25 + 0.11 * fresh) + bank * (0.12 + 0.17 * envelope);
+        film += ridge * (1.0 - smoothstep(0.49, 0.95, d)) + 0.23 * channel;
     }
     thickness *= 0.38 + 0.62 * centre;
     thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
-    float height = depth * moisture * thickness * (1.0 - smoothstep(0.85, 1.03, d));
+    float height = depth * moisture * thickness * (1.0 - smoothstep(0.78, 1.03, d));
     // Reconstruct the slope of that same height field on the actual
     // receiving triangle. The reflected and transmitted rays share a normal.
     vec3 u = cross(dp2, plane), v = cross(plane, dp1);
@@ -263,7 +322,7 @@ void main()
     if (opacity < 0.002)
         discard;
     float lip = rim * (0.24 + 0.12 * wave) * (1.0 - grade);
-    N = normalize(N - grad * min(5.0, 0.38 / max(0.001, length(grad))) * (1.0 - smoothstep(0.71, 0.98, d))
+    N = normalize(N - grad * min(7.5, 0.38 / max(0.001, length(grad))) * (1.0 - smoothstep(0.71, 0.98, d))
         + radial * ((lip + crest * 0.19) * moisture)
         + (T * wave + B * (0.6 - wave)) * (0.029 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
@@ -291,10 +350,11 @@ void main()
     {
         // Compact highlight on a curved part of the advancing film.
         // Use the surface normal, so it travels as the viewer moves.
-        float tilt = dot(N - plane, B) + 0.095 * dot(T, V);
-        float facing = smoothstep(0.025, 0.105, abs(tilt)) * smoothstep(0.17, 0.82, reflected.z);
-        facing *= (1.0 - smoothstep(0.53, 0.88, d)) * smoothstep(-0.35, 0.22, uv.x);
-        sheen = mix(sheen, trail ? sheen * 0.60 : 0.028 + 0.56 * facing, slope);
+        vec3 facet = N - plane;
+        float tilt = dot(facet, T * 0.83 + B * 0.51) + 0.065 * dot(B, V);
+        float facing = smoothstep(0.015, 0.087, tilt) * smoothstep(0.0, 0.59, reflected.z);
+        facing *= (1.0 - smoothstep(0.60, 0.86, d)) * smoothstep(-0.74, 0.03, uv.x);
+        sheen = mix(sheen, trail ? sheen * 0.85 : 0.07 + 0.86 * facing, slope);
     }
     sheen *= 1.0 - 0.57 * min(glow, 1.0);
     float highlight = trail ? 1.0 : mix(0.25, 1.0, smoothstep(0.012, 0.095, footprint.y));

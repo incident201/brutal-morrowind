@@ -33,6 +33,7 @@ namespace MWRender
         bool instanced = false;
         unsigned drops = 0, billboards = 0, triangles = 0, batches = 0;
         unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0, wetBytes = 0;
+        unsigned profiles = 0, profileBytes = 0;
         unsigned debugBytes = 0, debugLines = 0, debugLimit = 0;
         double geometryMs = 0, sortMs = 0, wetMs = 0;
     };
