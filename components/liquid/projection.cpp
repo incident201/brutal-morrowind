@@ -100,6 +100,7 @@ namespace Liquid
         mPending.reserve(Limits::projections);
         mDecals.reserve(Limits::decals);
         mVertices.reserve(Limits::decalVertices);
+        mIndices.reserve(maxIndices);
         for (auto& region : mAreas)
             region.triangles.reserve(Limits::areaTriangles);
         mPositions.reserve(Limits::projectTriangles * 3);
@@ -111,6 +112,7 @@ namespace Liquid
         mPending.clear();
         mDecals.clear();
         mVertices.clear();
+        mIndices.clear();
         for (auto& area : mAreas)
             area.used = -1;
         mStats = {};
@@ -139,21 +141,32 @@ namespace Liquid
         std::erase_if(mPending, [&](const Request& r) { return expired(r.event); });
         // Compact all dead ranges in a single forward pass. No vertex updates
         // are needed between wettings: growth and fading use the shader clock.
-        unsigned out = 0;
-        std::erase_if(mDecals, [&](Decal& decal) {
+        unsigned out = 0, indices = 0, count = 0;
+        for (auto& decal : mDecals)
+        {
             if (expired(decal.wetting))
-                return true;
+                continue;
             mNextExpiry = std::min(mNextExpiry, expiry(decal.wetting.spot));
             if (decal.first != out)
+            {
                 std::move(mVertices.begin() + decal.first, mVertices.begin() + decal.first + decal.count,
                     mVertices.begin() + out);
+                std::move(mIndices.begin() + decal.firstIndex, mIndices.begin() + decal.firstIndex + decal.indexCount,
+                    mIndices.begin() + indices);
+            }
             decal.first = out;
+            decal.firstIndex = indices;
             out += decal.count;
-            return false;
-        });
+            indices += decal.indexCount;
+            if (&decal != &mDecals[count])
+                mDecals[count] = std::move(decal);
+            ++count;
+        }
         if (out != mVertices.size())
         {
             mVertices.resize(out);
+            mIndices.resize(indices);
+            mDecals.resize(count);
             ++mRevision;
         }
     }
@@ -277,20 +290,14 @@ namespace Liquid
             ++mStats.skipped;
             return;
         }
-        if (clip.vertices.size() > Limits::verticesPerStamp
-            || clip.vertices.size() + mVertices.size() > Limits::decalVertices)
+        const unsigned first = mVertices.size(), firstIndex = mIndices.size();
+        if (clip.vertices.size() > Limits::verticesPerStamp || firstIndex + clip.vertices.size() > maxIndices)
         {
             ++mStats.vertexLimit;
             return;
         }
-        if (e.index > 1)
-            for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
-                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
-                {
-                    it->continued = true;
-                    break;
-                }
-        mDecals.push_back({ e, scale, halfLength, unsigned(mVertices.size()), unsigned(clip.vertices.size()) });
+        // Clipping returns independent triples. Only share vertices within
+        // this footprint, and preserve discontinuous faceted normals.
         for (const auto& v : clip.vertices)
         {
             const auto& a = mPositions[v.indices[0]];
@@ -301,12 +308,39 @@ namespace Liquid
             if (n * clip.normal < 0)
                 n = -n;
             const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * .075;
-            mVertices.push_back({ p, Vec(n), { (2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale } });
+            const osg::Vec2f uv{ (2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale };
+            const auto existing = std::find_if(mVertices.begin() + first, mVertices.end(), [&](const DecalVertex& d) {
+                return (d.uv - uv).length2() < 1.e-8f && (d.position - p).length2() < 1.e-6f
+                    && d.normal * Vec(n) > .99999f;
+            });
+            const unsigned relative = (existing - mVertices.begin()) - first;
+            if (existing == mVertices.end())
+            {
+                if (mVertices.size() >= Limits::decalVertices)
+                {
+                    mVertices.resize(first);
+                    mIndices.resize(firstIndex);
+                    ++mStats.vertexLimit;
+                    return;
+                }
+                mVertices.push_back({ p, Vec(n), uv });
+            }
+            mIndices.push_back(static_cast<unsigned short>(relative));
         }
+        if (e.index > 1)
+            for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
+                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
+                {
+                    it->continued = true;
+                    break;
+                }
+        mDecals.push_back({ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
+            unsigned(mIndices.size()) - firstIndex });
         ++mStats.projected;
         mNextExpiry = std::min(mNextExpiry, expiry(spot));
         mStats.peakDecals = std::max(mStats.peakDecals, unsigned(mDecals.size()));
         mStats.peakVertices = std::max(mStats.peakVertices, unsigned(mVertices.size()));
+        mStats.peakIndices = std::max(mStats.peakIndices, unsigned(mIndices.size()));
         ++mRevision;
     }
 

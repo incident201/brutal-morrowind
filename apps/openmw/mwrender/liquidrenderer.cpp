@@ -365,6 +365,7 @@ namespace MWRender
             state->addUniform(new osg::Uniform("liquidMask", 0));
             sheet.mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
             static_assert(Limits::decalVertices < 65536);
+            wet.indices->reserve(Projection::maxIndices);
             ageing->reserve(Limits::decalVertices);
             wet.mesh->setVertexAttribArray(10, ageing, osg::Array::BIND_PER_VERTEX);
             auto* surface = wet.mesh->getOrCreateStateSet();
@@ -485,12 +486,13 @@ namespace MWRender
                 const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, decal.continued ? -1.f - phase : phase);
                 for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
                 {
-                    wet.indices->push_back(static_cast<unsigned short>(wet.positions->size()));
                     wet.vertex(v.position, v.normal, tint, props);
                     wet.axes->back().w() = e.index ? decal.halfLength / size : -m.viscosity;
                     wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     ageing->push_back(ages);
                 }
+                for (auto index : projection.indices().subspan(decal.firstIndex, decal.indexCount))
+                    wet.indices->push_back(static_cast<unsigned short>(decal.first + index));
             }
             ageing->dirty();
             stats.wetBytes = wet.finish(stats) + ageing->size() * sizeof(osg::Vec4f);

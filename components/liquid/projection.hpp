@@ -50,7 +50,7 @@ namespace Liquid
         Wetting wetting;
         float scale; // maximum projected radius including the irregular border
         float halfLength;
-        unsigned first, count;
+        unsigned first, count, firstIndex, indexCount;
         bool continued = false;
     };
 
@@ -63,7 +63,7 @@ namespace Liquid
     struct ProjectionStats
     {
         unsigned areas = 0, cached = 0, collected = 0, projected = 0, queued = 0, peakQueued = 0;
-        unsigned peakVertices = 0, peakDecals = 0;
+        unsigned peakVertices = 0, peakIndices = 0, peakDecals = 0;
         unsigned queueLimit = 0, triangleLimit = 0, vertexLimit = 0, decalLimit = 0, areaLimit = 0;
         unsigned skipped = 0, stale = 0, merged = 0;
         double oldest = 0;
@@ -72,12 +72,15 @@ namespace Liquid
     class Projection
     {
     public:
+        static constexpr unsigned maxIndices = 3 * Limits::decalVertices;
         Projection();
         void update(const Simulation& sim, Collector& collector);
         void clear();
         void invalidate(const Simulation& sim);
         std::span<const Decal> decals() const { return mDecals; }
         std::span<const DecalVertex> vertices() const { return mVertices; }
+        // Relative to the start of each stamp, so surviving ranges can move intact.
+        std::span<const unsigned short> indices() const { return mIndices; }
         const ProjectionStats& stats() const { return mStats; }
         std::span<const ProjectionSample> samples() const { return { mSamples.data(), mSampleCount }; }
         Id revision() const { return mRevision; }
@@ -92,6 +95,7 @@ namespace Liquid
         std::array<Area, Limits::cachedAreas> mAreas;
         std::vector<Decal> mDecals;
         std::vector<DecalVertex> mVertices;
+        std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;
         ProjectionStats mStats;

@@ -85,6 +85,38 @@ namespace
         EXPECT_TRUE(p.vertices().empty());
     }
 
+    TEST(LiquidDecals, ShareVerticesWithinFootprintAndRetireMiddle)
+    {
+        Simulation sim;
+        Receiver world;
+        Projection p;
+        sim.options.secondary = false;
+        sim.beginFrame();
+        for (int i = 0; i < 3; ++i)
+            sim.emit(world.burst(3 * meter * i));
+        sim.advance(world, .02f);
+        p.update(sim, world);
+        ASSERT_EQ(p.decals().size(), 3);
+        ASSERT_EQ(p.samples().size(), 3);
+        for (unsigned i = 0; i < 3; ++i)
+            EXPECT_LT(p.decals()[i].count, p.samples()[i].vertices);
+        const auto last = p.vertices()[p.decals().back().first];
+        sim.unload(meter * 2, -meter, meter * 4, meter);
+        p.invalidate(sim);
+        ASSERT_EQ(p.decals().size(), 2);
+        EXPECT_EQ(p.decals().back().first, p.decals().front().count);
+        EXPECT_EQ(p.vertices()[p.decals().back().first].position, last.position);
+        EXPECT_EQ(p.decals().back().firstIndex, p.decals().front().indexCount);
+        for (const auto& d : p.decals())
+        {
+            EXPECT_EQ(d.indexCount % 3, 0);
+            for (auto index : p.indices().subspan(d.firstIndex, d.indexCount))
+                EXPECT_LT(index, d.count);
+        }
+        p.clear();
+        EXPECT_TRUE(p.indices().empty());
+    }
+
     TEST(LiquidDecals, ReconstructNarrowPagedSurface)
     {
         struct Pillar : Receiver

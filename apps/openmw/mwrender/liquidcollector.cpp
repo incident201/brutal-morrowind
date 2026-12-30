@@ -1,5 +1,7 @@
 #include "liquidcollector.hpp"
 
+#include <algorithm>
+
 #include <osg/Geometry>
 #include <osg/TriangleIndexFunctor>
 
@@ -178,6 +180,20 @@ namespace MWRender
             if (found[a] && found[b] && found[c])
                 area.add({ positions[a], positions[b], positions[c] });
         };
+        // A flat height field has no gaps or edges inside this square.
+        // Retain every sample on curved ground or at a loaded-cell boundary.
+        if (std::ranges::all_of(found, [](bool value) { return value; }))
+        {
+            const Vec& origin = positions[0];
+            Vec normal = (positions[side - 1] - origin) ^ (positions[side * (side - 1)] - origin);
+            if (normal.normalize() > 0
+                && std::ranges::all_of(positions, [&](const Vec& p) { return std::abs((p - origin) * normal) < .02f; }))
+            {
+                triangle(0, side - 1, side * side - 1);
+                triangle(0, side * side - 1, side * (side - 1));
+                return;
+            }
+        }
         for (int j = 0; j < side - 1; ++j)
             for (int i = 0; i < side - 1; ++i)
             {
