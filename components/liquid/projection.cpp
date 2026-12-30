@@ -129,8 +129,11 @@ namespace Liquid
 
     void Barriers::add(const Hit& surface, const Hit& blocker)
     {
-        Vec normal = blocker.normal - surface.normal * (surface.normal * blocker.normal);
-        if (normal.normalize() < .9f)
+        // The probe intersects the partition above the receiver. Keep its
+        // full plane so a slanted wall cuts the film at the actual joint.
+        // Nearly parallel faces can be part of the same sloping surface.
+        Vec normal = blocker.normal;
+        if (normal.normalize() < .5f || std::abs(normal * surface.normal) > .93f)
             return;
         if (normal * (surface.point - blocker.point) < 0)
             normal = -normal;

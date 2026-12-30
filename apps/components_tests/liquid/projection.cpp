@@ -596,6 +596,31 @@ namespace
         }
     }
 
+    TEST(LiquidDecals, SlantedDividersMeetAtTheSurface)
+    {
+        const Hit receiver{ Surface::Static, { -4, 0, 0 }, { 0, 0, 1 }, 1 };
+        for (const float slope : { -1.f, -.5f, 0.f, .5f, 1.f })
+        {
+            SCOPED_TRACE(slope);
+            Barriers barriers;
+            Vec n(-1, 0, slope);
+            n.normalize();
+            // The probe runs above the floor. Every tilted wall has a
+            // different probe contact, but its edge on the floor is x = 0.
+            barriers.add(receiver, { Surface::Static, { slope, 0, 1 }, n, 2 });
+            ASSERT_EQ(barriers.count, 1u);
+            EXPECT_TRUE(barriers.contains(receiver.point));
+            EXPECT_TRUE(barriers.contains({ -.01f, 0, 0 }));
+            EXPECT_FALSE(barriers.contains({ .01f, 0, 0 }));
+            EXPECT_NEAR(barriers.planes[0].distance(osg::Vec3d()), 0., 1e-5);
+        }
+        Barriers barriers;
+        Vec slight(-.12f, 0, 1);
+        slight.normalize();
+        barriers.add(receiver, { Surface::Terrain, {}, slight });
+        EXPECT_FALSE(barriers.count);
+    }
+
     TEST(LiquidDecals, HiddenGeometryDoesNotReceiveProjectedFilm)
     {
         struct Hidden : Receiver

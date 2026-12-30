@@ -17,7 +17,7 @@
 
 namespace Liquid
 {
-    // A perpendicular partition can divide a single continuous mesh. Keep
+    // A partition can divide a single continuous mesh. Keep
     // just the two nearest half-spaces, enough for a corner.
     struct Barriers
     {
