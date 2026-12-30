@@ -115,18 +115,25 @@ void main()
         float breakup = 0.64 + 0.34 * sin(uv.y * 8.0 + 1.6 * wave + t * 5.0);
         crest = slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
     }
-    float lip = rim * (0.25 + 0.14 * wave);
+    float lip = rim * (0.30 + 0.14 * wave);
     N = normalize(N + radial * ((lip + crest * 0.19) * moisture)
         + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), 1.0, diffuse, ambient, specular);
-    vec3 reflection = ambient + sun.diffuse.rgb * 0.45;
+    // The thin meniscus catches the sky on a small part of the contour.
+    // Use world up so that pitching the camera does not rotate the sky.
+    vec3 reflected = mat3(osg_ViewMatrixInverse) * reflect(-V, N);
+    float sky = smoothstep(-0.15, 0.68, reflected.z);
+    vec3 reflection = ambient * (0.67 + 0.55 * sky) + sun.diffuse.rgb * (0.17 + 0.32 * sky);
     color = tint.rgb * (ambient + diffuse) * (0.27 - 0.11 * moisture);
     float glint = max(0.0, -dot(radial, V) + 0.23 + 0.17 * wave);
-    float sheen = glint * (lip * 1.15 + max(0.0, crest) * 0.31) + abs(crest) * 0.035;
-    color += (specular * 1.35 + reflection * (0.058 + 0.73 * fresnel + sheen * optics.x)) * moisture;
-    color += tint.rgb * optics.y + vec3(1.5, 0.37, 0.03) * glow * (1.0 + 0.14 * wave);
+    float bead = rim * (1.0 - smoothstep(0.933 - aa, 0.975 + aa, d));
+    float sheen = glint * (lip * 1.05 + max(0.0, crest) * 0.44) + abs(crest) * 0.044;
+    sheen += bead * smoothstep(0.24, 0.90, glint) * (1.9 + wave);
+    color += (specular * (1.35 * optics.x) + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
+    float thickness = (1.0 - rim * 0.48) * (0.84 + 0.16 * wave);
+    color += tint.rgb * optics.y + vec3(1.45, 0.46, 0.045) * glow * thickness;
 #elif @liquidPass == 2
     vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5, -0.75);
     float haze = optics.w;
@@ -162,7 +169,8 @@ void main()
     vec3 scatter = mix(tint.rgb, tint.rgb * tint.rgb, thickness * 0.45);
     vec3 R = reflect(-V,N);
     // A broad sky reflection and a narrow highlight, with no scene colour copy.
-    vec3 reflectLight = ambient * (0.45 + 0.7 * smoothstep(-0.3, 0.5, R.y)) + sun.diffuse.rgb * 0.36;
+    float sky = smoothstep(-0.3, 0.5, (mat3(osg_ViewMatrixInverse) * R).z);
+    vec3 reflectLight = ambient * (0.45 + 0.7 * sky) + sun.diffuse.rgb * 0.36;
     float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 8.0 + 104.0 * gloss);
     vec3 glint = min(vec3(2.4), specular * (0.55 + 1.35 * gloss) + sun.diffuse.rgb * (shine * 0.75 * gloss));
     color = scatter * (ambient + diffuse * 0.74 + sun.diffuse.rgb * (0.17 * thickness));
