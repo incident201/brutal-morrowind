@@ -69,7 +69,7 @@ namespace
             {
                 osg::BoundingBox expected;
                 for (unsigned i = k * trianglesPerBlock;
-                    i < std::min<unsigned>(faces.size(), (k + 1) * trianglesPerBlock); ++i)
+                     i < std::min<unsigned>(faces.size(), (k + 1) * trianglesPerBlock); ++i)
                 {
                     expected.expandBy(faces[i].a);
                     expected.expandBy(faces[i].b);

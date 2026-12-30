@@ -42,7 +42,7 @@ namespace Liquid
     struct Parameter
     {
         std::string_view name, unit;
-        float Material::* member;
+        float Material::*member;
         float min, max;
     };
 

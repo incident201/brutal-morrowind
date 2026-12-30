@@ -469,8 +469,8 @@ namespace MWPhysics
         return result;
     }
 
-    std::span<RayCastingInterface::ActorCandidate> PhysicsSystem::queryActorBounds(const osg::Vec3f& min,
-        const osg::Vec3f& max, std::span<ActorCandidate> storage, bool& truncated) const
+    std::span<RayCastingInterface::ActorCandidate> PhysicsSystem::queryActorBounds(
+        const osg::Vec3f& min, const osg::Vec3f& max, std::span<ActorCandidate> storage, bool& truncated) const
     {
         truncated = false;
         for (int i = 0; i < 3; ++i)

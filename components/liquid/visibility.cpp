@@ -39,8 +39,8 @@ namespace Liquid
 
     LensBudget::LensBudget(const Options& options)
         : mBudget(!options.refraction || options.quality == Quality::Low
-                  ? 0.f
-                  : Limits::lensPixels * (options.quality == Quality::Medium ? .5f : 1.f))
+                ? 0.f
+                : Limits::lensPixels * (options.quality == Quality::Medium ? .5f : 1.f))
     {
     }
 

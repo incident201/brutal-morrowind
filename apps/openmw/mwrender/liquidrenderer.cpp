@@ -494,7 +494,7 @@ namespace MWRender
 
         explicit Frame(const LiquidRenderer& renderer)
             : drops(renderer.mDropProgram, renderer.mStats.instanced, "Liquid drops",
-                  Limits::drops * (renderer.mStats.instanced ? 1 : 4))
+                Limits::drops * (renderer.mStats.instanced ? 1 : 4))
             , sheet(renderer.mSheetProgram, false, "Liquid sheets", sheetCapacity)
             , spray(renderer.mSprayProgram, renderer.mStats.instanced, "Liquid spray",
                   (Limits::fine + Limits::mist) * (renderer.mStats.instanced ? 1 : 4))
@@ -994,8 +994,9 @@ namespace MWRender
         layout->addBindAttribLocation("liquidFilm", 13);
         layout->addBindAttribLocation("liquidJoins", 14);
         layout->addBindAttribLocation("liquidChannel", 15);
-        const auto program
-            = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
+        const auto program = [&](const char* pass) {
+            return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout);
+        };
         mDropProgram = program(mStats.instanced ? "0" : "3");
         mSheetProgram = program("1");
         mSprayProgram = program("2");

@@ -22,7 +22,7 @@ namespace Liquid
         struct Switch
         {
             std::string_view name;
-            bool Options::* flag;
+            bool Options::*flag;
         };
         constexpr Switch switches[]{ { "collision", &Options::collision }, { "deformation", &Options::deformation },
             { "secondary", &Options::secondary }, { "surface", &Options::surface }, { "decals", &Options::decals },

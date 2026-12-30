@@ -37,8 +37,8 @@ namespace MWPhysics
         // Distinct live hulls or ragdoll owners intersecting a world-space box.
         // These are broad-phase candidates only. Returns the populated prefix
         // of the caller's storage, and reports a truncated result explicitly.
-        virtual std::span<ActorCandidate> queryActorBounds(const osg::Vec3f& min, const osg::Vec3f& max,
-            std::span<ActorCandidate> storage, bool& truncated) const = 0;
+        virtual std::span<ActorCandidate> queryActorBounds(
+            const osg::Vec3f& min, const osg::Vec3f& max, std::span<ActorCandidate> storage, bool& truncated) const = 0;
 
         /// @param ignore Optional, a list of Ptr to ignore in the list of results. targets are actors to filter for,
         /// ignoring all other actors.
