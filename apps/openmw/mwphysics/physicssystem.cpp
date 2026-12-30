@@ -469,6 +469,66 @@ namespace MWPhysics
         return result;
     }
 
+    std::span<RayCastingInterface::ActorCandidate> PhysicsSystem::queryActorBounds(const osg::Vec3f& min,
+        const osg::Vec3f& max, std::span<ActorCandidate> storage, bool& truncated) const
+    {
+        truncated = false;
+        for (int i = 0; i < 3; ++i)
+            if (!std::isfinite(min[i]) || !std::isfinite(max[i]) || min[i] > max[i])
+                return {};
+        struct Actors final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == ObjectLayers::ACTOR || layer == ObjectLayers::RAGDOLL;
+            }
+        };
+        struct Candidates final : JPH::CollideShapeBodyCollector
+        {
+            std::array<JPH::BodyID, 96> ids;
+            std::size_t count = 0;
+            void AddHit(const JPH::BodyID& id) override
+            {
+                ids[count++] = id;
+                if (count == ids.size())
+                    ForceEarlyOut();
+            }
+        } found;
+        const auto& world = mTaskScheduler->world();
+        const JPH::AABox box(Misc::Convert::toJolt<JPH::Vec3>(min), Misc::Convert::toJolt<JPH::Vec3>(max));
+        world.GetBroadPhaseQuery().CollideAABox(
+            box, found, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Actors{});
+        // Release the broad-phase tree before acquiring any body locks.
+        truncated = found.count == found.ids.size();
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < found.count; ++i)
+        {
+            JPH::BodyLockRead lock(world.GetBodyLockInterface(), found.ids[i]);
+            if (!lock.Succeeded())
+                continue;
+            const auto& body = lock.GetBody();
+            const auto* holder = mTaskScheduler->getUserPointer(&body);
+            if (!holder)
+                continue;
+            const auto ptr = holder->getPtr();
+            if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
+                continue;
+            const bool ragdoll = body.GetObjectLayer() == ObjectLayers::RAGDOLL;
+            auto filled = storage.first(count);
+            auto it = std::ranges::find(filled, ptr, &ActorCandidate::actor);
+            if (it != filled.end())
+                it->ragdoll |= ragdoll;
+            else if (count < storage.size())
+                storage[count++] = { ptr, ragdoll };
+            else
+            {
+                truncated = true;
+                break;
+            }
+        }
+        return storage.first(count);
+    }
+
     RayCastingResult PhysicsSystem::castRay(const osg::Vec3f& from, const osg::Vec3f& to,
         const std::vector<MWWorld::ConstPtr>& ignore, const std::vector<MWWorld::Ptr>& targets, int mask,
         int group) const

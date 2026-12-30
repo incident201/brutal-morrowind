@@ -585,6 +585,8 @@ namespace MWPhysics
             const std::vector<MWWorld::ConstPtr>& ignore = {}, const std::vector<MWWorld::Ptr>& targets = {},
             int mask = CollisionMask_Default, int group = 0xff) const override;
         using RayCastingInterface::castRay;
+        std::span<ActorCandidate> queryActorBounds(const osg::Vec3f& min, const osg::Vec3f& max,
+            std::span<ActorCandidate> storage, bool& truncated) const override;
         /// Fast BVH raycast against non-held ragdoll bodies (used by Focus picking).
         RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer,
             std::span<const MWWorld::Ptr> ignoreList = {}, unsigned int requiredNodeMask = ~0u,
