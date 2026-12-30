@@ -419,9 +419,18 @@ namespace MWMechanics
             + MWBase::Environment::get().getWorld()->getHalfExtents(mPtr, true).z() * 2.f;
         std::vector<MWWorld::Ptr> actors;
         MWBase::Environment::get().getMechanicsManager()->getActorsInRange(origin, searchRadius, actors);
-        const int attackType = mAttackType == "slash" ? ESM::Weapon::AT_Slash
-            : mAttackType == "thrust"                 ? ESM::Weapon::AT_Thrust
-                                                      : ESM::Weapon::AT_Chop;
+        // Ground finishers have their own dedicated execution strike rather than a directional swing,
+        // so predict lethality using the weapon's strongest attack type.
+        const auto& weaponData = mWeapon.get<ESM::Weapon>()->mBase->mData;
+        int attackType = ESM::Weapon::AT_Chop;
+        unsigned char bestMax = weaponData.mChop[1];
+        if (weaponData.mSlash[1] > bestMax)
+        {
+            bestMax = weaponData.mSlash[1];
+            attackType = ESM::Weapon::AT_Slash;
+        }
+        if (weaponData.mThrust[1] > bestMax)
+            attackType = ESM::Weapon::AT_Thrust;
         MWWorld::Ptr victim;
         osg::Vec3f entry;
         float closest = std::numeric_limits<float>::max();
@@ -593,10 +602,7 @@ namespace MWMechanics
         if (contact)
         {
             mGroundFinisher->mContact = *contact;
-            const auto& skill = mWeapon.getClass().getEquipmentSkill(mWeapon);
-            const int attack = skill == ESM::Skill::ShortBlade || skill == ESM::Skill::LongBlade || skill == ESM::Skill::Spear
-                ? ESM::Weapon::AT_Thrust : ESM::Weapon::AT_Chop;
-            mPtr.getClass().hit(mPtr, 1.f, -1.f, attack, victim, *contact, true, -1, true);
+            mPtr.getClass().hit(mPtr, 1.f, -1.f, mGroundFinisher->mAttackType, victim, *contact, true, -1, true);
         }
         else
         {

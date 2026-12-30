@@ -154,6 +154,15 @@ namespace MWMechanics
             || effectId == ESM::MagicEffect::SunDamage;
     }
 
+    bool isWeaknessMagicEffect(ESM::RefId effectId)
+    {
+        return effectId == ESM::MagicEffect::WeaknessToMagicka
+            || effectId == ESM::MagicEffect::WeaknessToFire
+            || effectId == ESM::MagicEffect::WeaknessToFrost
+            || effectId == ESM::MagicEffect::WeaknessToShock
+            || effectId == ESM::MagicEffect::WeaknessToPoison;
+    }
+
     void attributeLethalMagicKill(
         const MWWorld::Ptr& victim, const MWWorld::Ptr& fallbackAttacker, bool exactAttacker)
     {
@@ -584,14 +593,37 @@ namespace MWMechanics
             }
         }
 
+        const ESM::RefId weaponRefId = weapon.getCellRef().getRefId();
+        const ESM::RefNum attackerRefNum = attacker.getCellRef().getRefNum();
+        const ESM::RefNum weaponRefNum = weapon.getCellRef().getRefNum();
+        const auto replacesActiveSpell = [&](const ActiveSpells::ActiveSpellParams& spell) {
+            // A fresh non-stackable strike from the same weapon refreshes its own active enchantment.
+            return enchantment && !spell.hasFlag(ESM::ActiveSpells::Flag_Stackable)
+                && spell.getSourceSpellId() == weaponRefId && spell.getCaster() == attackerRefNum
+                && spell.getItem() == weaponRefNum;
+        };
+
         ActiveLethalMagicTimeline timeline;
         if (enchantment)
         {
             const auto& mgefStore = world->getStore().get<ESM::MagicEffect>();
-            const MagicEffects& victimEffects = victimStats.getMagicEffects();
-            const bool victimHasReflect = victimEffects.getOrDefault(ESM::MagicEffect::Reflect).getMagnitude() > 0.f;
+            MagicEffects effectiveEffects = victimStats.getMagicEffects();
+            // Remove Weakness effects belonging to the non-stackable active spell that this
+            // fresh strike will replace, so re-striking with the same weapon never double-counts Weakness.
+            for (const ActiveSpells::ActiveSpellParams& spell : victimStats.getActiveSpells())
+            {
+                if (!replacesActiveSpell(spell))
+                    continue;
+                for (const ESM::ActiveEffect& effect : spell.getEffects())
+                {
+                    if (isAppliedLethalMagicEffect(effect.mFlags) && effect.mMagnitude > 0.f
+                        && isWeaknessMagicEffect(effect.mEffectId))
+                        effectiveEffects.add(EffectKey(effect.mEffectId), EffectParam(-effect.mMagnitude));
+                }
+            }
+            const bool victimHasReflect = effectiveEffects.getOrDefault(ESM::MagicEffect::Reflect).getMagnitude() > 0.f;
             const bool victimHasAbsorb
-                = victimEffects.getOrDefault(ESM::MagicEffect::SpellAbsorption).getMagnitude() > 0.f;
+                = effectiveEffects.getOrDefault(ESM::MagicEffect::SpellAbsorption).getMagnitude() > 0.f;
             const float willpower = victimStats.getAttribute(ESM::Attribute::Willpower).getModified();
             const float luck = victimStats.getAttribute(ESM::Attribute::Luck).getModified();
             const float resistRollCap = (willpower + 0.1f * luck) * victimStats.getFatigueTerm() * 0.5f;
@@ -605,7 +637,7 @@ namespace MWMechanics
                     return 0.f;
                 if (ESM::MagicEffect::getResistanceEffect(effectId).empty())
                     return 1.f;
-                const float baseResist = getEffectResistanceAttribute(effectId, &victimEffects);
+                const float baseResist = getEffectResistanceAttribute(effectId, &effectiveEffects);
                 const float worstExtraResist = resistRollCap > 0.f ? 1.f : 0.f;
                 const float maxResist = std::min(baseResist + worstExtraResist, 100.f);
                 return std::max(0.f, 1.f - maxResist / 100.f);
@@ -635,6 +667,17 @@ namespace MWMechanics
                         hpAtZero = std::min(maxHealth, hpAtZero + healMax);
                     else
                         timeline.mRates.emplace_back(healMax, std::min(duration, magicWindowSeconds));
+                    continue;
+                }
+
+                // ActiveSpells applies effects sequentially in list order, so an earlier
+                // Weakness effect in the same enchantment amplifies later damage effects.
+                if (isWeaknessMagicEffect(effectId))
+                {
+                    const float resistMult = conservativeMultiplier(effectId, magicEffect);
+                    const float weakMin = static_cast<float>(enam.mData.mMagnMin) * resistMult;
+                    if (weakMin > 0.f)
+                        effectiveEffects.add(EffectKey(effectId), EffectParam(weakMin));
                     continue;
                 }
 
@@ -689,18 +732,8 @@ namespace MWMechanics
                 script, victim.getCellRef().getRefId()))
             return false;
 
-        const ESM::RefId weaponRefId = weapon.getCellRef().getRefId();
-        const ESM::RefNum attackerRefNum = attacker.getCellRef().getRefNum();
-        const ESM::RefNum weaponRefNum = weapon.getCellRef().getRefNum();
-
         if (!collectActiveLethalMagicTimeline(victim, victimStats, magicWindowSeconds, sunDamageScale,
-                settings.mBrutalEnabled, timeline,
-                [&](const ActiveSpells::ActiveSpellParams& spell) {
-                    // A fresh non-stackable strike from the same weapon refreshes its own active enchantment.
-                    return enchantment && !spell.hasFlag(ESM::ActiveSpells::Flag_Stackable)
-                        && spell.getSourceSpellId() == weaponRefId && spell.getCaster() == attackerRefNum
-                        && spell.getItem() == weaponRefNum;
-                })
+                settings.mBrutalEnabled, timeline, replacesActiveSpell)
             || !timeline.mHasDamage)
             return false;
 

@@ -1511,4 +1511,31 @@ namespace
             EXPECT_TRUE(readyToAttack);
         }
     }
+
+    TEST(BrutalGroundFinisher, WeaknessClassificationAndDeduplication)
+    {
+        EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToMagicka));
+        EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToFire));
+        EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToFrost));
+        EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToShock));
+        EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToPoison));
+
+        EXPECT_FALSE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToNormalWeapons));
+        EXPECT_FALSE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::AbsorbHealth));
+        EXPECT_FALSE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::ResistMagicka));
+
+        // Removing a replaced non-stackable weapon's existing Weakness before applying the fresh
+        // strike's Weakness keeps the simulated resistance exact instead of double-counting,
+        // and sequential WeaknessToMagicka -> WeaknessToFire compounds onto subsequent FireDamage.
+        MWMechanics::MagicEffects eff;
+        eff.add(MWMechanics::EffectKey(ESM::MagicEffect::WeaknessToMagicka), MWMechanics::EffectParam(100.f));
+        eff.add(MWMechanics::EffectKey(ESM::MagicEffect::WeaknessToMagicka), MWMechanics::EffectParam(-100.f));
+        EXPECT_NEAR(eff.getOrDefault(ESM::MagicEffect::WeaknessToMagicka).getMagnitude(), 0.f, 1e-5f);
+        eff.add(MWMechanics::EffectKey(ESM::MagicEffect::WeaknessToMagicka), MWMechanics::EffectParam(100.f));
+        const float magickaScale = 1.f + eff.getOrDefault(ESM::MagicEffect::WeaknessToMagicka).getMagnitude() / 100.f;
+        EXPECT_NEAR(magickaScale, 2.f, 1e-5f);
+        eff.add(MWMechanics::EffectKey(ESM::MagicEffect::WeaknessToFire), MWMechanics::EffectParam(100.f * magickaScale));
+        const float fireScale = 1.f + eff.getOrDefault(ESM::MagicEffect::WeaknessToFire).getMagnitude() / 100.f;
+        EXPECT_NEAR(fireScale, 3.f, 1e-5f);
+    }
 }

@@ -116,6 +116,7 @@ namespace MWMechanics
     bool isMetalShieldName(std::string_view id, std::string_view model);
     bool isMetalShield(const MWWorld::ConstPtr& shield);
 
+    bool isWeaknessMagicEffect(ESM::RefId effectId);
     enum class BrutalAdrenalineCounterKind : std::uint8_t;
 
     enum class BrutalAdrenalineCounterOutcome
