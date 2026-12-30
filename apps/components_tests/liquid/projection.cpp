@@ -102,6 +102,52 @@ namespace
             EXPECT_EQ(c.index, Decal::none);
     }
 
+    TEST(LiquidDecals, ChannelStartsInItsOwnFilm)
+    {
+        struct Wall final : Receiver
+        {
+            Hit cast(const Vec& from, const Vec& to, float, bool) const override
+            {
+                if (from.y() > 0 && to.y() < 0)
+                    return { Surface::Static, { from.x(), 0, from.z() }, { 0, 1, 0 }, 1 };
+                return {};
+            }
+            void collect(Area& area) override
+            {
+                const Vec x(meter, 0, 0), y(0, 0, -meter);
+                area.add({ -x - y, x - y, x + y });
+                area.add({ -x - y, x + y, -x + y });
+            }
+        } wall;
+        Simulation sim;
+        Projection projection;
+        sim.options.secondary = false;
+        auto e = wall.burst();
+        e.target.normal.set(0, 1, 0);
+        sim.emit(e);
+        for (int i = 0; i < 30; ++i)
+        {
+            sim.beginFrame();
+            sim.advance(wall, .02f);
+            projection.update(sim, wall);
+        }
+        const auto decals = projection.decals();
+        ASSERT_GT(decals.size(), 2u);
+        ASSERT_TRUE(decals.front().pool());
+        // The channel shader reconstructs the transition from the first
+        // cover's UV frame, including after a neighbouring pool spreads.
+        EXPECT_EQ(decals[1].covers[0].index, 0u);
+        e.target.point.z() = -.26f * meter;
+        e.volume = 1800;
+        sim.beginFrame();
+        sim.emit(e);
+        sim.advance(wall, .02f);
+        projection.update(sim, wall);
+        const auto& start = projection.decals()[1];
+        EXPECT_EQ(start.covers[0].index, 0u);
+        EXPECT_NE(start.covers[1].index, Decal::none);
+    }
+
     TEST(LiquidDecals, SlopingFilmHasADownhillFrameIndependentOfSeed)
     {
         struct Ramp final : Receiver

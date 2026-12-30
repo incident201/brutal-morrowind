@@ -187,6 +187,8 @@ namespace Liquid
                         if (c.index == Decal::none)
                             c = {};
                     }
+                if (d.covers[0].index == Decal::none)
+                    std::swap(d.covers[0], d.covers[1]);
             }
             ++mRevision;
         }
@@ -219,14 +221,17 @@ namespace Liquid
                 const auto& pool = mDecals[source];
                 if (!pool.pool())
                     return;
-                const float margin = pool.radius() - distance;
+                // A channel blends into the coordinates of its own impact
+                // film. Keep that in slot zero, even as a neighbour spreads.
+                const bool parent = to.wetting.index && to.wetting.spot.id == pool.wetting.spot.id;
+                const float margin = parent ? std::numeric_limits<float>::infinity() : pool.radius() - distance;
                 auto& c = to.covers;
-                auto& slot = c[0].index == source ? c[0]
-                    : c[1].index == source        ? c[1]
-                    : c[0].margin < c[1].margin   ? c[0]
-                                                  : c[1];
-                if (slot.margin < margin)
-                    slot = { source, margin };
+                if (c[0].index == source)
+                    c[0].margin = margin;
+                else if (margin > c[1].margin)
+                    c[1] = { source, margin };
+                if (c[0].margin < c[1].margin)
+                    std::swap(c[0], c[1]);
             };
             add(a, other);
             add(b, index);
