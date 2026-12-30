@@ -365,6 +365,49 @@ namespace
         EXPECT_TRUE(p.indices().empty());
     }
 
+    TEST(LiquidDecals, UseTheVisibleFacingUnderTheImpact)
+    {
+        struct Detailed : Receiver
+        {
+            float top = 4.1f;
+            float offset = -meter;
+            bool reversed = false;
+            void collect(Area& area) override
+            {
+                const auto panel = [&](float z, float x, bool reverse) {
+                    const Vec a(x, -meter, z), b(meter, -meter, z), c(meter, meter, z), d(x, meter, z);
+                    area.add(reverse ? Area::Triangle{ a, c, b } : Area::Triangle{ a, b, c });
+                    area.add(reverse ? Area::Triangle{ a, d, c } : Area::Triangle{ a, c, d });
+                };
+                panel(-.5f, -meter, false); // Simplified collision plane is just in front of this wall.
+                panel(top, offset, reversed);
+            }
+        } wall;
+
+        const auto verify = [&](float z) {
+            Simulation s;
+            Projection p;
+            s.options.secondary = false;
+            s.emit(wall.burst());
+            s.advance(wall, .02f);
+            p.update(s, wall);
+            ASSERT_FALSE(p.vertices().empty());
+            for (const auto& v : p.vertices())
+                EXPECT_NEAR(v.position.z(), z + .075f, .001f);
+            ASSERT_FALSE(p.samples().empty());
+            EXPECT_NEAR(p.samples().front().distance, std::abs(z), .001f);
+        };
+        verify(wall.top);
+        wall.reversed = true;
+        verify(-.5f);
+        wall.reversed = false;
+        wall.offset = 1.f;
+        verify(-.5f);
+        wall.offset = -meter;
+        wall.top = .2f * meter;
+        verify(-.5f);
+    }
+
     TEST(LiquidDecals, HiddenGeometryDoesNotReceiveProjectedFilm)
     {
         struct Hidden : Receiver

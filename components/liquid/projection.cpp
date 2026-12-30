@@ -31,6 +31,34 @@ namespace Liquid
             const auto w = Projector::closestWeights(centre, a, b, c);
             return (a + (b - a) * w.y() + (c - a) * w.z() - centre).length2();
         }
+
+        // A simplified collision plane may run through a facing or baseboard.
+        // Only look along the contact normal, on the struck mesh. Require a
+        // surface at the ordinary support distance before following any relief.
+        std::optional<osg::Vec3d> facing(
+            std::span<const Area::Triangle> triangles, const osg::Vec3d& point, const osg::Vec3d& outward)
+        {
+            double front = -2.5;
+            bool supported = false;
+            for (const auto& t : triangles)
+            {
+                const osg::Vec3d a(t[0]), b(t[1]), c(t[2]);
+                const auto n = (b - a) ^ (c - a);
+                const double alignment = n * outward;
+                if (alignment <= 0 || alignment * alignment < .72 * .72 * n.length2())
+                    continue;
+                const double height = ((a - point) * n) / alignment;
+                if (height < -2.5 || height > .075 * meter || (supported && height <= front))
+                    continue;
+                if (squaredDistance(t, point + outward * height) > 1e-8)
+                    continue;
+                supported |= height <= 2.5;
+                front = std::max(front, height);
+            }
+            if (supported)
+                return point + outward * front;
+            return {};
+        }
     }
 
     bool FlowProfile::build(const SurfacePatch& patch, const Decal& root)
@@ -399,10 +427,12 @@ namespace Liquid
         // topology. A large paged mesh can never enter this operation directly.
         mPositions.clear();
         mTriangles.clear();
+        const auto skin = spot.surface == Surface::Static ? facing(area.triangles, centre, spot.normal) : std::nullopt;
+        const auto contact = skin.value_or(osg::Vec3d(centre));
         const float reach2 = (scale + halfLength) * (scale + halfLength) + scale * scale + 4;
         for (const auto& t : area.triangles)
         {
-            if (squaredDistance(t, centre) > reach2)
+            if (squaredDistance(t, contact) > reach2)
                 continue;
             if (mTriangles.size() == Limits::projectTriangles)
             {
@@ -432,10 +462,11 @@ namespace Liquid
                 tangent = down;
         }
         const float extent = scale + halfLength;
-        const auto clip = Projector::project(mPositions, mTriangles, centre, spot.normal, tangent, extent * 2,
+        const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
             scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5);
+        const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
         mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
-            unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(clip.distance),
+            unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(offset),
             float(clip.normal * spot.normal) };
         if (clip.vertices.empty() || clip.normal * spot.normal < .72)
         {
