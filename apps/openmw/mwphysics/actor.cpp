@@ -249,9 +249,12 @@ namespace MWPhysics
                 if (!shape)
                     shape = new JPH::BoxShape(JPH::Vec3(3.f, 2.f, 2.f));
                 JPH::BodyCreationSettings settings(shape, Misc::Convert::toJolt<JPH::RVec3>(position),
-                    Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, ObjectLayers::LOOSE_MESH);
+                    Misc::Convert::toJolt(rotation), JPH::EMotionType::Dynamic, ObjectLayers::RAGDOLL);
+                settings.mUserData = reinterpret_cast<std::uintptr_t>(static_cast<PtrHolder*>(this));
                 configureDynamicBody(settings, .65f);
                 settings.mFriction = .8f;
+                settings.mRestitution = .05f;
+                settings.mMaxAngularVelocity = 20 * JPH::JPH_PI;
                 if (!resume)
                 {
                     const float sign = side ? 1.f : -1.f;
@@ -265,40 +268,69 @@ namespace MWPhysics
                 if (!body)
                     continue;
                 mTaskScheduler->addCollisionObject(body, true);
+                if (!resume && mPhysicsBody)
+                    mTaskScheduler->excludeBodyCollision(*body, *mPhysicsBody, .35f);
             }
         }
     }
 
-    void Actor::syncSeveredHands()
+    JPH::Body* Actor::getDetachedHandBody(unsigned fragment) const
     {
+        if (!isDetachedHandFragment(fragment))
+            return nullptr;
+        return mHands[detachedHandSide(fragment)];
+    }
+
+    unsigned Actor::detachedHandFragment(const JPH::Body* body) const
+    {
+        if (!body)
+            return 0u;
+        if (mHands[0] == body)
+            return LeftHandFragment;
+        if (mHands[1] == body)
+            return RightHandFragment;
+        return 0u;
+    }
+
+    bool Actor::hasResidentHandFragment(unsigned fragment) const
+    {
+        const JPH::Body* body = getDetachedHandBody(fragment);
+        return body != nullptr && body->IsInBroadPhase();
+    }
+
+    void Actor::syncSeveredHand(unsigned side)
+    {
+        if (side >= mHands.size() || !mHands[side])
+            return;
         auto* animation
             = dynamic_cast<MWRender::ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(mPtr));
         if (!animation)
             return;
+        const auto* body = mHands[side];
         auto& wound = mPtr.getClass().getCreatureStats(mPtr).mWristWound;
+        // Save the completed physics step, independent of the render clock.
+        float* saved = wound.mHands.data() + side * 7;
+        JPH::RVec3 pos;
+        JPH::Quat rot;
+        mTaskScheduler->bodies().GetPositionAndRotation(body->GetID(), pos, rot);
+        for (int i = 0; i < 3; ++i)
+            saved[i] = pos[i];
+        for (int i = 0; i < 4; ++i)
+            saved[i + 3] = rot.GetXYZW()[i];
+        const auto pose = animation->getBoneWorldMatrix(side ? "Bip01 R Hand" : "Bip01 L Hand");
+        if (!pose)
+            return;
+        const auto rendered = mTaskScheduler->renderedSeveredHandTransform(*body);
+        auto transform = osg::Matrixf::scale(pose->getScale())
+            * osg::Matrixf::rotate(Misc::Convert::toOsg(rendered.GetQuaternion()));
+        transform.setTrans(Misc::Convert::toOsg(rendered.GetTranslation()));
+        animation->setSeveredHandPose(side, transform);
+    }
+
+    void Actor::syncSeveredHands()
+    {
         for (unsigned side = 0; side < mHands.size(); ++side)
-        {
-            const auto* body = mHands[side];
-            if (!body)
-                continue;
-            // Save the completed physics step, independent of the render clock.
-            float* saved = wound.mHands.data() + side * 7;
-            JPH::RVec3 pos;
-            JPH::Quat rot;
-            mTaskScheduler->bodies().GetPositionAndRotation(body->GetID(), pos, rot);
-            for (int i = 0; i < 3; ++i)
-                saved[i] = pos[i];
-            for (int i = 0; i < 4; ++i)
-                saved[i + 3] = rot.GetXYZW()[i];
-            const auto pose = animation->getBoneWorldMatrix(side ? "Bip01 R Hand" : "Bip01 L Hand");
-            if (!pose)
-                continue;
-            const auto rendered = mTaskScheduler->renderedLooseMeshTransform(*body);
-            auto transform = osg::Matrixf::scale(pose->getScale())
-                * osg::Matrixf::rotate(Misc::Convert::toOsg(rendered.GetQuaternion()));
-            transform.setTrans(Misc::Convert::toOsg(rendered.GetTranslation()));
-            animation->setSeveredHandPose(side, transform);
-        }
+            syncSeveredHand(side);
     }
 
     Actor::~Actor()

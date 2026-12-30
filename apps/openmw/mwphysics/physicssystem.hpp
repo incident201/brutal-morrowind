@@ -530,6 +530,8 @@ namespace MWPhysics
         float getMinDetachedFragmentDistance(const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
         MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const;
+        void appendSeveredHandBounds(
+            const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const;
         void moveNpcRagdolls(float duration);
         // Called after OSG has evaluated this frame's animation controllers.
         void sampleNpcRagdollAnimation(float duration);

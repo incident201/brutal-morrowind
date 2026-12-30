@@ -916,6 +916,9 @@ namespace MWWorld
 
         MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const override;
+
+        void appendSeveredHandBounds(
+            const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const override;
     };
 }
 

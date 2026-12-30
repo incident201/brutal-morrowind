@@ -4389,4 +4389,11 @@ namespace MWWorld
     {
         return mPhysics ? mPhysics->getDetachedFragmentDistances(ptr, from) : MWWorld::DetachedFragmentValues{};
     }
+
+    void World::appendSeveredHandBounds(
+        const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const
+    {
+        if (mPhysics)
+            mPhysics->appendSeveredHandBounds(queryBox, out);
+    }
 }

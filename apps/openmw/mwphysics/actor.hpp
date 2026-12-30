@@ -37,9 +37,25 @@ namespace MWPhysics
         Actor(const MWWorld::Ptr& ptr, const Resource::PhysicsShape& shape, PhysicsTaskScheduler* scheduler,
             bool canWaterWalk, DetourNavigator::CollisionShapeType collisionShapeType);
         ~Actor() override;
+        static constexpr unsigned LeftHandFragment = 64u;
+        static constexpr unsigned RightHandFragment = 128u;
+        static constexpr bool isDetachedHandFragment(unsigned fragment)
+        {
+            return fragment == LeftHandFragment || fragment == RightHandFragment;
+        }
+        static constexpr unsigned detachedHandSide(unsigned fragment)
+        {
+            return fragment == RightHandFragment ? 1u : 0u;
+        }
+
         void updateSeveredHands();
         void syncSeveredHands();
+        void syncSeveredHand(unsigned side);
         bool hasDetachedHands() const { return mHands[0] || mHands[1]; }
+        JPH::Body* getDetachedHandBody(unsigned fragment) const;
+        JPH::Body* getDetachedHandBodyBySide(unsigned side) const { return side < mHands.size() ? mHands[side] : nullptr; }
+        unsigned detachedHandFragment(const JPH::Body* body) const;
+        bool hasResidentHandFragment(unsigned fragment) const;
 
         Actor(const Actor&) = delete;
 

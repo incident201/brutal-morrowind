@@ -189,6 +189,7 @@ namespace MWPhysics
             const JPH::Vec3& linear, const JPH::Vec3& angular);
         JPH::RMat44 renderedRagdollTransform(const JPH::Body& body, std::optional<float> interpolation) const;
         JPH::RMat44 renderedLooseMeshTransform(const JPH::Body& body) const;
+        JPH::RMat44 renderedSeveredHandTransform(const JPH::Body& body) const;
         void readRigidBodyTransformsInto(const std::vector<JPH::Body*>& bodies,
             std::vector<JPH::RMat44>& transforms, std::vector<JPH::Vec3>* linear = nullptr,
             std::vector<JPH::Vec3>* angular = nullptr, std::vector<JPH::RMat44>* rendered = nullptr,

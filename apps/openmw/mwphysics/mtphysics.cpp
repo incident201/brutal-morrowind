@@ -1156,6 +1156,8 @@ namespace MWPhysics
     {
         if (body->GetObjectLayer() == ObjectLayers::LOOSE_MESH && body->IsDynamic())
             mLooseTransforms.try_emplace(body, body->GetCenterOfMassTransform());
+        else if (body->GetObjectLayer() == ObjectLayers::RAGDOLL && body->IsDynamic())
+            mRagdollTransforms.try_emplace(body, body->GetCenterOfMassTransform());
         bodies().AddBody(body->GetID(), activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     }
 
@@ -1165,6 +1167,17 @@ namespace MWPhysics
             return body.GetWorldTransform();
         const auto it = mLooseTransforms.find(&body);
         if (it == mLooseTransforms.end())
+            return body.GetWorldTransform();
+        const auto center = it->second.rendered(mRagdollInterpolation);
+        return dynamicItemRoot(center, body.GetShape()->GetCenterOfMass(), 1.f);
+    }
+
+    JPH::RMat44 PhysicsTaskScheduler::renderedSeveredHandTransform(const JPH::Body& body) const
+    {
+        if (!body.IsActive())
+            return body.GetWorldTransform();
+        const auto it = mRagdollTransforms.find(&body);
+        if (it == mRagdollTransforms.end())
             return body.GetWorldTransform();
         const auto center = it->second.rendered(mRagdollInterpolation);
         return dynamicItemRoot(center, body.GetShape()->GetCenterOfMass(), 1.f);

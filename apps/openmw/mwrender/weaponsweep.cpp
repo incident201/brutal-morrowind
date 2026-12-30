@@ -1334,6 +1334,8 @@ namespace MWRender
                             anim->applyHitPose();
                 }
             }
+            if (config.checkRagdolls)
+                world->appendSeveredHandBounds(sweepBox, nearbyRagdollBoxes);
         }
         const bool hasNearbyDeadRagdoll = !nearbyRagdollBoxes.empty();
 
@@ -2230,9 +2232,11 @@ namespace MWRender
                 {
                     const auto ragHit = world->getRayCasting()->castRay(
                         seg.from, seg.to, ragIgnore, {}, MWPhysics::Layers::DYNAMIC_WORLD);
-                    if (ragHit.mHit && !ragHit.mHitObject.isEmpty() && ragHit.mHitObject.getClass().isActor()
-                        && ragHit.mHitObject.getClass().getCreatureStats(ragHit.mHitObject).isDead())
+                    if (ragHit.mHit && !ragHit.mHitObject.isEmpty() && ragHit.mHitObject.getClass().isActor())
                     {
+                        const auto& ragStats = ragHit.mHitObject.getClass().getCreatureStats(ragHit.mHitObject);
+                        if (ragStats.isDead() || ragStats.mWristWound.active())
+                        {
                         const float ratio = std::clamp(((ragHit.mHitPos - seg.from) * segVec) / segLen2, 0.f, 1.f);
                         const float when = seg.t0 + ratio * (seg.t1 - seg.t0);
                         if (allowsRagdollAgainstWall(when)
@@ -2260,6 +2264,7 @@ namespace MWRender
                             contact.zone = seg.zone;
                             contact.motion = seg.motion;
                             recordRagdollContact(contact);
+                        }
                         }
                     }
                 }
@@ -2703,9 +2708,12 @@ namespace MWRender
                         + world->getHalfExtents(config.attacker).y();
                     const auto aimRag = world->getRayCasting()->castRay(origin, origin + direction * reach,
                         ragIgnore, {}, MWPhysics::Layers::SCENERY | MWPhysics::Layers::DYNAMIC_WORLD);
-                    if (aimRag.mHit && !aimRag.mHitObject.isEmpty() && aimRag.mHitObject.getClass().isActor()
-                        && aimRag.mHitObject.getClass().getCreatureStats(aimRag.mHitObject).isDead())
-                        clearWallKeepingPreWall(true);
+                    if (aimRag.mHit && !aimRag.mHitObject.isEmpty() && aimRag.mHitObject.getClass().isActor())
+                    {
+                        const auto& aimStats = aimRag.mHitObject.getClass().getCreatureStats(aimRag.mHitObject);
+                        if (aimStats.isDead() || aimStats.mWristWound.active())
+                            clearWallKeepingPreWall(true);
+                    }
                 }
             }
         }

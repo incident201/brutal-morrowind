@@ -472,6 +472,8 @@ local function onUpdate(dt)
             if not requestedItem:isValid() or not types.Actor.objectIsInstance(requestedItem) then return end
             if heldFragment == 16 then
                 if not types.Actor.isHeadSevered(requestedItem) then return end
+            elseif heldFragment == 64 or heldFragment == 128 then
+                -- Severed hands are persisted in WristWound and validated by holdObject resume.
             elseif math.floor(types.Actor.getSeveredLimbsMask(requestedItem) / heldFragment) % 2 == 0 then
                 return
             end
@@ -787,7 +789,7 @@ return {
             cancelAnims()
             local carried = savedObject(data.carriedItem)
             local part = data.carriedFragment
-            if carried and (part == nil or part == 1 or part == 2 or part == 4 or part == 8 or part == 16) then
+            if carried and (part == nil or part == 1 or part == 2 or part == 4 or part == 8 or part == 16 or part == 64 or part == 128) then
                 heldFragment = part
                 state, requestedItem, savedStance = 'resuming', carried, previousStance
                 pendingWakeItem = nil

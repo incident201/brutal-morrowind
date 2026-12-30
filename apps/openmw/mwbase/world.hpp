@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include <osg/BoundingBox>
+
 #include <components/misc/rng.hpp>
 #include <components/vfs/pathutil.hpp>
 
@@ -793,6 +795,9 @@ namespace MWBase
 
         virtual MWWorld::DetachedFragmentValues getDetachedFragmentDistances(
             const MWWorld::Ptr& ptr, const osg::Vec3f& from) const = 0;
+
+        virtual void appendSeveredHandBounds(
+            const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const {}
     };
 }
 
