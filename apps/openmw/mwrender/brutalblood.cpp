@@ -56,7 +56,6 @@ namespace MWRender
     namespace
     {
         BrutalBlood* sInstance = nullptr;
-        constexpr int FadeLevels = 12, DryLevels = 6;
         constexpr std::size_t MaxBloodString = 1024;
         constexpr std::size_t MaxSavedItems = 4096;
         // Three indices, three weights, and two UV coordinates per serialized anchor.
@@ -765,8 +764,7 @@ namespace MWRender
         return mStyleAvailable[style] == 1;
     }
 
-    osg::ref_ptr<osg::StateSet> BrutalBlood::createState(
-        osg::Image* image, float fade, float dry, DecalSurface surface)
+    osg::ref_ptr<osg::StateSet> BrutalBlood::createState(osg::Image* image, DecalSurface surface)
     {
         if (!mResourceSystem || !mResourceSystem->getSceneManager() || !image)
             return nullptr;
@@ -795,8 +793,7 @@ namespace MWRender
         // nested bin drawn right after the held weapon or held severed part.
         state->setRenderBinDetails(1, "BloodDecal",
             wound ? osg::StateSet::OVERRIDE_PROTECTED_RENDERBIN_DETAILS : osg::StateSet::PROTECTED_RENDERBIN_DETAILS);
-        state->addUniform(new osg::Uniform("bloodFade", fade), flags);
-        state->addUniform(new osg::Uniform("bloodDry", dry), flags);
+        state->addUniform(new osg::Uniform("bloodPatchColor", surface == DecalSurface::Weapon), flags);
         state->addUniform(
             new osg::Uniform("bloodFeather", surface == DecalSurface::Weapon || surface == DecalSurface::Wound), flags);
         state->addUniform(new osg::Uniform("bloodScale", 1.f), flags);
@@ -814,9 +811,9 @@ namespace MWRender
         return result;
     }
 
-    osg::StateSet* BrutalBlood::weaponState(unsigned style, float fade, float dry)
+    osg::StateSet* BrutalBlood::weaponState(unsigned style)
     {
-        return state(style, fade, dry, true);
+        return state(style, DecalSurface::Weapon);
     }
 
     osg::StateSet* BrutalBlood::cutRimState()
@@ -867,11 +864,11 @@ namespace MWRender
                 pixel[3] = static_cast<unsigned char>(255 * alpha);
             }
         }
-        mCutRimState = createState(image, 0.f, 0.f, DecalSurface::CutRim);
+        mCutRimState = createState(image, DecalSurface::CutRim);
         return mCutRimState;
     }
 
-    osg::StateSet* BrutalBlood::wipeSmearState(float fade, float dry)
+    osg::StateSet* BrutalBlood::wipeSmearState()
     {
         if (!mWipeSmearImage)
         {
@@ -957,13 +954,9 @@ namespace MWRender
             }
             mWipeSmearImage = image;
         }
-        const int f = std::clamp(int(std::lround(fade * FadeLevels)), 0, FadeLevels);
-        const int d = std::clamp(int(std::lround(dry * DryLevels)), 0, DryLevels);
-        const std::uint64_t key = (std::uint64_t(2) << 24) | (std::uint64_t(f) << 8) | std::uint64_t(d);
-        auto& entry = mStates[key];
-        if (!entry)
-            entry = createState(mWipeSmearImage.get(), float(f) / FadeLevels, float(d) / DryLevels, DecalSurface::Weapon);
-        return entry;
+        if (!mWipeSmearState)
+            mWipeSmearState = createState(mWipeSmearImage, DecalSurface::Weapon);
+        return mWipeSmearState;
     }
 
     const std::array<osg::ref_ptr<osg::StateSet>, 4>& BrutalBlood::woundStates()
@@ -980,42 +973,22 @@ namespace MWRender
                         std::string("textures/brutal_dm/model_blood_") + std::string(styles[i]) + ".png");
                     if (mResourceSystem->getVFS()->exists(path))
                         states[i] = createState(
-                            mResourceSystem->getImageManager()->getImage(path), 0.f, 0.f, DecalSurface::Wound);
+                            mResourceSystem->getImageManager()->getImage(path), DecalSurface::Wound);
                 }
             }
         }
         return *mWoundStates;
     }
 
-    osg::StateSet* BrutalBlood::state(unsigned style, float fade, float dry, bool weapon)
+    osg::StateSet* BrutalBlood::state(unsigned style, DecalSurface surface)
     {
         if (!hasStyle(style))
             return nullptr;
-        const int levels = weapon ? WeaponFadeLevels : FadeLevels;
-        const int f = std::clamp(int(std::lround(fade * levels)), 0, levels);
-        const int d = std::clamp(int(std::lround(dry * DryLevels)), 0, DryLevels);
-        const std::uint64_t key
-            = (std::uint64_t(weapon) << 24) | (std::uint64_t(style) << 16) | (std::uint64_t(f) << 8) | std::uint64_t(d);
-        auto& entry = mStates[key];
-        if (entry)
-            return entry;
-        if (weapon && (f || d))
-        {
-            // A dip can cross all fade levels in seconds. Share the texture and
-            // shader across them, keeping the two varying uniforms immutable.
-            const auto* base = state(style, 0.f, 0.f, true);
-            if (!base)
-                return nullptr;
-            entry = new osg::StateSet(*base, osg::CopyOp::SHALLOW_COPY);
-            const auto flags = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED;
-            entry->addUniform(new osg::Uniform("bloodFade", float(f) / levels), flags);
-            entry->addUniform(new osg::Uniform("bloodDry", float(d) / DryLevels), flags);
-        }
-        else
+        auto& entry = mStates[{ surface, style }];
+        if (!entry)
         {
             const auto image = mResourceSystem->getImageManager()->getImage(VFS::Path::Normalized(texturePath(style)));
-            entry = createState(image, float(f) / levels, float(d) / DryLevels,
-                weapon ? DecalSurface::Weapon : DecalSurface::World);
+            entry = createState(image, surface);
         }
         return entry;
     }
@@ -1612,7 +1585,7 @@ namespace MWRender
         built.parameters = mSplatClock->parameters(splat);
         osg::ref_ptr<osg::StateSet> look;
         if (splat.mark == Mark::Imported)
-            look = state(splat.style, 0.f, 0.f);
+            look = state(splat.style, DecalSurface::World);
         else
         {
             // Sixteen deterministic masks per surface/style replace one texture
@@ -1627,7 +1600,7 @@ namespace MWRender
                 mask.opacity = splat.mark == Mark::Footprint ? footprintAmount(splat.opacity) / 4.f : 1.f;
                 const auto image = makeMask(mask);
                 if (!mProceduralState)
-                    mProceduralState = createState(image, 0.f, 0.f, DecalSurface::World);
+                    mProceduralState = createState(image, DecalSurface::World);
                 if (mProceduralState)
                 {
                     osg::ref_ptr<osg::StateSet> created = new osg::StateSet(*mProceduralState, osg::CopyOp::SHALLOW_COPY);
@@ -1890,6 +1863,8 @@ namespace MWRender
             if (stateSet)
                 drops.emplace_back(std::move(stateSet));
         mStates.clear();
+        if (mWipeSmearState)
+            drops.emplace_back(std::move(mWipeSmearState));
         for (auto& [key, stateSet] : mProceduralLooks)
             if (stateSet)
                 drops.emplace_back(std::move(stateSet));

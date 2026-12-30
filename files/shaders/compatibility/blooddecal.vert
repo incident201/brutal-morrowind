@@ -2,8 +2,7 @@
 #include "lib/core/vertex.h.glsl"
 varying vec2 bloodUV;
 varying vec3 bloodViewPos;
-uniform float bloodFade;
-uniform float bloodDry;
+uniform bool bloodPatchColor;
 uniform bool bloodVertexData;
 uniform vec2 bloodSplatTime;
 varying vec3 bloodParameters;
@@ -22,5 +21,6 @@ void main()
         bloodParameters = vec3(smoothstep(0.0, 1.0, progress), stamp.z);
     }
     else
-        bloodParameters = vec3(bloodFade, bloodDry, 1.0);
+        // The blade and sleeve carry a continuous fade and dryness per patch.
+        bloodParameters = bloodPatchColor ? vec3(gl_Color.rg, 1.0) : vec3(0.0, 0.0, 1.0);
 }

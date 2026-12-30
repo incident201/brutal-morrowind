@@ -143,7 +143,6 @@ namespace MWRender
         static constexpr std::size_t MaxWeaponMarkVertices = 3072;
         static constexpr std::size_t MaxSplats = 320;
         static constexpr double WeaponLifetimeHours = 24.;
-        static constexpr int WeaponFadeLevels = 32;
 
         BrutalBlood(Resource::ResourceSystem* resourceSystem, osg::Group* parent, EffectManager* effects,
             SceneAccess access);
@@ -152,8 +151,8 @@ namespace MWRender
         static BrutalBlood* get();
 
         // Immutable render states, shared by every mark of the same look.
-        osg::StateSet* weaponState(unsigned style, float fade, float dry);
-        osg::StateSet* wipeSmearState(float fade, float dry);
+        osg::StateSet* weaponState(unsigned style);
+        osg::StateSet* wipeSmearState();
         osg::StateSet* cutRimState();
         const std::array<osg::ref_ptr<osg::StateSet>, 4>& woundStates();
         bool hasStyle(unsigned style);
@@ -232,7 +231,6 @@ namespace MWRender
         void markBucketDirty(const osg::Node* node);
         void rebuildSplatBatches();
         void updatePoolGrowth(const Splat& splat, double hour);
-        osg::StateSet* state(unsigned style, float fade, float dry, bool weapon = false);
         enum class DecalSurface
         {
             World,
@@ -240,7 +238,8 @@ namespace MWRender
             Wound,
             CutRim
         };
-        osg::ref_ptr<osg::StateSet> createState(osg::Image* image, float fade, float dry, DecalSurface surface);
+        osg::StateSet* state(unsigned style, DecalSurface surface);
+        osg::ref_ptr<osg::StateSet> createState(osg::Image* image, DecalSurface surface);
 
         Resource::ResourceSystem* mResourceSystem;
         osg::ref_ptr<osg::Group> mParent;
@@ -249,7 +248,8 @@ namespace MWRender
         osg::ref_ptr<SplatClock> mSplatClock;
         EffectManager* mEffects;
         SceneAccess mAccess;
-        std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mStates;
+        std::map<std::pair<DecalSurface, unsigned>, osg::ref_ptr<osg::StateSet>> mStates;
+        osg::ref_ptr<osg::StateSet> mWipeSmearState;
         osg::ref_ptr<osg::Image> mWipeSmearImage;
         osg::ref_ptr<osg::StateSet> mCutRimState;
         std::optional<std::array<osg::ref_ptr<osg::StateSet>, 4>> mWoundStates;

@@ -135,11 +135,12 @@ namespace MWRender
             osg::observer_ptr<SceneUtil::SurfaceDecals> decals;
             SceneUtil::SurfaceDecals::PatchId id = 0;
 
-            bool attach(Surface& surface, const Anchors& anchors, osg::StateSet* state)
+            bool attach(Surface& surface, const Anchors& anchors, osg::StateSet* state,
+                std::shared_ptr<const osg::Vec4f> color = nullptr)
             {
                 if (auto* marks = surface.attach())
                 {
-                    id = marks->addPatch(anchors, state, Mask_Effect);
+                    id = marks->addPatch(anchors, state, Mask_Effect, std::move(color));
                     if (id)
                         decals = marks;
                 }
@@ -1860,9 +1861,7 @@ namespace MWRender
         {
             std::shared_ptr<const Anchors> anchors;
             BloodPatch patch;
-            osg::StateSet* material = nullptr;
-            int fadeLevel = -1;
-            int dryLevel = -1;
+            std::shared_ptr<osg::Vec4f> color;
         };
         struct Hand
         {
@@ -1891,7 +1890,7 @@ namespace MWRender
             float baseFade = .18f;
             std::shared_ptr<const Anchors> anchors;
             BloodPatch patch;
-            osg::StateSet* material = nullptr;
+            std::shared_ptr<osg::Vec4f> color;
             std::uint64_t stateCacheGeneration = 0;
             osg::observer_ptr<osg::Node> node;
             float age = 0.f;
@@ -1937,40 +1936,8 @@ namespace MWRender
             const double appearanceTime = hour + blood->marks.back().wash;
             if (!changed && !cacheStale && view.appearanceTime == appearanceTime)
                 return;
-            constexpr int weaponFadeLevels = BrutalBlood::WeaponFadeLevels, weaponDryLevels = 6;
-            const auto appearanceLevels = [&](const BrutalBlood::WeaponMark& mark) -> std::pair<int, int> {
-                const double age = hour - mark.hour;
-                const int fade = std::clamp(int(std::lround(BrutalBlood::markFade(age, mark.wash) * weaponFadeLevels)),
-                    0, weaponFadeLevels);
-                const int dry = std::clamp(int(std::lround(BrutalBlood::markDry(age) * weaponDryLevels)),
-                    0, weaponDryLevels);
-                return { fade, dry };
-            };
-            if (!changed && !cacheStale && view.marks.size() == blood->marks.size())
-            {
-                bool anyLevelChanged = false;
-                for (std::size_t i = 0; i < view.marks.size(); ++i)
-                {
-                    if (!view.marks[i].patch.decals.valid())
-                        continue;
-                    const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
-                    if (fadeLevel != view.marks[i].fadeLevel || dryLevel != view.marks[i].dryLevel)
-                    {
-                        anyLevelChanged = true;
-                        break;
-                    }
-                }
-                if (!anyLevelChanged)
-                {
-                    view.appearanceTime = appearanceTime;
-                    return;
-                }
-            }
-            const auto material = [&](const BrutalBlood::WeaponMark& mark) {
-                const double age = hour - mark.hour;
-                return store.weaponState(mark.style, BrutalBlood::markFade(age, mark.wash), BrutalBlood::markDry(age));
-            };
-
+            // The patch owns a stable colour input, independent of its projection
+            // and of the material shared by other hits on the same blade.
             if (changed)
             {
                 if (!sameWeapon)
@@ -1997,9 +1964,9 @@ namespace MWRender
                         existing->anchors.reset();
                         continue;
                     }
-                    const auto [fadeLevel, dryLevel] = appearanceLevels(mark);
-                    auto& visual = ordered.emplace_back(Mark{ mark.anchors, {}, material(mark), fadeLevel, dryLevel });
-                    if (!visual.material)
+                    auto& visual = ordered.emplace_back(Mark{ mark.anchors, {}, std::make_shared<osg::Vec4f>() });
+                    auto* material = store.weaponState(mark.style);
+                    if (!material)
                         continue;
                     if (!surfaces)
                     {
@@ -2010,7 +1977,7 @@ namespace MWRender
                         if (surface.ordinal == mark.ordinal && surface.model == mark.model
                             && surface.fingerprint == mark.fingerprint)
                         {
-                            visual.patch.attach(surface, *mark.anchors, visual.material);
+                            visual.patch.attach(surface, *mark.anchors, material, visual.color);
                             break;
                         }
                 }
@@ -2021,27 +1988,28 @@ namespace MWRender
                 ++rebuilds;
             }
 
-            view.attached = 0;
+            if (changed || cacheStale)
+                view.attached = 0;
             for (std::size_t i = 0; i < view.marks.size(); ++i)
             {
                 auto& visual = view.marks[i];
+                const auto& mark = blood->marks[i];
+                const double age = hour - mark.hour;
+                visual.color->set(BrutalBlood::markFade(age, mark.wash), BrutalBlood::markDry(age), 1.f, 1.f);
+                if (!changed && !cacheStale)
+                    continue;
                 osg::ref_ptr<SceneUtil::SurfaceDecals> decals;
                 if (!visual.patch.decals.lock(decals))
                     continue;
-                const auto [fadeLevel, dryLevel] = appearanceLevels(blood->marks[i]);
-                if (cacheStale || fadeLevel != visual.fadeLevel || dryLevel != visual.dryLevel)
+                if (cacheStale)
                 {
-                    auto* state = material(blood->marks[i]);
-                    visual.fadeLevel = fadeLevel;
-                    visual.dryLevel = dryLevel;
-                    if (cacheStale || state != visual.material)
-                    {
-                        decals->setPatchState(visual.patch.id, state);
-                        visual.material = state;
-                        ++materialUpdates;
-                    }
+                    auto* material = store.weaponState(mark.style);
+                    decals->setPatchState(visual.patch.id, material);
+                    ++materialUpdates;
+                    if (!material)
+                        continue;
                 }
-                view.attached += visual.material != nullptr;
+                ++view.attached;
             }
             view.stateCacheGeneration = cacheGen;
             view.appearanceTime = appearanceTime;
@@ -2490,7 +2458,7 @@ namespace MWRender
             // as wiped blood streaks matching the sword's crimson hue: Pass 1 leaves a clear
             // smear, Pass 2 deepens it to full fresh-blood saturation.
             const float initialFade = passIndex == 0 ? .10f : 0.f;
-            auto* mat = store->wipeSmearState(initialFade, 0.f);
+            auto* mat = store->wipeSmearState();
             if (!mat)
                 return;
 
@@ -2566,11 +2534,11 @@ namespace MWRender
             stain.part = selected->part;
             stain.baseFade = initialFade;
             stain.anchors = anchors;
-            stain.material = mat;
+            stain.color = std::make_shared<osg::Vec4f>(initialFade, .05f, 1.f, 1.f);
             stain.stateCacheGeneration = store->stateCacheGeneration();
             stain.node = mObjectParts[selected->part] ? mObjectParts[selected->part]->getNode().get() : nullptr;
             stain.age = 0.f;
-            if (stain.patch.attach(*selected, *anchors, mat))
+            if (stain.patch.attach(*selected, *anchors, mat, stain.color))
             {
                 view.sleeveStains.push_back(std::move(stain));
                 wipe.sleeveStamped[passIndex] = true;
@@ -2829,18 +2797,17 @@ namespace MWRender
                     const float fade = it->baseFade
                         + (1.f - it->baseFade)
                             * std::clamp((it->age - holdSeconds) / (lifetimeSeconds - holdSeconds), 0.f, 1.f);
-                    if (osg::ref_ptr<SceneUtil::SurfaceDecals> decals; it->patch.decals.lock(decals))
+                    it->color->set(fade, dry, 1.f, 1.f);
+                    const std::uint64_t cacheGen = store->stateCacheGeneration();
+                    if (it->stateCacheGeneration != cacheGen)
                     {
-                        const std::uint64_t cacheGen = store->stateCacheGeneration();
-                        const bool cacheStale = it->stateCacheGeneration != cacheGen;
-                        if (auto* state = store->wipeSmearState(fade, dry);
-                            state && (cacheStale || state != it->material))
+                        osg::ref_ptr<SceneUtil::SurfaceDecals> decals;
+                        if (it->patch.decals.lock(decals))
                         {
-                            decals->setPatchState(it->patch.id, state);
-                            it->material = state;
-                            it->stateCacheGeneration = cacheGen;
+                            decals->setPatchState(it->patch.id, store->wipeSmearState());
                             ++mWeaponBloodView->materialUpdates;
                         }
+                        it->stateCacheGeneration = cacheGen;
                     }
                     ++it;
                 }
@@ -2858,7 +2825,11 @@ namespace MWRender
             const auto& view = *mWeaponBloodView;
             result["attached"] = double(view.hands[0].attached);
             if (!view.hands[0].marks.empty())
-                result["fade"] = double(view.hands[0].marks.back().fadeLevel) / BrutalBlood::WeaponFadeLevels;
+            {
+                const auto& color = *view.hands[0].marks.back().color;
+                result["fade"] = color.r();
+                result["dry"] = color.g();
+            }
             result["attachedLeft"] = double(view.hands[1].attached);
             result["rebuilds"] = double(view.rebuilds);
             result["materialUpdates"] = double(view.materialUpdates);
@@ -2878,6 +2849,12 @@ namespace MWRender
             result["sides"] = double(view.lastSides);
             result["sideMarks"] = double(view.lastMarks);
             result["sleeveStains"] = double(view.sleeveStains.size());
+            if (!view.sleeveStains.empty())
+            {
+                const auto& color = *view.sleeveStains.back().color;
+                result["sleeveFade"] = color.r();
+                result["sleeveDry"] = color.g();
+            }
         }
         if (auto* store = BrutalBlood::get())
         {
