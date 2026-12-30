@@ -359,6 +359,7 @@ namespace MWRender
         Batch drops, sheet, spray, wet;
         std::unique_ptr<Batch> debug;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
+        osg::ref_ptr<osg::Vec2Array> joins = new osg::Vec2Array;
         osg::ref_ptr<osg::Vec4Array> coverA = new osg::Vec4Array, coverB = new osg::Vec4Array,
                                      film = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
@@ -395,6 +396,8 @@ namespace MWRender
                 values->reserve(Limits::decalVertices);
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
             }
+            joins->reserve(Limits::decalVertices);
+            wet.mesh->setVertexAttribArray(14, joins, osg::Array::BIND_PER_VERTEX);
             auto* surface = wet.mesh->getOrCreateStateSet();
             surface->addUniform(time);
             surface->addUniform(layer);
@@ -501,6 +504,7 @@ namespace MWRender
             wetRevision = projection.revision();
             wet.begin();
             ageing->clear();
+            joins->clear();
             coverA->clear();
             coverB->clear();
             film->clear();
@@ -545,15 +549,19 @@ namespace MWRender
                 const osg::Vec4f tint(m.color, m.opacity);
                 const osg::Vec4f state(a.start, b.start, m.viscosity, e.small ? .72f : 1.f);
                 const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
-                // Negative phase marks an interior segment. Only the leading
-                // end of a connected trail should carry a rounded meniscus.
-                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, decal.continued ? -1.f - phase : phase);
+                // A pool stores its shape phase. A trail uses this channel
+                // for its initial width, negative at an interior join.
+                const float shape = e.index ? (decal.continued ? -decal.startWidth : decal.startWidth) : phase;
+                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, shape);
                 for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
                 {
                     wet.vertex(v.position, v.normal, tint, props);
                     wet.axes->back().w() = e.index ? decal.halfLength / size : -m.viscosity;
                     wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     ageing->push_back(ages);
+                    joins->push_back(e.index ? osg::Vec2f((v.position - e.from) * decal.startPlane,
+                                                   (spot.point - v.position) * decal.endPlane)
+                                             : osg::Vec2f());
                     coverA->push_back(a.at(v.position));
                     coverB->push_back(b.at(v.position));
                     film->push_back(state);
@@ -562,10 +570,11 @@ namespace MWRender
                     wet.indices->push_back(static_cast<unsigned short>(decal.first + index));
             }
             ageing->dirty();
+            joins->dirty();
             coverA->dirty();
             coverB->dirty();
             film->dirty();
-            stats.wetBytes = wet.finish(stats) + ageing->size() * 4 * sizeof(osg::Vec4f);
+            stats.wetBytes = wet.finish(stats) + ageing->size() * (4 * sizeof(osg::Vec4f) + sizeof(osg::Vec2f));
         }
 
         void drawDebug(const Simulation& sim, const LiquidRenderer& renderer, LiquidRenderStats& stats)
@@ -728,6 +737,7 @@ namespace MWRender
         layout->addBindAttribLocation("liquidCoverA", 11);
         layout->addBindAttribLocation("liquidCoverB", 12);
         layout->addBindAttribLocation("liquidFilm", 13);
+        layout->addBindAttribLocation("liquidJoins", 14);
         const auto program
             = [&](const char* pass) { return shaders.getProgram("liquid", { { "liquidPass", pass } }, layout); };
         mDropProgram = program(mStats.instanced ? "0" : "3");

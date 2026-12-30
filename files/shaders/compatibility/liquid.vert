@@ -19,6 +19,7 @@ attribute vec4 liquidAgeing;
 attribute vec4 liquidCoverA;
 attribute vec4 liquidCoverB;
 attribute vec4 liquidFilm;
+attribute vec2 liquidJoins;
 uniform float liquidTime;
 uniform float liquidLayer;
 varying vec4 wetState;
@@ -93,8 +94,18 @@ void main()
     coverA = cover(liquidCoverA, liquidFilm.x, layer);
     coverB = cover(liquidCoverB, liquidFilm.y, layer);
     bool tip = liquidAgeing.w >= 0.0;
-    wetState = vec4(surface.xy, extent(liquidOffset.z), tip ? liquidAgeing.w : -liquidAgeing.w - 1.0);
-    footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, age);
+    if (liquidAxis.w > 0.0)
+    {
+        vec3 previous = filmState(max(0.0, liquidTime - liquidOffset.z), layer);
+        optics.zw = previous.yz;
+        wetState = vec4(surface.xy, liquidJoins.x, abs(liquidAgeing.w));
+        footprint = vec4(liquidAxis.w, smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, liquidJoins.y);
+    }
+    else
+    {
+        wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);
+        footprint = vec4(0.0, 0.0, 0.0, age);
+    }
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
     viewPos = modelToView(vec4(liquidOffset.xyz, 1.0)).xyz;

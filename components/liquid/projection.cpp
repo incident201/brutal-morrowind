@@ -363,18 +363,26 @@ namespace Liquid
             }
             mIndices.push_back(static_cast<unsigned short>(relative));
         }
+        Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
+        axis.normalize();
+        const unsigned index = mDecals.size();
+        Decal decal{ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
+            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis, axis,
+            axis };
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
                 if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
                 {
-                    it->continued = true;
+                    Vec join = it->axis + axis;
+                    if (join.normalize() > 1.f)
+                    {
+                        it->continued = true;
+                        it->endPlane = decal.startPlane = join;
+                        decal.startWidth = it->radius() / decal.radius();
+                    }
                     break;
                 }
-        Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
-        axis.normalize();
-        const unsigned index = mDecals.size();
-        mDecals.push_back({ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
-            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis });
+        mDecals.push_back(std::move(decal));
         link(index);
         if (mDecals.back().pool())
             mPools.push_back(index);

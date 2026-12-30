@@ -62,24 +62,28 @@ void main()
 #elif @liquidPass == 4
     float moisture = wetState.x;
     float glow = wetState.y;
-    float phase = wetState.w;
     float halfLength = footprint.x;
     bool trail = halfLength > 0.0;
+    float phase = trail ? 0.0 : wetState.w;
     float tip = footprint.z;
     float front = halfLength * mix(1.0, 2.0 * footprint.y - 1.0, tip);
     vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip : shapeUv.x, shapeUv.y);
     // Round the advancing tip. The static edge is pinned to the wet surface.
-    float reach = trail ? 0.54 + 0.46 * tip * smoothstep(front - 0.66, front, shapeUv.x) :
-        wetState.z;
+    float reach = wetState.z;
+    if (trail)
+    {
+        float along = clamp(wetState.z / max(0.0001, wetState.z + footprint.w), 0.0, 1.0);
+        glow = mix(optics.z, glow, along);
+        opacity = mix(optics.w, opacity, along);
+        reach = 0.54 * mix(wetState.w, 1.0, along) + 0.46 * tip * smoothstep(front - 0.66, front, shapeUv.x);
+    }
     float d = (trail ? length(uv) : poolDistance(uv, phase)) / reach;
     float aa = clamp(0.82 * fwidth(d), 0.016, 0.36);
     float coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
-    if (trail)
-    {
-        float join = min(0.18, halfLength * 0.55);
-        coverage *= smoothstep(-halfLength - join, -halfLength + join, shapeUv.x);
-        coverage *= 1.0 - (1.0 - tip) * smoothstep(halfLength - join, halfLength + join, shapeUv.x);
-    }
+    // Both sides use the same world-space joint. Exactly one side owns
+    // a point on the cut, including on a curved path.
+    if (trail && (wetState.z < 0.0 || (tip < 0.5 && footprint.w <= 0.0)))
+        coverage = 0.0;
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
     float covered = coverAlpha(coverA, rim);
     covered = max(covered, coverAlpha(coverB, rim));
@@ -97,7 +101,7 @@ void main()
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
     vec3 B = cross(N, T);
-    float wave = sin(shapeUv.x * 3.1 + phase) * cos(shapeUv.y * 2.7 - phase);
+    float wave = trail ? 0.0 : sin(shapeUv.x * 3.1 + phase) * cos(shapeUv.y * 2.7 - phase);
     N = normalize(N + (T * uv.x + B * uv.y) * (rim * 0.16 * moisture)
         + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);

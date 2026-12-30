@@ -98,6 +98,9 @@ namespace Liquid
         float halfLength;
         unsigned first, count, firstIndex, indexCount;
         Vec centre, normal, axis;
+        // Adjacent trail segments share a bisecting plane at the sample.
+        Vec startPlane, endPlane;
+        float startWidth = 1;
         std::array<Overlap, 2> covers{};
         bool continued = false;
         bool pool() const { return !wetting.index && !wetting.small; }
