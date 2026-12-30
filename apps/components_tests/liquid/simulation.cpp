@@ -316,6 +316,65 @@ namespace
         }
     }
 
+    TEST(Liquid, StreamDiscontinuityAndTail)
+    {
+        Simulation s;
+        s.options.quality = Quality::High;
+        const auto e = shot(Shape::Stream);
+        const auto id = s.start(e);
+        ASSERT_NE(id, 0);
+        const auto tick = [&] {
+            s.beginFrame();
+            s.advance(Plane{}, .05f);
+            balanced(s);
+        };
+        tick();
+        ASSERT_GE(s.drops().size(), 3);
+        ASSERT_FALSE(s.links().empty());
+        const auto checkSplit = [&](Id boundary) {
+            bool after = false;
+            for (const auto& link : s.links())
+            {
+                EXPECT_EQ(link.first > boundary, link.second > boundary);
+                after |= link.first > boundary;
+            }
+            EXPECT_TRUE(after);
+        };
+        const auto forward = s.drops().back().id;
+        ASSERT_TRUE(s.reposition(id, e.position, -e.velocity));
+        tick();
+        checkSplit(forward);
+        EXPECT_LT(s.drops().back().velocity.x(), 0);
+
+        const auto backward = s.drops().back().id;
+        const auto emitted = s.counters().emitted;
+        ASSERT_TRUE(s.reposition(id, e.position, -e.velocity, false));
+        tick();
+        EXPECT_EQ(s.counters().emitted, emitted);
+        EXPECT_FALSE(s.sources().front().connected);
+        ASSERT_TRUE(s.reposition(id, e.position, -e.velocity));
+        tick();
+        checkSplit(backward);
+
+        const auto resumed = s.drops().back().id;
+        const auto displaced = e.position + Vec(0, 3 * meter, 0);
+        ASSERT_TRUE(s.reposition(id, displaced, -e.velocity));
+        tick();
+        checkSplit(resumed);
+        for (const auto& d : s.drops())
+            if (d.id > resumed)
+            {
+                EXPECT_NEAR(d.position.y(), displaced.y(), .02f * meter);
+            }
+        const auto tail = s.drops().back();
+        s.stop(id);
+        tick();
+        ASSERT_NE(s.find(tail.id), nullptr);
+        EXPECT_LT(s.find(tail.id)->position.x(), tail.position.x());
+        EXPECT_LT(s.find(tail.id)->position.z(), tail.position.z());
+        EXPECT_TRUE(s.sources().empty());
+    }
+
     TEST(Liquid, LayerAndSeedIsolation)
     {
         Simulation a, b;
