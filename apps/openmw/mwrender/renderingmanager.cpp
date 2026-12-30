@@ -1,5 +1,6 @@
 #include "renderingmanager.hpp"
 #include "brutalblood.hpp"
+#include "liquidsystem.hpp"
 #include "swordsegmentintersector.hpp"
 #include "weaponsweepdebug.hpp"
 
@@ -889,6 +890,8 @@ namespace MWRender
             updateProjectionMatrix();
         }
         mCamera->update(dt, paused);
+        if (mLiquid && !paused)
+            mLiquid->update(dt, mNearClip, *mSunLight);
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 
@@ -2252,8 +2255,31 @@ namespace MWRender
         mEffectManager->removeEffect(effectId);
     }
 
+    std::string RenderingManager::liquidCommand(std::string_view args)
+    {
+        if (args.empty() || args == "help")
+            return "liq on | throw <ml> <m/s> | repeat | stats | clear | off";
+        if (args == "off")
+        {
+            mLiquid.reset();
+            return "Liquid off";
+        }
+        if (args == "on")
+        {
+            if (!mLiquid)
+                mLiquid = std::make_unique<LiquidSystem>(
+                    *mSceneRoot, mResourceSystem->getSceneManager()->getShaderManager());
+            return "Liquid on";
+        }
+        if (!mLiquid)
+            throw std::runtime_error("Use liq on first");
+        return mLiquid->command(args, *mCamera);
+    }
+
     void RenderingManager::notifyWorldSpaceChanged()
     {
+        if (mLiquid)
+            mLiquid->clear();
         mEffectManager->clear();
         mBrutalBlood->unloadSplats();
         mWater->clearRipples();
@@ -2263,6 +2289,7 @@ namespace MWRender
 
     void RenderingManager::clear()
     {
+        mLiquid.reset();
         mCamera->setPlayerDeathTime(std::nullopt);
         mSky->setMoonColour(false);
 

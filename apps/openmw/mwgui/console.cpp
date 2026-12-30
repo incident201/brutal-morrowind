@@ -29,6 +29,8 @@
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/scriptmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/world.hpp"
+#include "../mwrender/renderingmanager.hpp"
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -237,6 +239,20 @@ namespace MWGui
                 || (command.size() > word.size() && Misc::StringUtils::ciStartsWith(command, word)
                     && std::isspace(static_cast<unsigned char>(command[word.size()])));
         };
+        if (mConsoleMode.empty() && startsWord("liq"))
+        {
+            try
+            {
+                auto args = Misc::StringUtils::lowerCase(command.substr(3));
+                Misc::StringUtils::trim(args);
+                printOK(MWBase::Environment::get().getWorld()->getRenderingManager()->liquidCommand(args));
+            }
+            catch (const std::exception& e)
+            {
+                printError(e.what());
+            }
+            return;
+        }
         const bool brutalCommand = Settings::game().mBrutalEnabled
             && (startsWord("adrenaline") || startsWord("npcgrab") || startsWord("npcjump")
                 || startsWord("npckick") || startsWord("npcbash") || startsWord("npcmove"));
