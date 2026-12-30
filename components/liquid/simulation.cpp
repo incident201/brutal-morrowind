@@ -66,6 +66,7 @@ namespace Liquid
         mDeposits.reserve(Limits::deposits);
         mPatches.reserve(Limits::patches);
         mMarks.reserve(Limits::marks);
+        mWettings.reserve(Limits::changes);
     }
 
     void Simulation::clear()
@@ -83,6 +84,8 @@ namespace Liquid
         mDeposits.clear();
         mPatches.clear();
         mMarks.clear();
+        mWettings.clear();
+        ++mRetired;
         mNextDry = 0;
     }
 
@@ -111,6 +114,7 @@ namespace Liquid
     {
         mEye = eye;
         mContacts.clear();
+        mWettings.clear();
         mCounters.spheres = mCounters.rays = mCounters.support = 0;
         mCounters.queryMs = 0;
         if (options.quality == Quality::Auto)

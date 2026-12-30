@@ -1,0 +1,128 @@
+#include <components/liquid/projection.hpp>
+#include <components/misc/constants.hpp>
+#include <gtest/gtest.h>
+
+namespace
+{
+    using namespace Liquid;
+    constexpr float meter = Constants::UnitsPerMeter;
+
+    struct Receiver : Scene, Collector
+    {
+        unsigned calls = 0;
+        bool active(const Vec&) const override { return true; }
+        Hit cast(const Vec& from, const Vec& to, float, bool) const override
+        {
+            if (from.z() > 0 && to.z() < 0)
+                return { Surface::Static, { from.x(), from.y(), 0 }, { 0, 0, 1 }, 1 };
+            return {};
+        }
+        void collect(Area& area) override
+        {
+            ++calls;
+            // A table ending just beyond contact, a gap to another table,
+            // and a second plane just behind the top.
+            for (float z : { 0.f, -.5f })
+                for (float offset : { -2.f * meter, .1f * meter })
+                {
+                    Vec a = area.hit.point + Vec(offset, -meter, z);
+                    const Vec b = a + Vec(2.04f * meter, 0, 0);
+                    const Vec c = b + Vec(0, 2 * meter, 0);
+                    const Vec d = a + Vec(0, 2 * meter, 0);
+                    area.add({ a, b, c });
+                    area.add({ a, c, d });
+                }
+        }
+        Emission burst(float x = 0)
+        {
+            Emission e;
+            e.material = std::make_shared<Material>();
+            e.shape = Shape::Burst;
+            e.target = { Surface::Static, { x, 0, 0 }, { 0, 0, 1 }, 1 };
+            return e;
+        }
+    };
+
+    TEST(LiquidDecals, ClipAndReuse)
+    {
+        Simulation sim;
+        Receiver world;
+        Projection p;
+        sim.options.secondary = false;
+        sim.beginFrame();
+        sim.emit(world.burst());
+        sim.emit(world.burst());
+        sim.advance(world, .02f);
+        p.update(sim, world);
+        ASSERT_EQ(sim.patches().size(), 1);
+        ASSERT_EQ(p.decals().size(), 1);
+        ASSERT_FALSE(p.vertices().empty());
+        const auto v = p.vertices()[0];
+        for (const auto& vertex : p.vertices())
+        {
+            EXPECT_LE(vertex.position.x(), .04f * meter + .001f);
+            EXPECT_GT(vertex.position.z(), 0);
+        }
+        const auto revision = p.revision();
+        for (unsigned i = 0; i < 10; ++i)
+        {
+            sim.beginFrame();
+            sim.advance(world, .02f);
+            p.update(sim, world);
+        }
+        EXPECT_EQ(revision, p.revision());
+        sim.beginFrame();
+        sim.emit(world.burst());
+        sim.advance(world, .02f);
+        p.update(sim, world);
+        EXPECT_NE(revision, p.revision());
+        EXPECT_EQ(p.decals().size(), 1);
+        EXPECT_EQ(p.vertices()[0].position, v.position);
+        EXPECT_EQ(world.calls, 1);
+        sim.unload(-meter, -meter, meter, meter);
+        p.invalidate(sim);
+        EXPECT_TRUE(p.decals().empty());
+        EXPECT_TRUE(p.vertices().empty());
+    }
+
+    TEST(LiquidDecals, PressureDoesNotReplayLate)
+    {
+        Receiver world;
+        Simulation s;
+        s.options.secondary = false;
+        s.options.quality = Quality::High;
+        Projection p;
+        for (int frame = 0; frame < 5; ++frame)
+        {
+            s.beginFrame();
+            for (unsigned i = 0; i < 100; ++i)
+            {
+                auto e = world.burst((100 * frame + i) * 2 * meter);
+                e.volume = 1;
+                s.emit(e);
+            }
+            s.advance(world, .02f);
+            p.update(s, world);
+            EXPECT_LE(p.stats().queued, Limits::projections);
+            EXPECT_LE(p.stats().areas, Limits::areasPerFrame);
+            EXPECT_LE(p.stats().projected, Limits::projectPerFrame);
+            EXPECT_LE(p.vertices().size(), Limits::decalVertices);
+        }
+        EXPECT_GT(p.stats().queueLimit, 0);
+        EXPECT_GT(p.stats().areaLimit, 0);
+        s.beginFrame();
+        s.advance(world, .2f);
+        p.update(s, world);
+        EXPECT_EQ(p.stats().areas, 0);
+        EXPECT_EQ(p.stats().queued, 0);
+        EXPECT_GT(p.stats().stale, 0);
+        for (unsigned i = 0; i < 70; ++i)
+        {
+            s.beginFrame();
+            s.advance(world, .2f);
+            p.update(s, world);
+        }
+        EXPECT_TRUE(p.vertices().empty());
+        EXPECT_TRUE(p.decals().empty());
+    }
+}

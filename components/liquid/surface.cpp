@@ -65,6 +65,13 @@ namespace Liquid
         return std::clamp(1 - float(now - wetted) / material->dryTime, 0.f, 1.f);
     }
 
+    bool Simulation::retained(Id id, bool small) const
+    {
+        if (small)
+            return std::ranges::binary_search(mMarks, id, {}, &WetSpot::id);
+        return std::ranges::find(mPatches, id, &WetSpot::id) != mPatches.end();
+    }
+
     FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result)
     {
         // Both the gap between samples and the arrival point need support.
@@ -123,6 +130,7 @@ namespace Liquid
             p.wetted = std::max(p.wetted, c.time);
             p.volume += c.volume;
             p.size = sizeFor(p.volume, m, d.small);
+            mWettings.push_back({ p, p.point, p.birth, 0, d.small, true });
             ++mCounters.merged;
             return true;
         };
@@ -158,6 +166,7 @@ namespace Liquid
                 return;
             }
             mMarks.push_back(spot);
+            mWettings.push_back({ spot, spot.point, spot.birth, 0, true });
             mCounters.peakMarks = std::max(mCounters.peakMarks, unsigned(mMarks.size()));
             return;
         }
@@ -172,6 +181,7 @@ namespace Liquid
                 return;
             }
             ++mCounters.evicted;
+            ++mRetired;
             discard(oldest->volume);
             if (oldest != mPatches.end() - 1)
                 *oldest = std::move(mPatches.back());
@@ -179,6 +189,7 @@ namespace Liquid
         }
         auto& p = mPatches.emplace_back();
         static_cast<WetSpot&>(p) = spot;
+        mWettings.push_back({ spot, spot.point, spot.birth, 0, false });
         startFlow(p, c);
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
     }
@@ -249,7 +260,10 @@ namespace Liquid
             p.displacement = tangent(p.displacement - movement, next.normal);
             mCounters.transferred += moved;
             const float width = std::clamp(p.size * (.26f - .11f * p.distance / p.reach), .01f * meter, .067f * meter);
+            const double last = p.count ? p.trail[p.count - 1].wetted : p.birth;
             p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width };
+            WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
+            mWettings.push_back({ spot, from, last, p.count, false });
             ++mCounters.flowSamples;
             if (p.reach - p.distance < .05f || p.mobile <= .01f)
             {
@@ -267,6 +281,7 @@ namespace Liquid
 
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
+        mWettings.clear();
         if (mTime >= mNextDry)
         {
             mNextDry = std::numeric_limits<double>::infinity();
@@ -279,6 +294,7 @@ namespace Liquid
                 }
                 mCounters.deposited -= p.volume;
                 mCounters.dried += p.volume;
+                ++mRetired;
                 return true;
             };
             std::erase_if(mPatches, [&](const SurfacePatch& p) { return dry(p, p.lastWet()); });
@@ -300,6 +316,7 @@ namespace Liquid
         const auto inside
             = [=](const Vec& p) { return p.x() >= minX && p.x() < maxX && p.y() >= minY && p.y() < maxY; };
         const auto remove = [&](double volume) {
+            ++mRetired;
             mCounters.deposited -= volume;
             mCounters.dispersed += volume;
             return true;

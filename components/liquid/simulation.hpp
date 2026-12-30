@@ -24,6 +24,10 @@ namespace Liquid
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
         static constexpr unsigned deposits = drops + bursts;
+        static constexpr unsigned changes = deposits + patches * segments;
+        static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
+        static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
+        static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
     };
 
     using Id = std::uint64_t;
@@ -229,6 +233,18 @@ namespace Liquid
         double lastWet() const { return count ? std::max(wetted, trail[count - 1].wetted) : wetted; }
     };
 
+    // Delta for consumers that should not rediscover the entire trail each
+    // frame. Valid until beginFrame. An index of zero wets the initial spot.
+    struct Wetting
+    {
+        WetSpot spot;
+        Vec from;
+        double start;
+        unsigned index;
+        bool small;
+        bool refresh = false;
+    };
+
     struct Counters
     {
         double emitted = 0, dispersed = 0, rejected = 0, deposited = 0, dried = 0, transferred = 0;
@@ -259,6 +275,9 @@ namespace Liquid
         std::span<const Contact> contacts() const { return mContacts; }
         std::span<const SurfacePatch> patches() const { return mPatches; }
         std::span<const WetSpot> marks() const { return mMarks; }
+        std::span<const Wetting> wettings() const { return mWettings; }
+        bool retained(Id id, bool small) const;
+        Id retired() const { return mRetired; }
         const Drop* find(Id id) const;
         const Counters& counters() const { return mCounters; }
         double flying() const;
@@ -312,6 +331,8 @@ namespace Liquid
         std::vector<Deposit> mDeposits;
         std::vector<SurfacePatch> mPatches;
         std::vector<WetSpot> mMarks;
+        std::vector<Wetting> mWettings;
+        Id mRetired = 0;
         double mNextDry = 0;
         Id mNextId = 1;
         double mTime = 0;

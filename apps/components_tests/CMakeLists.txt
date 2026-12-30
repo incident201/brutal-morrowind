@@ -22,6 +22,7 @@ file(GLOB UNITTEST_SRC_FILES
     lua/testyaml.cpp
 
     liquid/experiment.cpp
+    liquid/projection.cpp
     liquid/simulation.cpp
     liquid/surface.cpp
     misc/compression.cpp
