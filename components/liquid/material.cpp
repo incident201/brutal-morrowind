@@ -1,0 +1,104 @@
+#include "material.hpp"
+
+#include <algorithm>
+#include <array>
+
+namespace Liquid
+{
+    std::span<const Parameter> parameters()
+    {
+        static constexpr Parameter values[]{
+            { "gravity", "x", &Material::gravity, 0, 5 },
+            { "drag", "/s", &Material::drag, 0, 20 },
+            { "spread", "deg", &Material::spread, 0, 180 },
+            { "viscosity", "", &Material::viscosity, 0, 1 },
+            { "tension", "", &Material::tension, 0, 1 },
+            { "adhesion", "", &Material::adhesion, 0, 1 },
+            { "deformation", "", &Material::deformation, 0, 1 },
+            { "breakup", "", &Material::breakup, 0, 1 },
+            { "splash", "", &Material::splash, 0, 1 },
+            { "minRadius", "mm", &Material::minRadius, .1f, 50 },
+            { "maxRadius", "mm", &Material::maxRadius, .1f, 50 },
+            { "lifetime", "s", &Material::lifetime, .05f, 30 },
+            { "opacity", "", &Material::opacity, 0, 1 },
+            { "gloss", "", &Material::gloss, 0, 1 },
+            { "emission", "", &Material::emission, 0, 1 },
+            { "wetness", "", &Material::wetness, 0, 1 },
+            { "dryTime", "s", &Material::dryTime, .1f, 120 },
+            { "flowSpeed", "m/s", &Material::flowSpeed, 0, 2 },
+            { "flowLength", "m", &Material::flowLength, 0, 3 },
+            { "layerLife", "s", &Material::layerLife, .05f, 60 },
+            { "layerIntensity", "", &Material::layerIntensity, 0, 1 },
+        };
+        return values;
+    }
+
+    bool Material::valid() const
+    {
+        for (int i = 0; i < 3; ++i)
+            if (!(color[i] >= 0 && color[i] <= 1))
+                return false;
+        return minRadius <= maxRadius && std::ranges::all_of(parameters(), [this](const Parameter& p) {
+            const float value = this->*p.member;
+            return value >= p.min && value <= p.max;
+        });
+    }
+
+    std::optional<Material> profile(std::string_view name)
+    {
+        // Start from the same reference material so optical comparisons preserve motion.
+        Material m;
+        if (name == "viscous")
+        {
+            m.viscosity = .79f;
+            m.breakup = .3f;
+            m.tension = .52f;
+            m.adhesion = .62f;
+            m.splash = .64f;
+            m.flowSpeed = .18f;
+            m.flowLength = .34f;
+            m.minRadius = 6;
+            m.maxRadius = 21;
+            m.spread = 25;
+        }
+        else if (name == "oil")
+        {
+            m.color.set(.66f, .37f, .09f);
+            m.opacity = .8f;
+            m.viscosity = .45f;
+            m.adhesion = .78f;
+            m.breakup = .46f;
+            m.splash = .72f;
+            m.gloss = .94f;
+            m.wetness = 1;
+            m.flowSpeed = .39f;
+            m.flowLength = 1.1f;
+            m.dryTime = 26;
+        }
+        else if (name == "slime")
+        {
+            m.color.set(.43f, .78f, .15f);
+            m.viscosity = .92f;
+            m.adhesion = .85f;
+            m.tension = .16f;
+            m.deformation = 1;
+            m.breakup = .16f;
+            m.splash = .48f;
+            m.spread = 18;
+            m.flowSpeed = .12f;
+            m.flowLength = .48f;
+            m.minRadius = 8;
+            m.maxRadius = 24;
+        }
+        else if (name == "opaque")
+            m.opacity = 1;
+        else if (name == "luminous")
+        {
+            m.color.set(.12f, .95f, .72f);
+            m.emission = .92f;
+        }
+        else if (name != "water")
+            return std::nullopt;
+        return m;
+    }
+}

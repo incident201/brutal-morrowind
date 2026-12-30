@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <limits>
 
 #include <components/liquid/simulation.hpp>
 #include <components/misc/constants.hpp>
@@ -70,4 +71,30 @@ namespace
             EXPECT_TRUE(s.contacts().empty());
         }
     }
+}
+
+TEST(Liquid, MaterialRanges)
+{
+    using namespace Liquid;
+    for (auto name : { "water", "oil", "viscous", "slime", "opaque", "luminous" })
+    {
+        ASSERT_TRUE(profile(name));
+        EXPECT_TRUE(profile(name)->valid());
+    }
+    EXPECT_FALSE(profile("healing"));
+    Material m;
+    for (const auto& p : parameters())
+    {
+        m = Material{};
+        m.*p.member = p.max + 1.f;
+        EXPECT_FALSE(m.valid()) << p.name;
+        m.*p.member = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_FALSE(m.valid()) << p.name;
+    }
+    m = Material{};
+    m.minRadius = m.maxRadius + 1;
+    EXPECT_FALSE(m.valid());
+    m = Material{};
+    m.color.x() = -1;
+    EXPECT_FALSE(m.valid());
 }

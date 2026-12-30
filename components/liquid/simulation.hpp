@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_LIQUID_SIMULATION_H
 #define OPENMW_COMPONENTS_LIQUID_SIMULATION_H
 
+#include "material.hpp"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -27,15 +29,6 @@ namespace Liquid
 
     // World positions, velocities and accelerations use engine units. Volumes are in ml.
     float radius(float volume);
-
-    struct Material
-    {
-        float gravity = 1.f;
-        float drag = .12f;
-        Vec color{ .25f, .66f, .8f };
-        float opacity = .68f;
-        float lifetime = 4.f;
-    };
 
     struct Emission
     {

@@ -81,7 +81,7 @@ namespace Liquid
 
     Id Simulation::emit(const Emission& request)
     {
-        if (!request.material || !finite(request.position) || !finite(request.velocity)
+        if (!request.material || !request.material->valid() || !finite(request.position) || !finite(request.velocity)
             || !(request.volume > 0 && request.volume <= 10000))
             return 0;
         if (mDrops.size() == Limits::drops)
