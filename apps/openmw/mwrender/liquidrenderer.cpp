@@ -513,6 +513,13 @@ namespace MWRender
                 values->reserve(Limits::decalVertices);
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
             }
+            // Keep the GL allocation stable as clipped triangles accumulate.
+            // OSG uploads just the populated array ranges on each snapshot.
+            auto* wetVertices = wet.mesh->getOrCreateVertexBufferObject();
+            auto* wetIndices = wet.mesh->getOrCreateElementBufferObject();
+            wetVertices->getProfile()._size
+                = Limits::decalVertices * (sizeof(Vec) + (4 + filmAttributes().size()) * sizeof(osg::Vec4f));
+            wetIndices->getProfile()._size = Projection::maxIndices * sizeof(unsigned short);
             auto* surface = wet.mesh->getOrCreateStateSet();
             // A shared row per draining impact. This is measured path data,
             // sampled along one axis only, with no colour or normals baked in.
