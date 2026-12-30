@@ -133,7 +133,7 @@ namespace MWRender
 
             void sphere()
             {
-                constexpr unsigned sides = 12, rings = 8;
+                constexpr unsigned sides = 16, rings = 10;
                 mesh->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
                 for (unsigned r = 0; r <= rings; ++r)
                 {

@@ -72,16 +72,38 @@ void main()
     float s = liquidAxis.w;
     float phase = optics.w;
     float amount = clamp(abs(s - 1.0), 0.0, 1.0);
+    vec3 distorted = n;
+    vec3 surface = n;
+    // Two shears of the cross-section leave every slice's area intact.
+    // Transform its normal by each inverse transpose in the same order.
+    // Only the larger volumes can resolve these lobes.
+    shapeUv.x = smoothstep(0.65, 2.45, liquidOffset.w);
+    float strength = amount * shapeUv.x;
+    if (strength > 0.0)
+    {
+        float u = 3.65 * n.y + 1.94 * n.z + 0.78 * phase;
+        float dx = strength * (0.32 * (n.y * n.y - 0.2) + 0.17 * sin(u));
+        float du = strength * 0.17 * cos(u);
+        distorted.x += dx;
+        surface.y -= surface.x * (strength * 0.64 * n.y + 3.65 * du);
+        surface.z -= surface.x * 1.94 * du;
+        float v = 3.18 * distorted.x - 2.25 * n.z - 0.61 * phase;
+        float dy = strength * (0.21 * (0.2 - distorted.x * distorted.x) + 0.16 * sin(v));
+        float dv = strength * 0.16 * cos(v);
+        distorted.y += dy;
+        surface.x -= surface.y * (3.18 * dv - strength * 0.42 * distorted.x);
+        surface.z += surface.y * 2.25 * dv;
+    }
     float taper = 0.3 * amount;
     float width = (1.0 + n.z * taper) * inversesqrt(s * (1.0 + 0.2 * taper * taper));
     float wave = 1.0 + 0.145 * sin(phase) * amount;
-    vec3 radial = side * (n.x * wave) + up * (n.y / wave);
+    vec3 radial = side * (distorted.x * wave) + up * (distorted.y / wave);
     float lean = 0.15 * amount * sin(phase * 0.72);
     vec3 p = radial * width + axis * (n.z * s) + side * (lean * (n.z * n.z - 0.3));
     // Inverse transpose of the local deformation, including the taper and bend.
-    vec3 normal = (side * (n.x / wave) + up * (n.y * wave)) / width;
-    float slope = (1.0 - n.z * n.z) * taper / (1.0 + taper * n.z);
-    normal += axis * ((n.z - slope - 2.0 * lean * n.z * dot(side, normal)) / s);
+    vec3 normal = (side * (surface.x / wave) + up * (surface.y * wave)) / width;
+    float slope = dot(distorted.xy, surface.xy) * taper / (1.0 + taper * n.z);
+    normal += axis * ((surface.z - slope - 2.0 * lean * n.z * dot(side, normal)) / s);
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;
     viewPos = modelToView(vec4(world, 1.0)).xyz;

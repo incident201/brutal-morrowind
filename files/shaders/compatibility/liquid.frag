@@ -271,6 +271,24 @@ void main()
     color = scatter * (ambient + diffuse * 0.74 + sun.diffuse.rgb * (0.17 * thickness));
     color = mix(color, reflectLight, min(0.92, fresnel + 0.085 * gloss)) + glint;
     float sheen = clamp(fresnel + dot(glint, vec3(0.28)), 0.0, 1.0);
+#if @liquidPass == 0
+    // Trace an approximate second interface through the drop. Keep the
+    // actual scene visible through blending, without a framebuffer copy.
+    if (shapeUv.x > 0.0)
+    {
+        vec3 into = refract(-V, N, 0.75);
+        vec3 inward = 2.0 * dot(N, into) * into - N;
+        vec3 outRay = refract(into, inward, 1.33);
+        float horizon = (mat3(osg_ViewMatrixInverse) * outRay).z;
+        float window = smoothstep(-0.15, 0.4, horizon);
+        float edgeLight = (1.0 - smoothstep(0.02, 0.24, abs(horizon))) * thickness;
+        vec3 transmitted = (ambient + 0.31 * sun.diffuse.rgb) * mix(tint.rgb, vec3(1.0), window * 0.66);
+        float volume = shapeUv.x * (1.0 - fresnel) * (1.0 - opacity * opacity);
+        color = mix(color, transmitted * (0.32 + 0.68 * window + edgeLight * gloss), 0.82 * volume);
+        color += glint * (0.75 * volume);
+        opacity *= 1.0 - 0.44 * volume * (1.0 - sheen);
+    }
+#endif
     opacity *= mix(0.38 + 0.38 * thickness, 1.0, max(opacity * opacity, sheen));
     opacity += (1.0 - opacity) * sheen * min(1.0, tint.a * 2.0);
 #endif
