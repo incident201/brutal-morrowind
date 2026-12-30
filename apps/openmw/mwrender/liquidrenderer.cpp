@@ -112,7 +112,11 @@ namespace MWRender
                 : instanced(instances)
             {
                 mesh->setName(name);
-                mesh->setDataVariance(osg::Object::DYNAMIC);
+                // Only write detached snapshots, just as in BrutalParticleBatch.
+                // Each published frame stays immutable through draw. DYNAMIC
+                // would block the next update on the entire transparent bin
+                // in DrawThreadPerContext, even for one visible droplet.
+                mesh->setDataVariance(osg::Object::STATIC);
                 mesh->setUseDisplayList(false);
                 mesh->setUseVertexBufferObjects(true);
                 mesh->setComputeBoundingBoxCallback(bounds);
