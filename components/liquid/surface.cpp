@@ -147,6 +147,24 @@ namespace Liquid
         }
         else
         {
+            // Flecks falling back into a fresh pool add volume without
+            // stacking a second meniscus or restarting its entire glow.
+            for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
+            {
+                if (c.time - it->wetted > .35 || it->receiver != c.receiver || it->surface != c.surface
+                    || it->layer != d.layer || it->normal * c.normal < .985f || it->volume < c.volume * 5
+                    || (it->point - c.point).length2() > it->size * it->size * .6f
+                    || (it->material != d.material && *it->material != m))
+                    continue;
+                Hit check;
+                if (options.collision && supported(scene, *it, c.point, check) == FlowStop::Moving)
+                {
+                    it->volume += c.volume;
+                    ++mCounters.merged;
+                    return;
+                }
+                break;
+            }
             // Only neighbours in a short impact history are merge candidates.
             const auto count = std::min<std::size_t>(mMarks.size(), 16);
             for (std::size_t i = 0; i < count; ++i)

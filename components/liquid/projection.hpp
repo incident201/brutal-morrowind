@@ -10,6 +10,13 @@ namespace Liquid
     // One bounded, local collection. No pointers to scene objects are cached.
     struct Area
     {
+        enum class Type
+        {
+            Mesh,
+            Grid,
+            Terrain
+        };
+        Type type = Type::Mesh;
         Hit hit;
         float reach = 0;
         double used = -1;
@@ -17,6 +24,19 @@ namespace Liquid
         std::vector<Triangle> triangles;
 
         bool add(const Triangle& triangle);
+        bool covers(const Vec& point, float margin) const;
+        // Use when the struck object's render mesh isn't resident.
+        void sampleSurface(Simulation& simulation, const Scene& scene);
+    };
+
+    struct ProjectionSample
+    {
+        Id emission, id;
+        unsigned index;
+        Hit hit;
+        Area::Type type;
+        unsigned collected, candidates, vertices;
+        float distance, alignment;
     };
 
     struct Collector
@@ -58,6 +78,7 @@ namespace Liquid
         std::span<const Decal> decals() const { return mDecals; }
         std::span<const DecalVertex> vertices() const { return mVertices; }
         const ProjectionStats& stats() const { return mStats; }
+        std::span<const ProjectionSample> samples() const { return { mSamples.data(), mSampleCount }; }
         Id revision() const { return mRevision; }
 
     private:
@@ -73,6 +94,8 @@ namespace Liquid
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;
         ProjectionStats mStats;
+        std::array<ProjectionSample, Limits::projectPerFrame> mSamples;
+        unsigned mSampleCount = 0;
         double mNextExpiry = 0;
         Id mRetired = 0, mRevision = 0;
 

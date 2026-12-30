@@ -85,6 +85,31 @@ namespace
         EXPECT_TRUE(p.vertices().empty());
     }
 
+    TEST(LiquidDecals, ReconstructNarrowPagedSurface)
+    {
+        struct Pillar : Receiver
+        {
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+            {
+                if (std::abs(from.x()) > .13f * meter)
+                    return {};
+                return Receiver::cast(from, to, size, ignore);
+            }
+        } scene;
+        Simulation sim;
+        Area area;
+        area.hit = scene.burst().target;
+        area.reach = .7f * meter;
+        area.sampleSurface(sim, scene);
+        EXPECT_TRUE(area.covers(area.hit.point, .001f));
+        EXPECT_NE(area.triangles.size(), 0);
+        EXPECT_LE(sim.counters().rays, 48);
+        for (const auto& t : area.triangles)
+            for (const Vec& p : t)
+                EXPECT_LE(std::abs(p.x()), .13f * meter);
+        EXPECT_FALSE(area.covers({ .2f * meter, 0, 0 }, .1f));
+    }
+
     TEST(LiquidDecals, PressureDoesNotReplayLate)
     {
         Receiver world;

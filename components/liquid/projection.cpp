@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include <components/misc/constants.hpp>
 #include <components/sceneutil/decalprojector.hpp>
@@ -44,6 +45,56 @@ namespace Liquid
         return true;
     }
 
+    bool Area::covers(const Vec& point, float margin) const
+    {
+        return std::ranges::any_of(
+            triangles, [&](const auto& t) { return squaredDistance(t, point) < margin * margin; });
+    }
+
+    void Area::sampleSurface(Simulation& simulation, const Scene& scene)
+    {
+        // A regular grid can miss an entire narrow pillar between columns.
+        // Grow spokes from the confirmed centre and stop each independently
+        // on the first unsupported interval. Never span a missing spoke.
+        type = Type::Grid;
+        triangles.clear();
+        constexpr unsigned sides = 12;
+        std::array<Vec, sides> edge;
+        std::array<bool, sides> valid{};
+        const Vec side = perpendicular(hit.normal), up = hit.normal ^ side;
+        const Vec lift = hit.normal * 2.3f;
+        for (unsigned i = 0; i < sides; ++i)
+        {
+            const float angle = i * (2 * std::numbers::pi_v<float> / sides);
+            const Vec step = (side * std::cos(angle) + up * std::sin(angle)) * reach;
+            float previous = 0;
+            const auto probe = [&](float f) {
+                const Vec p = hit.point + step * f;
+                if (!scene.active(p) || simulation.counters().rays >= Limits::rays)
+                    return false;
+                const auto local = simulation.cast(scene, p + lift, p - lift, 0, true);
+                if (local.surface != hit.surface || local.receiver != hit.receiver || local.normal * hit.normal < .94f)
+                    return false;
+                edge[i] = local.point;
+                valid[i] = true;
+                previous = f;
+                return true;
+            };
+            for (float f : { .125f, .43f, 1.f })
+                if (!probe(f))
+                {
+                    probe((previous + f) * .5f);
+                    break;
+                }
+        }
+        for (unsigned i = 0; i < sides; ++i)
+        {
+            const unsigned next = (i + 1) % sides;
+            if (valid[i] && valid[next])
+                add({ hit.point, edge[i], edge[next] });
+        }
+    }
+
     Projection::Projection()
     {
         mPending.reserve(Limits::projections);
@@ -63,6 +114,7 @@ namespace Liquid
         for (auto& area : mAreas)
             area.used = -1;
         mStats = {};
+        mSampleCount = 0;
         mNextExpiry = 0;
         ++mRevision;
     }
@@ -154,11 +206,13 @@ namespace Liquid
         {
             if (a.used < oldest->used)
                 oldest = &a;
-            if (a.used < 0 || now - a.used > 1 || a.hit.surface != hit.surface || a.hit.receiver != hit.receiver
-                || a.hit.normal * hit.normal < .94f || a.reach < size)
+            if (a.used < 0 || a.triangles.empty() || now - a.used > 1 || a.hit.surface != hit.surface
+                || a.hit.receiver != hit.receiver || a.hit.normal * hit.normal < .94f || a.reach < size)
                 continue;
             const Vec offset = hit.point - a.hit.point;
             if (std::abs(offset * hit.normal) > 2 || offset.length2() > (a.reach - size) * (a.reach - size))
+                continue;
+            if (a.type == Area::Type::Grid && !a.covers(hit.point, .36f))
                 continue;
             ++mStats.cached;
             a.used = now;
@@ -171,6 +225,7 @@ namespace Liquid
         }
         ++mStats.areas;
         oldest->hit = hit;
+        oldest->type = Area::Type::Mesh;
         oldest->reach = std::max(.4f * meter, size * 1.25f);
         oldest->triangles.clear();
         oldest->used = now;
@@ -214,6 +269,9 @@ namespace Liquid
         const float extent = scale + halfLength;
         const auto clip = Projector::project(mPositions, mTriangles, centre, spot.normal, tangent, extent * 2,
             scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5);
+        mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
+            unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(clip.distance),
+            float(clip.normal * spot.normal) };
         if (clip.vertices.empty() || clip.normal * spot.normal < .72)
         {
             ++mStats.skipped;
@@ -248,6 +306,7 @@ namespace Liquid
     void Projection::update(const Simulation& sim, Collector& collector)
     {
         mStats.areas = mStats.cached = mStats.collected = mStats.projected = 0;
+        mSampleCount = 0;
         const double now = sim.time();
         retire(sim);
         for (const auto& e : sim.wettings())
