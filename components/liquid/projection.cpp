@@ -55,6 +55,7 @@ namespace Liquid
     {
         mPending.reserve(Limits::projections);
         mDecals.reserve(Limits::decals);
+        mPools.reserve(Limits::patches);
         mVertices.reserve(Limits::decalVertices);
         mIndices.reserve(maxIndices);
         for (auto& region : mAreas)
@@ -67,6 +68,7 @@ namespace Liquid
     {
         mPending.clear();
         mDecals.clear();
+        mPools.clear();
         mVertices.clear();
         mIndices.clear();
         for (auto& area : mAreas)
@@ -98,10 +100,16 @@ namespace Liquid
         // Compact all dead ranges in a single forward pass. No vertex updates
         // are needed between wettings: growth and fading use the shader clock.
         unsigned out = 0, indices = 0, count = 0;
+        std::array<unsigned, Limits::decals> moved;
         for (auto& decal : mDecals)
         {
+            auto& destination = moved[&decal - mDecals.data()];
             if (expired(decal.wetting))
+            {
+                destination = Decal::none;
                 continue;
+            }
+            destination = count;
             mNextExpiry = std::min(mNextExpiry, expiry(decal.wetting.spot));
             if (decal.first != out)
             {
@@ -123,8 +131,70 @@ namespace Liquid
             mVertices.resize(out);
             mIndices.resize(indices);
             mDecals.resize(count);
+            mPools.clear();
+            for (auto& d : mDecals)
+            {
+                if (d.pool())
+                    mPools.push_back(&d - mDecals.data());
+                for (auto& c : d.covers)
+                    if (c.index != Decal::none)
+                    {
+                        c.index = moved[c.index];
+                        if (c.index == Decal::none)
+                            c = {};
+                    }
+            }
             ++mRevision;
         }
+    }
+
+    void Projection::link(unsigned index)
+    {
+        // Only a new or growing pool can cover an existing footprint.
+        // Specks and trail segments check the short list of pools once.
+        auto& a = mDecals[index];
+        const auto visit = [&](unsigned other) {
+            auto& b = mDecals[other];
+            const auto& x = a.wetting.spot;
+            const auto& y = b.wetting.spot;
+            if (index == other || x.receiver != y.receiver || x.surface != y.surface || x.layer != y.layer)
+                return;
+            const Vec offset = b.centre - a.centre;
+            const float distance2 = offset.length2();
+            const float reach = (a.radius() + b.radius()) * 1.22f + a.halfLength + b.halfLength;
+            if (distance2 > reach * reach || a.normal * b.normal < .965f
+                || (x.material != y.material && *x.material != *y.material))
+                return;
+            // Separate parallel faces, while allowing a change of slope
+            // across a land triangle boundary.
+            const float tolerance = .002f * meter + std::abs((a.normal - b.normal) * offset);
+            if (std::abs(a.normal * offset) > tolerance || std::abs(b.normal * offset) > tolerance)
+                return;
+            const float distance = std::sqrt(distance2);
+            const auto add = [&](Decal& to, unsigned source) {
+                const auto& pool = mDecals[source];
+                if (!pool.pool())
+                    return;
+                const float margin = pool.radius() - distance;
+                auto& c = to.covers;
+                auto& slot = c[0].index == source ? c[0]
+                    : c[1].index == source        ? c[1]
+                    : c[0].margin < c[1].margin   ? c[0]
+                                                  : c[1];
+                if (slot.margin < margin)
+                    slot = { source, margin };
+            };
+            add(a, other);
+            add(b, index);
+        };
+        if (a.pool())
+        {
+            for (unsigned i = 0; i < mDecals.size(); ++i)
+                visit(i);
+        }
+        else
+            for (auto i : mPools)
+                visit(i);
     }
 
     void Projection::enqueue(const Wetting& e, double now)
@@ -139,7 +209,10 @@ namespace Liquid
                     if (e.spot.wetted - d.wetting.spot.wetted > std::min(.06f, e.spot.material->layerLife * .25f)
                         || e.spot.size > d.wetting.spot.size * 1.08f)
                     {
+                        const float previous = d.radius();
                         d.wetting = e;
+                        if (d.pool() && d.radius() > previous)
+                            link(&d - mDecals.data());
                         ++mRevision;
                     }
                     ++mStats.merged;
@@ -297,8 +370,14 @@ namespace Liquid
                     it->continued = true;
                     break;
                 }
+        Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
+        axis.normalize();
+        const unsigned index = mDecals.size();
         mDecals.push_back({ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
-            unsigned(mIndices.size()) - firstIndex });
+            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis });
+        link(index);
+        if (mDecals.back().pool())
+            mPools.push_back(index);
         ++mStats.projected;
         mNextExpiry = std::min(mNextExpiry, expiry(spot));
         mStats.peakDecals = std::max(mStats.peakDecals, unsigned(mDecals.size()));

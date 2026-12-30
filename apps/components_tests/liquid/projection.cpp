@@ -44,6 +44,64 @@ namespace
         }
     };
 
+    TEST(LiquidDecals, OverlapFollowsGrowthAndRetirement)
+    {
+        struct Plane final : Receiver
+        {
+            void collect(Area& area) override
+            {
+                const Vec x(3 * meter, 0, 0), y(0, 3 * meter, 0);
+                area.add({ -x - y, x - y, x + y });
+                area.add({ -x - y, x + y, -x + y });
+            }
+        } floor;
+        Simulation s;
+        Projection p;
+        s.options.secondary = false;
+        const auto step = [&]() {
+            s.advance(floor, .02f);
+            p.update(s, floor);
+            s.beginFrame();
+        };
+        auto left = floor.burst();
+        auto right = floor.burst(.28f * meter);
+        auto other = left;
+        other.layer = Layer::Glow;
+        s.emit(other);
+        s.emit(left);
+        s.emit(right);
+        step();
+        ASSERT_EQ(p.decals().size(), 3);
+        const auto linked = [&](unsigned a, unsigned b) {
+            return std::ranges::any_of(p.decals()[a].covers, [=](auto c) { return c.index == b; });
+        };
+        EXPECT_FALSE(linked(0, 1));
+        EXPECT_FALSE(linked(1, 0));
+        EXPECT_TRUE(linked(1, 2));
+        EXPECT_TRUE(linked(2, 1));
+        s.unload(.27f * meter, -1, .30f * meter, 1);
+        p.invalidate(s);
+        ASSERT_EQ(p.decals().size(), 2);
+        EXPECT_FALSE(linked(1, 2));
+        auto bead = floor.burst(.34f * meter);
+        bead.volume = 1;
+        s.emit(bead);
+        step();
+        ASSERT_EQ(p.decals().size(), 3);
+        EXPECT_FALSE(linked(2, 1));
+        left.volume = 1300.f;
+        s.emit(left);
+        step();
+        EXPECT_TRUE(linked(2, 1));
+        EXPECT_FALSE(linked(1, 2));
+        EXPECT_FALSE(linked(2, 0));
+        s.unload(-1, -1, 1, 1);
+        p.invalidate(s);
+        ASSERT_EQ(p.decals().size(), 1);
+        for (auto c : p.decals()[0].covers)
+            EXPECT_EQ(c.index, Decal::none);
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;

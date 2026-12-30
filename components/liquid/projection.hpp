@@ -86,11 +86,23 @@ namespace Liquid
 
     struct Decal
     {
+        static constexpr unsigned none = Limits::decals;
+        struct Overlap
+        {
+            unsigned index = none;
+            float margin = -std::numeric_limits<float>::infinity();
+        };
+
         Wetting wetting;
         float scale; // maximum projected radius including the irregular border
         float halfLength;
         unsigned first, count, firstIndex, indexCount;
+        Vec centre, normal, axis;
+        std::array<Overlap, 2> covers{};
         bool continued = false;
+        bool pool() const { return !wetting.index && !wetting.small; }
+        float radius() const { return std::min(wetting.spot.size, scale * .82f); }
+        float phase() const { return float(wetting.spot.seed % 1024) * .006135923f; }
     };
 
     struct DecalVertex
@@ -133,6 +145,7 @@ namespace Liquid
         std::vector<Request> mPending;
         std::array<Area, Limits::cachedAreas> mAreas;
         std::vector<Decal> mDecals;
+        std::vector<unsigned> mPools;
         std::vector<DecalVertex> mVertices;
         std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
@@ -144,6 +157,7 @@ namespace Liquid
         Id mRetired = 0, mRevision = 0;
 
         void enqueue(const Wetting& event, double now);
+        void link(unsigned index);
         void retire(const Simulation& sim);
         Area* region(const Hit& hit, float size, double now, Collector& collector);
         void project(const Area& area, const Wetting& event, const Vec& centre, float scale, float halfLength);
