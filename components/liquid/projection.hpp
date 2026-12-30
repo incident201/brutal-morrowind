@@ -3,6 +3,12 @@
 
 #include "simulation.hpp"
 
+#include <components/terrain/landgrid.hpp>
+
+#include <array>
+#include <cmath>
+#include <limits>
+
 #include <osg/Vec2f>
 
 namespace Liquid
@@ -28,6 +34,41 @@ namespace Liquid
         // Use when the struck object's render mesh isn't resident.
         void sampleSurface(Simulation& simulation, const Scene& scene);
     };
+
+    // Use the exact LAND grid and its alternating diagonals. A regular
+    // patch centred on the hit bridges valleys between height samples.
+    template <class Sample>
+    void collectTerrain(Area& area, float spacing, Sample sample)
+    {
+        area.type = Area::Type::Terrain;
+        if (!(spacing > 0) || !(area.reach > 0) || area.reach > spacing)
+            return;
+        const auto& p = area.hit.point;
+        const int x0 = std::floor((p.x() - area.reach) / spacing);
+        const int y0 = std::floor((p.y() - area.reach) / spacing);
+        const int width = 1 + int(std::ceil((p.x() + area.reach) / spacing)) - x0;
+        const int height = 1 + int(std::ceil((p.y() + area.reach) / spacing)) - y0;
+        if (width < 2 || width > 4 || height < 2 || height > 4)
+            return;
+
+        std::array<Vec, 16> vertices;
+        std::array<bool, 16> valid{};
+        for (int j = 0; j < height; ++j)
+            for (int i = 0; i < width; ++i)
+            {
+                const int k = j * width + i;
+                Vec v((x0 + i) * spacing, (y0 + j) * spacing, p.z());
+                const auto z = sample(v);
+                if (!z || !std::isfinite(*z) || *z == std::numeric_limits<float>::lowest())
+                    continue;
+                valid[k] = true;
+                vertices[k].set(v.x(), v.y(), *z);
+            }
+        Terrain::forEachLandTriangle(width, height, x0, y0, [&](auto a, auto b, auto c) {
+            if (valid[a] && valid[b] && valid[c])
+                area.add({ vertices[a], vertices[b], vertices[c] });
+        });
+    }
 
     struct ProjectionSample
     {

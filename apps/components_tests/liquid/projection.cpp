@@ -1,5 +1,6 @@
 #include <components/liquid/projection.hpp>
 #include <components/misc/constants.hpp>
+#include <components/terrain/landgrid.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -140,6 +141,40 @@ namespace
             for (const Vec& p : t)
                 EXPECT_LE(std::abs(p.x()), .13f * meter);
         EXPECT_FALSE(area.covers({ .2f * meter, 0, 0 }, .1f));
+    }
+
+    TEST(LiquidDecals, MatchBothLandDiagonalsIncludingNegativeWorldCoordinates)
+    {
+        constexpr float spacing = 128;
+        const auto height = [](const Vec& p) {
+            const float x = p.x() / spacing;
+            const float y = p.y() / spacing;
+            const int i = std::floor(x), j = std::floor(y);
+            const float a = Terrain::hasNorthWestDiagonal(i, j) ? 58.f : 0.f;
+            return Terrain::interpolateLandHeight(i, j, x - i, y - j, a, 58 - a, 58 - a, a);
+        };
+        for (int tile : { -9, -4, 0, 3 })
+        {
+            Area area;
+            Vec p((tile + .38f) * spacing, -.57f * spacing, 0);
+            p.z() = height(p);
+            area.hit = { Surface::Terrain, p, { 0, 0, 1 } };
+            area.reach = 48;
+            unsigned samples = 0;
+            collectTerrain(area, spacing, [&](const Vec& v) {
+                ++samples;
+                return std::optional(height(v));
+            });
+            ASSERT_TRUE(area.covers(p, .005f));
+            float error = 0;
+            for (const auto& tri : area.triangles)
+            {
+                const Vec centre = (tri[0] + tri[1] + tri[2]) / 3.f;
+                error = std::max(error, std::abs(height(centre) - centre.z()));
+            }
+            EXPECT_LT(error, .005f);
+            EXPECT_LE(samples, 9u);
+        }
     }
 
     TEST(LiquidDecals, PressureDoesNotReplayLate)

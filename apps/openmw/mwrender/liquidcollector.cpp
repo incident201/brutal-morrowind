@@ -5,6 +5,7 @@
 #include <osg/Geometry>
 #include <osg/TriangleIndexFunctor>
 
+#include <components/esm/util.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
@@ -157,49 +158,14 @@ namespace MWRender
             limits += mSim.counters().rays == Limits::rays;
             return;
         }
-        constexpr int side = 5, mid = side / 2;
-        area.type = Area::Type::Terrain;
         const auto world = env.getWorld();
         const auto space = world->getPlayerPtr().getCell()->getCell()->getWorldSpace();
-        std::array<Vec, side * side> positions;
-        std::array<bool, side * side> found{};
-        for (int j = 0; j < side; ++j)
-            for (int i = 0; i < side; ++i)
-            {
-                const int k = j * side + i;
-                Vec p = hit.point + Vec(i - mid, j - mid, 0) * (area.reach / mid);
-                if (!mScene.active(p))
-                    continue;
-                p.z() = world->getTerrainHeightAt(p, space);
-                if (!std::isfinite(p.z()) || std::abs(p.z() - hit.point.z()) > area.reach * 2)
-                    continue;
-                found[k] = true;
-                positions[k] = p;
-            }
-        const auto triangle = [&](int a, int b, int c) {
-            if (found[a] && found[b] && found[c])
-                area.add({ positions[a], positions[b], positions[c] });
-        };
-        // A flat height field has no gaps or edges inside this square.
-        // Retain every sample on curved ground or at a loaded-cell boundary.
-        if (std::ranges::all_of(found, [](bool value) { return value; }))
-        {
-            const Vec& origin = positions[0];
-            Vec normal = (positions[side - 1] - origin) ^ (positions[side * (side - 1)] - origin);
-            if (normal.normalize() > 0
-                && std::ranges::all_of(positions, [&](const Vec& p) { return std::abs((p - origin) * normal) < .02f; }))
-            {
-                triangle(0, side - 1, side * side - 1);
-                triangle(0, side * side - 1, side * (side - 1));
-                return;
-            }
-        }
-        for (int j = 0; j < side - 1; ++j)
-            for (int i = 0; i < side - 1; ++i)
-            {
-                const int a = j * side + i;
-                triangle(a, a + 1, a + side + 1);
-                triangle(a, a + side + 1, a + side);
-            }
+        const float spacing = float(ESM::getCellSize(space)) / (ESM::getLandSize(space) - 1);
+        collectTerrain(area, spacing, [&](const Vec& p) -> std::optional<float> {
+            if (!mScene.active(p))
+                return {};
+            ++probes;
+            return world->getTerrainHeightAt(p, space);
+        });
     }
 }
