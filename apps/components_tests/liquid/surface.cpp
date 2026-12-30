@@ -15,7 +15,7 @@ namespace
         bool obstacle = false;
         Surface receiver = Surface::Static;
         bool active(const Vec&) const override { return true; }
-        Hit cast(const Vec& from, const Vec& to, float, bool, QueryBudget&) const override
+        Hit cast(const Vec& from, const Vec& to, float, bool) const override
         {
             if (obstacle && from.y() < edge && to.y() >= edge)
                 return { Surface::Door, from, { 0, -1, 0 }, 3 };

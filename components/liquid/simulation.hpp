@@ -68,13 +68,11 @@ namespace Liquid
     };
 
     // Called only during the simulation update, on the world thread.
-    // The first cast is charged by the caller. A scene that refines a
-    // coarse hit must claim every additional spatial query from the same pool.
+    // Each ray or sphere cast is charged by the simulation before dispatch.
     struct Scene
     {
         virtual ~Scene() = default;
-        virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer, QueryBudget& budget) const
-            = 0;
+        virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer) const = 0;
         virtual bool active(const Vec& point) const = 0;
     };
 

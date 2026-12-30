@@ -67,7 +67,7 @@ namespace MWRender
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
-            Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer, QueryBudget&) const override
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
             {
                 using namespace MWPhysics::Layers;
                 // SCENERY includes props via WORLD. Standing hulls and individual

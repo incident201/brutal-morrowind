@@ -167,7 +167,7 @@ namespace Liquid
         if (!mCounters.claim(size))
             return { Surface::Budget, {}, {} };
         const auto start = Clock::now();
-        Hit h = scene.cast(from, to, size, ignorePlayer, mCounters);
+        Hit h = scene.cast(from, to, size, ignorePlayer);
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         if (h.surface != Surface::None && h.surface != Surface::Budget)
         {

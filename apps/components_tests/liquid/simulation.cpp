@@ -12,7 +12,7 @@ namespace
     struct Plane : Scene
     {
         bool active(const Vec&) const override { return true; }
-        Hit cast(const Vec& from, const Vec& to, float size, bool, QueryBudget&) const override
+        Hit cast(const Vec& from, const Vec& to, float size, bool) const override
         {
             if (to.z() > size)
                 return {};
@@ -168,7 +168,7 @@ namespace
     {
         struct Wall final : Plane
         {
-            Hit cast(const Vec& from, const Vec& to, float r, bool, QueryBudget&) const override
+            Hit cast(const Vec& from, const Vec& to, float r, bool) const override
             {
                 if (from.x() < meter - r && to.x() >= meter - r)
                     return { Surface::Door, { meter, 0, from.z() }, { 1, 0, 0 } };

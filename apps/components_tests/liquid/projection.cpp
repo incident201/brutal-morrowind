@@ -12,7 +12,7 @@ namespace
     {
         unsigned calls = 0;
         bool active(const Vec&) const override { return true; }
-        Hit cast(const Vec& from, const Vec& to, float, bool, QueryBudget&) const override
+        Hit cast(const Vec& from, const Vec& to, float, bool) const override
         {
             if (from.z() > 0 && to.z() < 0)
                 return { Surface::Static, { from.x(), from.y(), 0 }, { 0, 0, 1 }, 1 };
