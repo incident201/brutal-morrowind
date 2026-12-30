@@ -101,6 +101,7 @@ namespace MWRender
         {
             osg::ref_ptr<osg::Geometry> mesh = new osg::Geometry;
             osg::ref_ptr<osg::DrawElementsUShort> indices = new osg::DrawElementsUShort(GL_TRIANGLES);
+            std::array<osg::ref_ptr<osg::DrawElementsUShort>, 3> sphereLevels;
             osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec4Array> offsets = new osg::Vec4Array, colors = new osg::Vec4Array,
                                          axes = new osg::Vec4Array, props = new osg::Vec4Array;
@@ -139,6 +140,9 @@ namespace MWRender
             {
                 const bool live = visible && mesh->getNodeMask();
                 bytes.add(live, *positions, *indices, *offsets, *colors, *axes, *props);
+                for (const auto& level : sphereLevels)
+                    if (level && level != indices)
+                        bytes.add(false, *level);
             }
 
             void triangle(unsigned a, unsigned b, unsigned c)
@@ -160,14 +164,47 @@ namespace MWRender
                         const float angle = 2 * pi * i / sides;
                         positions->push_back(
                             { std::cos(angle) * std::cos(elev), std::sin(angle) * std::cos(elev), std::sin(elev) });
-                        if (r == rings)
-                            continue;
-                        const unsigned a = r * sides + i, b = r * sides + (i + 1) % sides;
-                        if (r > 0)
-                            triangle(a, b, a + sides);
-                        if (r + 1 < rings)
-                            triangle(b, b + sides, a + sides);
                     }
+                }
+                // Reuse subsets of the same sphere. A single index stream
+                // preserves the back-to-front order of the entire batch.
+                for (unsigned level = 0; level < sphereLevels.size(); ++level)
+                {
+                    if (level != 0)
+                        indices = new osg::DrawElementsUShort(GL_TRIANGLES);
+                    sphereLevels[level] = indices;
+                    const unsigned step = 1u << level;
+                    const unsigned stride = level + 1;
+                    const unsigned next = sides * step;
+                    for (unsigned r = 0; r < rings; r += step)
+                        for (unsigned i = 0; i < sides; i += stride)
+                        {
+                            const unsigned a = r * sides + i, b = r * sides + (i + stride) % sides;
+                            if (r > 0)
+                                triangle(a, b, a + next);
+                            if (r + step < rings)
+                                triangle(b, b + next, a + next);
+                        }
+                }
+                indices = sphereLevels.front();
+            }
+
+            void selectSphere(float largestRadius, unsigned& level)
+            {
+                if (!instanced || offsets->empty())
+                    return;
+                // Allow about a pixel of silhouette error, approaching two
+                // in dense clouds. A close-up always keeps the detailed mesh.
+                const float crowd = std::clamp((float(offsets->size()) - 96.f) / 320.f, 0.f, 1.f);
+                largestRadius /= 1.f + .85f * crowd;
+                // Share hysteresis across the three rotating snapshots.
+                level = largestRadius > (level == 0 ? 26.f : 32.f) ? 0u
+                    : largestRadius > (level == 2 ? 11.f : 8.f)    ? 1u
+                                                                   : 2u;
+                if (indices != sphereLevels[level])
+                {
+                    indices = sphereLevels[level];
+                    mesh->setPrimitiveSet(0, indices);
                 }
             }
 
@@ -475,11 +512,12 @@ namespace MWRender
         }
 
         void fillDrops(const Simulation& sim, const Visibility& view, LiquidRenderStats& stats,
-            const std::array<float, Limits::drops>& connections, LensBudget& lenses)
+            const std::array<float, Limits::drops>& connections, LensBudget& lenses, unsigned& level)
         {
             ordered.clear();
             drops.begin();
             const auto all = sim.drops();
+            float largest = 0;
             for (unsigned i = 0; i < all.size(); ++i)
             {
                 const auto& d = all[i];
@@ -515,6 +553,7 @@ namespace MWRender
                 const float scale = stream ? std::clamp(.59f + d.age, .59f, 1.f) : 1.f;
                 const float size = d.size * scale;
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
+                largest = std::max(largest, view.pixels(size * thickness, entry.depth));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
                 // Stretch is positive. Its sign on the GPU selects the lens
                 // path without an extra attribute or a second draw.
@@ -525,6 +564,7 @@ namespace MWRender
                     optics(sim, m, d.layer, d.age, phase), size * (drops.instanced ? thickness * 1.85f : 7.f));
             }
             stats.drops = ordered.size();
+            drops.selectSphere(largest, level);
             stats.dropBytes = drops.finish(stats);
         }
 
@@ -821,8 +861,8 @@ namespace MWRender
             stats.debugBytes = b.finish(stats);
         }
 
-        void fill(const LiquidRenderer& renderer, const Simulation& sim, const Projection& projection,
-            const Visibility& view, LiquidRenderStats& stats)
+        void fill(LiquidRenderer& renderer, const Simulation& sim, const Projection& projection, const Visibility& view,
+            LiquidRenderStats& stats)
         {
             auto start = Clock::now();
             refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
@@ -862,7 +902,7 @@ namespace MWRender
             drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
             start = Clock::now();
-            fillDrops(sim, view, stats, connections, lenses);
+            fillDrops(sim, view, stats, connections, lenses, renderer.mSphereLevel);
             stats.lenses = lenses.count();
             stats.lensPixels = lenses.coverage();
             stats.lensLimit = lenses.skipped();
