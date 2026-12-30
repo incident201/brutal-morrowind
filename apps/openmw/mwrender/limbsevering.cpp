@@ -136,9 +136,16 @@ namespace MWRender
         // graphs used to decide which side of a cut owns each triangle.
         bool partitionSkin() const { return rig && snapshot.part != ESM::PRT_Hair; }
 
+        bool frozenRegion(unsigned region) const
+        {
+            return region > 0 && region <= cuts.size() && (cuts[region - 1].bit & Hands) != 0u;
+        }
+
         std::optional<osg::Matrixf> pose(std::string_view name, unsigned region, const BoneWorld& skeleton) const
         {
             const auto found = bonePoses.find(name);
+            if (frozenRegion(region))
+                return found != bonePoses.end() ? std::optional<osg::Matrixf>(found->second.world) : skeleton(name);
             if (found == bonePoses.end()) return skeleton(name);
             const auto& bone = found->second;
             if (bone.region == region)
@@ -207,6 +214,11 @@ namespace MWRender
         {
             if (frame == CutSurface::sQuery || region >= sampled.size() || !sampled[region])
                 return false;
+            if (frozenRegion(region))
+            {
+                traversal[region] = frame;
+                return true;
+            }
             if (region < checkedFrame.size() && checkedFrame[region] == frame)
                 return checkedUnchanged[region];
             if (checkedFrame.size() <= region)
@@ -252,12 +264,18 @@ namespace MWRender
                 traversal[region] = frame;
                 sampled[region] = nullptr;
             }
-            const auto anchor = skeleton(anchors[region]);
-            if (!anchor)
-                return nullptr;
+            const bool frozen = frozenRegion(region);
             osg::Matrixd localToLocal;
-            if (!localToLocal.invert(osg::Matrixd(*anchor)))
-                return nullptr;
+            if (frozen)
+                localToLocal = initialInverse[region];
+            else
+            {
+                const auto anchor = skeleton(anchors[region]);
+                if (!anchor)
+                    return nullptr;
+                if (!localToLocal.invert(osg::Matrixd(*anchor)))
+                    return nullptr;
+            }
             osg::ref_ptr<osg::Geometry> result;
             if (rig)
             {
@@ -272,7 +290,8 @@ namespace MWRender
                     keepAlive.push_back(std::move(node));
                 }
                 const BoneWorld posed = [&](std::string_view name) { return pose(name, region, skeleton); };
-                result = rig->snapshotWorldGeometry(path, posed, false, true, origin);
+                result = rig->snapshotWorldGeometry(
+                    path, posed, false, true, frozen ? std::optional<osg::Vec3d>{} : origin);
             }
             else
             {
@@ -331,6 +350,8 @@ namespace MWRender
         osg::Matrixd boundaryTransform(const BoundVertex& vertex, unsigned region, const BoneWorld& skeleton,
             const osg::Matrixd& regionToLocal) const
         {
+            if (frozenRegion(region))
+                return initialInverse[region];
             const auto& cut = cuts[vertex.fixedCut];
             const bool detached = region == unsigned(vertex.fixedCut + 1);
             // A second plane can subdivide a triangle already clipped by
