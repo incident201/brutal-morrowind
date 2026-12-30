@@ -30,6 +30,19 @@ namespace Liquid
         double used = -1;
         using Triangle = std::array<Vec, 3>;
         std::vector<Triangle> triangles;
+        // The struck receiver comes first. At a tiled corner a single
+        // collection can also contain up to three adjacent static meshes.
+        static constexpr unsigned maxNeighbours = 3;
+        struct Neighbour
+        {
+            Id receiver;
+            unsigned first;
+        };
+        std::array<Neighbour, maxNeighbours> neighbours{};
+        std::span<const Triangle> primary() const
+        {
+            return { triangles.data(), neighbours[0].receiver ? neighbours[0].first : triangles.size() };
+        }
 
         bool add(const Triangle& triangle);
         bool covers(const Vec& point, float margin) const;
@@ -107,6 +120,7 @@ namespace Liquid
         // fraction of the footprint that drains across the impact site.
         float drainage = 0;
         std::array<Overlap, 2> covers{};
+        std::array<Id, Area::maxNeighbours> neighbours{};
         bool continued = false;
         // Last edit to the vertices, film or the choice of neighbours.
         Id revision = 0;

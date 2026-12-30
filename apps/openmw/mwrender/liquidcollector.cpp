@@ -6,13 +6,16 @@
 #include <osg/Switch>
 #include <osg/TriangleIndexFunctor>
 
+#include <components/esm/defs.hpp>
 #include <components/esm/util.hpp>
+#include <components/misc/constants.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
+#include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/scene.hpp"
@@ -42,7 +45,7 @@ namespace MWRender
         };
 
         // Static receiver's own transform is in world coordinates. Walk only
-        // this instance, with limits set before accepting a primitive functor.
+        // these instances, with limits set before accepting a primitive functor.
         struct LocalMesh
         {
             Area& area;
@@ -107,6 +110,70 @@ namespace MWRender
                 }
             }
         };
+
+        // Keep one traversal budget for the primary mesh and any neighbours.
+        void gatherReceiver(LocalMesh& gather, const MWWorld::Ptr& ptr)
+        {
+            const auto& env = MWBase::Environment::get();
+            if (env.getWorldScene()->isPagedRef(ptr))
+            {
+                // Paged instances only have a sentinel as their base node.
+                // Match ObjectPaging's instance transform on the cached model.
+                const auto mesh = ptr.getClass().getCorrectedModel(ptr);
+                const auto* scenes = env.getResourceSystem()->getSceneManager();
+                if (const auto model = scenes->findTemplate(mesh))
+                {
+                    const auto& ref = ptr.getCellRef();
+                    const auto& pos = ref.getPosition();
+                    const auto& r = pos.rot;
+                    const float scale = ref.getScale();
+                    const osg::Quat attitude = osg::Quat(r[2], Vec(0, 0, -1)) * osg::Quat(r[1], Vec(0, -1, 0))
+                        * osg::Quat(r[0], Vec(-1, 0, 0));
+                    osg::Matrixd matrix;
+                    matrix.preMultTranslate(pos.asVec3());
+                    matrix.preMultRotate(attitude);
+                    matrix.preMultScale(Vec(scale, scale, scale));
+                    gather.visit(*model, matrix);
+                }
+            }
+            else if (const auto* root = ptr.getRefData().getBaseNode())
+                gather.visit(*root, osg::Matrixd::identity());
+        }
+    }
+
+    Liquid::Hit liquidSceneryContact(const MWPhysics::RayCastingResult& raw, const MWBase::World& world)
+    {
+        if (!raw.mHit)
+            return {};
+        using namespace MWPhysics::Layers;
+        Hit hit{ Surface::Invalid, raw.mHitPos, raw.mHitNormal };
+        const auto& object = raw.mHitObject;
+        switch (raw.mCollisionGroup)
+        {
+            case PROP:
+                hit.surface = Surface::Prop;
+                break;
+            case DOOR:
+                hit.surface = Surface::Door;
+                break;
+            case HEIGHTMAP:
+                hit.surface = Surface::Terrain;
+                break;
+            case WORLD:
+                // WORLD also contains items and scenery awaiting promotion.
+                // Only fixed architecture may own world-space film.
+                const bool fixed = !object.isEmpty()
+                    && (object.getType() == ESM::REC_STAT || object.getType() == ESM::REC_STAT4)
+                    && world.getSceneryMass(object) <= 0;
+                hit.surface = fixed ? Surface::Static : Surface::Prop;
+                break;
+        }
+        if (!object.isEmpty())
+        {
+            const auto ref = object.getCellRef().getRefNum();
+            hit.receiver = (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
+        }
+        return hit;
     }
 
     void LiquidCollector::collect(Area& area)
@@ -120,29 +187,43 @@ namespace MWRender
             if (!ptr.isEmpty() && ptr.isInCell() && ptr.getRefData().isEnabled())
             {
                 LocalMesh gather{ area };
-                if (env.getWorldScene()->isPagedRef(ptr))
+                gatherReceiver(gather, ptr);
+
+                // Only large root projections can need another architectural
+                // section. A probe identifies a candidate, never a support
+                // surface. Actual clipping still requires a shared mesh edge.
+                if (area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
                 {
-                    // Paged instances only have a sentinel as their base node.
-                    // Match ObjectPaging's instance transform on the cached model.
-                    const auto mesh = ptr.getClass().getCorrectedModel(ptr);
-                    const auto* scenes = env.getResourceSystem()->getSceneManager();
-                    if (const auto model = scenes->findTemplate(mesh))
+                    const auto world = env.getWorld();
+                    const Vec u = perpendicular(hit.normal) * (.4f * Constants::UnitsPerMeter);
+                    const Vec v = hit.normal ^ u;
+                    const Vec lift = hit.normal * 3.f;
+                    unsigned count = 0;
+                    for (const Vec& offset : { u, -u, v, -v, u + v, u - v, v - u, -u - v })
                     {
-                        const auto& ref = ptr.getCellRef();
-                        const auto& pos = ref.getPosition();
-                        const auto& r = pos.rot;
-                        const float scale = ref.getScale();
-                        const osg::Quat attitude = osg::Quat(r[2], Vec(0, 0, -1)) * osg::Quat(r[1], Vec(0, -1, 0))
-                            * osg::Quat(r[0], Vec(-1, 0, 0));
-                        osg::Matrixd matrix;
-                        matrix.preMultTranslate(pos.asVec3());
-                        matrix.preMultRotate(attitude);
-                        matrix.preMultScale(Vec(scale, scale, scale));
-                        gather.visit(*model, matrix);
+                        if (gather.truncated || count == area.neighbours.size())
+                            break;
+                        const Vec probe = hit.point + offset;
+                        if (!mScene.active(probe) || area.covers(probe, 2.5f))
+                            continue;
+                        if (!mBudget.claim(0))
+                            break;
+                        ++jointRays;
+                        const auto raw
+                            = world->getRayCasting()->castRay(probe + lift, probe - lift, MWPhysics::Layers::WORLD);
+                        const auto next = liquidSceneryContact(raw, *world);
+                        if (next.surface != Surface::Static || !next.receiver || next.receiver == hit.receiver
+                            || next.normal * hit.normal < .999f || !raw.mHitObject.isInCell()
+                            || raw.mHitObject.getCell() != ptr.getCell()
+                            || std::ranges::any_of(
+                                area.neighbours, [&](const auto& n) { return n.receiver == next.receiver; }))
+                            continue;
+                        const unsigned first = area.triangles.size();
+                        gatherReceiver(gather, raw.mHitObject);
+                        if (area.triangles.size() > first)
+                            area.neighbours[count++] = { next.receiver, first };
                     }
                 }
-                else if (const auto* root = ptr.getRefData().getBaseNode())
-                    gather.visit(*root, osg::Matrixd::identity());
                 limits += gather.truncated;
             }
         }

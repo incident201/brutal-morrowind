@@ -20,7 +20,7 @@ namespace MWRender
     struct LiquidCosts
     {
         double simulation = 0, projection = 0, total = 0;
-        unsigned probes = 0, meshLimits = 0;
+        unsigned probes = 0, meshLimits = 0, jointRays = 0;
         unsigned poseQueries = 0, poseReused = 0, poseHits = 0, poseFaces = 0, poseLimit = 0;
         unsigned poseNodes = 0, poseChecks = 0, poseCandidates = 0;
         double poseMs = 0;

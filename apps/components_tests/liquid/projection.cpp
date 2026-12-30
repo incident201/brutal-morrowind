@@ -408,6 +408,88 @@ namespace
         verify(-.5f);
     }
 
+    struct Joint final : Receiver
+    {
+        float gap = 0, slope = 0;
+        bool along = true;
+        void collect(Area& area) override
+        {
+            // Different references on each side. The two triangles touching
+            // the common edge have opposite edge winding, as in a wall kit.
+            const auto part = [&](float x0, float x1, float z) {
+                const Vec a(x0, -meter, 0), b(x1, -meter, z), c(x1, meter, z), d(x0, meter, 0);
+                area.add({ a, b, c });
+                area.add({ a, c, d });
+            };
+            const auto left = [&]() { part(-meter, 0, 0); };
+            const auto right = [&]() { part(gap, gap + meter, slope * meter); };
+            const bool first = area.hit.receiver == 1;
+            if (first)
+                left();
+            else
+                right();
+            if (!along)
+                return;
+            area.neighbours[0] = { first ? 2u : 1u, unsigned(area.triangles.size()) };
+            if (first)
+                right();
+            else
+                left();
+        }
+    };
+
+    TEST(LiquidDecals, FollowAnExactFlatJointOnly)
+    {
+        Joint joint;
+        const auto verify = [&](bool crosses) {
+            Simulation s;
+            Projection p;
+            s.options.secondary = false;
+            s.emit(joint.burst(-5.f));
+            s.advance(joint, .02f);
+            p.update(s, joint);
+            ASSERT_EQ(p.decals().size(), 1);
+            ASSERT_FALSE(p.vertices().empty());
+            const auto xmax = std::max_element(p.vertices().begin(), p.vertices().end(),
+                [](const auto& a, const auto& b) { return a.position.x() < b.position.x(); });
+            if (crosses)
+                EXPECT_GT(xmax->position.x(), 5);
+            else
+                EXPECT_LE(xmax->position.x(), .001f);
+        };
+        verify(true);
+        joint.gap = .03125f;
+        verify(false);
+        joint.gap = 0;
+        joint.slope = .5f;
+        verify(false);
+        joint.slope = 0;
+        joint.along = false;
+        verify(false);
+    }
+
+    TEST(LiquidDecals, OverlapAcrossReceiversRequiresAClippedCommonFace)
+    {
+        Joint joint;
+        const auto verify = [&](bool continuous) {
+            Simulation s;
+            Projection p;
+            s.options.secondary = false;
+            auto right = joint.burst(5);
+            right.target.receiver = 2;
+            s.emit(joint.burst(-5));
+            s.emit(right);
+            s.advance(joint, .02f);
+            p.update(s, joint);
+            ASSERT_EQ(p.decals().size(), 2);
+            EXPECT_EQ(p.decals()[0].covers[0].index, continuous ? 1u : Decal::none);
+            EXPECT_EQ(p.decals()[1].covers[0].index, continuous ? 0u : Decal::none);
+        };
+        verify(true);
+        joint.gap = .03125f;
+        verify(false);
+    }
+
     TEST(LiquidDecals, HiddenGeometryDoesNotReceiveProjectedFilm)
     {
         struct Hidden : Receiver

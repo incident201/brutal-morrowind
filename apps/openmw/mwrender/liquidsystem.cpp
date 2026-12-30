@@ -8,7 +8,6 @@
 #include <SDL_keyboard.h>
 #include <stdexcept>
 
-#include <components/esm/defs.hpp>
 #include <components/esm/util.hpp>
 #include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
@@ -31,24 +30,6 @@ namespace MWRender
     {
         using namespace Liquid;
         constexpr float meter = Constants::UnitsPerMeter;
-
-        Surface classify(int layer)
-        {
-            using namespace MWPhysics::Layers;
-            switch (layer)
-            {
-                case PROP:
-                    return Surface::Prop;
-                case DOOR:
-                    return Surface::Door;
-                case HEIGHTMAP:
-                    return Surface::Terrain;
-                case WORLD:
-                    return Surface::Static;
-                default:
-                    return Surface::Invalid;
-            }
-        }
 
         // All borrowed world data is scoped to one post-physics update.
         class WorldScene final : public Scene
@@ -75,27 +56,7 @@ namespace MWRender
                 // ragdoll links only nominate candidates for a posed triangle test.
                 const auto raw
                     = size > 0 ? mCasts.castSphere(from, to, size, SCENERY) : mCasts.castRay(from, to, SCENERY);
-                Hit hit;
-                if (raw.mHit)
-                {
-                    hit = { classify(raw.mCollisionGroup), raw.mHitPos, raw.mHitNormal };
-                    if (hit.surface == Surface::Static)
-                    {
-                        // WORLD also contains items and scenery awaiting
-                        // promotion. Their pose can change after the impact.
-                        // Only fixed architecture may own world-space film.
-                        const auto& object = raw.mHitObject;
-                        if (object.isEmpty()
-                            || (object.getType() != ESM::REC_STAT && object.getType() != ESM::REC_STAT4)
-                            || mWorld.getSceneryMass(object) > 0)
-                            hit.surface = Surface::Prop;
-                    }
-                    if (!raw.mHitObject.isEmpty())
-                    {
-                        const auto ref = raw.mHitObject.getCellRef().getRefNum();
-                        hit.receiver = (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
-                    }
-                }
+                Hit hit = liquidSceneryContact(raw, mWorld);
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
                 {
@@ -306,9 +267,10 @@ namespace MWRender
             if (sim.options.decals)
             {
                 const auto before = Clock::now();
-                LiquidCollector collector(scene);
+                LiquidCollector collector(scene, sim.counters());
                 mProjection.update(sim, collector);
                 costs.probes = collector.probes;
+                costs.jointRays = collector.jointRays;
                 costs.meshLimits = collector.limits;
                 costs.projection = elapsed(before);
             }

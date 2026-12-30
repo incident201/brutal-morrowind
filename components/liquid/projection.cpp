@@ -122,7 +122,7 @@ namespace Liquid
     bool Area::covers(const Vec& point, float margin) const
     {
         return std::ranges::any_of(
-            triangles, [&](const auto& t) { return squaredDistance(t, point) < margin * margin; });
+            primary(), [&](const auto& t) { return squaredDistance(t, point) < margin * margin; });
     }
 
     Projection::Projection()
@@ -283,7 +283,7 @@ namespace Liquid
             auto& b = mDecals[other];
             const auto& x = a.wetting.spot;
             const auto& y = b.wetting.spot;
-            if (index == other || x.receiver != y.receiver || x.surface != y.surface || x.layer != y.layer)
+            if (index == other || x.surface != y.surface || x.layer != y.layer)
                 return;
             const Vec offset = b.centre - a.centre;
             const float distance2 = offset.length2();
@@ -300,6 +300,12 @@ namespace Liquid
             const auto add = [&](Decal& to, unsigned source) {
                 const auto& pool = mDecals[source];
                 if (!pool.pool())
+                    return;
+                // A pool on another object can only cover this stamp if the
+                // clipper actually reached that object along a welded edge.
+                const auto receiver = to.wetting.spot.receiver;
+                if (receiver != pool.wetting.spot.receiver
+                    && (!receiver || std::ranges::find(pool.neighbours, receiver) == pool.neighbours.end()))
                     return;
                 to.revision = mRevision;
                 // A channel blends into the coordinates of its own impact
@@ -400,6 +406,7 @@ namespace Liquid
         oldest->type = Area::Type::Mesh;
         oldest->reach = std::max(.4f * meter, size * 1.25f);
         oldest->triangles.clear();
+        oldest->neighbours = {};
         oldest->used = now;
         collector.collect(*oldest);
         // Never reconstruct a decal from physics probes alone. Hulls can
@@ -427,11 +434,22 @@ namespace Liquid
         // topology. A large paged mesh can never enter this operation directly.
         mPositions.clear();
         mTriangles.clear();
-        const auto skin = spot.surface == Surface::Static ? facing(area.triangles, centre, spot.normal) : std::nullopt;
+        const auto skin = spot.surface == Surface::Static ? facing(area.primary(), centre, spot.normal) : std::nullopt;
         const auto contact = skin.value_or(osg::Vec3d(centre));
+        std::array<unsigned, Limits::projectTriangles> owners;
+        unsigned part = 0;
         const float reach2 = (scale + halfLength) * (scale + halfLength) + scale * scale + 4;
         for (const auto& t : area.triangles)
         {
+            if (part < area.neighbours.size() && area.neighbours[part].receiver
+                && area.neighbours[part].first == &t - area.triangles.data())
+                ++part;
+            // The projector traverses connected edges, including bends in
+            // a single mesh. Between objects accept only a flat continuation.
+            if (part && (!skin || std::ranges::any_of(t, [&](const Vec& p) {
+                    return std::abs((osg::Vec3d(p) - contact) * osg::Vec3d(spot.normal)) > .035;
+                })))
+                continue;
             if (squaredDistance(t, contact) > reach2)
                 continue;
             if (mTriangles.size() == Limits::projectTriangles)
@@ -440,6 +458,7 @@ namespace Liquid
                 break;
             }
             const unsigned k = mPositions.size();
+            owners[mTriangles.size()] = part;
             mPositions.insert(mPositions.end(), t.begin(), t.end());
             mTriangles.push_back({ k, k + 1, k + 2 });
         }
@@ -483,8 +502,11 @@ namespace Liquid
         // that face only once at a shared vertex, irrespective of how many
         // triangles the clipper produced. Never weld a sharp corner.
         std::array<unsigned, Limits::verticesPerStamp> lastFace;
+        std::array<Id, Area::maxNeighbours> reached{};
         for (const auto& v : clip.vertices)
         {
+            if (const unsigned owner = owners[v.indices[0] / 3])
+                reached[owner - 1] = area.neighbours[owner - 1].receiver;
             const auto& a = mPositions[v.indices[0]];
             const auto& b = mPositions[v.indices[1]];
             const auto& c = mPositions[v.indices[2]];
@@ -527,6 +549,7 @@ namespace Liquid
             unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis, axis,
             axis };
         decal.drainage = drainage;
+        decal.neighbours = reached;
         decal.revision = ++mRevision;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
