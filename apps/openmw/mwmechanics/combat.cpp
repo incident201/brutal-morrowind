@@ -1650,6 +1650,9 @@ namespace MWMechanics
                         disarmed ? "weapon_block" : "shield_block", 2.5f);
                 }
                 spendBrutalBlockStamina(attacker, blocker, true);
+                if (disarmed || shieldDisarmed || adrenalineStopsOnGuard)
+                    if (auto* weapAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(world->getAnimation(blocker)))
+                        weapAnim->commitPublishedGuardPoseToBlendStart();
                 openBrutalGuard(blocker);
                 if (adrenalineStopsOnGuard)
                     extendBrutalGuardBreak(blockerStats, now, 1.5, 1.5);

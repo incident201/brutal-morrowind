@@ -136,6 +136,10 @@ namespace MWRender
         bool prepareNpcGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const;
         std::string getNpcGuardSurfaceTexture(std::size_t face, bool twoHand) const;
         bool hasNpcGuardMeshForCombat() const;
+        using GuardPoseBackup = std::vector<std::pair<osg::observer_ptr<osg::MatrixTransform>, osg::Matrixf>>;
+        GuardPoseBackup applyPublishedGuardPoseForCapture() const;
+        void restorePublishedGuardPoseForCapture(const GuardPoseBackup& backup) const;
+        void commitPublishedGuardPoseToBlendStart() const;
 
         struct LiveWeaponThreat
         {
@@ -287,6 +291,8 @@ namespace MWRender
         bool prepareNpcTwoHandGuardMeshForCombat(PreparedNpcGuardMesh& out, float padding) const;
         std::string getNpcTwoHandGuardSurfaceTexture(std::size_t face) const;
         bool hasNpcTwoHandGuardMeshForCombat() const;
+        bool applyPublishedTwoHandGuardPoseForCapture(GuardPoseBackup& backup) const;
+        bool commitPublishedTwoHandGuardPoseToBlendStart() const;
         std::optional<NpcGuardMeshTrace> traceNpcGuardMeshSnapshot(
             const osg::Vec3f& origin, const osg::Vec3f& end, bool combat) const;
         std::optional<osg::Matrixf> projectileShieldFrame(osg::Node& shield) const;

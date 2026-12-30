@@ -210,8 +210,14 @@ namespace MWWorld
             candidate.sourceObjectId = item.getCellRef().getRefNum();
             candidate.bound = MWBase::Environment::get().getMechanicsManager()->isBoundItem(item);
             candidate.allowGroundFallback = (guaranteed || wristDrop) && !player;
+            MWRender::WeaponActorAnimation::GuardPoseBackup guardPoseBackup;
+            const auto* guardAnim = disarmVelocity
+                ? dynamic_cast<const MWRender::WeaponActorAnimation*>(animation)
+                : nullptr;
             try
             {
+                if (guardAnim)
+                    guardPoseBackup = guardAnim->applyPublishedGuardPoseForCapture();
                 osg::Matrixf frame;
                 const bool leftHand = animation->getReleasedEquipmentOwnerIsLeft(slot);
                 bool hasFrame = false;
@@ -257,9 +263,13 @@ namespace MWWorld
                         candidate.shieldProjectilesToDropped = animation->getShieldReleaseTransform(itemRoot);
                     candidate.snapshot = animation->captureReleasedEquipment(slot, itemRoot, mass, candidate.error);
                 }
+                if (guardAnim)
+                    guardAnim->restorePublishedGuardPoseForCapture(guardPoseBackup);
             }
             catch (const std::exception& error)
             {
+                if (guardAnim)
+                    guardAnim->restorePublishedGuardPoseForCapture(guardPoseBackup);
                 Log(Debug::Warning) << "Equipment release rejected for " << item.getCellRef().getRefId()
                     << ": " << error.what();
                 if (!candidate.allowGroundFallback)

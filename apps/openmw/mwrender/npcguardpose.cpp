@@ -462,6 +462,65 @@ namespace MWRender
             mSkeleton->bumpPoseVersion();
     }
 
+    WeaponActorAnimation::GuardPoseBackup WeaponActorAnimation::applyPublishedGuardPoseForCapture() const
+    {
+        GuardPoseBackup backup;
+        if (mNpcTwoHandGuardPose && applyPublishedTwoHandGuardPoseForCapture(backup))
+        {
+            if (!backup.empty() && mSkeleton)
+                mSkeleton->bumpPoseVersion();
+            return backup;
+        }
+        if (!mNpcGuardPose || !mNpcGuardPose->published || !mNpcGuardPose->source.empty())
+            return backup;
+        GripArm arm;
+        if (!captureGuardArm(getNodeMap(), mNpcGuardPose->shield, arm))
+            return backup;
+        for (unsigned joint = 0; joint < 3; ++joint)
+        {
+            auto* bone = arm.bones[joint];
+            const osg::Matrixf saved = bone->getMatrix();
+            backup.emplace_back(bone, saved);
+            osg::Matrixf mat = osg::Matrixf::rotate(mNpcGuardPose->publishedRotation[joint]);
+            mat.setTrans(saved.getTrans());
+            bone->setMatrix(mat);
+        }
+        if (!backup.empty() && mSkeleton)
+            mSkeleton->bumpPoseVersion();
+        return backup;
+    }
+
+    void WeaponActorAnimation::restorePublishedGuardPoseForCapture(const GuardPoseBackup& backup) const
+    {
+        if (backup.empty())
+            return;
+        for (const auto& [bone, matrix] : backup)
+            if (osg::ref_ptr<osg::MatrixTransform> ref; bone.lock(ref))
+                ref->setMatrix(matrix);
+        if (mSkeleton)
+            mSkeleton->bumpPoseVersion();
+    }
+
+    void WeaponActorAnimation::commitPublishedGuardPoseToBlendStart() const
+    {
+        if (mNpcTwoHandGuardPose && commitPublishedTwoHandGuardPoseToBlendStart())
+            return;
+        if (!mNpcGuardPose || !mNpcGuardPose->published)
+            return;
+        GripArm arm;
+        if (!captureGuardArm(getNodeMap(), mNpcGuardPose->shield, arm))
+            return;
+        for (unsigned joint = 0; joint < 3; ++joint)
+        {
+            if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(arm.bones[joint]))
+            {
+                const osg::Matrix savedMat = nif->getMatrix();
+                nif->setRotation(mNpcGuardPose->publishedRotation[joint]);
+                nif->setMatrix(savedMat);
+            }
+        }
+    }
+
     void WeaponActorAnimation::clearNpcGuardPose()
     {
         if (!mNpcGuardPose)

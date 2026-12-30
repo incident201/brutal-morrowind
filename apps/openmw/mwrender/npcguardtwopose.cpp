@@ -2125,6 +2125,44 @@ namespace MWRender
             && mNpcTwoHandGuardPose->item.lock(item) && getPartNode(ESM::PRT_Weapon) == item.get();
     }
 
+    bool WeaponActorAnimation::applyPublishedTwoHandGuardPoseForCapture(GuardPoseBackup& backup) const
+    {
+        if (!mNpcTwoHandGuardPose || !mNpcTwoHandGuardPose->published || !mNpcTwoHandGuardPose->source.empty())
+            return false;
+        std::array<GripArm, 2> arms;
+        if (!captureGuardArm(getNodeMap(), false, arms[0]) || !captureGuardArm(getNodeMap(), true, arms[1]))
+            return false;
+        for (unsigned side = 0; side < 2; ++side)
+            for (unsigned joint = 0; joint < 3; ++joint)
+            {
+                auto* bone = arms[side].bones[joint];
+                const osg::Matrixf saved = bone->getMatrix();
+                backup.emplace_back(bone, saved);
+                osg::Matrixf mat = osg::Matrixf::rotate(mNpcTwoHandGuardPose->publishedRotations[side][joint]);
+                mat.setTrans(saved.getTrans());
+                bone->setMatrix(mat);
+            }
+        return true;
+    }
+
+    bool WeaponActorAnimation::commitPublishedTwoHandGuardPoseToBlendStart() const
+    {
+        if (!mNpcTwoHandGuardPose || !mNpcTwoHandGuardPose->published)
+            return false;
+        std::array<GripArm, 2> arms;
+        if (!captureGuardArm(getNodeMap(), false, arms[0]) || !captureGuardArm(getNodeMap(), true, arms[1]))
+            return false;
+        for (unsigned side = 0; side < 2; ++side)
+            for (unsigned joint = 0; joint < 3; ++joint)
+                if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(arms[side].bones[joint]))
+                {
+                    const osg::Matrix savedMat = nif->getMatrix();
+                    nif->setRotation(mNpcTwoHandGuardPose->publishedRotations[side][joint]);
+                    nif->setMatrix(savedMat);
+                }
+        return true;
+    }
+
     bool NpcAnimation::getMeleeWrists(osg::Vec3f& left, osg::Vec3f& right, bool armed) const
     {
         // Draw state can change before the animation attaches or hides the weapon.
