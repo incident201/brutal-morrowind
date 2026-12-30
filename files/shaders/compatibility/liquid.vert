@@ -19,13 +19,14 @@ attribute vec4 liquidAgeing;
 attribute vec4 liquidCoverA;
 attribute vec4 liquidCoverB;
 attribute vec4 liquidFilm;
-attribute vec2 liquidJoins;
+attribute vec4 liquidJoins;
 uniform float liquidTime;
 uniform float liquidLayer;
 varying vec4 wetState;
 varying vec4 footprint;
 varying vec4 coverA;
 varying vec4 coverB;
+varying vec3 drainage;
 
 // All vertices of a footprint share these clocks. A covering footprint
 // keeps its own birth and last wetting, even when the stream moves away.
@@ -41,6 +42,11 @@ vec3 filmState(float age, float layer)
 float extent(float start)
 {
     return 0.23 + 0.77 * smoothstep(0.0, 0.135 + 0.49 * liquidFilm.z, liquidTime - start);
+}
+
+float drain(float grade, float start)
+{
+    return grade * smoothstep(0.0, 0.62 + 1.08 * liquidFilm.z, liquidTime - start);
 }
 
 vec4 cover(vec4 sampleData, float start, float layer)
@@ -90,19 +96,24 @@ void main()
     float age = max(0.0, liquidTime - liquidOffset.w);
     float layer = liquidLayer < 0.0 ? optics.z : liquidLayer;
     vec3 surface = filmState(age, layer);
-    tint.a = surface.z * liquidFilm.w;
+    tint.a = surface.z;
     coverA = cover(liquidCoverA, liquidFilm.x, layer);
     coverB = cover(liquidCoverB, liquidFilm.y, layer);
+    drainage.y = drain(liquidJoins.z, liquidFilm.x);
+    drainage.z = drain(liquidJoins.w, liquidFilm.y);
     bool tip = liquidAgeing.w >= 0.0;
     if (liquidAxis.w > 0.0)
     {
         vec3 previous = filmState(max(0.0, liquidTime - liquidOffset.z), layer);
         optics.zw = previous.yz;
+        drainage.x = liquidFilm.w;
         wetState = vec4(surface.xy, liquidJoins.x, abs(liquidAgeing.w));
         footprint = vec4(liquidAxis.w, smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, liquidJoins.y);
     }
     else
     {
+        tint.a *= liquidFilm.w;
+        drainage.x = drain(liquidJoins.x, liquidOffset.z);
         wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);
         float radius = -liquidAxis.w;
         // Feed the disturbance while drops arrive. Its phase belongs to

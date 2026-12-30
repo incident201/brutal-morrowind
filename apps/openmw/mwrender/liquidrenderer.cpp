@@ -365,7 +365,7 @@ namespace MWRender
         Batch drops, sheet, spray, wet;
         std::unique_ptr<Batch> debug;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
-        osg::ref_ptr<osg::Vec2Array> joins = new osg::Vec2Array;
+        osg::ref_ptr<osg::Vec4Array> joins = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> coverA = new osg::Vec4Array, coverB = new osg::Vec4Array,
                                      film = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
@@ -397,13 +397,11 @@ namespace MWRender
             static_assert(Limits::decalVertices < 65536);
             wet.indices->reserve(Projection::maxIndices);
             unsigned index = 10;
-            for (auto* values : { ageing.get(), coverA.get(), coverB.get(), film.get() })
+            for (auto* values : { ageing.get(), coverA.get(), coverB.get(), film.get(), joins.get() })
             {
                 values->reserve(Limits::decalVertices);
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
             }
-            joins->reserve(Limits::decalVertices);
-            wet.mesh->setVertexAttribArray(14, joins, osg::Array::BIND_PER_VERTEX);
             auto* surface = wet.mesh->getOrCreateStateSet();
             surface->addUniform(time);
             surface->addUniform(layer);
@@ -515,9 +513,8 @@ namespace MWRender
             wet.bounds->box.init();
             wet.indices->resize(indices.size());
             wet.positions->resize(vertices.size());
-            joins->resize(vertices.size());
             for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get(), ageing.get(),
-                     coverA.get(), coverB.get(), film.get() })
+                     coverA.get(), coverB.get(), film.get(), joins.get() })
                 values->resize(vertices.size());
             const auto decals = projection.decals();
             // Reconstruct neighbouring UVs relative to the other projection.
@@ -525,7 +522,7 @@ namespace MWRender
             struct Cover
             {
                 Vec origin, x, y;
-                float phase = 0, start = 0, wetted = 0;
+                float phase = 0, start = 0, wetted = 0, drainage = 0;
                 osg::Vec4f at(const Vec& point) const
                 {
                     if (phase == 0)
@@ -549,7 +546,7 @@ namespace MWRender
                     const float sign = !decal.pool() || index > i ? 1.f : -1.f;
                     const Vec x = d.axis / d.radius();
                     return { d.centre, x, d.normal ^ x, sign * (d.phase() + 1.f), float(d.wetting.start),
-                        float(d.wetting.spot.wetted) };
+                        float(d.wetting.spot.wetted), d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
                 const float phase = decal.phase();
@@ -558,7 +555,10 @@ namespace MWRender
                 const float spread = e.small ? .76f + .23f * std::cos(phase * 7) : 1.f;
                 const float size = spread * decal.radius();
                 const osg::Vec4f tint(m.color, m.opacity);
-                const osg::Vec4f state(a.start, b.start, m.viscosity, e.small ? .72f : 1.f);
+                // Neighbouring strips share one coordinate along the path.
+                // Vary the width continuously across their common boundary.
+                const float along = e.index ? float(e.index - 1) + phase : (e.small ? .72f : 1.f);
+                const osg::Vec4f state(a.start, b.start, m.viscosity, along);
                 const osg::Vec4f props(m.gloss, m.emission, spot.layer == Layer::Glow ? 1.f : 0.f, m.wetness);
                 // A pool stores its shape phase. A trail uses this channel
                 // for its initial width, negative at an interior join.
@@ -575,9 +575,8 @@ namespace MWRender
                     (*wet.axes)[j] = osg::Vec4f(v.normal, extent);
                     (*wet.offsets)[j].set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     (*ageing)[j] = ages;
-                    (*joins)[j] = e.index ? osg::Vec2f((v.position - e.from) * decal.startPlane,
-                                                (spot.point - v.position) * decal.endPlane)
-                                          : osg::Vec2f();
+                    (*joins)[j].set(e.index ? (v.position - e.from) * decal.startPlane : decal.drainage,
+                        e.index ? (spot.point - v.position) * decal.endPlane : 0.f, a.drainage, b.drainage);
                     (*coverA)[j] = a.at(v.position);
                     (*coverB)[j] = b.at(v.position);
                     (*film)[j] = state;
