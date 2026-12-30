@@ -200,7 +200,9 @@ namespace MWRender
 
             unsigned finish(LiquidRenderStats& stats)
             {
-                mesh->setNodeMask(offsets->empty() ? 0u : unsigned(Mask_Effect));
+                // Skip the alpha-clipped postpass. Its replacement shader
+                // does not apply the instance transform or the wet footprint.
+                mesh->setNodeMask(offsets->empty() ? 0u : unsigned(Mask_ParticleSystem));
                 if (offsets->empty())
                     return 0;
                 offsets->dirty();

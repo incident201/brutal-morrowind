@@ -1,5 +1,7 @@
 #version 120
 
+#include "lib/core/vertex.h.glsl"
+
 // One shared stream layout. Mesh vertices carry the unit sphere or quad;
 // the remaining inputs advance per instance (per vertex on the fallback path).
 attribute vec4 liquidOffset;
@@ -46,14 +48,14 @@ void main()
     normal += axis * ((n.z - slope - 2.0 * lean * n.z * dot(side, normal)) / s);
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;
-    viewPos = (gl_ModelViewMatrix * vec4(world, 1.0)).xyz;
+    viewPos = modelToView(vec4(world, 1.0)).xyz;
 #elif @liquidPass == 1 || @liquidPass == 5
     // Shared triangle batch for the sheet and the short liquid necks.
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
-    viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;
+    viewPos = modelToView(gl_Vertex).xyz;
 #elif @liquidPass == 4
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
-    viewPos = (gl_ModelViewMatrix * gl_Vertex).xyz;
+    viewPos = modelToView(gl_Vertex).xyz;
     shapeUv = liquidOffset.xy;
     float age = max(0.0, liquidTime - liquidOffset.w);
     float fromBirth = max(0.0, liquidTime - liquidOffset.z);
@@ -66,7 +68,7 @@ void main()
     footprint = vec4(max(liquidAxis.w, 0.0), smoothstep(0.0, 0.07, age), tip ? 1.0 : 0.0, fromBirth);
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
-    viewPos = (gl_ModelViewMatrix * vec4(liquidOffset.xyz, 1.0)).xyz;
+    viewPos = modelToView(vec4(liquidOffset.xyz, 1.0)).xyz;
     vec3 velocity = mat3(gl_ModelViewMatrix) * liquidAxis.xyz;
     vec2 motion = velocity.xy - viewPos.xy * (velocity.z / min(-0.1, viewPos.z));
     float speed = length(motion);
@@ -78,5 +80,7 @@ void main()
     shapeUv = v;
     viewNormal = vec3(side * v.x + forward * (v.y / stretch), 0.0);
 #endif
-    gl_Position = gl_ProjectionMatrix * vec4(viewPos, 1.0);
+    // The camera's reverse-Z projection differs from the compatibility matrix.
+    gl_Position = viewToClip(vec4(viewPos, 1.0));
+    gl_ClipVertex = vec4(viewPos, 1.0);
 }
