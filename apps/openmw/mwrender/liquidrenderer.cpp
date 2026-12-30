@@ -712,6 +712,7 @@ namespace MWRender
                 stats.triangles += wet.indices->size() / 3;
                 return;
             }
+            const auto previous = wetRevision;
             wetRevision = projection.revision();
             // The projector has already compacted the output into dense ranges.
             // Keep each detached array at its previous size until this point.
@@ -746,6 +747,22 @@ namespace MWRender
                 const auto& e = decal.wetting;
                 const auto& spot = e.spot;
                 const auto& m = *spot.material;
+                osg::Vec4f field;
+                if (decal.pool())
+                    field = (*channel)[decal.first];
+                else
+                {
+                    if (e.index && decal.covers[0].index != Decal::none)
+                    {
+                        const auto& parent = decals[decal.covers[0].index];
+                        if (parent.wetting.spot.id == spot.id)
+                            field = (*channel)[parent.first];
+                    }
+                    // Track the revision of this detached snapshot. Some
+                    // frames can be skipped entirely outside the frustum.
+                    if (!projection.changed(decal, previous) && field == (*channel)[decal.first])
+                        continue;
+                }
                 const auto mask = [&](unsigned index) -> Cover {
                     if (index == Decal::none)
                         return {};
@@ -758,15 +775,6 @@ namespace MWRender
                         float(d.wetting.spot.wetted), d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
-                osg::Vec4f field;
-                if (decal.pool())
-                    field = (*channel)[decal.first];
-                else if (e.index && decal.covers[0].index != Decal::none)
-                {
-                    const auto& parent = decals[decal.covers[0].index];
-                    if (parent.wetting.spot.id == spot.id)
-                        field = (*channel)[parent.first];
-                }
                 const float phase = decal.phase();
                 // Thin splatter beads up on the surface. Vary the contact
                 // angle rather than giving every fleck a full pool's opacity.

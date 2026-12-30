@@ -108,6 +108,8 @@ namespace Liquid
         float drainage = 0;
         std::array<Overlap, 2> covers{};
         bool continued = false;
+        // Last edit to the vertices, film or the choice of neighbours.
+        Id revision = 0;
         bool pool() const { return !wetting.index && !wetting.small; }
         float radius() const { return std::min(wetting.spot.size, scale * .82f); }
         float phase() const { return float(wetting.spot.seed % 1024) * .006135923f; }
@@ -162,6 +164,17 @@ namespace Liquid
         const ProjectionStats& stats() const { return mStats; }
         std::span<const ProjectionSample> samples() const { return { mSamples.data(), mSampleCount }; }
         Id revision() const { return mRevision; }
+        bool changed(const Decal& d, Id since) const
+        {
+            if (d.revision > since)
+                return true;
+            // A neighbour's own coordinates and wetting time are inputs to
+            // this footprint even when the choice of neighbours hasn't changed.
+            for (const auto& c : d.covers)
+                if (c.index != Decal::none && mDecals[c.index].revision > since)
+                    return true;
+            return false;
+        }
 
     private:
         struct Request

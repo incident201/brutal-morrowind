@@ -226,8 +226,11 @@ namespace Liquid
             mIndices.resize(indices);
             mDecals.resize(count);
             mPools.clear();
+            ++mRevision;
             for (auto& d : mDecals)
             {
+                // Compaction can move both vertex and neighbour indices.
+                d.revision = mRevision;
                 if (d.pool())
                     mPools.push_back(&d - mDecals.data());
                 for (auto& c : d.covers)
@@ -240,7 +243,6 @@ namespace Liquid
                 if (d.covers[0].index == Decal::none)
                     std::swap(d.covers[0], d.covers[1]);
             }
-            ++mRevision;
         }
     }
 
@@ -271,6 +273,7 @@ namespace Liquid
                 const auto& pool = mDecals[source];
                 if (!pool.pool())
                     return;
+                to.revision = mRevision;
                 // A channel blends into the coordinates of its own impact
                 // film. Keep that in slot zero, even as a neighbour spreads.
                 const bool parent = to.wetting.index && to.wetting.spot.id == pool.wetting.spot.id;
@@ -310,9 +313,9 @@ namespace Liquid
                     {
                         const float previous = d.radius();
                         d.wetting = e;
+                        d.revision = ++mRevision;
                         if (d.pool() && d.radius() > previous)
                             link(&d - mDecals.data());
-                        ++mRevision;
                     }
                     ++mStats.merged;
                     return;
@@ -493,6 +496,7 @@ namespace Liquid
             unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis, axis,
             axis };
         decal.drainage = drainage;
+        decal.revision = ++mRevision;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
                 if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
@@ -501,6 +505,7 @@ namespace Liquid
                     if (join.normalize() > 1.f)
                     {
                         it->continued = true;
+                        it->revision = mRevision;
                         it->endPlane = decal.startPlane = join;
                         decal.startWidth = it->radius() / decal.radius();
                     }
@@ -515,7 +520,6 @@ namespace Liquid
         mStats.peakDecals = std::max(mStats.peakDecals, unsigned(mDecals.size()));
         mStats.peakVertices = std::max(mStats.peakVertices, unsigned(mVertices.size()));
         mStats.peakIndices = std::max(mStats.peakIndices, unsigned(mIndices.size()));
-        ++mRevision;
     }
 
     void Projection::update(const Simulation& sim, Collector& collector)

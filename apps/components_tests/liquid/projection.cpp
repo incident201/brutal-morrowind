@@ -89,15 +89,21 @@ namespace
         step();
         ASSERT_EQ(p.decals().size(), 3);
         EXPECT_FALSE(linked(2, 1));
+        const auto beforeGrowth = p.revision();
         left.volume = 1300.f;
         s.emit(left);
         step();
+        EXPECT_FALSE(p.changed(p.decals()[0], beforeGrowth));
+        EXPECT_TRUE(p.changed(p.decals()[1], beforeGrowth));
+        EXPECT_TRUE(p.changed(p.decals()[2], beforeGrowth));
         EXPECT_TRUE(linked(2, 1));
         EXPECT_FALSE(linked(1, 2));
         EXPECT_FALSE(linked(2, 0));
+        const auto beforeUnload = p.revision();
         s.unload(-1, -1, 1, 1);
         p.invalidate(s);
         ASSERT_EQ(p.decals().size(), 1);
+        EXPECT_TRUE(p.changed(p.decals()[0], beforeUnload));
         for (auto c : p.decals()[0].covers)
             EXPECT_EQ(c.index, Decal::none);
     }
@@ -127,9 +133,16 @@ namespace
         sim.emit(e);
         for (int i = 0; i < 30; ++i)
         {
+            const auto before = projection.revision();
+            const auto count = projection.decals().size();
             sim.beginFrame();
             sim.advance(wall, .02f);
             projection.update(sim, wall);
+            if (count > 1 && count < projection.decals().size())
+            {
+                EXPECT_TRUE(projection.changed(projection.decals()[count - 1], before));
+                EXPECT_TRUE(projection.changed(projection.decals()[count], before));
+            }
         }
         const auto decals = projection.decals();
         ASSERT_GT(decals.size(), 2u);
@@ -329,9 +342,11 @@ namespace
         for (unsigned i = 0; i < 3; ++i)
             EXPECT_LT(p.decals()[i].count, p.samples()[i].vertices);
         const auto last = p.vertices()[p.decals().back().first];
+        const auto before = p.revision();
         sim.unload(meter * 2, -meter, meter * 4, meter);
         p.invalidate(sim);
         ASSERT_EQ(p.decals().size(), 2);
+        EXPECT_TRUE(p.changed(p.decals().back(), before));
         EXPECT_EQ(p.decals().back().first, p.decals().front().count);
         EXPECT_EQ(p.vertices()[p.decals().back().first].position, last.position);
         EXPECT_EQ(p.decals().back().firstIndex, p.decals().front().indexCount);
