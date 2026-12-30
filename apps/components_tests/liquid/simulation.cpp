@@ -243,6 +243,40 @@ namespace
         balanced(s);
     }
 
+    TEST(Liquid, NoStationarySheetsOnMovingReceiversOrContinuousJets)
+    {
+        Simulation s;
+        s.options.quality = Quality::High;
+        for (auto type : { Surface::Actor, Surface::Ragdoll, Surface::Door, Surface::Prop })
+        {
+            s.clear();
+            s.beginFrame();
+            auto e = shot(Shape::Burst);
+            e.target.surface = type;
+            ASSERT_TRUE(s.emit(e));
+            EXPECT_TRUE(s.crowns().empty());
+            EXPECT_FALSE(s.drops().empty());
+            EXPECT_FALSE(s.fine().empty());
+            EXPECT_TRUE(s.patches().empty());
+            balanced(s);
+        }
+        s.clear();
+        auto e = shot(Shape::Stream);
+        e.velocity.set(0, 0, -6 * meter);
+        e.volume = 500;
+        ASSERT_TRUE(s.start(e));
+        unsigned sheets = 0;
+        for (int i = 0; i < 80; ++i)
+        {
+            s.beginFrame();
+            s.advance(Plane{}, 1.f / 60);
+            sheets += s.crowns().size();
+            balanced(s);
+        }
+        EXPECT_FALSE(s.patches().empty());
+        EXPECT_EQ(sheets, 0);
+    }
+
     TEST(Liquid, SteadyStreamPauseAndFrameRate)
     {
         for (int fps : { 30, 60, 120 })
