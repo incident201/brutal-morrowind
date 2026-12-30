@@ -4,6 +4,7 @@
 #include <Jolt/Physics/Collision/CollidePointResult.h>
 
 #include <algorithm>
+#include <components/misc/mathutil.hpp>
 
 #include <apps/openmw/mwphysics/ragdoll.hpp>
 #include <apps/openmw/mwphysics/ragdollcontrol.hpp>
@@ -385,6 +386,31 @@ namespace
             JPH::RayCastResult hit;
             const bool struck = shape->CastRay(ray, JPH::SubShapeIDCreator(), hit);
             EXPECT_TRUE(struck) << "Rim wall gap detected at angle " << deg << " deg";
+        }
+    }
+
+    TEST(ProjectileShield, EmbeddedMissileEsmRotationMatchesFlightAcrossAllHeadingsAndPitches)
+    {
+        for (int yawDeg = -180; yawDeg < 180; yawDeg += 30)
+        {
+            for (int pitchDeg : { -75, -40, -15, 0, 15, 40, 75 })
+            {
+                const float yaw = float(yawDeg) * (3.14159265f / 180.f);
+                const float pitch = float(pitchDeg) * (3.14159265f / 180.f);
+                const float cp = std::cos(pitch);
+                const osg::Vec3f dir(std::sin(yaw) * cp, std::cos(yaw) * cp, std::sin(pitch));
+                osg::Vec3f right = dir ^ osg::Z_AXIS;
+                if (right.normalize() < 1e-4f)
+                    right = osg::X_AXIS;
+                const osg::Vec3f up = right ^ dir;
+                const osg::Matrixf mat(right.x(), right.y(), right.z(), 0.f, dir.x(), dir.y(), dir.z(), 0.f,
+                    up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
+                const osg::Vec3f angles = Misc::toEulerAnglesZYX(mat.getRotate());
+                const float rot[3] = { angles.x(), angles.y(), angles.z() };
+                const osg::Vec3f reconstructed = Misc::Convert::makeOsgQuat(rot) * osg::Vec3f(0.f, 1.f, 0.f);
+                EXPECT_GT(reconstructed * dir, 0.9999f)
+                    << "Mismatch at yaw=" << yawDeg << " pitch=" << pitchDeg;
+            }
         }
     }
 

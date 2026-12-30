@@ -7,6 +7,7 @@
 #include <osg/Vec2f>
 #include <osg/Vec3f>
 
+#include <algorithm>
 #include <cmath>
 #include <type_traits>
 
@@ -50,7 +51,7 @@ namespace Misc
 
     inline osg::Vec3f toEulerAnglesZYX(osg::Vec3f forward, osg::Vec3f up)
     {
-        float y = -std::asin(up.x());
+        float y = -std::asin(std::clamp(up.x(), -1.f, 1.f));
         float x = std::atan2(up.y(), up.z());
         osg::Vec3f forwardZ = (osg::Quat(x, osg::Vec3f(1, 0, 0)) * osg::Quat(y, osg::Vec3f(0, 1, 0))) * forward;
         float z = std::atan2(forwardZ.x(), forwardZ.y());

@@ -796,9 +796,23 @@ namespace MWRender
 
         const float raise = getTextKeyTime(grab + ": raise start");
         const float raised = getTextKeyTime(grab + ": raise stop");
-        const float raiseWeight = raise >= 0.f && raised > raise && time >= raise && time <= raised + .001f
-            ? ease((time - raise) / (raised - raise))
+        const float rawRaiseProgress = raise >= 0.f && raised > raise && time >= raise && time <= raised + .001f
+            ? std::clamp((time - raise) / (raised - raise), 0.f, 1.f)
             : 0.f;
+        if (picking)
+            mHeldRaiseProgress = 0.f;
+        else if (throwing)
+            mHeldRaiseProgress = 1.f;
+        else if (rawRaiseProgress >= mHeldRaiseProgress)
+            mHeldRaiseProgress = rawRaiseProgress;
+        else
+        {
+            // Smoothly unwind throw-windup pose on RMB cancel in sync with the arm blend
+            // so the held item never snaps 90 degrees in a single frame.
+            const float stepDt = realDuration >= 0.f ? std::clamp(realDuration, 0.f, .05f) : (1.f / 60.f);
+            mHeldRaiseProgress = std::max(rawRaiseProgress, mHeldRaiseProgress - stepDt / .24f);
+        }
+        const float raiseWeight = ease(mHeldRaiseProgress);
         const float holdWeight = throwing ? 0.f : (1.f - raiseWeight) * pickupWeight;
         const float overheadWeight = throwing ? 1.f : raiseWeight;
         using Support = MWPhysics::GripSurface::Support;
@@ -962,11 +976,16 @@ namespace MWRender
 
             // During hold, align the weapon's flat normal (+Z) directly with the open left palm
             // normal so the thin flat rests flush on the palm (cutting edge +X pointing forward-away).
-            // During spear windup/throw, smoothly turn +X upright.
+            // During spear windup/throw (or while lowering back from windup), keep holdFlat in the
+            // upward hemisphere so a transitioning left hand never flips the crossguard upside down.
             osg::Vec3f holdFlat = lNormal;
             holdFlat -= holdDir * (holdDir * holdFlat);
-            if (holdFlat.normalize() < .001f)
-                holdFlat = up;
+            if (holdFlat.normalize() < .001f || holdFlat * up < 0.1f)
+            {
+                holdFlat = up - holdDir * (holdDir * up);
+                if (holdFlat.normalize() < .001f)
+                    holdFlat = up;
+            }
             osg::Vec3f holdEdge = holdDir ^ holdFlat;
             if (holdEdge.normalize() < .001f)
                 holdEdge = ahead;

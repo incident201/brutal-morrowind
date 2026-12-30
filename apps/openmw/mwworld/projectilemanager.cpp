@@ -36,6 +36,7 @@
 
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
+#include <components/misc/mathutil.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/rng.hpp>
 
@@ -723,26 +724,19 @@ namespace MWWorld
 
     namespace
     {
-        // The rotation that points a missile model's +Y along a direction, as an ESM rotation (no roll).
+        // The rotation that points a missile model's +Y along a direction, as an ESM ZYX Euler rotation.
+        // Using a 2-angle (pitch, 0, yaw) tuple breaks whenever yaw is near +-90 deg because ESM
+        // rotations apply Z -> Y -> X, so world-X pitch collapses to zero along East/West headings.
         void missileRotation(const osg::Vec3f& direction, float (&rotation)[3])
         {
             osg::Vec3f d = direction;
-            d.normalize();
-            const float yaw = std::atan2(d.x(), d.y());
-            const float pitch = std::asin(std::clamp(d.z(), -1.f, 1.f));
-            float best = -2.f;
-            // Try the sign conventions and keep the one that points the model along the flight.
-            for (const float pitchSign : { -1.f, 1.f })
-                for (const float yawSign : { 1.f, -1.f })
-                {
-                    float candidate[3] = { pitchSign * pitch, 0.f, yawSign * yaw };
-                    const float fit = (Misc::Convert::makeOsgQuat(candidate) * osg::Vec3f(0, 1, 0)) * d;
-                    if (fit > best)
-                    {
-                        best = fit;
-                        std::copy(std::begin(candidate), std::end(candidate), std::begin(rotation));
-                    }
-                }
+            if (d.normalize() < 1e-4f)
+                d.set(0.f, 1.f, 0.f);
+            const osg::Quat q = lookAt(d, false);
+            const osg::Vec3f angles = Misc::toEulerAnglesZYX(q);
+            rotation[0] = angles.x();
+            rotation[1] = angles.y();
+            rotation[2] = angles.z();
         }
 
         void playMissileSound(const osg::Vec3f& position, std::string_view sound)

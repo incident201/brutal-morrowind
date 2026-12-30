@@ -257,6 +257,7 @@ namespace MWRender
         bool mHeldGripPocketStowDone = false;
         float mHeldGripVisibility = 1.f;
         float mHeldGripVisibilityTarget = 1.f;
+        float mHeldRaiseProgress = 0.f;
         std::array<osg::Matrixf, 2> mHeldGripHands;
         std::array<std::optional<osg::Matrixf>, 2> mHeldFingerContacts;
         double mHeldGripSimulationTime = -1.;
@@ -695,10 +696,12 @@ namespace MWRender
         void clearHeldGripPocketStow()
         {
             mHeldGripPocketStowDone = false;
+            mHeldRaiseProgress = 0.f;
             mHeldGripDisplayPose.clear();
         }
         void clearHeldGripDisplayPose()
         {
+            mHeldRaiseProgress = 0.f;
             mHeldGripDisplayPose.clear();
         }
         bool isHeldGripHidden() const { return mHeldGripHidden; }
