@@ -65,7 +65,7 @@ void main()
     float halfLength = footprint.x;
     bool trail = halfLength > 0.0;
     float phase = trail ? 0.0 : wetState.w;
-    float tip = footprint.z;
+    float tip = trail ? footprint.z : 0.0;
     float front = halfLength * mix(1.0, 2.0 * footprint.y - 1.0, tip);
     vec2 uv = vec2(trail ? max(0.0, shapeUv.x - front) * tip : shapeUv.x, shapeUv.y);
     // Round the advancing tip. The static edge is pinned to the wet surface.
@@ -102,19 +102,38 @@ void main()
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
     vec3 B = cross(N, T);
     float wave = trail ? 0.0 : sin(shapeUv.x * 3.1 + phase) * cos(shapeUv.y * 2.7 - phase);
-    N = normalize(N + (T * uv.x + B * uv.y) * (rim * 0.16 * moisture)
+    float radius = length(uv);
+    vec3 radial = (T * uv.x + B * uv.y) / max(radius, 0.001);
+    float crest = 0.0;
+    if (!trail && footprint.w > 0.0)
+    {
+        float distance = radius * footprint.y;
+        float t = footprint.z;
+        float slope = sin(68.0 * distance - 20.0 * t + 1.7 * wave)
+            + 0.48 * sin(109.0 * distance - 31.0 * t - 0.9 * wave + 2.4 * uv.x);
+        float atten = smoothstep(0.0, 0.028, distance) * (1.0 - smoothstep(0.075, 0.34, distance));
+        float breakup = 0.64 + 0.34 * sin(uv.y * 8.0 + 1.6 * wave + t * 5.0);
+        crest = slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
+    }
+    float lip = rim * (0.25 + 0.14 * wave);
+    N = normalize(N + radial * ((lip + crest * 0.19) * moisture)
         + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(8.0, 96.0, optics.x), 1.0, diffuse, ambient, specular);
     vec3 reflection = ambient + sun.diffuse.rgb * 0.45;
     color = tint.rgb * (ambient + diffuse) * (0.27 - 0.11 * moisture);
-    color += (specular * 1.35 + reflection * (0.055 + 0.73 * fresnel + 0.042 * rim)) * moisture;
+    float glint = max(0.0, -dot(radial, V) + 0.23 + 0.17 * wave);
+    float sheen = glint * (lip * 1.15 + max(0.0, crest) * 0.31) + abs(crest) * 0.035;
+    color += (specular * 1.35 + reflection * (0.058 + 0.73 * fresnel + sheen * optics.x)) * moisture;
     color += tint.rgb * optics.y + vec3(1.5, 0.37, 0.03) * glow * (1.0 + 0.14 * wave);
 #elif @liquidPass == 2
-    vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5);
+    vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5, -0.75);
     float haze = optics.w;
-    opacity *= mix(mask.r, mask.b, haze);
+    // At a few pixels across, the lowest mip levels average in the
+    // transparent border. Keep elongated highlights tapered at both ends.
+    float r2 = dot(shapeUv, shapeUv);
+    opacity *= mix(mask.r, mask.b, haze) * (1.0 - smoothstep(0.38, 1.0, r2));
     if (opacity < 0.003)
         discard;
     vec3 illumination = sun.ambient.rgb + sun.diffuse.rgb * 0.72;

@@ -556,7 +556,7 @@ namespace MWRender
                 for (const auto& v : projection.vertices().subspan(decal.first, decal.count))
                 {
                     wet.vertex(v.position, v.normal, tint, props);
-                    wet.axes->back().w() = e.index ? decal.halfLength / size : -m.viscosity;
+                    wet.axes->back().w() = e.index ? decal.halfLength / size : -size / meter;
                     wet.offsets->back().set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     ageing->push_back(ages);
                     joins->push_back(e.index ? osg::Vec2f((v.position - e.from) * decal.startPlane,

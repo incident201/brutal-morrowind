@@ -104,7 +104,12 @@ void main()
     else
     {
         wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);
-        footprint = vec4(0.0, 0.0, 0.0, age);
+        float radius = -liquidAxis.w;
+        // Feed the disturbance while drops arrive. Its phase belongs to
+        // the pool, so it never restarts at the stream's packet frequency.
+        float response = (1.0 - 0.91 * liquidFilm.z) * smoothstep(0.045, 0.14, radius);
+        response *= (1.0 - smoothstep(0.04, 0.76, age));
+        footprint = vec4(0.0, radius, liquidTime - liquidOffset.z, response);
     }
 #elif @liquidPass == 2 || @liquidPass == 3
     // Velocity projected at the particle instead of the centre of the screen.
