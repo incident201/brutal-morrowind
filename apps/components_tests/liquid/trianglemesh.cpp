@@ -1,6 +1,9 @@
 #include <components/liquid/trianglemesh.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+
 namespace
 {
     using namespace Liquid;
@@ -46,6 +49,36 @@ namespace
         shifted.c.y() += 24;
         EXPECT_FALSE(intersectMesh({ &shifted, 1 }, { 52, 5, 0 }, { 20, 5, 0 }, 2.f));
         EXPECT_TRUE(intersectMesh({ &shifted, 1 }, { 52, 29, 0 }, { 20, 29, 0 }, 2.f));
+    }
+
+    TEST(LiquidMesh, BoundsDoNotMixPartsOrRoundInwards)
+    {
+        std::vector<osg::BoundingBox> blocks;
+        std::array<Triangle, trianglesPerBlock + 1> faces;
+        for (unsigned part = 0; part < 4; ++part)
+        {
+            for (unsigned i = 0; i < faces.size(); ++i)
+            {
+                const Vec offset(-407.f + 13.125f * part, .75f * i, i % 2 ? .003f : -.003f);
+                faces[i] = { offset, offset + Vec(2, 1, 0), offset - Vec(.007f, .05f, .003f) };
+            }
+            const auto start = blocks.size();
+            appendBlockBounds(faces, blocks);
+            ASSERT_EQ(blocks.size(), start + 2);
+            for (unsigned k = 0; k < 2; ++k)
+            {
+                osg::BoundingBox expected;
+                for (unsigned i = k * trianglesPerBlock;
+                    i < std::min<unsigned>(faces.size(), (k + 1) * trianglesPerBlock); ++i)
+                {
+                    expected.expandBy(faces[i].a);
+                    expected.expandBy(faces[i].b);
+                    expected.expandBy(faces[i].c);
+                }
+                EXPECT_EQ(blocks[start + k]._min, expected._min);
+                EXPECT_EQ(blocks[start + k]._max, expected._max);
+            }
+        }
     }
 
     TEST(LiquidMesh, BlockFilterPreservesFirstHitAndPartialTail)

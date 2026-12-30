@@ -2,6 +2,7 @@
 
 #include <components/misc/convert.hpp>
 
+#include <Jolt/Geometry/AABox.h>
 #include <Jolt/Geometry/RayTriangle.h>
 #include <Jolt/Physics/Collision/CastSphereVsTriangles.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -53,13 +54,16 @@ namespace Liquid
         while (!faces.empty())
         {
             const auto n = std::min<std::size_t>(faces.size(), trianglesPerBlock);
-            auto& box = blocks.emplace_back();
+            // Accumulate all three axes together. A single posed piece can
+            // contribute thousands of vertices to the broad phase.
+            JPH::AABox box;
             for (const auto& t : faces.first(n))
             {
-                box.expandBy(t.a);
-                box.expandBy(t.b);
-                box.expandBy(t.c);
+                box.Encapsulate(toJolt<JPH::Vec3>(t.a));
+                box.Encapsulate(toJolt<JPH::Vec3>(t.b));
+                box.Encapsulate(toJolt<JPH::Vec3>(t.c));
             }
+            blocks.emplace_back(toOsg(box.mMin), toOsg(box.mMax));
             faces = faces.subspan(n);
         }
     }
