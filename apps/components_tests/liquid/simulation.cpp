@@ -48,6 +48,28 @@ namespace
         }
     }
 
+    TEST(Liquid, ShapeAtRelease)
+    {
+        auto m = std::make_shared<Material>();
+        m->breakup = 0;
+        const auto launch = [&](float speed, bool deform) {
+            Simulation sim;
+            sim.options.deformation = deform;
+            sim.emit({ { 0, 0, 4 * meter }, { speed * meter, 0, 0 }, 250, m });
+            return sim.drops().front();
+        };
+        const auto thrown = launch(10, true);
+        const auto disabled = launch(10, false);
+        EXPECT_GT(thrown.stretch, 1.4f);
+        EXPECT_EQ(disabled.stretch, 1);
+        EXPECT_EQ(launch(0, true).stretch, 1);
+        EXPECT_EQ(thrown.velocity, disabled.velocity);
+        EXPECT_EQ(thrown.size, disabled.size);
+        EXPECT_EQ(thrown.volume, disabled.volume);
+        m->deformation = 0;
+        EXPECT_EQ(launch(10, true).stretch, 1);
+    }
+
     TEST(Liquid, SweptFirstImpact)
     {
         float location = 0;

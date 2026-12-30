@@ -188,6 +188,14 @@ namespace Liquid
 
     namespace
     {
+        float targetStretch(const Drop& d, float speed)
+        {
+            const auto& m = *d.material;
+            return 1.f
+                + m.deformation * std::min(2.5f, speed * .125f) * (1.45f - m.tension)
+                * (d.kind == Kind::Free ? 1.35f : 1.f);
+        }
+
         bool valid(const Emission& e)
         {
             return e.material && e.material->valid() && finite(e.position) && finite(e.velocity) && e.volume >= .1f
@@ -203,9 +211,7 @@ namespace Liquid
             const float speed = direction.normalize() / Constants::UnitsPerMeter;
             if (speed > .03f)
                 d.axis = direction;
-            const float target = 1.f
-                + m.deformation * std::min(2.5f, speed * .125f) * (1.45f - m.tension)
-                    * (d.kind == Kind::Free ? 1.35f : 1.f);
+            const float target = targetStretch(d, speed);
             const float damping = 9.f + 12.f * m.tension + 4.f * m.viscosity;
             const float omega = 24.f + 17.f * m.tension;
             const float phase = omega * dt;
@@ -230,7 +236,11 @@ namespace Liquid
         if (e.velocity.length2() > 1e-5f)
         {
             d.axis = e.velocity;
-            d.axis.normalize();
+            const float speed = d.axis.normalize() / Constants::UnitsPerMeter;
+            // A launched volume has already stretched during acceleration
+            // at its source. A drop released from rest remains spherical.
+            if (kind == Kind::Blob && options.deformation)
+                d.stretch = std::min(3.f, targetStretch(d, speed));
         }
         mCounters.peakDrops = std::max(mCounters.peakDrops, static_cast<unsigned>(mDrops.size()));
         return &d;
