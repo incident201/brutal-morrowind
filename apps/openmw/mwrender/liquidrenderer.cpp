@@ -376,6 +376,11 @@ namespace MWRender
         std::vector<Order> ordered;
         std::vector<Vec> sprayPoints;
 
+        std::array<osg::Vec4Array*, 5> filmAttributes()
+        {
+            return { ageing.get(), coverA.get(), coverB.get(), film.get(), joins.get() };
+        }
+
         explicit Frame(const LiquidRenderer& renderer)
             : drops(renderer.mDropProgram, renderer.mStats.instanced, "Liquid drops",
                   Limits::drops * (renderer.mStats.instanced ? 1 : 4))
@@ -399,7 +404,7 @@ namespace MWRender
             static_assert(Limits::decalVertices < 65536);
             wet.indices->reserve(Projection::maxIndices);
             unsigned index = 10;
-            for (auto* values : { ageing.get(), coverA.get(), coverB.get(), film.get(), joins.get() })
+            for (auto* values : filmAttributes())
             {
                 values->reserve(Limits::decalVertices);
                 wet.mesh->setVertexAttribArray(index++, values, osg::Array::BIND_PER_VERTEX);
@@ -515,8 +520,9 @@ namespace MWRender
             wet.bounds->box.init();
             wet.indices->resize(indices.size());
             wet.positions->resize(vertices.size());
-            for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get(), ageing.get(),
-                     coverA.get(), coverB.get(), film.get(), joins.get() })
+            for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get() })
+                values->resize(vertices.size());
+            for (auto* values : filmAttributes())
                 values->resize(vertices.size());
             const auto decals = projection.decals();
             // Reconstruct neighbouring UVs relative to the other projection.
@@ -586,12 +592,12 @@ namespace MWRender
                 for (unsigned j = decal.firstIndex; j < decal.firstIndex + decal.indexCount; ++j)
                     (*wet.indices)[j] = static_cast<unsigned short>(decal.first + indices[j]);
             }
-            ageing->dirty();
-            joins->dirty();
-            coverA->dirty();
-            coverB->dirty();
-            film->dirty();
-            stats.wetBytes = wet.finish(stats) + ageing->size() * (4 * sizeof(osg::Vec4f) + sizeof(osg::Vec2f));
+            stats.wetBytes = wet.finish(stats);
+            for (auto* values : filmAttributes())
+            {
+                values->dirty();
+                stats.wetBytes += values->getTotalDataSize();
+            }
         }
 
         void drawDebug(const Simulation& sim, const LiquidRenderer& renderer, LiquidRenderStats& stats)
