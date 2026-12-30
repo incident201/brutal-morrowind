@@ -54,20 +54,20 @@ vec3 pool(vec2 uv, float phase, float flow)
     vec2 axis = vec2(cos(phase), sin(phase));
     if (flow == 0.0)
         return edge(outline(uv, axis));
+    // The thin film is drawn down into a sloping fan. Capillary pinning
+    // keeps a faint, wider wet edge where the original splash stopped.
     float thin = 1.0 - drainage.w;
-    // Let a broad, damp impact fan gather towards the downhill channel.
-    // Only the path actually supported by the surface can extend it.
-    float pinch = smoothstep(-0.27, 0.92, uv.x);
+    float pinch = smoothstep(-0.15, 0.94, uv.x);
     vec2 p = uv;
-    p.y += flow * (0.044 * sin(5.3 * uv.x + phase) + 0.021 * cos(11.1 * uv.x - phase));
-    p.x -= flow * (0.08 + 0.077 * thin);
-    p /= mix(vec2(1.0), vec2(0.88 - 0.11 * thin, 0.94 - (0.58 + 0.14 * thin) * pinch), flow);
+    p.y += flow * (0.055 * sin(4.7 * uv.x + phase) + 0.046 * axis.x);
+    p.x -= flow * (0.08 + 0.12 * thin + 0.13 * axis.y * uv.y
+        + 0.066 * sin(7.5 * uv.y + phase));
+    p /= mix(vec2(1.0), vec2(0.86 - 0.16 * thin, 0.92 - (0.56 + 0.14 * thin) * pinch), flow);
     vec3 sheet = edge(outline(p, axis));
-    float ripple = sin(uv.y * 15.0 + sin(uv.x * 4.0 + phase)) * cos(uv.y * 10.0 - uv.x * 3.0);
-    float density = 0.22 + 0.56 * drainage.w + 0.49 * pinch + 0.09 * ripple;
-    float residue = 1.0 - smoothstep(0.51, 1.07, outline(uv, axis) + 0.05 * ripple);
-    float envelope = 1.0 - 0.77 * smoothstep(0.30, 1.08, sheet.x);
-    sheet.z = max(0.23 * flow * residue, sheet.z * mix(1.0, min(density, 1.0) * envelope, flow));
+    float density = 0.25 + 0.49 * drainage.w + 0.31 * pinch;
+    float residue = 1.0 - smoothstep(0.61, 1.06, outline(uv, axis));
+    float retained = (1.0 - smoothstep(0.55, 1.055, sheet.x)) * density;
+    sheet.z = mix(sheet.z, max(0.19 * residue, retained), flow);
     return sheet;
 }
 
@@ -94,6 +94,8 @@ void main()
     float glow = wetState.y;
     float halfLength = footprint.x;
     bool trail = halfLength > 0.0;
+    float slope = trail ? runoff.z : drainage.x;
+    float grade = trail ? slope : runoff.z;
     float phase = trail ? 0.0 : wetState.w;
     float tip = trail ? footprint.z : 0.0;
     float front = halfLength * mix(1.0, 2.0 * footprint.y - 1.0, tip);
@@ -102,7 +104,7 @@ void main()
     float reach = wetState.z;
     float pooling = 0.0;
     float path = 0.0;
-    float fresh = 0.0;
+    float fresh = 1.0 - smoothstep(0.08, 0.54 + 0.67 * drainage.w, runoff.y);
     float feed = 0.0;
     if (trail)
     {
@@ -117,14 +119,20 @@ void main()
         float stem = (0.205 + 0.19 * drainage.w) * (1.0 + 0.22 * sin(path * 1.15) + 0.14 * cos(path * 1.77));
         // The simulation already tapers the supported width with volume.
         // Keep only small local variations on top of that envelope.
-        float width = 0.71 + 0.17 * drainage.w + 0.079 * sin(path * 0.79) + 0.047 * sin(path * 2.17);
-        stem = mix(stem, mix(width, 0.96, feed), runoff.z);
-        pooling = tip * smoothstep(0.0, 1.0, along) * smoothstep(front - 0.66, front + 0.19, shapeUv.x);
-        reach = stem * mix(wetState.w, 1.0, along) * (1.0 + pooling * (0.11 * fresh - 0.12));
-        uv.y += runoff.z * (0.083 * sin(0.47 * path) + 0.018 * sin(1.94 * path));
+        float width = 0.48 + 0.21 * drainage.w + 0.082 * sin(path * 1.17) + 0.052 * sin(path * 1.98);
+        stem = mix(stem, mix(width, 0.99, feed), runoff.z);
+        pooling = tip * smoothstep(0.0, 1.0, along) * smoothstep(front - 0.77, front + 0.18, shapeUv.x);
+        reach = mix(stem, 0.94, pooling) * mix(wetState.w, 1.0, along);
+        uv.y += runoff.z * (0.126 * sin(0.47 * path) + 0.042 * cos(1.52 * path));
     }
     vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x);
     float d = area.x, aa = area.y, coverage = area.z;
+    if (trail)
+    {
+        float shoulder = 1.0 - smoothstep(0.07, 1.05, d);
+        float density = 0.46 + 0.24 * drainage.w + 0.30 * fresh + 0.17 * feed + 0.10 * pooling;
+        coverage *= mix(1.0, clamp(density, 0.27, 1.0) * (0.44 + 0.56 * shoulder), slope);
+    }
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
     if (!trail)
         rim *= (1.0 - smoothstep(1.0, 1.06, d)) * (1.0 - 0.69 * drainage.x * (1.0 - drainage.w));
@@ -135,11 +143,6 @@ void main()
     opacity = max(0.0, opacity * coverage - covered) / max(0.0001, 1.0 - covered);
     if (trail)
     {
-        // A thin film remains pinned to the surface behind the front.
-        // Taper its cross-section instead of rendering a constant solid tube.
-        float shoulder = 1.0 - smoothstep(0.05, 1.07, d);
-        float density = 0.56 + 0.30 * drainage.w + 0.28 * fresh + 0.12 * feed;
-        opacity *= mix(1.0, min(1.0, density) * (0.27 + 0.73 * shoulder), runoff.z);
         // Different clipped triangles can round the signed distance to
         // opposite sides of zero in distant cells. Share a narrow band
         // across the bisector and contribute only the remaining opacity.
@@ -178,7 +181,7 @@ void main()
         float breakup = 0.64 + 0.34 * sin(uv.y * 8.0 + 1.6 * wave + t * 5.0);
         crest = slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
     }
-    float lip = rim * (0.30 + 0.14 * wave);
+    float lip = rim * (0.30 + 0.14 * wave) * (1.0 - 0.92 * grade);
     N = normalize(N + radial * ((lip + crest * 0.19) * moisture)
         + (T * wave + B * (0.6 - wave)) * (0.037 * moisture));
     float fresnel = pow(1.0 - max(0.0, dot(N,V)), 4.0);
@@ -202,36 +205,32 @@ void main()
         float glancing = 1.0 - smoothstep(0.0, 0.32 + aa, abs(uv.y / reach - 0.54));
         sheen += glancing * (0.13 + glimmer * 0.55) * (1.0 - 0.48 * pooling);
     }
-    else if (drainage.x > 0.0)
+    if (slope > 0.0)
     {
-        // A few broken glints along the film. Warp the local slopes with
-        // two different scales so they do not form parallel stripes.
-        float ripple = sin(uv.y * 10.1 + 1.2 * phase + 2.3 * wave);
-        float bend = sin(uv.x * 6.7 + 2.1 * ripple + phase);
-        float ridge = sin(uv.y * 16.0 + 2.7 * bend + 3.2 * dot(B, V) - phase);
-        float catchLight = smoothstep(0.52, 1.0, ridge) * smoothstep(0.04, 0.91, glimmer + 0.29 * ripple);
-        sheen += drainage.x * (0.034 + 0.47 * catchLight) * (1.0 - smoothstep(0.48, 1.06, d));
+        // A draining film reflects in the direction of its local slope.
+        // Leave the pinned edge matt as the thickness falls away.
+        float shoulder = uv.y + 0.103 * wave + 0.15 * dot(B, V);
+        float tilt = uv.x + 0.37 * shoulder + 0.25 * dot(T, V);
+        float lobe = 1.0 - smoothstep(0.0, 0.22, abs(tilt - 0.30));
+        float facet = 1.0 - smoothstep(0.0, 0.34, abs(shoulder - 0.17));
+        float glancing = 0.04 + 0.56 * lobe * facet * (1.0 - smoothstep(0.28, 0.81, d));
+        sheen = mix(sheen, trail ? sheen * 0.76 : glancing, slope);
     }
-    sheen *= 1.0 - 0.78 * min(glow, 1.0);
+    sheen *= 1.0 - 0.57 * min(glow, 1.0);
     float highlight = trail ? 1.0 : mix(0.25, 1.0, smoothstep(0.012, 0.095, footprint.y));
     color += (min(vec3(1.2), specular * (1.35 * optics.x)) * highlight
         + reflection * (0.048 + (0.85 * fresnel + sheen) * optics.x)) * moisture;
     float thickness = 0.82 + 0.15 * wave;
     if (trail)
-    {
-        float channel = 1.0 - smoothstep(0.0, 0.57, abs(uv.y / reach + 0.27 * sin(0.58 * path)));
-        float fluid = 0.38 + 0.37 * fresh + 0.08 * feed + drainage.w * 0.25;
-        fluid += 0.34 * channel + 0.10 * sin(0.54 * path + 3.2 * uv.y) - 0.045 * cos(1.05 * path);
         thickness += 0.19 * pooling - 0.12 * (1.0 - pooling) * (0.5 - wave);
-        thickness = mix(thickness, fluid + 0.11 * pooling * fresh, runoff.z);
-    }
-    else
-    {
-        float vertical = smoothstep(-0.44, 0.43, uv.x);
-        float channels = sin(uv.y * 21.0 + 1.8 * wave + phase) * cos(uv.x * 6.0 - phase);
-        thickness *= mix(1.0, 0.52 + 0.52 * vertical + 0.19 * channels, drainage.x);
-    }
-    thickness *= 1.0 - 0.62 * smoothstep(0.23, 1.0, d);
+    // Both sides of a join use one local thickness field. Only a
+    // freshly supplied front stays full once gravity drains the film.
+    float envelope = trail ? 1.0 : smoothstep(-0.57, 0.59, uv.x);
+    float retained = (0.38 + 0.24 * drainage.w) * (0.34 + 0.66 * envelope);
+    float film = mix(retained, 0.88, fresh) + 0.14 * pooling;
+    float centre = 1.0 - smoothstep(0.32, 1.0, d);
+    thickness *= 0.38 + 0.62 * centre;
+    thickness = mix(thickness, film * (0.46 + 0.54 * centre), slope);
     color += tint.rgb * optics.y + vec3(1.47, 0.39 + 0.10 * thickness, 0.038) * glow * thickness;
 #elif @liquidPass == 2
     vec4 mask = texture2D(liquidMask, shapeUv * 0.5 + 0.5, -0.75);
