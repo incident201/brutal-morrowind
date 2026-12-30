@@ -156,8 +156,13 @@ namespace Liquid
             mCounters.dispersed += mist;
             spray(c, parent, energy, density);
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
-            const unsigned target = std::clamp(
-                int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f))), 0, int(Limits::children));
+            // The number of resolved splashes must not grow with the number
+            // of sub-portions used to draw a thin jet. For small amounts use
+            // a near-linear response, retaining any unresolved mass locally.
+            const float sizeFactor = std::min(1.f, std::sqrt(c.volume / 52.f));
+            const unsigned target
+                = std::clamp(int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f) * sizeFactor)), 0,
+                    int(Limits::children));
             Random rng{ mix(parent.seed ^ 0x9ca5e3u) };
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
             for (unsigned i = 0; i < target && available >= min; ++i)

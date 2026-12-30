@@ -106,7 +106,13 @@ namespace Liquid
             mCounters.deposited -= amount;
             mCounters.dispersed += amount;
         };
-        if (d.small && (c.volume < .024f || detail(c.point, size) < .16f))
+        // Thin out only low-volume secondary marks under sustained load.
+        // Decisions are local to the hit, independent of the projection queue.
+        const float pressure = float(mMarks.size()) / Limits::marks;
+        const float odds = std::clamp(c.volume * .95f, .12f, 1.f) * std::clamp((1.f - pressure) * 1.5f, .08f, 1.f);
+        const bool cull = c.generation && options.quality == Quality::Auto
+            && float(mix(d.seed ^ 0x116c24d1u) >> 8) * (1.f / 16777216.f) > odds;
+        if (d.small && (cull || c.volume < .024f || detail(c.point, size) < .16f))
         {
             ++mCounters.skippedMarks;
             discard(c.volume);
@@ -117,7 +123,7 @@ namespace Liquid
             if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
                 return false;
             const Vec delta = p.point - c.point;
-            const float width = std::min(.06f * meter, .38f * p.size + .24f * size);
+            const float width = std::min(.06f * meter, (d.small ? .78f : .38f) * p.size + .24f * size);
             if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter
                 || (p.material != d.material && *p.material != m))
                 return false;
@@ -166,7 +172,7 @@ namespace Liquid
                 break;
             }
             // Only neighbours in a short impact history are merge candidates.
-            const auto count = std::min<std::size_t>(mMarks.size(), 16);
+            const auto count = std::min<std::size_t>(mMarks.size(), 128);
             for (std::size_t i = 0; i < count; ++i)
                 if (merge(mMarks[mMarks.size() - i - 1]))
                     return;
@@ -228,6 +234,13 @@ namespace Liquid
         Vec downhill = tangent(Vec(0, 0, -1), n);
         const float grade = downhill.normalize();
         const float speed = m.flowSpeed * meter * (1 - .49f * m.viscosity) * (1 - .18f * m.adhesion);
+        // A small pinned lateral variation follows the local tangent and
+        // disappears entirely on a level surface or without gravity.
+        const float phase = float(mix(p.seed) & 255) * .02454f;
+        const float drift = (.06f + .11f * m.adhesion) * std::sin(phase + 13.f * p.distance / meter)
+            + .042f * std::sin(phase * 2 + 25.f * p.distance / meter);
+        downhill += (n ^ downhill) * drift;
+        downhill.normalize();
         const Vec target = grade > .021f ? downhill * (speed * std::min(1.f, std::sqrt(grade * m.gravity))) : Vec{};
         const float damping = 5.f + 8.f * m.viscosity;
         const float h = std::min(dt, age);
