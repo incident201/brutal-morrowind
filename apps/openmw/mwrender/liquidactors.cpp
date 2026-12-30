@@ -44,6 +44,7 @@ namespace MWRender
     {
         mParts.reserve(maxParts);
         mFaces.reserve(maxFaces);
+        mBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
     }
 
     void LiquidActors::reset()
@@ -53,6 +54,7 @@ namespace MWRender
         mRegionCount = mTargetCount = 0;
         mParts.clear();
         mFaces.clear();
+        mBlocks.clear();
     }
 
     void LiquidActors::gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
@@ -169,6 +171,9 @@ namespace MWRender
         part.first = mFaces.size();
         drawable->accept(sink);
         part.count = mFaces.size() - part.first;
+        part.firstBlock = mBlocks.size();
+        appendBlockBounds(std::span(mFaces).subspan(part.first), mBlocks);
+        part.blockCount = mBlocks.size() - part.firstBlock;
         costs.poseFaces += part.count;
     }
 
@@ -228,16 +233,17 @@ namespace MWRender
                     ++costs.poseReused;
                 if (!part.count)
                     continue;
-                if (costs.poseChecks + part.count > 262144)
+                if (costs.poseCandidates + part.count > 262144)
                 {
                     ++costs.poseLimit;
                     return;
                 }
-                costs.poseChecks += part.count;
+                costs.poseCandidates += part.count;
                 const auto faces = std::span(mFaces).subspan(part.first, part.count);
+                const auto blocks = std::span(mBlocks).subspan(part.firstBlock, part.blockCount);
                 const auto origin = part.matrix.getTrans();
                 const Vec start = osg::Vec3d(from) - origin;
-                const auto contact = intersectMesh(faces, start, start + delta, size);
+                const auto contact = intersectMesh(faces, start, start + delta, size, blocks, &costs.poseChecks);
                 if (contact && contact->fraction <= fraction)
                 {
                     fraction = contact->fraction;

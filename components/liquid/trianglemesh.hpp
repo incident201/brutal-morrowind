@@ -23,7 +23,11 @@ namespace Liquid
     };
 
     osg::BoundingBox sweptBox(const Vec& from, const Vec& to, float size);
-    std::optional<Intersection> intersectMesh(
-        std::span<const Triangle> faces, const Vec& from, const Vec& to, float size);
+    // Consecutive triangles in a skinned part usually share vertices. Store
+    // one cheap bound per run, preserving the original face and hit order.
+    constexpr unsigned trianglesPerBlock = 16;
+    void appendBlockBounds(std::span<const Triangle> faces, std::vector<osg::BoundingBox>& blocks);
+    std::optional<Intersection> intersectMesh(std::span<const Triangle> faces, const Vec& from, const Vec& to,
+        float size, std::span<const osg::BoundingBox> blocks = {}, unsigned* checks = nullptr);
 }
 #endif

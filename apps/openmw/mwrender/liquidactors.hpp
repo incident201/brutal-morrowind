@@ -39,6 +39,7 @@ namespace MWRender
             osg::Matrixd matrix;
             osg::BoundingBox bounds;
             unsigned first = 0, count = 0;
+            unsigned firstBlock = 0, blockCount = 0;
         };
         static constexpr unsigned maxParts = 512, maxFaces = 24576;
         std::array<osg::BoundingBox, 16> mRegions;
@@ -46,6 +47,7 @@ namespace MWRender
         unsigned mRegionCount = 0, mTargetCount = 0;
         std::vector<Part> mParts;
         std::vector<Liquid::Triangle> mFaces;
+        std::vector<osg::BoundingBox> mBlocks;
 
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);

@@ -24,6 +24,44 @@ namespace Liquid
             }
             return true;
         }
+
+        template <class Visit>
+        void candidates(std::span<const Triangle> faces, const osg::BoundingBox& bounds,
+            std::span<const osg::BoundingBox> blocks, unsigned* checks, Visit visit)
+        {
+            const auto test = [&](std::span<const Triangle> span) {
+                if (checks)
+                    *checks += span.size();
+                for (const auto& t : span)
+                    if (overlaps(t, bounds))
+                        visit(t);
+            };
+            if (blocks.size() != (faces.size() + trianglesPerBlock - 1) / trianglesPerBlock)
+                return test(faces);
+            for (const auto& block : blocks)
+            {
+                const auto n = std::min<std::size_t>(faces.size(), trianglesPerBlock);
+                if (block.intersects(bounds))
+                    test(faces.first(n));
+                faces = faces.subspan(n);
+            }
+        }
+    }
+
+    void appendBlockBounds(std::span<const Triangle> faces, std::vector<osg::BoundingBox>& blocks)
+    {
+        while (!faces.empty())
+        {
+            const auto n = std::min<std::size_t>(faces.size(), trianglesPerBlock);
+            auto& box = blocks.emplace_back();
+            for (const auto& t : faces.first(n))
+            {
+                box.expandBy(t.a);
+                box.expandBy(t.b);
+                box.expandBy(t.c);
+            }
+            faces = faces.subspan(n);
+        }
     }
 
     osg::BoundingBox sweptBox(const Vec& from, const Vec& to, float size)
@@ -36,8 +74,8 @@ namespace Liquid
         return box;
     }
 
-    std::optional<Intersection> intersectMesh(
-        std::span<const Triangle> faces, const Vec& from, const Vec& to, float size)
+    std::optional<Intersection> intersectMesh(std::span<const Triangle> faces, const Vec& from, const Vec& to,
+        float size, std::span<const osg::BoundingBox> blocks, unsigned* checks)
     {
         const auto bounds = sweptBox(from, to, size);
         const auto start = toJolt<JPH::Vec3>(from);
@@ -46,10 +84,7 @@ namespace Liquid
         {
             const Triangle* first = nullptr;
             float fraction = 1.f;
-            for (const auto& t : faces)
-            {
-                if (!overlaps(t, bounds))
-                    continue;
+            candidates(faces, bounds, blocks, checks, [&](const Triangle& t) {
                 const float f = JPH::RayTriangle(
                     start, motion, toJolt<JPH::Vec3>(t.a), toJolt<JPH::Vec3>(t.b), toJolt<JPH::Vec3>(t.c));
                 if (f >= 0 && f <= fraction)
@@ -57,7 +92,7 @@ namespace Liquid
                     fraction = f;
                     first = &t;
                 }
-            }
+            });
             if (!first)
                 return {};
             Vec normal = (first->b - first->a) ^ (first->c - first->a);
@@ -79,9 +114,9 @@ namespace Liquid
         settings.mReturnDeepestPoint = true;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         JPH::CastSphereVsTriangles tester(cast, settings, unit, JPH::Mat44::sIdentity(), {}, collector);
-        for (const auto& t : faces)
-            if (overlaps(t, bounds))
-                tester.Cast(toJolt<JPH::Vec3>(t.a), toJolt<JPH::Vec3>(t.b), toJolt<JPH::Vec3>(t.c), 7, {});
+        candidates(faces, bounds, blocks, checks, [&](const Triangle& t) {
+            tester.Cast(toJolt<JPH::Vec3>(t.a), toJolt<JPH::Vec3>(t.b), toJolt<JPH::Vec3>(t.c), 7, {});
+        });
         if (!collector.HadHit())
             return {};
         const auto& hit = collector.mHit;

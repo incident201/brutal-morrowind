@@ -47,4 +47,33 @@ namespace
         EXPECT_FALSE(intersectMesh({ &shifted, 1 }, { 52, 5, 0 }, { 20, 5, 0 }, 2.f));
         EXPECT_TRUE(intersectMesh({ &shifted, 1 }, { 52, 29, 0 }, { 20, 29, 0 }, 2.f));
     }
+
+    TEST(LiquidMesh, BlockFilterPreservesFirstHitAndPartialTail)
+    {
+        std::vector<Triangle> triangles;
+        std::vector<osg::BoundingBox> blocks;
+        for (int i = -61; i < 62; ++i)
+        {
+            const Vec offset(i % 3, 5.f * i, 0);
+            const auto& t = geometry[0];
+            triangles.push_back({ t.a + offset, t.b + offset, t.c + offset });
+        }
+        appendBlockBounds(triangles, blocks);
+        for (float r : { 0.f, .2f, 1.5f })
+            for (float y = -312.f; y < 322.f; y += 1.25f)
+            {
+                const Vec from(0, y, 0), to(90, y + .5f, 1);
+                unsigned checks = 0;
+                const auto direct = intersectMesh(triangles, from, to, r);
+                const auto filtered = intersectMesh(triangles, from, to, r, blocks, &checks);
+                EXPECT_LE(checks, 2 * trianglesPerBlock);
+                ASSERT_EQ(bool(direct), bool(filtered));
+                if (direct)
+                {
+                    EXPECT_EQ(direct->point, filtered->point);
+                    EXPECT_EQ(direct->normal, filtered->normal);
+                    EXPECT_EQ(direct->fraction, filtered->fraction);
+                }
+            }
+    }
 }
