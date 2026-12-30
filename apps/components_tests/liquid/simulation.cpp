@@ -154,6 +154,26 @@ namespace
         EXPECT_LE(s.links().size(), Limits::links);
     }
 
+    TEST(Liquid, FlightSpeedAndViscosityControlFirstSeparation)
+    {
+        const auto count = [](float speed, std::string_view material) {
+            Simulation sim;
+            auto e = shot(Shape::Blob, material);
+            e.velocity.set(speed * meter, 0, 0);
+            sim.emit(e);
+            for (int i = 0; i < 10; ++i)
+            {
+                sim.beginFrame();
+                sim.advance(Plane{}, .005f);
+                balanced(sim);
+            }
+            return sim.links().size();
+        };
+        EXPECT_EQ(count(10, "water"), 1);
+        EXPECT_EQ(count(1, "water"), 0);
+        EXPECT_EQ(count(10, "viscous"), 0);
+    }
+
     TEST(Liquid, ControlledBreakupAndReuse)
     {
         Simulation s;

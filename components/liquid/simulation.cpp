@@ -458,8 +458,14 @@ namespace Liquid
     {
         const auto& m = *d.material;
         if (!options.deformation || d.kind != Kind::Blob || d.volume < 8.f || d.splits >= 3 || m.breakup <= 0
-            || d.stretch < 1.f + .68f * (1.f - m.breakup)
-            || d.age < (.04f + .13f * m.viscosity + .06f * (1 - m.breakup)) * (d.splits + 1))
+            || d.stretch < 1.f + .68f * (1.f - m.breakup))
+            return;
+
+        // A fast, already stretched sheet develops a neck sooner.
+        // Use the deformation, not the number of frames since emission.
+        const float extension = std::min(1.5f, d.stretch - 1.f) * (1.f - m.viscosity) * m.breakup;
+        const float delay = .04f + .13f * m.viscosity + .06f * (1 - m.breakup);
+        if (d.age * (1.f + 1.75f * extension) < delay * (d.splits + 1))
             return;
 
         Random rng{ mix(d.seed + 17 * d.splits) };
@@ -472,7 +478,8 @@ namespace Liquid
         const Vec direction = side * rng.between(-1.f, 1.f) + up * rng.between(-1.f, 1.f);
         Emission tail;
         tail.position = d.position;
-        tail.velocity = Vec(d.velocity) * rng.between(.74f, .91f) + direction * (Constants::UnitsPerMeter * .65f);
+        tail.velocity = Vec(d.velocity) * rng.between(.74f, .91f)
+            + direction * (Constants::UnitsPerMeter * (.65f + .83f * extension));
         tail.volume = amount * std::pow(std::min(1.f, m.maxRadius / r), 3.f);
         tail.layer = d.layer;
         tail.material = d.material;
