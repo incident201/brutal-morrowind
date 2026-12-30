@@ -53,6 +53,7 @@ namespace MWRender
         osg::ref_ptr<osg::Group> mParent;
         osg::ref_ptr<osg::Program> mDropProgram, mSheetProgram, mSprayProgram, mWetProgram, mDebugProgram;
         osg::ref_ptr<osg::Texture2D> mMask;
+        int mOpaqueDepthUnit, mOpaqueColorUnit;
         std::array<std::unique_ptr<Frame>, 3> mFrames;
         unsigned mCurrent = 0;
         bool mVisible = false;

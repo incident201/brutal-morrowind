@@ -123,6 +123,7 @@ namespace Liquid
         std::optional<Layer> layerOverride;
         Debug debug = Debug::Off;
         bool collision = true, deformation = true, secondary = true, surface = true, decals = true, render = true;
+        bool refraction = true;
     };
 
     struct Emission

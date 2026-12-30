@@ -372,6 +372,7 @@ namespace MWRender
                                      film = new osg::Vec4Array;
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
         osg::ref_ptr<osg::Uniform> layer = new osg::Uniform("liquidLayer", -1.f);
+        osg::ref_ptr<osg::Uniform> refraction = new osg::Uniform("liquidRefraction", true);
         Id wetRevision = 0;
         std::vector<Order> ordered;
         std::vector<Vec> sprayPoints;
@@ -392,6 +393,12 @@ namespace MWRender
             root->setName("Liquid");
             root->setNodeMask(Mask_Effect);
             root->addCullCallback(new SceneUtil::LightListCallback);
+            // PerViewUniformStateUpdater binds the main camera's resolved
+            // opaque buffers for this traversal, including after a resize.
+            auto* sceneState = root->getOrCreateStateSet();
+            sceneState->addUniform(new osg::Uniform("opaqueDepthTex", renderer.mOpaqueDepthUnit));
+            sceneState->addUniform(new osg::Uniform("opaqueColorTex", renderer.mOpaqueColorUnit));
+            sceneState->addUniform(refraction);
             if (drops.instanced)
             {
                 drops.sphere();
@@ -573,6 +580,10 @@ namespace MWRender
                 const float shape = e.index ? (decal.continued ? -decal.startWidth : decal.startWidth) : phase;
                 const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, shape);
                 const float extent = e.index ? decal.halfLength / size : -size / meter;
+                // Mean depth in world units. The optical model handles the
+                // advancing front and the draining portion in the shader.
+                const float depth = std::min(.012f * meter,
+                    static_cast<float>(spot.volume * (meter * meter * meter * 1e-6) / (pi * size * size)));
                 for (unsigned j = decal.first; j < decal.first + decal.count; ++j)
                 {
                     const auto& v = vertices[j];
@@ -584,7 +595,7 @@ namespace MWRender
                     (*wet.offsets)[j].set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
                     (*ageing)[j] = ages;
                     (*joins)[j].set(e.index ? (v.position - e.from) * decal.startPlane : decal.drainage,
-                        e.index ? (spot.point - v.position) * decal.endPlane : 0.f, a.drainage, b.drainage);
+                        e.index ? (spot.point - v.position) * decal.endPlane : depth, a.drainage, b.drainage);
                     (*coverA)[j] = a.at(v.position);
                     (*coverB)[j] = b.at(v.position);
                     (*film)[j] = state;
@@ -704,6 +715,7 @@ namespace MWRender
             LiquidRenderStats& stats)
         {
             auto start = Clock::now();
+            refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
             fillWet(sim, projection, stats);
             stats.wetMs = elapsed(start);
             start = Clock::now();
@@ -751,6 +763,8 @@ namespace MWRender
         mStats.instanced
             = gl.glVertexAttribDivisor && gl.glDrawElementsInstanced && !std::getenv("BRUTAL_LIQUID_FORCE_QUADS");
         auto& shaders = scene.getShaderManager();
+        mOpaqueDepthUnit = shaders.reserveGlobalTextureUnits(Shader::ShaderManager::Slot::OpaqueDepthTexture);
+        mOpaqueColorUnit = shaders.reserveGlobalTextureUnits(Shader::ShaderManager::Slot::OpaqueColorTexture);
         auto layout = shaders.getProgramTemplate() ? Shader::ShaderManager::cloneProgram(shaders.getProgramTemplate())
                                                    : osg::ref_ptr<osg::Program>(new osg::Program);
         layout->addBindAttribLocation("liquidOffset", 6);

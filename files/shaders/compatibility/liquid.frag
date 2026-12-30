@@ -14,12 +14,66 @@ varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
 #if @liquidPass == 4
+#include "lib/view/depth.glsl"
+
+uniform bool liquidRefraction;
+uniform mat4 projectionMatrix;
+
+// Project a displacement in view space onto the resolved opaque scene.
+vec2 pixelScale()
+{
+    return 0.5 * screenRes * vec2(projectionMatrix[0][0], projectionMatrix[1][1]) / max(near, -viewPos.z);
+}
+
+vec2 displace(vec3 ray, vec2 scale)
+{
+    return (ray.xy - ray.z * viewPos.xy / viewPos.z) * scale;
+}
+
+// The scene colour already includes fog. Only the part transmitted by
+// the liquid replaces the unfiltered background in source-over blending.
+vec4 transmit(vec4 lit, vec4 light)
+{
+    float pass = 1.0 - lit.a;
+    float alpha = lit.a + pass * light.a;
+    return vec4((lit.rgb * lit.a + pass * light.rgb) / max(0.0001, alpha), alpha);
+}
+#endif
+#if @liquidPass == 4
 varying vec4 wetState;
 varying vec4 footprint;
 varying vec4 coverA;
 varying vec4 coverB;
 varying vec4 drainage;
-varying vec3 runoff;
+varying vec4 runoff;
+
+// Always fetch at texel centres. A colour filtered across a depth edge
+// could otherwise bring part of a nearby actor into the wet surface.
+vec4 filmTap(vec2 offset, vec2 dz)
+{
+    vec2 uv = (gl_FragCoord.xy + offset) / screenRes;
+    float z = linearizeDepth(sampleOpaqueDepthTex(uv).r, near, far);
+    float error = abs(z + viewPos.z + dot(dz, offset));
+    float weight = 1.0 - smoothstep(0.32, 0.82, error);
+    return vec4(sampleOpaqueColorTex(uv).rgb, 1.0) * weight;
+}
+
+vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz)
+{
+    vec2 scale = pixelScale();
+    float amount = smoothstep(0.08, 0.79, height * scale.y) * min(0.82, 2.0 * lit.a);
+    if (amount < 0.01 || isReflection || !liquidRefraction)
+        return lit;
+
+    // Intersect the refracted ray with the receiver. A short four-tap
+    // filter spreads transmitted light around the point of incidence.
+    vec3 ray = refract(-V, N, 0.75);
+    vec2 offset = displace(ray * (height / max(0.20, -dot(ray, plane))), scale);
+    vec2 w = clamp(0.5 + 0.25 * offset, vec2(0.0), vec2(1.0));
+    vec4 a = mix(filmTap(vec2(-2, -2), dz), filmTap(vec2(2, -2), dz), w.x);
+    vec4 b = mix(filmTap(vec2(-2, 2), dz), filmTap(vec2(2, 2), dz), w.x);
+    return transmit(lit, amount * mix(a, b, w.y));
+}
 
 // Evaluate smooth angular harmonics without a seam at +/- pi. A pool has
 // a few broad lobes. A tiny bead needs a much simpler, rounded silhouette.
@@ -159,6 +213,7 @@ void main()
     N = normalize(N);
     if (dot(N,V) < 0.0)
         N = -N;
+    vec3 plane = N;
     // Derive the local basis from projected coordinates, including slopes.
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
     vec2 st1 = dFdx(shapeUv), st2 = dFdy(shapeUv);
@@ -302,5 +357,14 @@ void main()
     color += tint.rgb * optics.y;
     color += vec3(1.35, 0.39, 0.045) * optics.z;
 #endif
-    gl_FragData[0] = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
+    vec4 lit = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
+#if @liquidPass == 4
+    // The projected UV metric gives the current channel width in world units.
+    // A spreading pool instead distributes its volume over the wetted area.
+    float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
+    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.w * min(3.0, 1.0 / (reach * reach));
+    float height = depth * moisture * thickness;
+    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z));
+#endif
+    gl_FragData[0] = lit;
 }

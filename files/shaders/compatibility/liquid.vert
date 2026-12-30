@@ -27,7 +27,7 @@ varying vec4 footprint;
 varying vec4 coverA;
 varying vec4 coverB;
 varying vec4 drainage;
-varying vec3 runoff;
+varying vec4 runoff;
 
 // All vertices of a footprint share these clocks. A covering footprint
 // keeps its own birth and last wetting, even when the stream moves away.
@@ -136,7 +136,7 @@ void main()
     drainage.y = drain(liquidJoins.z, liquidFilm.x);
     drainage.z = drain(liquidJoins.w, liquidFilm.y);
     drainage.w = smoothstep(0.08, 0.92, liquidFilm.z);
-    runoff = vec3(liquidTime - liquidOffset.z, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)));
+    runoff = vec4(liquidTime - liquidOffset.z, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)), liquidJoins.y);
     bool tip = liquidAgeing.w >= 0.0;
     if (liquidAxis.w > 0.0)
     {

@@ -56,6 +56,20 @@ namespace
         EXPECT_FALSE(Experiment::help("set").empty());
     }
 
+    TEST(LiquidCommands, RefractionOnlyChangesTheView)
+    {
+        Experiment x;
+        x.execute("throw 250 10", straight);
+        const auto initial = x.execute("show", straight);
+        EXPECT_TRUE(x.simulation().options.refraction);
+        x.execute("refraction off", straight);
+        EXPECT_FALSE(x.simulation().options.refraction);
+        EXPECT_THROW(x.execute("refraction none", straight), std::invalid_argument);
+        x.execute("refraction on", straight);
+        EXPECT_EQ(x.execute("show", straight), initial);
+        EXPECT_EQ(x.pending(), 1);
+    }
+
     TEST(LiquidCommands, PausedSnapshotAndReplay)
     {
         Experiment x;
