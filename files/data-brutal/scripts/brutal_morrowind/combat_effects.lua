@@ -365,9 +365,10 @@ interface.adjustDamageForDifficulty = function(attack, defendant)
     end
     if attack.brutalWristContact and settings.get('dismemberment') and not ground
         and not attack.brutalWeak and not attack.brutalShieldRush and not attack.brutalBash
-        and not attack.brutalKick and (powered or not attack.brutalPowered) then
+        and not attack.brutalKick then
         local key = attack.brutalCharged and 'normalDismembermentChance' or 'fastAttackDismembermentChance'
-        attack.brutalWristChance = powered and 100 or settings.get(key)
+        local poweredFinisher = attack.brutalPowered and settings.get('finisherEnabled') and settings.get('adrenalineEnabled')
+        attack.brutalWristChance = poweredFinisher and 100 or settings.get(key)
     end
 end
 
@@ -498,17 +499,28 @@ return {
             reportDamagingHit(attack, data)
             if attack.sourceType == 'ranged' then
                 flushPendingLethalBlood()
+                if data.aliveBefore and data.deadAfter and attack.brutalPowered and attack.brutalPoweredResisted
+                    and attack.successful and not attack.brutalBlocked
+                    and attack.attacker and attack.attacker:isValid() then
+                    attack.attacker:sendEvent('BrutalFinisherConfirmed', {
+                        target=self, weapon=attack.weapon, sourceType=attack.sourceType,
+                        successful=true, targetWasAlive=true, deadAfter=true,
+                        wristsSevered=false, powered=true, resisted=true,
+                        healthDamage=data.actualHealthDamage, attackId=data.attackId,
+                    })
+                end
                 return
             end
             -- Notify from this native damage action, never from a delayed sample
             -- that could accidentally attribute a later death to this attack.
-            if data.aliveBefore and (data.deadAfter or data.wristsSevered) and attack.brutalPowered and not attack.brutalPoweredResisted
+            if data.aliveBefore and (data.deadAfter or data.wristsSevered) and attack.brutalPowered
                 and attack.successful and not attack.brutalBlocked
                 and attack.attacker and attack.attacker:isValid() then
                 attack.attacker:sendEvent('BrutalFinisherConfirmed', {
                     target=self, weapon=attack.weapon, sourceType=attack.sourceType,
                     successful=true, targetWasAlive=true, deadAfter=data.deadAfter == true,
                     wristsSevered=data.wristsSevered == true, powered=true,
+                    resisted=attack.brutalPoweredResisted == true,
                     healthDamage=data.actualHealthDamage, attackId=data.attackId,
                 })
             end
