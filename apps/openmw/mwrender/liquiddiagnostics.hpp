@@ -1,0 +1,53 @@
+#ifndef OPENMW_MWRENDER_LIQUIDDIAGNOSTICS_H
+#define OPENMW_MWRENDER_LIQUIDDIAGNOSTICS_H
+
+#include <chrono>
+#include <fstream>
+#include <string>
+
+namespace Liquid
+{
+    class Experiment;
+    class Projection;
+    struct Aim;
+}
+
+namespace MWRender
+{
+    struct LiquidRenderStats;
+
+    struct LiquidCosts
+    {
+        double simulation = 0, projection = 0, total = 0;
+        unsigned probes = 0, meshLimits = 0;
+    };
+
+    // Optional measurement client. No file queries, string formatting or UI
+    // calls during normal simulation unless explicitly enabled.
+    class LiquidDiagnostics
+    {
+    public:
+        LiquidDiagnostics();
+        ~LiquidDiagnostics();
+        void activated();
+        void reset();
+        bool tracing() const { return mFrames.is_open() || mEvents.is_open(); }
+        std::string timing() const;
+        void frame(unsigned frame, float dt, bool paused, float scale, const Liquid::Aim& view,
+            const Liquid::Experiment& experiment, const Liquid::Projection& projection, const LiquidRenderStats& render,
+            LiquidCosts costs);
+        void hide();
+
+    private:
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point mCreated = Clock::now(), mLast{}, mLastOverlay{};
+        std::ofstream mFrames, mEvents;
+        double mOnMs = 0, mPeakMs = 0;
+        LiquidCosts mCosts;
+        bool mShowing = false;
+
+        void overlay(const Liquid::Experiment& experiment, const Liquid::Projection& projection,
+            const LiquidRenderStats& render, float scale);
+    };
+}
+#endif
