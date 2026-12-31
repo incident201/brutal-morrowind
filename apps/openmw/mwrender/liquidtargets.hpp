@@ -5,6 +5,7 @@
 
 #include <osg/Matrixd>
 #include <osg/Node>
+#include <osg/observer_ptr>
 
 #include "../mwphysics/raycasting.hpp"
 
@@ -20,7 +21,7 @@ namespace MWRender
     struct LiquidCosts;
 
     // All nodes and world handles are borrowed inside one update. Only a
-    // bounded copy of near-field posed triangles can survive to the next.
+    // bounded copy of near-field triangles and weak resting bounds survive.
     class LiquidTargets
     {
     public:
@@ -36,6 +37,13 @@ namespace MWRender
             LiquidCosts& costs);
 
     private:
+        struct RestingBounds
+        {
+            osg::observer_ptr<const osg::Node> skeleton;
+            osg::Matrixd matrix;
+            unsigned pose = 0, cull = 0;
+            osg::BoundingBox bounds;
+        };
         struct Target
         {
             const osg::Node* root;
@@ -46,6 +54,7 @@ namespace MWRender
             bool prepared = false;
             unsigned first = 0, count = 0;
             osg::BoundingBox bounds{};
+            const ActorAnimation* sleeping = nullptr;
         };
         struct Part
         {
@@ -64,10 +73,12 @@ namespace MWRender
             std::uintptr_t key;
             osg::Vec3d origin;
             unsigned first, count, firstBlock, blockCount;
+            osg::BoundingBox bounds;
         };
         static constexpr unsigned maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
         std::array<osg::BoundingBox, 16> mRegions;
         std::array<Target, 48> mTargets;
+        std::array<RestingBounds, 64> mResting;
         std::array<osg::BoundingBox, 8> mItemRegions;
         std::array<MWWorld::ConstPtr, maxItems> mItems;
         unsigned mItemRegionCount = 0, mItemCount = 0;

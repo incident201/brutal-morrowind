@@ -13,6 +13,7 @@
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/skeleton.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
@@ -87,19 +88,24 @@ namespace MWRender
         mHistory.clear();
         mOldFaces.clear();
         mOldBlocks.clear();
+        for (auto& entry : mResting)
+            entry.skeleton = nullptr;
     }
 
     void LiquidTargets::finishFrame()
     {
-        forget();
+        mHistory.clear();
+        mOldFaces.clear();
+        mOldBlocks.clear();
         for (auto& target : std::span(mTargets).first(mTargetCount))
         {
             for (auto& part : std::span(mParts).subspan(target.first, target.count))
                 if (part.tracked)
                     mHistory.push_back({ target.id, part.key, part.matrix.getTrans(), part.first, part.count,
-                        part.firstBlock, part.blockCount });
+                        part.firstBlock, part.blockCount, part.bounds });
             target.root = nullptr;
             target.split = nullptr;
+            target.sleeping = nullptr;
         }
         if (!mHistory.empty())
         {
@@ -226,6 +232,7 @@ namespace MWRender
                 break;
             }
             const ActorAnimation* split = nullptr;
+            const ActorAnimation* sleeping = nullptr;
             if (candidate.ragdoll)
             {
                 const auto* animation
@@ -234,9 +241,28 @@ namespace MWRender
                     continue;
                 if (animation && animation->requiresActiveRagdollBounds())
                     split = animation;
+                else if (animation && animation->isRagdollAsleep() && animation->getSkeleton())
+                    sleeping = animation;
             }
-            mTargets[mTargetCount++] = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor,
-                actor == player, split };
+            auto& target = mTargets[mTargetCount++];
+            target = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor, actor == player,
+                split };
+            if (sleeping)
+            {
+                target.sleeping = sleeping;
+                const auto* skeleton = sleeping->getSkeleton();
+                const auto& last = mResting[target.id % mResting.size()];
+                // This is a conservative culling hint only. The intersection
+                // still uses this frame's meshes, never a frozen collider.
+                if (last.skeleton.get() == skeleton && last.pose == skeleton->getPoseVersion()
+                    && last.cull == skeleton->getCullCacheVersion())
+                {
+                    osg::Matrixd local;
+                    node->computeLocalToWorldMatrix(local, nullptr);
+                    if (last.matrix == local)
+                        target.bounds = last.bounds;
+                }
+            }
         }
     }
 
@@ -302,11 +328,24 @@ namespace MWRender
     void LiquidTargets::prepare(Target& target, LiquidCosts& costs)
     {
         target.first = mParts.size();
+        const unsigned before = costs.poseLimit;
         visit(*target.root, osg::Matrixd::identity(), costs, LiquidRegions(target.split));
         target.count = mParts.size() - target.first;
+        target.bounds.init();
         for (const auto& part : std::span(mParts).subspan(target.first))
             target.bounds.expandBy(part.bounds);
         target.prepared = true;
+        if (target.sleeping && target.count && costs.poseLimit == before)
+        {
+            auto& last = mResting[target.id % mResting.size()];
+            const auto* skeleton = target.sleeping->getSkeleton();
+            last.skeleton = skeleton;
+            last.pose = skeleton->getPoseVersion();
+            last.cull = skeleton->getCullCacheVersion();
+            last.matrix.makeIdentity();
+            target.root->asTransform()->computeLocalToWorldMatrix(last.matrix, nullptr);
+            last.bounds = target.bounds;
+        }
     }
 
     void LiquidTargets::prepare(Part& part, LiquidCosts& costs)
@@ -348,6 +387,16 @@ namespace MWRender
         part.firstBlock = mBlocks.size();
         appendBlockBounds(std::span(mFaces).subspan(part.first), mBlocks);
         part.blockCount = mBlocks.size() - part.firstBlock;
+        if (part.blockCount)
+        {
+            // Influence bounds can enclose an entire skeleton for a small
+            // sleeve. Use the actual triangles for all subsequent queries.
+            osg::BoundingBox local;
+            for (const auto& block : std::span(mBlocks).subspan(part.firstBlock))
+                local.expandBy(block);
+            const auto origin = part.matrix.getTrans();
+            part.bounds.set(Vec(origin + local._min), Vec(origin + local._max));
+        }
         costs.poseFaces += part.count;
     }
 
@@ -367,7 +416,8 @@ namespace MWRender
             : std::clamp(((hit.point + hit.normal * size - from) * delta) / std::max(1e-10f, length2), 0.f, 1.f);
         if (fraction <= 0)
             return;
-        const auto box = sweptBox(from, from + delta * fraction, size + .05f + (moving ? motionReach(sweep.dt) : 0));
+        const auto narrow = sweptBox(from, from + delta * fraction, size + .05f);
+        const auto box = moving ? sweptBox(from, from + delta * fraction, size + .05f + motionReach(sweep.dt)) : narrow;
         gather(world, player, box, costs);
         bool collided = false;
         for (auto& target : std::span(mTargets).first(mTargetCount))
@@ -377,6 +427,11 @@ namespace MWRender
                 continue;
             if (!target.prepared)
             {
+                if (target.bounds.valid() && !target.bounds.intersects(box))
+                {
+                    ++costs.sleepCulls;
+                    continue;
+                }
                 // A post-simulation ragdoll can lie outside an old skeletal
                 // cull bound. Always derive its extent from the posed pieces.
                 if (target.type != Surface::Ragdoll && target.root->isCullingActive()
@@ -396,16 +451,6 @@ namespace MWRender
                     ++costs.poseReused;
                 if (!part.count)
                     continue;
-                if (costs.poseCandidates + part.count > maxCandidates)
-                {
-                    ++costs.poseLimit;
-                    return;
-                }
-                costs.poseCandidates += part.count;
-                const auto faces = std::span(mFaces).subspan(part.first, part.count);
-                const auto blocks = std::span(mBlocks).subspan(part.firstBlock, part.blockCount);
-                const auto origin = part.matrix.getTrans();
-                const Vec start = osg::Vec3d(from) - origin;
                 auto previous = mHistory.end();
                 if (moving)
                 {
@@ -414,6 +459,26 @@ namespace MWRender
                         return p.owner == target.id && p.key == part.key && p.count == part.count;
                     });
                 }
+                // Do not charge the entire mesh against the triangle budget
+                // when only the speculative motion margin touched it.
+                auto bounds = part.bounds;
+                if (previous != mHistory.end())
+                    bounds.expandBy(previous->bounds);
+                if (!bounds.intersects(narrow))
+                {
+                    ++costs.boundsCulls;
+                    continue;
+                }
+                if (costs.poseCandidates + part.count > maxCandidates)
+                {
+                    ++costs.poseLimit;
+                    continue;
+                }
+                costs.poseCandidates += part.count;
+                const auto faces = std::span(mFaces).subspan(part.first, part.count);
+                const auto blocks = std::span(mBlocks).subspan(part.firstBlock, part.blockCount);
+                const auto origin = part.matrix.getTrans();
+                const Vec start = osg::Vec3d(from) - origin;
                 std::optional<Intersection> contact;
                 if (previous != mHistory.end())
                 {
