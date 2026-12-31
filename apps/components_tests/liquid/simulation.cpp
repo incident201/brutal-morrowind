@@ -690,4 +690,69 @@ namespace
         EXPECT_TRUE(s.empty());
         balanced(s);
     }
+
+    TEST(Liquid, LandingKeepsTheIncidentMeshWhileItsBaseSpreads)
+    {
+        float waterDuration = 0;
+        for (auto profileName : { "water", "viscous" })
+        {
+            auto m = std::make_shared<Material>(*profile(profileName));
+            m->breakup = 0;
+            Simulation s;
+            Emission e{ { 0, 0, .35f * meter }, {}, 350, m, 407 };
+            s.beginFrame();
+            ASSERT_TRUE(s.emit(e));
+            s.advance(Plane{}, .15f);
+            s.beginFrame();
+            s.advance(Plane{}, .1f);
+            ASSERT_EQ(s.drops().size(), 1);
+            const auto prior = s.drops().front();
+            s.beginFrame();
+            s.advance(Plane{}, .025f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            ASSERT_EQ(s.crowns().size(), 1);
+            const auto& c = s.crowns().front();
+            EXPECT_EQ(c.birth, s.contacts().front().time);
+            EXPECT_GE(c.collapse, .04f);
+            EXPECT_GT(c.life, c.collapse);
+            EXPECT_GT(c.collapse, waterDuration);
+            waterDuration = c.collapse;
+            const auto initial = c.cap(c.birth);
+            ASSERT_TRUE(initial);
+            EXPECT_EQ(initial->drop.axis, prior.axis);
+            EXPECT_FLOAT_EQ(initial->drop.stretch, prior.stretch);
+            EXPECT_FLOAT_EQ(initial->drop.size, prior.size);
+            EXPECT_NEAR(initial->drop.age, c.birth, .00001);
+            EXPECT_NEAR(initial->drop.position.z(), prior.size, .00001);
+            EXPECT_EQ(initial->coverage, 1);
+            ASSERT_FALSE(s.patches().empty());
+            const float width = prior.size / std::sqrt(prior.stretch);
+            float top = float(initial->drop.position.z()) + prior.size * prior.stretch;
+            for (int i = 1; i < 10; ++i)
+            {
+                const auto cap = c.cap(c.birth + c.collapse * (i * .1f));
+                ASSERT_TRUE(cap);
+                const auto& d = cap->drop;
+                EXPECT_LT(d.position.z() + d.size * d.stretch, top);
+                EXPECT_GT(d.size / std::sqrt(d.stretch), width);
+                EXPECT_NEAR(d.axis.length(), 1, 1e-5);
+                EXPECT_GT(cap->coverage, 0);
+                EXPECT_EQ(d.volume, 0);
+                top = float(d.position.z()) + d.size * d.stretch;
+            }
+            EXPECT_LT(top, .25f * prior.size);
+            EXPECT_FALSE(c.cap(c.birth + c.collapse * 1.01f));
+            balanced(s);
+            s.beginFrame();
+            s.advance(Plane{}, 0);
+            EXPECT_EQ(s.crowns().size(), 1);
+            s.advance(Plane{}, .2f);
+            EXPECT_TRUE(s.crowns().empty());
+            balanced(s);
+            s.clear();
+            ASSERT_TRUE(s.emit(shot(Shape::Burst)));
+            ASSERT_FALSE(s.crowns().empty());
+            EXPECT_FALSE(s.crowns().front().cap(0));
+        }
+    }
 }

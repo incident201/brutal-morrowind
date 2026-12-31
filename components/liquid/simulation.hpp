@@ -244,6 +244,14 @@ namespace Liquid
         Vec position(double now) const;
     };
 
+    // Transient geometry for volume already accounted for by the splash
+    // and deposit. This never enters the flying list or contact queries.
+    struct ImpactCap
+    {
+        Drop drop;
+        float coverage;
+    };
+
     struct Crown
     {
         Vec point, normal, drift;
@@ -254,6 +262,10 @@ namespace Liquid
         Layer layer;
         Id support = 0;
         std::optional<SupportPose> pose{};
+        Vec axis{};
+        float stretch = 1, incomingAge = 0, collapse = 0;
+
+        std::optional<ImpactCap> cap(double now) const;
     };
 
     // Positions, widths and local clocks are available to secondary effects

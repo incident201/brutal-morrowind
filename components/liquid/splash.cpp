@@ -123,6 +123,34 @@ namespace Liquid
         mCounters.peakMist = std::max(mCounters.peakMist, unsigned(mMist.size()));
     }
 
+    std::optional<ImpactCap> Crown::cap(double now) const
+    {
+        const float age = std::max(0.f, float(now - birth));
+        if (age >= collapse)
+            return std::nullopt;
+        const float t = age / collapse;
+        const float free = 1 - t;
+        // Start on the last swept sphere with its incident shape, phase
+        // and highlight intact. As the foot spreads the remaining volume
+        // sinks into the growing film, flattening along the contact normal.
+        const float press = 1 - free * free;
+        const float scale = 1 - .5f * t * t;
+        const float height = std::lerp(stretch, .10f, press);
+        const Vec down = normal * (axis * normal < 0 ? -1.f : 1.f);
+        Vec direction = axis + (down - axis) * std::min(1.f, press * 2.5f);
+        direction.normalize();
+        const float centre = size * free * free;
+        Vec slide = drift * (age * (1 - .5f * t));
+        slide *= std::min(1.f, .75f * size / std::max(.001f, slide.length()));
+        const Vec position = point + normal * centre + slide;
+        Drop body{ 0, 0, position, drift, 0, size * scale, material, seed, Kind::Blob, layer, false };
+        body.age = incomingAge + age;
+        body.axis = direction;
+        body.stretch = height;
+        const float fade = std::min(1.f, 1.65f * free);
+        return ImpactCap{ body, fade * fade * (3 - 2 * fade) };
+    }
+
     void Simulation::impact(const Contact& c, const Drop& parent)
     {
         const auto& m = *parent.material;
@@ -143,6 +171,17 @@ namespace Liquid
                 mCrowns.push_back({ c.point, c.normal, tangent * .32f, parent.size,
                     std::min(approach, 16.f * meter) * (.07f + .25f * energy), .083f + .062f * m.viscosity, parent.seed,
                     c.time, parent.material, parent.layer, support });
+                if (parent.id && options.deformation)
+                {
+                    // A point burst has no incoming volume to flatten.
+                    auto& crown = mCrowns.back();
+                    crown.axis = parent.axis;
+                    crown.stretch = parent.stretch;
+                    crown.incomingAge = parent.age;
+                    crown.collapse
+                        = std::clamp(.015f + 2 * parent.size / approach, .030f, .063f) * (1 + .58f * m.viscosity);
+                    crown.life = std::max(crown.life, 1.8f * crown.collapse + .02f);
+                }
                 mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
             }
             else
