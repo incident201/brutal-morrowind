@@ -988,7 +988,9 @@ namespace
             ASSERT_EQ(s.patches().size(), 1u);
             EXPECT_EQ(s.counters().dislodged, 0);
             if (i == 9)
+            {
                 EXPECT_EQ(s.patches().front().stop, FlowStop::Moving);
+            }
         }
         EXPECT_GT(s.flying(), 150);
         EXPECT_GT(s.counters().deposited, 100);

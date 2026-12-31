@@ -1072,14 +1072,14 @@ namespace MWRender
                         crown(sheet, sim, c, view);
                 // Briefly keep the neck between each departing drop and its
                 // actual moving outlet. A fast change of pose breaks the neck.
-                for (const auto& film : sim.coatings())
+                for (const auto& coating : sim.coatings())
                 {
                     if (sheet.positions->size() + tubeSides * tubeRings > sheetCapacity)
                         break;
-                    const auto& tip = film.pose.tips[film.lastTip];
-                    if (!film.lastDrop || tip.surface == Surface::None)
+                    const auto& tip = coating.pose.tips[coating.lastTip];
+                    if (!coating.lastDrop || tip.surface == Surface::None)
                         continue;
-                    const auto* drop = sim.find(film.lastDrop);
+                    const auto* drop = sim.find(coating.lastDrop);
                     if (!drop || drop->age >= .085f)
                         continue;
                     const float length = drop->size * 5.2f;
