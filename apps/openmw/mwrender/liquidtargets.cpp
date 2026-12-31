@@ -100,6 +100,9 @@ namespace MWRender
         mHistory.reserve(maxParts);
         mOldFaces.reserve(maxFaces);
         mOldBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
+        mVertexScratch.reserve(16384);
+        mSkinScratch.reserve(16384);
+        mPath.reserve(64);
     }
 
     void LiquidTargets::measure(BufferUsage& bytes) const
