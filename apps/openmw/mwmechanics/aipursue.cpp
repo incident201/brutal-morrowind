@@ -8,6 +8,7 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
 
 #include "actorutil.hpp"
 #include "character.hpp"
@@ -52,6 +53,14 @@ namespace MWMechanics
         {
             actor.getClass().getCreatureStats(actor).setMovementFlag(MWMechanics::CreatureStats::Flag_Run, false);
             return false;
+        }
+
+        const auto world = MWBase::Environment::get().getWorld();
+        if (world->getLOS(actor, target)
+            && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, true))
+        {
+            actor.getClass().getCreatureStats(actor).mBrutalLastSawPlayerAt
+                = world->getTimeManager()->getSimulationTime();
         }
 
         actor.getClass().getCreatureStats(actor).setDrawState(DrawState::Nothing);

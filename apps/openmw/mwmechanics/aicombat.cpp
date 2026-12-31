@@ -66,6 +66,25 @@ namespace
         ESM::RefNum hitNum = actor.getClass().getCreatureStats(actor).getHitAttemptActor();
         return hitNum.isSet() && target.getCellRef().getRefNum() == hitNum;
     }
+
+    void absorbBlindHitCues(const MWMechanics::CreatureStats& actorStats, double& handledHitFromAt,
+        double& handledLandedAt, float& undetectedTimer, double simNow)
+    {
+        if (actorStats.mBrutalLastHitFromPlayerAt > handledHitFromAt)
+        {
+            const double age = simNow - actorStats.mBrutalLastHitFromPlayerAt;
+            handledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+            if (age <= 2.5)
+                undetectedTimer = 0.f;
+        }
+        if (actorStats.mBrutalLastHitPlayerAt > handledLandedAt)
+        {
+            const double age = simNow - actorStats.mBrutalLastHitPlayerAt;
+            handledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+            if (age <= 2.5)
+                undetectedTimer = 0.f;
+        }
+    }
 }
 
 namespace MWMechanics
@@ -1458,7 +1477,11 @@ namespace MWMechanics
                 actorStats.mBrutalBlindCombatActive = false;
                 storage.mBlind.mActive = false;
                 if (!storage.mBrutalFleeing && externalRangedBusy)
-                    storage.mBlind.mUndetectedTimer += duration;
+                {
+                    absorbBlindHitCues(actorStats, storage.mBlind.mHandledHitFromAt, storage.mBlind.mHandledLandedAt,
+                        storage.mBlind.mUndetectedTimer, world->getTimeManager()->getSimulationTime());
+                    storage.mBlind.mUndetectedTimer = std::min(storage.mBlind.mUndetectedTimer + duration, 15.0f);
+                }
             }
         }
         else
@@ -1832,7 +1855,9 @@ namespace MWMechanics
                 }
                 else
                 {
-                    storage.mBlind.mUndetectedTimer += duration;
+                    absorbBlindHitCues(actorStats, storage.mBlind.mHandledHitFromAt, storage.mBlind.mHandledLandedAt,
+                        storage.mBlind.mUndetectedTimer, world->getTimeManager()->getSimulationTime());
+                    storage.mBlind.mUndetectedTimer = std::min(storage.mBlind.mUndetectedTimer + duration, 15.0f);
                 }
             }
             actorStats.mBrutalBlindCombatActive = false;
@@ -1887,6 +1912,7 @@ namespace MWMechanics
                     }
                     if (blindRes > 0)
                         return 3;
+                    return 0;
                 }
                 else
                 {
@@ -1927,7 +1953,9 @@ namespace MWMechanics
                     actorStats.setAttackingOrSpell(false);
                 storage.stopAttack();
                 clearDefence();
-                storage.mBlind.mUndetectedTimer += duration;
+                absorbBlindHitCues(actorStats, storage.mBlind.mHandledHitFromAt, storage.mBlind.mHandledLandedAt,
+                    storage.mBlind.mUndetectedTimer, world->getTimeManager()->getSimulationTime());
+                storage.mBlind.mUndetectedTimer = std::min(storage.mBlind.mUndetectedTimer + duration, 15.0f);
                 return 0;
             }
         }
@@ -3270,20 +3298,44 @@ namespace MWMechanics
             }
         }
 
-        const bool needAction = !storage.mCurrentAction || storage.mCurrentAction->isFleeing()
+        // Drop depleted or unusable enchanted items (e.g. CastOnce scroll spent / WhenUsed out of charge)
+        // so the actor switches cleanly to a fallback weapon (M3).
+        if (const auto* enchAction = dynamic_cast<const ActionEnchantedItem*>(storage.mCurrentAction.get()))
+        {
+            const auto& store = actor.getClass().getContainerStore(actor);
+            if (enchAction->mItem == store.end() || enchAction->mItem.getType() == -1
+                || enchAction->mItem->getCellRef().getCount() <= 0
+                || rateMagicItem(*enchAction->mItem, actor, target) <= 0.f)
+            {
+                storage.mCurrentAction.reset();
+                storage.mActionCooldown = 0.f;
+            }
+        }
+
+        const bool needAction = !storage.mCurrentAction
+            || (storage.mCurrentAction->isFleeing() && storage.mActionCooldown <= 0.f)
             || (storage.mActionCooldown <= 0.f && !storage.mAttack && characterController.readyToPrepareAttack()
                 && (!storage.mCurrentAction->isAttackingOrSpell() || storage.mBlind.mFlurryTimer <= 0.f));
         if (needAction)
         {
             storage.mCurrentAction = prepareNextAction(actor, target, WeaponPreference::Default);
             if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
-            {
-                // Preserve real low-HP / high-Flee cowardice rather than overriding it.
-                actorStats.mBrutalBlindCombatActive = false;
-                storage.mBlind.mActive = false;
-                return 0;
-            }
-            storage.mActionCooldown = std::max(storage.mCurrentAction->getActionCooldown(), 1.5f);
+                storage.mActionCooldown = 1.0f;
+            else
+                storage.mActionCooldown = std::max(storage.mCurrentAction->getActionCooldown(), 1.5f);
+        }
+        if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
+        {
+            // Preserve real low-HP / high-Flee cowardice rather than overriding it.
+            actorStats.mBrutalBlindCombatActive = false;
+            storage.mBlind.mActive = false;
+            absorbBlindHitCues(actorStats, storage.mBlind.mHandledHitFromAt, storage.mBlind.mHandledLandedAt,
+                storage.mBlind.mUndetectedTimer, simNow);
+            storage.mBlind.mUndetectedTimer += duration;
+            const float timeoutSec = (magicalConcealment || mech->isSneaking(target)) ? 16.0f : 20.0f;
+            if (storage.mBlind.mUndetectedTimer >= timeoutSec)
+                return -1;
+            return 0;
         }
         if (storage.isFleeing())
             storage.stopFleeing();

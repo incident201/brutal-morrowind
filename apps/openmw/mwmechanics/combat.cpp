@@ -2000,13 +2000,7 @@ namespace MWMechanics
             return false;
         }
 
-        bool externalAiSuppressed(const MWWorld::Ptr& actor)
-        {
-            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
-            return controls && (controls->mBrutalExternalAiBlockNative || controls->mBrutalExternalAiSuppress);
-        }
-
-        // Reactive melee adrenaline counters only stay dormant during genuine non-fighting
+        // Reactive adrenaline counters only stay dormant during genuine non-fighting
         // external AI routines (Mercy RETREAT/MERCY/STAND_GROUND/HIDE/casts, Take Cover hide/flee,
         // Fair Care heal) — never during Mercy's 0.35s post-action breather in active FIGHT.
         bool externalAiMeleeCounterSuppressed(const MWWorld::Ptr& actor)
@@ -2023,7 +2017,7 @@ namespace MWMechanics
             return controls && !controls->mBrutalExternalAiManaged && controls->mDisableAI;
         }
 
-        bool isPlayerDetectedForCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
+        bool isPlayerDetectedForCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool useCache = true)
         {
             const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
             const auto& effects = attackerStats.getMagicEffects();
@@ -2032,12 +2026,16 @@ namespace MWMechanics
             if (invisibility > 0.f || chameleon >= 100.f)
                 return false;
             auto mech = MWBase::Environment::get().getMechanicsManager();
+            auto world = MWBase::Environment::get().getWorld();
+            const auto isDetected = [&]() {
+                return world->getLOS(victim, attacker) && mech->awarenessCheck(attacker, victim, useCache);
+            };
             if (isTargetMagicallyHidden(attacker))
-                return mech->isActorDetected(attacker, victim);
+                return isDetected();
             const auto& victimStats = victim.getClass().getCreatureStats(victim);
-            if (victimStats.getAiSequence().isInCombat())
+            if (victimStats.getAiSequence().isInCombat(attacker))
                 return true;
-            return !mech->isSneaking(attacker) || mech->isActorDetected(attacker, victim);
+            return !mech->isSneaking(attacker) || isDetected();
         }
 
         void inspectVictimHands(const MWWorld::Ptr& victim, bool& carriesShield, bool& twoHanded)
@@ -2207,11 +2205,12 @@ namespace MWMechanics
 
     namespace
     {
-        bool canAttemptActiveAdrenalineCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
+        bool canAttemptActiveAdrenalineCounter(
+            const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool useCache = true)
         {
             auto world = MWBase::Environment::get().getWorld();
             const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
-            const bool detected = isPlayerDetectedForCounter(attacker, victim);
+            const bool detected = isPlayerDetectedForCounter(attacker, victim, useCache);
             const auto* victimAnim = world->getAnimation(victim);
             const bool specialBoss = victimAnim && victimAnim->usesCreatureSpecials();
             return detected && (usesNpcMelee(victim) || specialBoss)
@@ -2273,9 +2272,6 @@ namespace MWMechanics
             if (backOk && !isThrust
                 && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
                 return true;
-            if (backOk
-                && mech->tryStartBrutalNpcCounterAction(victim, attacker, BrutalNpcAction::DodgeBackSmall))
-                return true;
             return false;
         }
     }
@@ -2322,7 +2318,7 @@ namespace MWMechanics
         if (attacker.isEmpty() || victim.isEmpty() || !victim.isInCell() || !victim.getClass().isActor()
             || victim.getClass().getCreatureStats(victim).isDead())
             return false;
-        if (!canAttemptActiveAdrenalineCounter(attacker, victim))
+        if (!canAttemptActiveAdrenalineCounter(attacker, victim, true))
             return false;
         auto world = MWBase::Environment::get().getWorld();
 
@@ -2495,8 +2491,8 @@ namespace MWMechanics
         const bool wasInCombat = victimStats.getAiSequence().isInCombat();
         if (victimStats.getDrawState() != DrawState::Weapon)
             return false;
-        return isPlayerDetectedForCounter(attacker, victim) && usesNpcMelee(victim)
-            && (!wasInCombat || !externalAiSuppressed(victim))
+        return isPlayerDetectedForCounter(attacker, victim, true) && usesNpcMelee(victim)
+            && (!wasInCombat || !externalAiMeleeCounterSuppressed(victim))
             && Settings::game().mDarkMessiahNpcCombat
             && !(victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
             && !world->isSwimming(victim) && !world->isFlying(victim) && world->isOnGround(victim);
@@ -2510,8 +2506,8 @@ namespace MWMechanics
         const bool wasInCombat = victimStats.getAiSequence().isInCombat();
         if (victimStats.getDrawState() != DrawState::Weapon
             || victimStats.isDead() || victimStats.isParalyzed() || victimStats.getKnockedDown()
-            || !isPlayerDetectedForCounter(attacker, victim) || !usesNpcMelee(victim)
-            || (wasInCombat && externalAiSuppressed(victim))
+            || !isPlayerDetectedForCounter(attacker, victim, true) || !usesNpcMelee(victim)
+            || (wasInCombat && externalAiMeleeCounterSuppressed(victim))
             || !Settings::game().mDarkMessiahNpcCombat
             || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
             || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))
@@ -2588,8 +2584,8 @@ namespace MWMechanics
     {
         auto world = MWBase::Environment::get().getWorld();
         const bool wasInCombat = victim.getClass().getCreatureStats(victim).getAiSequence().isInCombat();
-        if (!isPlayerDetectedForCounter(attacker, victim) || !usesNpcMelee(victim)
-            || (wasInCombat && externalAiSuppressed(victim))
+        if (!isPlayerDetectedForCounter(attacker, victim, true) || !usesNpcMelee(victim)
+            || (wasInCombat && externalAiMeleeCounterSuppressed(victim))
             || !Settings::game().mDarkMessiahNpcCombat
             || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
             || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))

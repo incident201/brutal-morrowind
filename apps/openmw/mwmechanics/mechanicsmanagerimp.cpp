@@ -46,6 +46,18 @@
 
 namespace
 {
+    const std::set<MWWorld::Ptr>* sCrimeDirectWitnesses = nullptr;
+
+    struct ScopedCrimeWitnesses
+    {
+        const std::set<MWWorld::Ptr>* mPrev;
+        explicit ScopedCrimeWitnesses(const std::set<MWWorld::Ptr>& witnesses)
+            : mPrev(sCrimeDirectWitnesses)
+        {
+            sCrimeDirectWitnesses = &witnesses;
+        }
+        ~ScopedCrimeWitnesses() { sCrimeDirectWitnesses = mPrev; }
+    };
 
     void getPersuasionRatings(
         const MWMechanics::NpcStats& stats, float& rating1, float& rating2, float& rating3, bool player)
@@ -1245,6 +1257,7 @@ namespace MWMechanics
 
         // Did anyone see it?
         bool crimeSeen = false;
+        std::set<MWWorld::Ptr> directWitnesses;
         for (const MWWorld::Ptr& neighbor : neighbors)
         {
             if (!canReportCrime(neighbor, victim, playerFollowers))
@@ -1301,12 +1314,16 @@ namespace MWMechanics
                 if (type == OT_Theft || type == OT_Pickpocket)
                     MWBase::Environment::get().getDialogueManager()->say(neighbor, ESM::RefId::stringRefId("thief"));
 
+                directWitnesses.insert(neighbor);
                 crimeSeen = true;
             }
         }
 
         if (crimeSeen)
+        {
+            ScopedCrimeWitnesses scopedWitnesses(directWitnesses);
             reportCrime(player, victim, type, factionId, arg);
+        }
         else if (type == OT_Assault && !victim.isEmpty())
         {
             bool reported = false;
@@ -1526,7 +1543,9 @@ namespace MWMechanics
 
             if (isActorGuard && alarm >= 100)
             {
-                const bool canDetect = !isTargetMagicallyHidden(player)
+                const bool directlySaw
+                    = sCrimeDirectWitnesses && sCrimeDirectWitnesses->find(actor) != sCrimeDirectWitnesses->end();
+                const bool canDetect = directlySaw || !isTargetMagicallyHidden(player)
                     || (MWBase::Environment::get().getWorld()->getLOS(actor, player)
                         && awarenessCheck(player, actor, true));
                 if (canDetect)

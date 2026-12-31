@@ -2969,6 +2969,13 @@ namespace MWMechanics
         if (mSneakTimer >= fSneakUseDelay)
             mSneakTimer = 0.f;
 
+        if (!crouched && mSneakTimer > 0.f)
+        {
+            mSneakSkillTimer = 0.f;
+            mSneakTimer += duration;
+            return;
+        }
+
         // Set when an NPC is within line of sight and distance, but is still unaware. Used for skill progress.
         bool avoidedNotice = false;
         bool detected = false;
