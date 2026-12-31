@@ -44,10 +44,13 @@ namespace MWMechanics
             || (magicEffects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 75);
     }
 
-    bool isTargetUnawareOfAttacker(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool fromRearCone)
+    bool isTargetUnawareOfAttacker(
+        const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool fromRearCone, bool assumeMagicallyHidden)
     {
         if (attacker.isEmpty() || victim.isEmpty() || !attacker.getClass().isActor() || !victim.getClass().isActor())
             return false;
+        if (assumeMagicallyHidden)
+            return true;
         auto world = MWBase::Environment::get().getWorld();
         auto mech = MWBase::Environment::get().getMechanicsManager();
         const auto& victimStats = victim.getClass().getCreatureStats(victim);

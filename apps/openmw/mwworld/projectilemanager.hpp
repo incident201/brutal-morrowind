@@ -80,7 +80,7 @@ namespace MWWorld
             const MWWorld::Ptr& projectile, osg::Vec3f hitPosition, osg::Vec3f hitNormal,
             const osg::Vec3f& velocity, float attackStrength, float attackWindUp, MWPhysics::ProjectileHitType hitType, std::uint64_t finisherId = 0,
             bool finisherHit = false, float kineticEnergyScale = 1.f,
-            bool finisherResisted = false, bool counterAlreadyChecked = false);
+            bool finisherResisted = false, bool counterAlreadyChecked = false, int stealthInitiation = 0);
 
         std::pair<float, float> missileYBounds(VFS::Path::NormalizedView model) const;
 
@@ -174,6 +174,7 @@ namespace MWWorld
             bool mDropPending = false;
             bool mFinisherResisted = false;
             bool mFinisherCounterChecked = false;
+            int mStealthInitiation = 0; // Transient: 0 none, 1 sneak/chameleon, 2 invisibility at launch.
             int mSkippedActors = 0;
             MWWorld::SafePtr mResistedTarget;
             std::uint64_t mFinisherAttackId = 0;

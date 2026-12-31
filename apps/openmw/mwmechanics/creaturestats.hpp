@@ -322,6 +322,9 @@ namespace MWMechanics
         double mBrutalLastHitFromPlayerAt = -1e9;
         double mBrutalLastHitPlayerAt = -1e9;
         bool mBrutalBlindCombatActive = false;
+        bool mBrutalAttackStealthActive = false;
+        bool mBrutalAttackInitiatedInvisible = false;
+        double mBrutalAttackStealthAt = -1e9;
         bool mBrutalGroundFinisherVictim = false; // Retains the prone pose until death or finisher cleanup.
         bool mBrutalRushing = false; // Source rush surface friction, transient after its first movement event.
         bool mBrutalSilentBackstab = false; // Suppresses vanilla cry & telepathic unseen murder crime.

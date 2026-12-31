@@ -119,7 +119,7 @@ namespace MWMechanics
 
     float getDistanceMinusHalfExtents(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool minusZDist = false);
     float getMaxAttackDistance(const MWWorld::Ptr& actor);
-    bool canFight(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
+    bool canFight(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool ignoreMagicalStealth = false);
 
     float vanillaRateFlee(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy);
     bool makeFleeDecision(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, float antiFleeRating);

@@ -267,11 +267,16 @@ namespace MWClass
                 skillUsageSucceeded(ptr, weapskill, ESM::Skill::Weapon_SuccessfulHit);
 
             const auto mech = MWBase::Environment::get().getMechanicsManager();
-            const auto& effects = ptr.getClass().getCreatureStats(ptr).getMagicEffects();
-            const bool stealthActive = mech->isSneaking(ptr)
+            const auto& attackerStats = ptr.getClass().getCreatureStats(ptr);
+            const auto& effects = attackerStats.getMagicEffects();
+            const double simNow = world->getTimeManager()->getSimulationTime();
+            const bool recentSnapshot = (simNow - attackerStats.mBrutalAttackStealthAt) <= 1.2;
+            const bool initiatedInvis = recentSnapshot && attackerStats.mBrutalAttackInitiatedInvisible;
+            const bool stealthActive = (recentSnapshot ? attackerStats.mBrutalAttackStealthActive : false)
+                || mech->isSneaking(ptr)
                 || effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f
                 || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
-            bool unaware = stealthActive && MWMechanics::isTargetUnawareOfAttacker(ptr, victim);
+            bool unaware = stealthActive && MWMechanics::isTargetUnawareOfAttacker(ptr, victim, false, initiatedInvis);
             if (unaware)
             {
                 damage *= store.find("fCombatCriticalStrikeMult")->mValue.getFloat();

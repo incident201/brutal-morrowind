@@ -1307,8 +1307,19 @@ namespace MWMechanics
             return false;
         }
 
+        bool losUpdatedForPlayer = false;
+        bool playerDetected = true;
+        if (Settings::game().mBrutalEnabled && target == getPlayer())
+        {
+            updateLOS(actor, target, duration, storage);
+            losUpdatedForPlayer = true;
+            playerDetected = storage.mLOS
+                && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, true);
+        }
+
         if (characterController.isBrutalBowKicking()
             || (!blockNativeActions && !storage.isFleeing()
+                && (!losUpdatedForPlayer || playerDetected)
                 && !(luaControls && (luaControls->mBrutalExternalRanged
                     || (luaControls->mBrutalTakeCover && luaControls->mChanged)))
                 && characterController.startBrutalRangedDefense(target)))
@@ -1371,17 +1382,16 @@ namespace MWMechanics
             return false;
         }
 
-        // Blind combat against magically hidden players (#7) and prolonged-undetection timeout (#11).
-        if (Settings::game().mBrutalEnabled && target == getPlayer())
+        // Blind combat against hidden players (#7), mundane undetected search, and prolonged-undetection timeout (#11).
+        if (losUpdatedForPlayer)
         {
-            updateLOS(actor, target, duration, storage);
             const auto world = MWBase::Environment::get().getWorld();
-            const auto mech = MWBase::Environment::get().getMechanicsManager();
-            const bool stealthAllowed = !blockNativeActions
+            const bool externalRangedBusy = luaControls
+                && (luaControls->mBrutalExternalRanged || (luaControls->mBrutalTakeCover && luaControls->mChanged));
+            const bool stealthAllowed = !blockNativeActions && !externalRangedBusy
                 && !(luaControls && luaControls->mBrutalExternalAiSuppress)
                 && !actorStats.isParalyzed() && !actorStats.getKnockedDown();
-            const bool detected = storage.mLOS && mech->awarenessCheck(target, actor, true);
-            if (detected)
+            if (playerDetected)
             {
                 const double simNow = world->getTimeManager()->getSimulationTime();
                 actorStats.mBrutalLastSawPlayerAt = simNow;
@@ -1392,49 +1402,28 @@ namespace MWMechanics
                 storage.mBlind.mUndetectedTimer = 0.f;
                 storage.mBlind.mFlurryTimer = 0.f;
                 storage.mBlind.mSearchTimer = 0.f;
+                storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
             }
             else if (stealthAllowed && !storage.mBrutalFleeing)
             {
-                if (isTargetMagicallyHidden(target))
+                clearDefence();
+                const int blindRes = updateBlindCombat(
+                    actor, target, characterController, storage, duration, isTargetMagicallyHidden(target));
+                if (blindRes < 0)
                 {
-                    clearDefence();
-                    const int blindRes = updateBlindCombat(actor, target, characterController, storage, duration);
-                    if (blindRes < 0)
-                    {
-                        finishCombatOnTimeout(actor, target, storage);
-                        return true;
-                    }
-                    if (blindRes > 0)
-                        return false;
+                    finishCombatOnTimeout(actor, target, storage);
+                    return true;
                 }
-                else
-                {
-                    actorStats.mBrutalBlindCombatActive = false;
-                    storage.mBlind.mActive = false;
-                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
-                    {
-                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
-                        storage.mBlind.mUndetectedTimer = 0.f;
-                    }
-                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
-                    {
-                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
-                        storage.mBlind.mUndetectedTimer = 0.f;
-                    }
-                    storage.mBlind.mUndetectedTimer += duration;
-                    const float timeoutSec = mech->isSneaking(target) ? 16.0f : 20.0f;
-                    if (storage.mBlind.mUndetectedTimer >= timeoutSec)
-                    {
-                        clearDefence();
-                        finishCombatOnTimeout(actor, target, storage);
-                        return true;
-                    }
-                }
+                if (blindRes > 0)
+                    return false;
             }
             else
             {
                 actorStats.mBrutalBlindCombatActive = false;
                 storage.mBlind.mActive = false;
+                if (!storage.mBrutalFleeing && externalRangedBusy)
+                    storage.mBlind.mUndetectedTimer += duration;
             }
         }
         else
@@ -1449,7 +1438,8 @@ namespace MWMechanics
             if (storage.mCurrentAction.get()) // need to wait to init action with its attack range
             {
                 // Update every frame. UpdateLOS uses a timer, so the LOS check does not happen every frame.
-                updateLOS(actor, target, duration, storage);
+                if (!losUpdatedForPlayer)
+                    updateLOS(actor, target, duration, storage);
                 float targetReachedTolerance
                     = storage.mLOS && !storage.mUseCustomDestination ? storage.mAttackRange : 0.0f;
                 bool ranged = false;
@@ -1787,6 +1777,29 @@ namespace MWMechanics
             || actorStats.isParalyzed() || actorStats.getKnockedDown()
             || characterController.isKnockedDown() || characterController.isKnockedOut())
         {
+            // Keep perception/undetection timer accurate during transient external routines
+            // (e.g. a Mercy custom spell started right before the player hid) without interrupting them.
+            if (Settings::game().mBrutalEnabled && luaControls.mBrutalExternalAiManaged && target == getPlayer()
+                && !actorStats.isParalyzed() && !actorStats.getKnockedDown()
+                && !characterController.isKnockedDown() && !characterController.isKnockedOut())
+            {
+                updateLOS(actor, target, duration, storage);
+                const auto world = MWBase::Environment::get().getWorld();
+                const auto mech = MWBase::Environment::get().getMechanicsManager();
+                if (storage.mLOS && mech->awarenessCheck(target, actor, true))
+                {
+                    actorStats.mBrutalLastSawPlayerAt = world->getTimeManager()->getSimulationTime();
+                    actorStats.mBrutalLastKnownPlayerPos = target.getRefData().getPosition().asVec3();
+                    actorStats.mBrutalHasLastKnownPlayerPos = true;
+                    storage.mBlind.mUndetectedTimer = 0.f;
+                    storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                    storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+                }
+                else
+                {
+                    storage.mBlind.mUndetectedTimer += duration;
+                }
+            }
             actorStats.mBrutalBlindCombatActive = false;
             storage.mBlind.mActive = false;
             clearDefence();
@@ -1794,16 +1807,18 @@ namespace MWMechanics
             return 0;
         }
 
-        // Keep LOS, blind combat (#7) and prolonged-undetection timeout (#11) active
-        // when an external combat AI (e.g. Mercy: CAO) drives combat via enableAI(false).
+        // Keep LOS, blind combat (#7), mundane undetected search, and prolonged-undetection timeout (#11)
+        // active when an external combat AI (e.g. Mercy: CAO) drives combat via enableAI(false).
         // Never hijack locomotion on non-AI scripted actors whose AI was disabled without
-        // an external AI manager, and yield whenever Mercy/Take Cover/Fair Care sets blockNative.
+        // an external AI manager, and yield whenever Mercy/Take Cover/Fair Care sets blockNative or ranged evasion.
         if (Settings::game().mBrutalEnabled && luaControls.mBrutalExternalAiManaged && target == getPlayer())
         {
             updateLOS(actor, target, duration, storage);
             const auto world = MWBase::Environment::get().getWorld();
             const auto mech = MWBase::Environment::get().getMechanicsManager();
             const bool detected = storage.mLOS && mech->awarenessCheck(target, actor, true);
+            const bool externalRangedBusy = luaControls.mBrutalExternalRanged
+                || (luaControls.mBrutalTakeCover && luaControls.mChanged);
             if (detected)
             {
                 const double simNow = world->getTimeManager()->getSimulationTime();
@@ -1815,46 +1830,31 @@ namespace MWMechanics
                 storage.mBlind.mUndetectedTimer = 0.f;
                 storage.mBlind.mFlurryTimer = 0.f;
                 storage.mBlind.mSearchTimer = 0.f;
+                storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
             }
-            else if (!luaControls.mBrutalExternalAiBlockNative)
+            else if (!luaControls.mBrutalExternalAiBlockNative && !externalRangedBusy)
             {
-                if (isTargetMagicallyHidden(target))
+                clearDefence();
+                cancelBrutalPickup(actor, storage);
+                const int blindRes = updateBlindCombat(
+                    actor, target, characterController, storage, duration, isTargetMagicallyHidden(target));
+                if (blindRes < 0)
                 {
-                    clearDefence();
-                    cancelBrutalPickup(actor, storage);
-                    const int blindRes = updateBlindCombat(actor, target, characterController, storage, duration);
-                    if (blindRes < 0)
-                    {
-                        finishCombatOnTimeout(actor, target, storage);
-                        return -1;
-                    }
-                    if (blindRes > 0)
-                        return 3;
+                    finishCombatOnTimeout(actor, target, storage);
+                    return -1;
                 }
-                else
-                {
-                    actorStats.mBrutalBlindCombatActive = false;
-                    storage.mBlind.mActive = false;
-                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
-                    {
-                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
-                        storage.mBlind.mUndetectedTimer = 0.f;
-                    }
-                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
-                    {
-                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
-                        storage.mBlind.mUndetectedTimer = 0.f;
-                    }
-                    storage.mBlind.mUndetectedTimer += duration;
-                    const float timeoutSec = mech->isSneaking(target) ? 16.0f : 20.0f;
-                    if (storage.mBlind.mUndetectedTimer >= timeoutSec)
-                    {
-                        clearDefence();
-                        cancelBrutalPickup(actor, storage);
-                        finishCombatOnTimeout(actor, target, storage);
-                        return -1;
-                    }
-                }
+                if (blindRes > 0)
+                    return 3;
+            }
+            else
+            {
+                actorStats.mBrutalBlindCombatActive = false;
+                storage.mBlind.mActive = false;
+                storage.stopAttack();
+                clearDefence();
+                storage.mBlind.mUndetectedTimer += duration;
+                return 0;
             }
         }
         else
@@ -1939,7 +1939,8 @@ namespace MWMechanics
             return 0;
         }
 
-        updateLOS(actor, target, duration, storage);
+        if (!(Settings::game().mBrutalEnabled && luaControls.mBrutalExternalAiManaged && target == getPlayer()))
+            updateLOS(actor, target, duration, storage);
         if (luaControls.mBrutalExternalAiManaged)
         {
             // A native sidestep timer would otherwise freeze when Lua takes over.
@@ -2773,7 +2774,8 @@ namespace MWMechanics
             return false;
 
         bool forceFlee = false;
-        if (!canFight(actor, target))
+        const bool ignoreMagicalStealth = Settings::game().mBrutalEnabled && target == getPlayer();
+        if (!canFight(actor, target, ignoreMagicalStealth))
         {
             storage.stopAttack();
             stats.setAttackingOrSpell(false);
@@ -3140,6 +3142,9 @@ namespace MWMechanics
         storage.mBlind = {};
         actorStats.mBrutalBlindCombatActive = false;
         actorStats.mBrutalAdrenalineArrestCombat = false;
+        actorStats.mBrutalHasLastKnownPlayerPos = false;
+        actorStats.mBrutalLastHitFromPlayerAt = -1e9;
+        actorStats.mBrutalLastHitPlayerAt = -1e9;
         actorStats.setAttackingOrSpell(false);
         actorStats.setMovementFlag(CreatureStats::Flag_Run, false);
         actorStats.setDrawState(DrawState::Nothing);
@@ -3147,16 +3152,50 @@ namespace MWMechanics
     }
 
     int MWMechanics::AiCombat::updateBlindCombat(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-        CharacterController& characterController, AiCombatStorage& storage, float duration)
+        CharacterController& characterController, AiCombatStorage& storage, float duration, bool magicalConcealment)
     {
         auto& actorStats = actor.getClass().getCreatureStats(actor);
         const auto world = MWBase::Environment::get().getWorld();
+        const auto mech = MWBase::Environment::get().getMechanicsManager();
         auto& prng = world->getPrng();
         const double simNow = world->getTimeManager()->getSimulationTime();
         const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
         const osg::Vec3f targetPos = target.getRefData().getPosition().asVec3();
+        const MWWorld::CellStore* curCell = actor.isInCell() ? actor.getCell() : nullptr;
 
-        if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
+        storage.mActionCooldown = std::max(0.f, storage.mActionCooldown - duration);
+
+        // Drop held combat spells that are no longer usable (e.g. magicka exhausted / silenced)
+        // so the actor switches cleanly to a fallback weapon (M3).
+        if (storage.mCurrentAction && !storage.mCurrentAction->getSpell().empty())
+        {
+            const ESM::Spell* spell = world->getStore().get<ESM::Spell>().find(storage.mCurrentAction->getSpell());
+            if (!spell || rateSpell(spell, actor, target, true, false) <= 0.f)
+            {
+                storage.mCurrentAction.reset();
+                storage.mActionCooldown = 0.f;
+            }
+        }
+
+        // Drop ranged bow/crossbow action if its ammunition has been exhausted (M3).
+        if (storage.mCurrentAction && storage.mCurrentAction->getWeapon() && actor.getClass().hasInventoryStore(actor))
+        {
+            const auto wt = storage.mCurrentAction->getWeapon()->mData.mType;
+            if (wt == ESM::WeaponType::MarksmanBow || wt == ESM::WeaponType::MarksmanCrossbow)
+            {
+                const auto& inv = actor.getClass().getInventoryStore(actor);
+                if (inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition) == inv.end())
+                {
+                    storage.mCurrentAction.reset();
+                    storage.mActionCooldown = 0.f;
+                }
+            }
+        }
+
+        const bool needAction = !storage.mCurrentAction || storage.mCurrentAction->isFleeing()
+            || (storage.mActionCooldown <= 0.f && !storage.mAttack && characterController.readyToPrepareAttack()
+                && (!storage.mCurrentAction->isAttackingOrSpell() || storage.mBlind.mFlurryTimer <= 0.f));
+        if (needAction)
         {
             storage.mCurrentAction = prepareNextAction(actor, target, WeaponPreference::Default);
             if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
@@ -3166,20 +3205,27 @@ namespace MWMechanics
                 storage.mBlind.mActive = false;
                 return 0;
             }
-            storage.mActionCooldown = storage.mCurrentAction->getActionCooldown();
+            storage.mActionCooldown = std::max(storage.mCurrentAction->getActionCooldown(), 1.5f);
         }
         if (storage.isFleeing())
             storage.stopFleeing();
 
         bool isRanged = false;
         storage.mCurrentAction->getCombatRange(isRanged);
-        const bool isSpell = !storage.mCurrentAction->getSpell().empty();
-        if (isSpell)
-            actorStats.setDrawState(DrawState::Spell);
-        else if (actorStats.getDrawState() != DrawState::Weapon)
+        const bool canAttackAction = storage.mCurrentAction->isAttackingOrSpell();
+        const bool isSpell = !storage.mCurrentAction->getSpell().empty()
+            || dynamic_cast<const ActionEnchantedItem*>(storage.mCurrentAction.get()) != nullptr;
+        if (dynamic_cast<const ActionWeapon*>(storage.mCurrentAction.get()) != nullptr
+            && actorStats.getDrawState() != DrawState::Weapon)
             actorStats.setDrawState(DrawState::Weapon);
 
         auto& blind = storage.mBlind;
+        if (blind.mSearchCell && curCell && blind.mSearchCell != curCell)
+        {
+            blind.mHasSearchPos = false;
+            blind.mReachedSearchPos = true;
+            actorStats.mBrutalHasLastKnownPlayerPos = false;
+        }
         if (!blind.mActive)
         {
             blind.mActive = true;
@@ -3189,6 +3235,7 @@ namespace MWMechanics
             blind.mSwingCooldown = 0.25f;
             blind.mBumpCooldown = 0.f;
             blind.mReachedSearchPos = false;
+            blind.mSearchCell = curCell;
             if (actorStats.mBrutalHasLastKnownPlayerPos)
             {
                 blind.mSearchPos = actorStats.mBrutalLastKnownPlayerPos;
@@ -3206,42 +3253,56 @@ namespace MWMechanics
                 blind.mReachedSearchPos = true;
             }
         }
+        else
+            blind.mSearchCell = curCell;
         actorStats.mBrutalBlindCombatActive = true;
 
         blind.mUndetectedTimer += duration;
         blind.mSwingCooldown = std::max(0.f, blind.mSwingCooldown - duration);
         blind.mBumpCooldown = std::max(0.f, blind.mBumpCooldown - duration);
 
-        // Cue 1: Actor took a non-backstab hit from the hidden player -> turn roughly toward hit and strike back.
+        // Cue 1: Actor took a recent non-backstab hit from the hidden player -> turn roughly toward hit and react.
         if (actorStats.mBrutalLastHitFromPlayerAt > blind.mHandledHitFromAt)
         {
+            const double age = simNow - actorStats.mBrutalLastHitFromPlayerAt;
             blind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
-            blind.mUndetectedTimer = 0.f;
-            osg::Vec3f dir = actorStats.mBrutalLastHitFromPlayerDir;
-            if (dir.length2() <= 1e-4f)
+            if (age <= 2.5)
             {
-                const float yaw = actor.getRefData().getPosition().rot[2];
-                dir = osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f);
+                blind.mUndetectedTimer = 0.f;
+                osg::Vec3f dir = actorStats.mBrutalLastHitFromPlayerDir;
+                if (dir.length2() <= 1e-4f)
+                {
+                    const float yaw = actor.getRefData().getPosition().rot[2];
+                    dir = osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f);
+                }
+                const float jitterYaw = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.30f; // +-17 deg
+                const float jitterPitch = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.06f;
+                blind.mAimYaw = getZAngleToDir(dir) + jitterYaw;
+                blind.mAimPitch = std::clamp(getXAngleToDir(dir) + jitterPitch, -0.65f, 0.65f);
+                if (magicalConcealment)
+                {
+                    blind.mFlurryTimer = isRanged ? 2.6f : 2.3f;
+                    blind.mSwingCooldown = std::min(blind.mSwingCooldown, 0.14f);
+                }
+                const osg::Vec3f estHoriz(std::sin(blind.mAimYaw), std::cos(blind.mAimYaw), 0.f);
+                blind.mSearchPos = actorPos + estHoriz * (isRanged ? 180.f : 110.f);
+                blind.mHasSearchPos = true;
+                blind.mReachedSearchPos = false;
+                blind.mSearchTimer = 0.f;
             }
-            const float jitterYaw = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.30f; // +-17 deg
-            const float jitterPitch = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.06f;
-            blind.mAimYaw = getZAngleToDir(dir) + jitterYaw;
-            blind.mAimPitch = std::clamp(getXAngleToDir(dir) + jitterPitch, -0.65f, 0.65f);
-            blind.mFlurryTimer = isRanged ? 2.6f : 2.3f;
-            blind.mSwingCooldown = std::min(blind.mSwingCooldown, 0.14f);
-            const osg::Vec3f estHoriz(std::sin(blind.mAimYaw), std::cos(blind.mAimYaw), 0.f);
-            blind.mSearchPos = actorPos + estHoriz * (isRanged ? 180.f : 110.f);
-            blind.mHasSearchPos = true;
-            blind.mReachedSearchPos = false;
-            blind.mSearchTimer = 0.f;
         }
 
-        // Cue 2: A blind swing or shot connected with the player -> keep pressing in that direction!
+        // Cue 2: A recent blind swing or shot connected with the player -> keep pressing in that direction!
         if (actorStats.mBrutalLastHitPlayerAt > blind.mHandledLandedAt)
         {
+            const double age = simNow - actorStats.mBrutalLastHitPlayerAt;
             blind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
-            blind.mUndetectedTimer = 0.f;
-            blind.mFlurryTimer = std::max(blind.mFlurryTimer, 1.9f);
+            if (age <= 2.5)
+            {
+                blind.mUndetectedTimer = 0.f;
+                if (magicalConcealment)
+                    blind.mFlurryTimer = std::max(blind.mFlurryTimer, 1.9f);
+            }
         }
 
         // Cue 3: Physical bump against the hidden player -> turn and slash instead of ObstacleCheck::Evade.
@@ -3265,7 +3326,8 @@ namespace MWMechanics
         }
 
         // Prolonged undetection timeout (#11).
-        if (blind.mUndetectedTimer >= 16.0f)
+        const float timeoutSec = (magicalConcealment || mech->isSneaking(target)) ? 16.0f : 20.0f;
+        if (blind.mUndetectedTimer >= timeoutSec)
             return -1;
 
         const bool physicallyUnreachable = !isRanged
@@ -3280,7 +3342,7 @@ namespace MWMechanics
         if (storage.mAttack)
             storage.updateAttack(actor, characterController);
 
-        if (blind.mFlurryTimer > 0.f && !physicallyUnreachable)
+        if (blind.mFlurryTimer > 0.f && !physicallyUnreachable && canAttackAction)
         {
             blind.mFlurryTimer = std::max(0.f, blind.mFlurryTimer - duration);
             blind.mSweepPhase += duration * 3.1f;
@@ -3329,7 +3391,7 @@ namespace MWMechanics
             if (reached || blind.mSearchTimer >= 4.5f)
             {
                 blind.mReachedSearchPos = true;
-                if (!isRanged && reached)
+                if (magicalConcealment && canAttackAction && !isRanged && reached)
                     blind.mFlurryTimer = 0.85f; // One quick exploratory slash through last known spot.
             }
         }

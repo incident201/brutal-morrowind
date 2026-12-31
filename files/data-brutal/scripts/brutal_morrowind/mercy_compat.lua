@@ -41,6 +41,8 @@ local wantPauseCombat = false
 local wantPauseLocomotion = false
 local prevLock = 0
 local postActionTimer = 0
+local prevMercyCombatState = nil
+local prevHpRatio = 1
 local fallbackProbeScheduled = false
 local fallbackActive = false
 local fallbackLastTime = nil
@@ -225,10 +227,42 @@ local function readOtherModStates()
     return tc ~= nil, fc ~= nil, tcSuppress or fcSuppress, tcEvading
 end
 
+local function setCombatState(state, value)
+    state.combatState = value
+end
+
+local function targetHasInvisibility(target)
+    if not target or not types.Player.objectIsInstance(target) then
+        return false
+    end
+    local effects = types.Actor.activeEffects(target)
+    local inv = effects and core.magic and core.magic.EFFECT_TYPE
+        and effects:getEffect(core.magic.EFFECT_TYPE.Invisibility)
+    return inv ~= nil and inv.magnitude > 0
+end
+
+local function targetIsMagicallyHidden(target)
+    if not target or not types.Player.objectIsInstance(target) then
+        return false
+    end
+    local effects = types.Actor.activeEffects(target)
+    if not effects or not core.magic or not core.magic.EFFECT_TYPE then
+        return false
+    end
+    local inv = effects:getEffect(core.magic.EFFECT_TYPE.Invisibility)
+    if inv and inv.magnitude > 0 then
+        return true
+    end
+    local cham = effects:getEffect(core.magic.EFFECT_TYPE.Chameleon)
+    return cham ~= nil and cham.magnitude >= 75
+end
+
 local function releaseMercyOnly()
     restoreRange()
     prevLock = 0
     postActionTimer = 0
+    prevMercyCombatState = nil
+    prevHpRatio = 1
     applyPause(false, false)
 end
 
@@ -283,6 +317,30 @@ local function onExternalAiUpdated()
 
     local st = mercy.state
     local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
+    local retreatState = (st and st.COMBAT_STATE and st.COMBAT_STATE.RETREAT) or 'RETREAT'
+    local hp = types.Actor.stats.dynamic.health(omwself)
+    local hpRatio = (hp and hp.base > 0) and (hp.current / hp.base) or 1
+    local enemy = st and st.enemyActor or nil
+    if not enemy and I.AI and I.AI.getActiveTarget then
+        enemy = I.AI.getActiveTarget('Combat')
+    end
+    if S.get('enabled') and st ~= nil and st.combatState == retreatState and not otherSuppress
+        and hpRatio >= 0.45 and hpRatio >= prevHpRatio - 0.15
+        and (prevMercyCombatState == fightState or (prevMercyCombatState == nil and hpRatio >= 0.85)) then
+        if targetHasInvisibility(enemy) then
+            -- Mercy: CAO rolls a 50% Invisibility-only RETREAT before its pause checks.
+            -- Preserve legitimate low-HP retreats, but route healthy NPCs back to FIGHT so
+            -- Brutal's blind-combat AI handles Invisibility consistently instead of fleeing.
+            pcall(setCombatState, st, fightState)
+        end
+    end
+    prevMercyCombatState = st and st.combatState or nil
+    prevHpRatio = hpRatio
+    local enemyHidden = S.get('enabled') and targetIsMagicallyHidden(enemy)
+    if enemyHidden then
+        postActionTimer = 0
+    end
+
     local inFight = st ~= nil
         and st.combatState == fightState
         and not st.castingCustom
@@ -310,8 +368,9 @@ local function onExternalAiUpdated()
     -- writes in AiCombat so Brutal can choose a blade on the first free tick.
     setRangedControl(hasTC, otherSuppress or tcEvading or not inFight or blockNative)
     setSuppress(not inFight or blockNative or otherSuppress)
-    -- Native follow-ups must respect the same pause if Mercy hands navigation back.
-    setBlockNative(blockNative or otherSuppress or tcEvading or (inFight and postActionTimer > 0))
+    -- Native follow-ups must respect the same pause if Mercy hands navigation back,
+    -- but never let a brief post-action breather block blind combat against a hidden player.
+    setBlockNative(blockNative or otherSuppress or tcEvading or (inFight and postActionTimer > 0 and not enemyHidden))
 end
 
 local function onUpdate(dt)

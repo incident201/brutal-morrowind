@@ -667,6 +667,9 @@ namespace MWMechanics
         mBrutalLastHitFromPlayerAt = -1e9;
         mBrutalLastHitPlayerAt = -1e9;
         mBrutalBlindCombatActive = false;
+        mBrutalAttackStealthActive = false;
+        mBrutalAttackInitiatedInvisible = false;
+        mBrutalAttackStealthAt = -1e9;
         mBrutalGroundFinisherVictim = false;
         mBrutalRushing = false;
         mBrutalRushJumpSpeedCap = -1.f;

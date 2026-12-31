@@ -191,6 +191,7 @@ namespace MWMechanics
             float mAimYaw = 0.f;
             float mAimPitch = 0.f;
             osg::Vec3f mSearchPos;
+            const MWWorld::CellStore* mSearchCell = nullptr;
             bool mHasSearchPos = false;
             bool mReachedSearchPos = false;
             double mHandledHitFromAt = -1e9;
@@ -271,7 +272,8 @@ namespace MWMechanics
             const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage) const;
         // Returns -1 when combat timed out, 1 when blind combat owns this frame, 0 otherwise.
         int updateBlindCombat(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
-            CharacterController& characterController, AiCombatStorage& storage, float duration);
+            CharacterController& characterController, AiCombatStorage& storage, float duration,
+            bool magicalConcealment);
 
         void approachPlayerGrab(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, AiCombatStorage& storage, float duration);

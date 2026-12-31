@@ -496,13 +496,13 @@ namespace MWMechanics
         return dist;
     }
 
-    bool canFight(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy)
+    bool canFight(const MWWorld::Ptr& actor, const MWWorld::Ptr& enemy, bool ignoreMagicalStealth)
     {
         ESM::Position actorPos = actor.getRefData().getPosition();
         ESM::Position enemyPos = enemy.getRefData().getPosition();
 
-        if (isTargetMagicallyHidden(enemy)
-            && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(enemy, actor, false))
+        if (!ignoreMagicalStealth && isTargetMagicallyHidden(enemy)
+            && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(enemy, actor, true))
         {
             return false;
         }

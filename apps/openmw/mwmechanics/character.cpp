@@ -1763,14 +1763,42 @@ namespace MWMechanics
                 if (ArcherTactics::supports(mWeaponTypeId) && ArcherTactics::enabled(mPtr))
                 {
                     MWWorld::Ptr enemy;
-                    const auto& ai = charClass.getCreatureStats(mPtr).getAiSequence();
+                    const auto& shooterStats = charClass.getCreatureStats(mPtr);
+                    const auto& ai = shooterStats.getAiSequence();
                     if (ai.getCombatTarget(enemy) && !enemy.isEmpty())
                     {
-                        const auto* plan = ai.getArcherTactics();
-                        const auto offset = plan && plan->mTarget == enemy.getCellRef().getRefNum()
-                            ? plan->mAimOffset : osg::Vec3f{};
-                        if (!ArcherTactics::clearShot(
-                                mPtr, enemy, mPtr.getRefData().getPosition().asVec3(), mAttackStrength, offset))
+                        bool shotClear = true;
+                        if (shooterStats.mBrutalBlindCombatActive)
+                        {
+                            // In blind combat, validate the actor's actual blind facing lane rather than
+                            // querying the concealed target's live coordinates (M7): prevent point-blank
+                            // wall shots (<= 55u) and friendly-fire into allies (<= 220u) without letting
+                            // a far room wall cancel an otherwise clear blind shot.
+                            const auto world = MWBase::Environment::get().getWorld();
+                            const auto& pos = mPtr.getRefData().getPosition();
+                            const float yaw = pos.rot[2];
+                            const float pitch = pos.rot[0];
+                            const float cosPitch = std::cos(pitch);
+                            const osg::Vec3f dir(std::sin(yaw) * cosPitch, std::cos(yaw) * cosPitch, -std::sin(pitch));
+                            const osg::Vec3f from = pos.asVec3() + osg::Z_AXIS * (world->getHalfExtents(mPtr).z() * 1.72f);
+                            const std::array<MWWorld::ConstPtr, 2> ignore{ mPtr, enemy };
+                            constexpr int solidMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
+                                | MWPhysics::Layers::DOOR | MWPhysics::Layers::DYNAMIC_WORLD;
+                            const bool wallNear = world->getRayCasting()
+                                ->castSphere(from, from + dir * 55.f, 2.f, solidMask, 0xff, ignore).mHit;
+                            const bool actorInLane = world->getRayCasting()
+                                ->castSphere(from, from + dir * 220.f, 2.f, MWPhysics::Layers::ACTOR, 0xff, ignore).mHit;
+                            shotClear = !wallNear && !actorInLane;
+                        }
+                        else
+                        {
+                            const auto* plan = ai.getArcherTactics();
+                            const auto offset = plan && plan->mTarget == enemy.getCellRef().getRefNum()
+                                ? plan->mAimOffset : osg::Vec3f{};
+                            shotClear = ArcherTactics::clearShot(
+                                mPtr, enemy, mPtr.getRefData().getPosition().asVec3(), mAttackStrength, offset);
+                        }
+                        if (!shotClear)
                         {
                             if (mWeaponTypeId == ESM::WeaponType::MarksmanCrossbow)
                                 mBrutalBoltHeld = true;
@@ -2953,6 +2981,19 @@ namespace MWMechanics
             const bool brutalClick = clickEnd >= 0.f && mAnimation->getCurrentTime(mCurrentWeapon) < clickEnd - 1e-3f
                 && (!usesBrutalStrikeSet() || previousUseHeld < brutalChargeThreshold());
             mUpperBodyState = UpperBodyState::AttackRelease;
+            if (mPtr == getPlayer())
+            {
+                // Capture stealth commitment BEFORE breaking Invisibility so an upright attack
+                // initiated from an actual Invisibility spell receives its sneak critical strike (M4).
+                auto& attackStats = mPtr.getClass().getCreatureStats(mPtr);
+                const auto mech = MWBase::Environment::get().getMechanicsManager();
+                const auto& effects = attackStats.getMagicEffects();
+                const bool wasInvis = effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f;
+                attackStats.mBrutalAttackStealthActive = mech->isSneaking(mPtr) || wasInvis
+                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+                attackStats.mBrutalAttackInitiatedInvisible = wasInvis;
+                attackStats.mBrutalAttackStealthAt = world->getTimeManager()->getSimulationTime();
+            }
             world->breakInvisibility(mPtr);
             if (brutalClick)
             {

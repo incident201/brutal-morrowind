@@ -2341,7 +2341,16 @@ namespace MWMechanics
                         || !actor.getPtr().getClass().getCreatureStats(actor.getPtr()).getAiSequence().isInCombat()
                         || !inProcessingRange))
                 {
-                    actor.getPtr().getClass().getCreatureStats(actor.getPtr()).setHitAttemptActor({});
+                    auto& inactiveStats = actor.getPtr().getClass().getCreatureStats(actor.getPtr());
+                    if (inactiveStats.mBrutalBlindCombatActive)
+                    {
+                        inactiveStats.mBrutalBlindCombatActive = false;
+                        inactiveStats.setAttackingOrSpell(false);
+                        inactiveStats.mBrutalHasLastKnownPlayerPos = false;
+                        inactiveStats.mBrutalLastHitFromPlayerAt = -1e9;
+                        inactiveStats.mBrutalLastHitPlayerAt = -1e9;
+                    }
+                    inactiveStats.setHitAttemptActor({});
                     ESM::RefNum playerHitNum = player.getClass().getCreatureStats(player).getHitAttemptActor();
                     if (playerHitNum.isSet() && playerHitNum == actor.getPtr().getCellRef().getRefNum())
                         player.getClass().getCreatureStats(player).setHitAttemptActor({});
@@ -2393,6 +2402,7 @@ namespace MWMechanics
                     if (!isPlayer)
                     {
                         auto& npcStats = actorStats;
+                        npcStats.mBrutalBlindCombatActive = false;
                         npcStats.mBrutalFullBodyRecovery = ctrl.isFullBodyRecovery();
                         if (npcStats.inPairedAnimation() || !npcStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
                             || npcStats.mBrutalBackstabVictim || npcStats.mBrutalGroundFinisherVictim

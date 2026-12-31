@@ -195,7 +195,7 @@ namespace MWMechanics
         const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight = nullptr, std::uint64_t attackId = 0, bool finisherHit = false,
         const MWRender::ProjectileContact* contact = nullptr, bool shieldHit = false, float kineticEnergyScale = 1.f,
-        bool finisherResisted = false, bool counterAlreadyChecked = false);
+        bool finisherResisted = false, bool counterAlreadyChecked = false, int stealthInitiation = 0);
     bool canInterceptProjectileWithShield(const MWWorld::Ptr& blocker);
 
     /// Brutal physical missiles: falling arcs, contact hits, sticking and glancing.

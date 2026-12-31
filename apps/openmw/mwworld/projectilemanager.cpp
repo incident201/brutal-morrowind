@@ -51,6 +51,7 @@
 #include <components/settings/values.hpp>
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/inventorystore.hpp"
 #include "../mwworld/manualref.hpp"
@@ -710,6 +711,27 @@ namespace MWWorld
         state.mLastPosition = physicsPos;
         state.mProjectileId = mPhysics->addProjectile(actor, physicsPos, model, false);
         state.mToDelete = false;
+        if (actor == MWMechanics::getPlayer())
+        {
+            const auto& stats = actor.getClass().getCreatureStats(actor);
+            const auto world = MWBase::Environment::get().getWorld();
+            const double simNow = world->getTimeManager()->getSimulationTime();
+            if ((simNow - stats.mBrutalAttackStealthAt) <= 1.2)
+            {
+                state.mStealthInitiation = stats.mBrutalAttackInitiatedInvisible
+                    ? 2 : (stats.mBrutalAttackStealthActive ? 1 : 0);
+            }
+            else
+            {
+                const auto mech = MWBase::Environment::get().getMechanicsManager();
+                const auto& effects = stats.getMagicEffects();
+                if (effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f)
+                    state.mStealthInitiation = 2;
+                else if (mech->isSneaking(actor)
+                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f)
+                    state.mStealthInitiation = 1;
+            }
+        }
         if (selected)
         {
             auto& stats = actor.getClass().getCreatureStats(actor);
@@ -1009,7 +1031,7 @@ namespace MWWorld
         const MWWorld::Ptr& bow, const MWWorld::Ptr& projectile, osg::Vec3f hitPosition,
         osg::Vec3f hitNormal, const osg::Vec3f& velocity, float attackStrength, float attackWindUp, MWPhysics::ProjectileHitType hitType,
         std::uint64_t finisherId, bool finisherHit, float kineticEnergyScale, bool finisherResisted,
-        bool counterAlreadyChecked)
+        bool counterAlreadyChecked, int stealthInitiation)
     {
         using MWPhysics::ProjectileHitType;
         const bool hitWater = hitType == ProjectileHitType::Water;
@@ -1082,7 +1104,7 @@ namespace MWWorld
                 : actorHit && caster != target && caster == MWMechanics::getPlayer() ? MWMechanics::nextCombatAttackId() : 0;
             outcome = MWMechanics::projectileHit(caster, target, bow, projectile, hitPosition, attackStrength, attackWindUp,
                 flightPath, attackId, finisherHit, contact ? &*contact : nullptr, shieldHit, kineticEnergyScale,
-                finisherResisted, counterAlreadyChecked);
+                finisherResisted, counterAlreadyChecked, stealthInitiation);
             liveTarget = safeTarget.ptrOrEmpty();
             liveCaster = safeCaster.ptrOrEmpty();
         }
@@ -1874,6 +1896,7 @@ namespace MWWorld
             float mKineticEnergyScale = 1.f;
             bool mFinisherResisted = false;
             bool mFinisherCounterChecked = false;
+            int mStealthInitiation = 0;
         };
         std::vector<PendingProjectileImpact> pendingProjectileImpacts;
 
@@ -1993,7 +2016,7 @@ namespace MWWorld
                 projectile->getHitNormal(), projectileState.mVelocity, projectileState.mAttackStrength,
                 projectileState.mAttackWindUp, projectile->getHitType(), projectileState.mFinisherAttackId,
                 finisherHit, kineticEnergyScale, projectileState.mFinisherResisted,
-                projectileState.mFinisherCounterChecked });
+                projectileState.mFinisherCounterChecked, projectileState.mStealthInitiation });
         }
 
         // Resolve projectile impacts AFTER iterating mProjectiles so hit/spell/script
@@ -2038,7 +2061,8 @@ namespace MWWorld
                 landProjectile(caster, target, bow, projectileRef.getPtr(), impact.mHitPosition,
                     impact.mHitNormal, impact.mVelocity, impact.mAttackStrength, impact.mAttackWindUp,
                     impact.mHitType, impact.mFinisherAttackId, finisherHit,
-                    impact.mKineticEnergyScale, impact.mFinisherResisted, impact.mFinisherCounterChecked);
+                    impact.mKineticEnergyScale, impact.mFinisherResisted, impact.mFinisherCounterChecked,
+                    impact.mStealthInitiation);
             }
         }
 

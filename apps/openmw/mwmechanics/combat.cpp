@@ -3271,7 +3271,7 @@ namespace MWMechanics
         const MWWorld::Ptr& projectile, const osg::Vec3f& hitPosition, float attackStrength, float attackWindUp,
         const std::pair<osg::Vec3f, osg::Vec3f>* flight, std::uint64_t attackId, bool finisherHit,
         const MWRender::ProjectileContact* contact, bool shieldHit, float kineticEnergyScale, bool finisherResisted,
-        bool counterAlreadyChecked)
+        bool counterAlreadyChecked, int stealthInitiation)
     {
         if (isPairedHitProtected(victim))
             return ProjectileOutcome::Missed;
@@ -3383,12 +3383,11 @@ namespace MWMechanics
             bool unaware = false;
             if (attacker == getPlayer())
             {
-                const auto mech = MWBase::Environment::get().getMechanicsManager();
-                const auto& effects = attacker.getClass().getCreatureStats(attacker).getMagicEffects();
-                const bool stealthActive = mech->isSneaking(attacker)
-                    || effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f
-                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
-                unaware = stealthActive && isTargetUnawareOfAttacker(attacker, victim);
+                // Use the launch-time stealth commitment captured on the projectile (M4):
+                // preserves sneak crits from Invisibility spells (broken at release) and prevents
+                // visible shots from gaining a free crit by casting Chameleon mid-flight.
+                const bool stealthActive = stealthInitiation > 0;
+                unaware = stealthActive && isTargetUnawareOfAttacker(attacker, victim, false, stealthInitiation == 2);
             }
             bool knockedDown = victim.getClass().getCreatureStats(victim).getKnockedDown();
             if (knockedDown || unaware)
@@ -3451,7 +3450,10 @@ namespace MWMechanics
         if (victimStats.getFatigue().getCurrent() >= 0)
         {
             // Maybe we should keep an aware state for actors updated every so often instead of testing every time
-            bool unaware = (attacker == getPlayer()) && isTargetUnawareOfAttacker(attacker, victim);
+            const double simNow = world->getTimeManager()->getSimulationTime();
+            const bool initiatedInvis = (attacker == getPlayer())
+                && (simNow - stats.mBrutalAttackStealthAt) <= 1.2 && stats.mBrutalAttackInitiatedInvisible;
+            bool unaware = (attacker == getPlayer()) && isTargetUnawareOfAttacker(attacker, victim, false, initiatedInvis);
             if (!(victimStats.getKnockedDown() || victimStats.isParalyzed() || unaware))
             {
                 defenseTerm = victimStats.getEvasion();
