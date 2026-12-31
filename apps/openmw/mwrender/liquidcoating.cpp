@@ -227,9 +227,10 @@ namespace MWRender
             std::vector<FilmVertex> mVertices;
             // Indices are local to a part. A hidden part can disappear
             // without invalidating the rest of the footprint.
-            std::vector<std::uint16_t> mIndices, mCorners, mLocalIndices;
+            std::vector<std::uint16_t> mIndices, mCorners, mLocalIndices, mSources;
+            SceneUtil::RigGeometry::SkinSamples mSamples;
             osg::observer_ptr<const SceneUtil::Skeleton> mRestSkeleton;
-            unsigned mRestPose = 0, mRestStructure = 0;
+            unsigned mRestPose = 0, mRestStructure = 0, mRestCull = 0;
             std::vector<osg::Matrixd> mRestTransforms;
             bool mCheckRest = false;
             Anchor mCentre;
@@ -373,7 +374,7 @@ namespace MWRender
                     return;
                 mRemaining -= positions->size();
                 std::optional<SceneUtil::RigGeometry::EvaluatedSkin> skin;
-                if (rig)
+                if (rig && mBinding)
                 {
                     skin = rig->evaluateCurrentSkin(this);
                     if (!skin || !skin->positions)
@@ -407,22 +408,30 @@ namespace MWRender
                 const bool smooth = normals && normals->size() == positions->size();
                 const auto base = mVertices.size();
                 const auto first = part->first * 3;
+                if (rig && !rig->sampleCurrentSkin(this, std::span(mSources).subspan(first, part->samples), mSamples))
+                    return;
+                const auto position = [&](unsigned i) -> const Vec& {
+                    return rig ? mSamples.positions[mSamples.slots[i]] : (*positions)[i];
+                };
                 for (auto corner : std::span(mCorners).subspan(first, part->samples))
                 {
                     const auto& f = mFaces[corner / 3];
                     const unsigned k = f.index[corner % 3];
                     Vec n;
                     if (smooth)
-                        n = osg::Matrixd::transform3x3((*normals)[k], matrix);
+                    {
+                        const auto& normal = rig ? mSamples.normals[mSamples.slots[k]] : (*normals)[k];
+                        n = osg::Matrixd::transform3x3(normal, matrix);
+                    }
                     if (n.normalize() < 1.e-5f)
                     {
-                        n = osg::Matrixd::transform3x3(((*positions)[f.index[1]] - (*positions)[f.index[0]])
-                                ^ ((*positions)[f.index[2]] - (*positions)[f.index[0]]),
+                        n = osg::Matrixd::transform3x3((position(f.index[1]) - position(f.index[0]))
+                                ^ (position(f.index[2]) - position(f.index[0])),
                             matrix);
                         if (n.normalize() < 1.e-5f)
                             n = mHit.normal;
                     }
-                    mVertices.push_back({ osg::Vec3d((*positions)[k]) * matrix, n, f.uvw[corner % 3] });
+                    mVertices.push_back({ osg::Vec3d(position(k)) * matrix, n, f.uvw[corner % 3] });
                 }
                 const auto offset = mIndices.size();
                 mIndices.resize(offset + 3 * part->count);
@@ -537,6 +546,7 @@ namespace MWRender
                 auto& slots = mIndices;
                 mLocalIndices.resize(mFaces.size() * 3);
                 mCorners.resize(mFaces.size() * 3);
+                mSources.resize(mFaces.size() * 3);
                 unsigned vertices = 0;
                 for (auto& part : std::span(mParts).first(mCount))
                 {
@@ -554,6 +564,7 @@ namespace MWRender
                         if (slot == unused)
                         {
                             mCorners[first + part.samples] = static_cast<std::uint16_t>(i);
+                            mSources[first + part.samples] = static_cast<std::uint16_t>(mFaces[i / 3].index[i % 3]);
                             slot = static_cast<std::uint16_t>(part.samples++);
                         }
                         mLocalIndices[i] = slot;
@@ -708,13 +719,12 @@ namespace MWRender
                     mRemaining = 24576;
                     owner->accept(*this);
                 };
-                // Repeatedly posing a cut re-skins its original source mesh.
                 // A sleeping ragdoll publishes no new bones until it wakes.
                 // Still check the paths, masks and world transforms of every
                 // wet piece, including equipment and separately hidden limbs.
-                const auto* rest = assembly && actor->isRagdollAsleep() ? actor->getSkeleton() : nullptr;
+                const auto* rest = actor->isRagdollAsleep() ? actor->getSkeleton() : nullptr;
                 if (rest && !mCapture && mRestSkeleton.get() == rest && mRestPose == rest->getPoseVersion()
-                    && mRestStructure == rest->getStructureVersion())
+                    && mRestStructure == rest->getStructureVersion() && mRestCull == rest->getCullCacheVersion())
                 {
                     mCheckRest = true;
                     traverseParts();
@@ -727,6 +737,7 @@ namespace MWRender
                 {
                     mRestPose = rest->getPoseVersion();
                     mRestStructure = rest->getStructureVersion();
+                    mRestCull = rest->getCullCacheVersion();
                 }
                 mVertices.clear();
                 mIndices.clear();
@@ -751,7 +762,8 @@ namespace MWRender
                 bytes.reserved += sizeof(*this);
                 bytes.active += sizeof(*this);
                 bytes.add(true, mFaces, mVertices, mIndices);
-                bytes.add(true, mCorners, mLocalIndices, mRestTransforms);
+                bytes.add(true, mCorners, mLocalIndices, mSources, mRestTransforms);
+                bytes.add(false, mSamples.positions, mSamples.normals, mSamples.matrices, mSamples.slots);
             }
         };
     }
