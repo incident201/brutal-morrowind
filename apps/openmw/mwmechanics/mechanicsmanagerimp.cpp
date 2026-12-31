@@ -1511,14 +1511,20 @@ namespace MWMechanics
 
             if (isActorGuard && alarm >= 100)
             {
-                // Mark as Alarmed for dialogue
-                observerStats.setAlarmed(true);
-
-                setCrimeId = true;
-
-                if (!observerStats.getAiSequence().isInPursuit())
+                const bool canDetect = !isTargetMagicallyHidden(player)
+                    || (MWBase::Environment::get().getWorld()->getLOS(actor, player)
+                        && awarenessCheck(player, actor, true));
+                if (canDetect)
                 {
-                    observerStats.getAiSequence().stack(AiPursue(player), actor);
+                    // Mark as Alarmed for dialogue
+                    observerStats.setAlarmed(true);
+
+                    setCrimeId = true;
+
+                    if (!observerStats.getAiSequence().isInPursuit())
+                    {
+                        observerStats.getAiSequence().stack(AiPursue(player), actor);
+                    }
                 }
             }
             else
@@ -1755,6 +1761,7 @@ namespace MWMechanics
         float x = sneakTerm * distTerm * stats.getFatigueTerm() + chameleon;
         if (invisibility > 0.f)
             x += 100.f;
+        const float opticalVisibility = invisibility > 0.f ? 0.f : std::clamp(1.f - chameleon / 100.f, 0.f, 1.f);
 
         CreatureStats& observerStats = observer.getClass().getCreatureStats(observer);
         float obsAgility = observerStats.getAttribute(ESM::Attribute::Agility).getModified();
@@ -1782,6 +1789,7 @@ namespace MWMechanics
             else
                 y = obsTerm * observerStats.getFatigueTerm() * fSneakViewMult;
         }
+        y *= opticalVisibility;
 
         float target = x - y;
         if (useCache)

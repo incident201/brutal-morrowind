@@ -1804,8 +1804,8 @@ namespace MWMechanics
         if (!actor.getClass().isActor())
             return false;
 
-        // If an observer is NPC, check if he detected an actor
-        if (!observer.isEmpty() && observer.getClass().isNpc())
+        // If an observer is an actor, check if it detected the target actor
+        if (!observer.isEmpty() && observer.getClass().isActor())
         {
             return MWBase::Environment::get().getWorld()->getLOS(observer, actor)
                 && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(actor, observer);

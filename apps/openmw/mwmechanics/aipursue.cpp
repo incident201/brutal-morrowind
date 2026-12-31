@@ -42,8 +42,11 @@ namespace MWMechanics
             return true;
 
         if (isTargetMagicallyHidden(target)
-            && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, false))
+            && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, true))
+        {
+            actor.getClass().getCreatureStats(actor).setMovementFlag(MWMechanics::CreatureStats::Flag_Run, false);
             return false;
+        }
 
         if (target.getClass().getCreatureStats(target).isDead())
             return true;
