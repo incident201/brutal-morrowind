@@ -89,7 +89,7 @@ namespace MWRender
             osg::BoundingBox bounds;
         };
         static constexpr unsigned maxRestingParts = 64, maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
-        std::array<osg::BoundingBox, 16> mRegions;
+        std::array<osg::BoundingBox, 32> mRegions;
         std::array<Target, 48> mTargets;
         std::array<RestingBounds, 128> mResting;
         std::array<osg::BoundingBox, 8> mItemRegions;
