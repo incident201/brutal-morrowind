@@ -1249,26 +1249,40 @@ namespace MWMechanics
             if (!canReportCrime(neighbor, victim, playerFollowers))
                 continue;
 
+            auto isWitnessFacing = [](const MWWorld::Ptr& witness, const MWWorld::Ptr& target) {
+                if (!witness.getRefData().getBaseNode())
+                    return true;
+                osg::Vec3f dir = target.getRefData().getPosition().asVec3()
+                    - witness.getRefData().getPosition().asVec3();
+                dir.z() = 0.f;
+                osg::Vec3f fwd = witness.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
+                fwd.z() = 0.f;
+                if (dir.normalize() > 1e-3f && fwd.normalize() > 1e-3f)
+                    return (fwd * dir) > 0.f;
+                return true;
+            };
+
             bool witnessSaw = false;
             if (silentBackstab)
             {
                 // Silent dual-dagger backstab: only witnesses with LOS who are facing
                 // the player/execution and actually detect the player report the crime.
                 if (neighbor != victim && MWBase::Environment::get().getWorld()->getLOS(player, neighbor))
-                {
-                    bool facing = true;
-                    if (neighbor.getRefData().getBaseNode())
-                    {
-                        osg::Vec3f dir = player.getRefData().getPosition().asVec3()
-                            - neighbor.getRefData().getPosition().asVec3();
-                        dir.z() = 0.f;
-                        osg::Vec3f fwd = neighbor.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
-                        fwd.z() = 0.f;
-                        if (dir.normalize() > 1e-3f && fwd.normalize() > 1e-3f)
-                            facing = (fwd * dir) > 0.f;
-                    }
-                    witnessSaw = facing && awarenessCheck(player, neighbor);
-                }
+                    witnessSaw = isWitnessFacing(neighbor, player) && awarenessCheck(player, neighbor);
+            }
+            else if (type == OT_Theft || type == OT_Trespassing)
+            {
+                // Match stealth-attack detection for stealing/trespassing: require LOS,
+                // facing hemisphere, and Chameleon/awareness check even when standing upright.
+                witnessSaw = (neighbor == victim && victimAware)
+                    || (MWBase::Environment::get().getWorld()->getLOS(player, neighbor)
+                        && isWitnessFacing(neighbor, player) && awarenessCheck(player, neighbor));
+            }
+            else if (type == OT_Pickpocket)
+            {
+                witnessSaw = (neighbor == victim && victimAware)
+                    || (neighbor != victim && MWBase::Environment::get().getWorld()->getLOS(player, neighbor)
+                        && isWitnessFacing(neighbor, player) && awarenessCheck(player, neighbor));
             }
             else
             {

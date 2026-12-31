@@ -1,6 +1,9 @@
 #include "pickpocket.hpp"
 
+#include <algorithm>
+#include <components/esm3/loadmgef.hpp>
 #include <components/misc/rng.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwworld/class.hpp"
 #include "../mwworld/esmstore.hpp"
@@ -33,7 +36,22 @@ namespace MWMechanics
         float x = getChanceModifier(mThief);
         float y = getChanceModifier(mVictim, valueTerm);
 
-        float t = 2 * x - y;
+        // Respect victim facing direction and thief's Chameleon/Invisibility magic.
+        const auto& thiefEffects = mThief.getClass().getCreatureStats(mThief).getMagicEffects();
+        const float chameleon = thiefEffects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude();
+        const float invisibility = thiefEffects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude();
+        if (mVictim.getRefData().getBaseNode())
+        {
+            osg::Vec3f toThief = mThief.getRefData().getPosition().asVec3()
+                - mVictim.getRefData().getPosition().asVec3();
+            toThief.z() = 0.f;
+            osg::Vec3f victimFwd = mVictim.getRefData().getBaseNode()->getAttitude() * osg::Vec3f(0, 1, 0);
+            victimFwd.z() = 0.f;
+            if (toThief.normalize() > 1e-3f && victimFwd.normalize() > 1e-3f && (victimFwd * toThief) <= 0.f)
+                y *= 0.75f;
+        }
+
+        float t = 2 * x - y + 0.5f * chameleon + (invisibility > 0.f ? 50.f : 0.f);
 
         float pcSneak = static_cast<float>(mThief.getClass().getSkill(mThief, ESM::Skill::Sneak));
         int iPickMinChance = MWBase::Environment::get()
@@ -56,7 +74,10 @@ namespace MWMechanics
         }
         else
         {
-            t = std::min(float(iPickMaxChance), t);
+            const float maxChance = (chameleon >= 100.f || invisibility > 0.f)
+                ? std::max(static_cast<float>(iPickMaxChance), 95.f)
+                : static_cast<float>(iPickMaxChance);
+            t = std::min(maxChance, t);
             return (roll > int(t));
         }
     }

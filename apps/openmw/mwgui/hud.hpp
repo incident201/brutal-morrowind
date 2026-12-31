@@ -35,6 +35,7 @@ namespace MWGui
         void setWeapVisible(bool visible);
         void setSpellVisible(bool visible);
         void setSneakVisible(bool visible);
+        bool getSneakVisible() const { return mSneakBox && mSneakBox->getVisible(); }
 
         void setEffectVisible(bool visible);
         void setMinimapVisible(bool visible);

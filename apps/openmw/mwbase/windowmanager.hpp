@@ -218,6 +218,7 @@ namespace MWBase
         virtual void setWeaponVisibility(bool visible) = 0;
         virtual void setSpellVisibility(bool visible) = 0;
         virtual void setSneakVisibility(bool visible) = 0;
+        virtual bool getSneakVisibility() const { return false; }
 
         /// activate selected quick key
         virtual void activateQuickKey(int index) = 0;

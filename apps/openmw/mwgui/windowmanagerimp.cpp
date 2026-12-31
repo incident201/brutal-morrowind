@@ -1248,6 +1248,11 @@ namespace MWGui
         mHud->setSneakVisible(visible);
     }
 
+    bool WindowManager::getSneakVisibility() const
+    {
+        return mHud && mHud->getSneakVisible();
+    }
+
     void WindowManager::setDragDrop(bool dragDrop)
     {
         mToolTips->setEnabled(!dragDrop);

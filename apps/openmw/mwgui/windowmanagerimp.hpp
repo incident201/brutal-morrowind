@@ -234,6 +234,7 @@ namespace MWGui
         void setWeaponVisibility(bool visible) override;
         void setSpellVisibility(bool visible) override;
         void setSneakVisibility(bool visible) override;
+        bool getSneakVisibility() const override;
 
         /// activate selected quick key
         void activateQuickKey(int index) override;

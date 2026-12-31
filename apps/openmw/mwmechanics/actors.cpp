@@ -2929,7 +2929,12 @@ namespace MWMechanics
         const MWWorld::Ptr player = getPlayer();
         const auto mechanicsManager = MWBase::Environment::get().getMechanicsManager();
 
-        if (!mechanicsManager->isSneaking(player))
+        const bool crouched = mechanicsManager->isSneaking(player);
+        const auto& playerEffects = player.getClass().getCreatureStats(player).getMagicEffects();
+        const bool magicStealth = playerEffects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f
+            || playerEffects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+
+        if (!crouched && !magicStealth)
         {
             mSneakSkillTimer = 0.f;
             windowManager->setSneakVisibility(false);
@@ -2983,13 +2988,18 @@ namespace MWMechanics
             avoidedNotice = true;
         }
 
-        // Sneaking time accumulates even with no observer in range.
-        mSneakSkillTimer = detected ? 0.f : mSneakSkillTimer + duration;
-        if (avoidedNotice && mSneakSkillTimer > fSneakUseDelay)
+        // Sneaking time accumulates only while actually crouching (not passively standing in Chameleon).
+        if (crouched)
         {
-            mSneakSkillTimer -= fSneakUseDelay;
-            player.getClass().skillUsageSucceeded(player, ESM::Skill::Sneak, ESM::Skill::Sneak_AvoidNotice);
+            mSneakSkillTimer = detected ? 0.f : mSneakSkillTimer + duration;
+            if (avoidedNotice && mSneakSkillTimer > fSneakUseDelay)
+            {
+                mSneakSkillTimer -= fSneakUseDelay;
+                player.getClass().skillUsageSucceeded(player, ESM::Skill::Sneak, ESM::Skill::Sneak_AvoidNotice);
+            }
         }
+        else
+            mSneakSkillTimer = 0.f;
 
         if (mSneakTimer == 0.f)
             windowManager->setSneakVisibility(!detected);
