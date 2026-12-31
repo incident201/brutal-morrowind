@@ -22,6 +22,7 @@
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "actoranimation.hpp"
+#include "cutsurface.hpp"
 #include "liquidcoating.hpp"
 #include "liquiddiagnostics.hpp"
 #include "vismask.hpp"
@@ -449,7 +450,7 @@ namespace MWRender
         }
         part.first = mFaces.size();
         bool gathered = false;
-        if (rig || morph || drawable->asGeometry())
+        if (rig || morph || (drawable->asGeometry() && !dynamic_cast<const CutSurface*>(drawable)))
         {
             const osg::Vec3f* vertsPtr = nullptr;
             std::size_t vertCount = 0;
