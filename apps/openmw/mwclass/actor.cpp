@@ -266,10 +266,12 @@ namespace MWClass
             if (!followThroughWeapon)
                 skillUsageSucceeded(ptr, weapskill, ESM::Skill::Weapon_SuccessfulHit);
 
-            const MWMechanics::AiSequence& seq = victim.getClass().getCreatureStats(victim).getAiSequence();
-
-            bool unaware
-                = !seq.isInCombat() && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(ptr, victim);
+            const auto mech = MWBase::Environment::get().getMechanicsManager();
+            const auto& effects = ptr.getClass().getCreatureStats(ptr).getMagicEffects();
+            const bool stealthActive = mech->isSneaking(ptr)
+                || effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f
+                || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+            bool unaware = stealthActive && MWMechanics::isTargetUnawareOfAttacker(ptr, victim);
             if (unaware)
             {
                 damage *= store.find("fCombatCriticalStrikeMult")->mValue.getFloat();

@@ -3380,9 +3380,16 @@ namespace MWMechanics
             if (attacker == getPlayer())
                 attacker.getClass().skillUsageSucceeded(attacker, weaponSkill, ESM::Skill::Weapon_SuccessfulHit);
 
-            const MWMechanics::AiSequence& sequence = victim.getClass().getCreatureStats(victim).getAiSequence();
-            bool unaware = attacker == getPlayer() && !sequence.isInCombat()
-                && !MWBase::Environment::get().getMechanicsManager()->awarenessCheck(attacker, victim);
+            bool unaware = false;
+            if (attacker == getPlayer())
+            {
+                const auto mech = MWBase::Environment::get().getMechanicsManager();
+                const auto& effects = attacker.getClass().getCreatureStats(attacker).getMagicEffects();
+                const bool stealthActive = mech->isSneaking(attacker)
+                    || effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f
+                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+                unaware = stealthActive && isTargetUnawareOfAttacker(attacker, victim);
+            }
             bool knockedDown = victim.getClass().getCreatureStats(victim).getKnockedDown();
             if (knockedDown || unaware)
             {
@@ -3444,8 +3451,7 @@ namespace MWMechanics
         if (victimStats.getFatigue().getCurrent() >= 0)
         {
             // Maybe we should keep an aware state for actors updated every so often instead of testing every time
-            bool unaware = (!victimStats.getAiSequence().isInCombat()) && (attacker == getPlayer())
-                && (!MWBase::Environment::get().getMechanicsManager()->awarenessCheck(attacker, victim));
+            bool unaware = (attacker == getPlayer()) && isTargetUnawareOfAttacker(attacker, victim);
             if (!(victimStats.getKnockedDown() || victimStats.isParalyzed() || unaware))
             {
                 defenseTerm = victimStats.getEvasion();

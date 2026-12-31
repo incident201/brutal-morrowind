@@ -692,8 +692,7 @@ namespace MWMechanics
             || stats.getKnockedDown() || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.mBrutalBackstabVictim || stats.mBrutalAdrenalineFinisherVictim)
             return false;
-        const auto& seq = stats.getAiSequence();
-        if (seq.isInCombat() || seq.isInPursuit())
+        if (!isTargetUnawareOfAttacker(mPtr, target, true))
             return false;
 
         const auto world = MWBase::Environment::get().getWorld();
@@ -1096,6 +1095,7 @@ namespace MWMechanics
         std::fill(std::begin(movement.mRotation), std::end(movement.mRotation), 0.f);
         movement.mSpeedFactor = 0.f;
         stats.setAttackingOrSpell(false);
+        cancelNpcAttackWindup();
         stats.mBrutalBlockRaised = stats.mBrutalParry = false;
         if (mAnimation)
         {
@@ -1207,8 +1207,7 @@ namespace MWMechanics
                 const bool canGrace = canPlayBackstab(false)
                     && !locked.isEmpty() && locked.isInCell() && locked.getRefData().isEnabled()
                     && locked.getClass().isNpc() && !locked.getClass().getCreatureStats(locked).isDead()
-                    && !locked.getClass().getCreatureStats(locked).getAiSequence().isInCombat()
-                    && !locked.getClass().getCreatureStats(locked).getAiSequence().isInPursuit();
+                    && isTargetUnawareOfAttacker(mPtr, locked, true);
                 bool withinGraceArc = false;
                 if (canGrace)
                 {
@@ -2710,6 +2709,7 @@ namespace MWMechanics
         std::fill(std::begin(movement.mRotation), std::end(movement.mRotation), 0.f);
         movement.mSpeedFactor = 0.f;
         stats.setAttackingOrSpell(false);
+        cancelNpcAttackWindup();
         stats.mBrutalBlockRaised = stats.mBrutalParry = false;
         if (mAnimation)
         {

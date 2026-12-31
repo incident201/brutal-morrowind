@@ -2949,8 +2949,13 @@ namespace MWMechanics
         const float losUpdateDuration = 0.5f;
         if (storage.mUpdateLOSTimer <= 0.f)
         {
-            storage.mLOS = MWBase::Environment::get().getWorld()->getLOS(actor, target);
+            auto world = MWBase::Environment::get().getWorld();
+            storage.mLOS = world->getLOS(actor, target);
             storage.mUpdateLOSTimer = losUpdateDuration;
+            if (target == getPlayer() && storage.mLOS
+                && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, true))
+                actor.getClass().getCreatureStats(actor).mBrutalLastSawPlayerAt
+                    = world->getTimeManager()->getSimulationTime();
         }
         else
             storage.mUpdateLOSTimer -= duration;
