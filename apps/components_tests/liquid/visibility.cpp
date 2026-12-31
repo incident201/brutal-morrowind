@@ -74,4 +74,17 @@ namespace
         opts.quality = Quality::Low;
         EXPECT_FALSE(LensBudget(opts).claim(350, 350, .6f));
     }
+
+    TEST(LiquidView, RetainSubmillimetreSurfaceOffsetsFarFromTheOrigin)
+    {
+        const osg::Vec3d eye(47410.554, -406610.337, 319.234);
+        osg::Matrixd projection;
+        projection.makePerspective(60, 1, 1, 2000);
+        const Visibility view(eye, { 1, 0, 0 }, { 0, 1, 0 }, projection, 1080, 1, 2000);
+        const osg::Vec3d tip = eye + osg::Vec3d(97.221, -.108, -28.42);
+        const auto first = view.relative(tip);
+        const auto second = view.relative(tip + osg::Vec3d(0, .003, 0));
+        EXPECT_NEAR((second - first).length(), .003f, 1e-6f);
+        EXPECT_NEAR(first.y(), -.108f, 1e-6f);
+    }
 }

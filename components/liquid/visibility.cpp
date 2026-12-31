@@ -5,9 +5,10 @@
 
 namespace Liquid
 {
-    Visibility::Visibility(const Vec& origin, const Vec& forward, const Vec& right, const osg::Matrixd& projection,
-        int height, float nearDistance, float farDistance)
+    Visibility::Visibility(const osg::Vec3d& origin, const Vec& forward, const Vec& right,
+        const osg::Matrixd& projection, int height, float nearDistance, float farDistance)
         : nearClip(std::max(.001f, nearDistance))
+        , mOrigin(origin)
         , mEye(origin)
         , mForward(forward)
         , mFar(farDistance)

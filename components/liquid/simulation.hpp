@@ -92,7 +92,8 @@ namespace Liquid
     // Positions, normals and drainage points follow the receiver's pose.
     struct FilmVertex
     {
-        Vec position, normal, uvw;
+        osg::Vec3d position;
+        Vec normal, uvw;
     };
 
     struct FilmPose

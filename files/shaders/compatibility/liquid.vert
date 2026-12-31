@@ -140,10 +140,13 @@ void main()
     viewPos = modelToView(gl_Vertex).xyz;
 #if @liquidPass == 1
     coatingCoords = liquidOffset.xyz;
-    // A submillimetre bias along the view ray leaves the actual silhouette
-    // unchanged and works with either direction of the depth buffer.
+    // The film arrives relative to the camera in double precision. Only
+    // rotate it, then bias along the sight line to keep the silhouette.
     if (liquidMaterial.w < -1.5)
+    {
+        viewPos = mat3(gl_ModelViewMatrix) * gl_Vertex.xyz;
         viewPos *= 1.0 - min(0.00055, 0.075 / max(1.0, -viewPos.z));
+    }
 #endif
 #elif @liquidPass == 4
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;

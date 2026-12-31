@@ -375,8 +375,8 @@ namespace MWRender
                     costs.projection = elapsed(before);
                 }
                 mRenderer.publish(sim, mProjection,
-                    { aim.eye, aim.direction, aim.right, viewport.projection, viewport.height, nearClip,
-                        viewport.farClip });
+                    { camera.getViewPosition(), aim.direction, aim.right, viewport.projection, viewport.height,
+                        nearClip, viewport.farClip });
                 costs.projection += mRenderer.stats().wetMs;
             }
             else

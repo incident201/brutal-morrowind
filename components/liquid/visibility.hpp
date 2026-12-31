@@ -13,9 +13,10 @@ namespace Liquid
     class Visibility
     {
     public:
-        Visibility(const Vec& origin, const Vec& forward, const Vec& right, const osg::Matrixd& projection, int height,
-            float nearDistance, float farDistance);
+        Visibility(const osg::Vec3d& origin, const Vec& forward, const Vec& right, const osg::Matrixd& projection,
+            int height, float nearDistance, float farDistance);
 
+        Vec relative(const osg::Vec3d& world) const { return world - mOrigin; }
         float depth(const Vec& p) const { return (p - mEye) * mForward; }
         bool intersects(const Vec& p, float extent) const;
         float pixels(float radius, float distance) const { return mFocal * radius / std::max(nearClip, distance); }
@@ -23,6 +24,7 @@ namespace Liquid
         const float nearClip;
 
     private:
+        osg::Vec3d mOrigin;
         Vec mEye, mForward;
         std::array<Vec, 4> mSides;
         float mFar, mFocal;

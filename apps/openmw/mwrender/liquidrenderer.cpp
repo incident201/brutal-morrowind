@@ -478,6 +478,10 @@ namespace MWRender
                 for (const auto& v : vertices)
                 {
                     b.vertex(v.position, v.normal, tint, state, wet);
+                    // The common culling bound is in world space. Keep the
+                    // translation out of the float vertex transform so that
+                    // the visible mesh and its film agree in distant cells.
+                    b.positions->back() = view.relative(v.position);
                     b.offsets->back().set(v.uvw.x(), v.uvw.y(), v.uvw.z(), age);
                 }
                 for (auto index : indices)
