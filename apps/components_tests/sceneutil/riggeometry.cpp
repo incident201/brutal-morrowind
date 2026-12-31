@@ -354,6 +354,12 @@ namespace
             bone->setMatrix(osg::Matrixf::translate(1 + k, -2, 3));
             child->setMatrix(osg::Matrixf::rotate(.65f * k, osg::Vec3f(1, 0, 0)));
             skeleton->forceUpdateBoneMatrices();
+            auto* rendered = frame(k + 1);
+            ASSERT_NE(rendered, nullptr);
+            const auto* renderedPos = static_cast<const osg::Vec3Array*>(rendered->getVertexArray());
+            const auto* renderedNorm = static_cast<const osg::Vec3Array*>(rendered->getNormalArray());
+            ASSERT_NE(renderedPos, nullptr);
+            ASSERT_NE(renderedNorm, nullptr);
             const auto full = rig->evaluateCurrentSkin(&visit);
             ASSERT_TRUE(full);
             ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, samples));
@@ -365,10 +371,16 @@ namespace
             EXPECT_EQ(subsetSamples.positions.data(), subsetAlloc);
             for (std::size_t i = 0; i < unique.size(); ++i)
             {
-                EXPECT_EQ((*full->positions)[unique[i]], samples.positions[i]);
-                EXPECT_EQ((*full->normals)[unique[i]], samples.normals[i]);
-                EXPECT_LT(((*full->positions)[unique[i]] - subsetSamples.positions[i]).length(), 1e-5f);
-                EXPECT_LT(((*full->normals)[unique[i]] - subsetSamples.normals[i]).length(), 1e-5f);
+                const auto v = unique[i];
+                EXPECT_LT(((*renderedPos)[v] - (*full->positions)[v]).length(), 1e-4f);
+                EXPECT_LT(((*renderedPos)[v] - samples.positions[i]).length(), 1e-4f);
+                EXPECT_LT(((*renderedPos)[v] - subsetSamples.positions[i]).length(), 1e-4f);
+                EXPECT_LT(((*renderedNorm)[v] - samples.normals[i]).length(), 1e-4f);
+                EXPECT_LT(((*renderedNorm)[v] - subsetSamples.normals[i]).length(), 1e-4f);
+                EXPECT_EQ((*full->positions)[v], samples.positions[i]);
+                EXPECT_EQ((*full->normals)[v], samples.normals[i]);
+                EXPECT_LT(((*full->positions)[v] - subsetSamples.positions[i]).length(), 1e-5f);
+                EXPECT_LT(((*full->normals)[v] - subsetSamples.normals[i]).length(), 1e-5f);
             }
         }
         EXPECT_FALSE(rig->sampleCurrentSkin(nullptr, unique, samples));

@@ -635,6 +635,14 @@ namespace SceneUtil
                 }
                 if (!initialized)
                     resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                else
+                {
+                    float* d = resultMat.ptr();
+                    d[3] = 0.f;
+                    d[7] = 0.f;
+                    d[11] = 0.f;
+                    d[15] = 1.f;
+                }
                 resultMat *= xform;
                 skinVerticesAffine(
                     resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr, nullptr, nullptr, nullptr, nullptr);
@@ -1714,6 +1722,14 @@ namespace SceneUtil
         }
         if (!initialized)
             resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+        else
+        {
+            float* d = resultMat.ptr();
+            d[3] = 0.f;
+            d[7] = 0.f;
+            d[11] = 0.f;
+            d[15] = 1.f;
+        }
         resultMat *= xform;
         return resultMat;
     }
