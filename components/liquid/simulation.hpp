@@ -145,6 +145,16 @@ namespace Liquid
         bool refraction = true;
     };
 
+    // Axial length divided by transverse diameter, before local ripples.
+    // A prescribed release axis need not match the initial velocity.
+    struct BlobForm
+    {
+        static constexpr float minAspect = .4f, maxAspect = 4.f;
+        Vec axis{ 0, 0, 1 };
+        float aspect = 1.f;
+        float stretch() const;
+    };
+
     struct Emission
     {
         Vec position, velocity;
@@ -157,6 +167,7 @@ namespace Liquid
         float angle = 35.f;
         float rate = 1.f; // rain drops/s
         Hit target{}; // Burst with no target is an airborne release
+        std::optional<BlobForm> form{}; // Blob only. Otherwise inferred from launch speed.
     };
 
     struct Source
@@ -210,6 +221,7 @@ namespace Liquid
         float age = 0, birthOffset = 0, stretch = 1, stretchRate = 0;
         unsigned splits = 0;
         Vec axis{ 0, 0, 1 };
+        float alignIn = 0;
     };
 
     struct Link

@@ -546,4 +546,95 @@ namespace
         EXPECT_TRUE(s.links().empty());
         EXPECT_EQ(s.counters().emitted, 0);
     }
+
+    TEST(Liquid, PrescribedFormRoundsOutBeforeFollowingFlight)
+    {
+        auto m = std::make_shared<Material>();
+        m->breakup = 0;
+        m->drag = 0;
+        for (const float ratio : { .4f, 1.f, 3.f, 4.f })
+        {
+            for (const int hz : { 30, 60, 120, 480 })
+            {
+                Simulation s;
+                Emission e{ { 0, 0, 4 * meter }, { 0, 0, 0 }, 250, m };
+                e.form = BlobForm{ { 2, 0, 0 }, ratio };
+                ASSERT_NE(s.emit(e), 0);
+                const auto& d = s.drops().front();
+                EXPECT_NEAR(std::pow(d.stretch, 1.5f), ratio, 1e-5f);
+                EXPECT_NEAR(d.axis.length(), 1.f, 1e-6f);
+                EXPECT_EQ(d.size, radius(e.volume));
+                EXPECT_EQ(d.volume, e.volume);
+                EXPECT_EQ(s.counters().emitted, e.volume);
+                const float original = d.stretch;
+                s.advance(Plane{}, 0.f);
+                EXPECT_EQ(d.stretch, original);
+                for (int i = 1; i <= hz / 2; ++i)
+                {
+                    const auto previous = d;
+                    s.beginFrame();
+                    s.advance(Plane{}, 1.f / hz);
+                    ASSERT_EQ(s.drops().size(), 1);
+                    EXPECT_FLOAT_EQ(d.volume, e.volume);
+                    EXPECT_NEAR(d.axis.length(), 1.f, 1.e-6f);
+                    EXPECT_NEAR(
+                        d.position.z(), e.position.z() - .5 * Constants::GravityUnits * i * i / (hz * hz), .001);
+                    if (i == 1 && ratio != 1)
+                    {
+                        EXPECT_LT(std::abs(d.stretch - 1), std::abs(original - 1));
+                        EXPECT_GT(d.axis.x(), .99f);
+                    }
+                    if (hz == 480 && previous.axis * d.axis < .9f)
+                    {
+                        EXPECT_NEAR(previous.stretch, 1.f, .075f);
+                        EXPECT_NEAR(d.stretch, 1.f, .075f);
+                    }
+                }
+                EXPECT_LT(d.axis.z(), -.99f);
+                EXPECT_GT(d.stretch, 1.2f);
+                EXPECT_LE(s.counters().spheres, 1);
+            }
+        }
+    }
+
+    TEST(Liquid, PrescribedFormIsStableAcrossFramesAndRejectsBadAxes)
+    {
+        auto m = std::make_shared<Material>();
+        m->gravity = m->breakup = m->drag = 0;
+        Emission e{ { 0, 0, 4 * meter }, { 0, 4 * meter, 0 }, 1000, m };
+        Simulation s;
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        for (auto form : { BlobForm{ {}, 1 }, BlobForm{ { 0, 1, nan }, 1 }, BlobForm{ { 1, 0, 0 }, nan },
+                 BlobForm{ { 1, 0, 0 }, 0 }, BlobForm{ { 1, 0, 0 }, 4.1f }, BlobForm{ { 1.e30f, 0, 0 }, 2 } })
+        {
+            e.form = form;
+            EXPECT_EQ(s.emit(e), 0);
+        }
+        EXPECT_TRUE(s.empty());
+        EXPECT_EQ(s.counters().emitted, 0);
+        e.form = BlobForm{ { 1, 0, 1 }, 3.5f };
+        const auto launch = [&](int steps) {
+            s.clear();
+            EXPECT_NE(s.emit(e), 0);
+            for (int i = 0; i < steps; ++i)
+            {
+                s.beginFrame();
+                s.advance(Plane{}, .2f / steps);
+            }
+            return s.drops().front();
+        };
+        const Drop single = launch(1);
+        for (int steps : { 2, 6, 12, 24, 96 })
+        {
+            const Drop d = launch(steps);
+            EXPECT_EQ(d.axis, single.axis);
+            EXPECT_NEAR(d.stretch, single.stretch, 1e-5f);
+            EXPECT_NEAR(d.stretchRate, single.stretchRate, .001f);
+        }
+        s.options.deformation = false;
+        EXPECT_EQ(launch(2).stretch, 1);
+        s.options.deformation = true;
+        m->deformation = 0;
+        EXPECT_EQ(launch(2).stretch, 1);
+    }
 }

@@ -38,6 +38,12 @@ namespace Liquid
         return std::cbrt(volume * (3e-6f / (4 * std::numbers::pi_v<float>))) * Constants::UnitsPerMeter;
     }
 
+    float BlobForm::stretch() const
+    {
+        // Perpendicular axes scale by 1 / sqrt(stretch) to conserve volume.
+        return std::cbrt(aspect * aspect);
+    }
+
     std::uint32_t mix(std::uint32_t seed)
     {
         seed ^= seed >> 16;
@@ -203,28 +209,67 @@ namespace Liquid
 
         bool valid(const Emission& e)
         {
+            if (e.form
+                && !(e.shape == Shape::Blob && e.form->aspect >= BlobForm::minAspect
+                    && e.form->aspect <= BlobForm::maxAspect && e.form->axis.length2() > 1e-10f
+                    && std::isfinite(e.form->axis.length2())))
+                return false;
             return e.material && e.material->valid() && finite(e.position) && finite(e.velocity) && e.volume >= .1f
                 && e.volume <= 10000 && e.angle >= 0 && e.angle <= 180
                 && e.velocity.length2() < std::pow(100.f * Constants::UnitsPerMeter, 2);
         }
 
+        struct Spring
+        {
+            float damping, omega;
+            explicit Spring(const Material& m)
+                : damping(9.f + 12.f * m.tension + 4.f * m.viscosity)
+                , omega(24.f + 17.f * m.tension)
+            {
+            }
+
+            // First zero crossing for a release with zero initial strain rate.
+            float roundTime() const { return (.5f * std::numbers::pi_v<float> + std::atan(damping / omega)) / omega; }
+
+            // Exact response to a constant target over this step.
+            void step(Drop& d, float target, float dt) const
+            {
+                const float phase = omega * dt;
+                const float a = d.stretch - target, b = (d.stretchRate + damping * a) / omega;
+                const float decay = std::exp(-damping * dt);
+                const float offset = decay * (a * std::cos(phase) + b * std::sin(phase));
+                d.stretchRate = decay * omega * (b * std::cos(phase) - a * std::sin(phase)) - damping * offset;
+                d.stretch = std::clamp(target + offset, .5f, 4.2f);
+            }
+        };
+
         void deform(Drop& d, float dt)
         {
-            // Exact response of an underdamped spring to a constant target over this step.
-            const auto& m = *d.material;
+            const Spring spring(*d.material);
             Vec direction(d.velocity);
             const float speed = direction.normalize() / Constants::UnitsPerMeter;
+            if (d.alignIn > 0)
+            {
+                // Keep the original axis until the first spherical instant.
+                // Otherwise a sideways release snaps upright as gravity starts.
+                const float held = std::min(dt, d.alignIn);
+                spring.step(d, 1.f, held);
+                d.alignIn -= held;
+                if (d.alignIn > 0)
+                    return;
+                dt -= held;
+                d.stretch = 1;
+                if (speed > .03f)
+                {
+                    // Project the volume-preserving strain rate (v, -v/2, -v/2)
+                    // onto the new axis, including its sign for a transverse release.
+                    const float cosine = direction * d.axis;
+                    d.stretchRate *= 1.5f * cosine * cosine - .5f;
+                }
+            }
             if (speed > .03f)
                 d.axis = direction;
-            const float target = targetStretch(d, speed);
-            const float damping = 9.f + 12.f * m.tension + 4.f * m.viscosity;
-            const float omega = 24.f + 17.f * m.tension;
-            const float phase = omega * dt;
-            const float a = d.stretch - target, b = (d.stretchRate + damping * a) / omega;
-            const float decay = std::exp(-damping * dt);
-            const float offset = decay * (a * std::cos(phase) + b * std::sin(phase));
-            d.stretchRate = decay * omega * (b * std::cos(phase) - a * std::sin(phase)) - damping * offset;
-            d.stretch = std::clamp(target + offset, .64f, 4.2f);
+            spring.step(d, targetStretch(d, speed), dt);
         }
     }
 
@@ -238,7 +283,15 @@ namespace Liquid
         }
         auto& d = mDrops.emplace_back(Drop{ reserveId(), emission, e.position, e.velocity, e.volume, radius(e.volume),
             e.material, e.seed, kind, e.layer, e.ignorePlayer, generation });
-        if (e.velocity.length2() > 1e-5f)
+        if (kind == Kind::Blob && e.form && options.deformation && e.material->deformation > 0)
+        {
+            d.axis = e.form->axis;
+            d.axis.normalize();
+            d.stretch = e.form->stretch();
+            if (d.stretch != 1)
+                d.alignIn = Spring(*e.material).roundTime();
+        }
+        else if (e.velocity.length2() > 1e-5f)
         {
             d.axis = e.velocity;
             const float speed = d.axis.normalize() / Constants::UnitsPerMeter;
@@ -462,8 +515,8 @@ namespace Liquid
     void Simulation::split(Drop& d)
     {
         const auto& m = *d.material;
-        if (!options.deformation || d.kind != Kind::Blob || d.volume < 8.f || d.splits >= 3 || m.breakup <= 0
-            || d.stretch < 1.f + .68f * (1.f - m.breakup))
+        if (!options.deformation || d.kind != Kind::Blob || d.alignIn > 0 || d.volume < 8.f || d.splits >= 3
+            || m.breakup <= 0 || d.stretch < 1.f + .68f * (1.f - m.breakup))
             return;
 
         // A fast, already stretched sheet develops a neck sooner.
@@ -588,6 +641,7 @@ namespace Liquid
         {
             d.stretch = 1;
             d.stretchRate = 0;
+            d.alignIn = 0;
         }
         split(d);
         return true;
