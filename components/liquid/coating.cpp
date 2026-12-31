@@ -45,6 +45,8 @@ namespace Liquid
             if (f.receiver != c.receiver)
                 continue;
             ++existing;
+            if (f.pose.region != c.region)
+                continue;
             if (f.layer != d.layer || (f.material != d.material && *f.material != *d.material))
                 continue;
             const float distance = (f.point - c.point).length2() / (f.size * f.size);
@@ -116,12 +118,20 @@ namespace Liquid
                     mCounters.disperse(film.volume, Loss::Removed);
                 return true;
             }
+            const bool replaced = pose->revision != film.pose.revision;
+            if (replaced)
+            {
+                // No strand or inherited velocity may cross a change of
+                // topology. Already detached liquid keeps its own flight.
+                film.lastDrop = 0;
+                ++mCounters.rebindings;
+            }
             for (unsigned i = 0; i < Limits::outlets; ++i)
             {
                 auto& velocity = film.velocities[i];
                 const auto& a = film.pose.tips[i];
                 const auto& b = pose->tips[i];
-                if (a.surface == Surface::None || b.surface == Surface::None)
+                if (replaced || a.surface == Surface::None || b.surface == Surface::None)
                     velocity = {};
                 else
                 {
@@ -131,6 +141,7 @@ namespace Liquid
                 }
             }
             film.pose = *pose;
+            film.region = pose->region;
             film.point = pose->centre;
             return false;
         });

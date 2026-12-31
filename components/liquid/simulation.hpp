@@ -86,6 +86,8 @@ namespace Liquid
         Surface surface = Surface::None;
         Vec point, normal;
         Id receiver = 0;
+        // Distinct moving pieces can share the same logical receiver.
+        unsigned region = 0;
     };
 
     // A wet patch on deforming geometry. UV and depth are fixed at impact.
@@ -100,6 +102,7 @@ namespace Liquid
     {
         Vec centre;
         std::array<Hit, Limits::outlets> tips{};
+        unsigned revision = 0, region = 0;
     };
 
     struct FilmBinding
@@ -510,7 +513,7 @@ namespace Liquid
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
         unsigned flowSamples = 0, edges = 0, wraps = 0, dislodged = 0;
         unsigned drips = 0, beadLimit = 0;
-        unsigned bindings = 0, filmLimit = 0, filmDrips = 0;
+        unsigned bindings = 0, filmLimit = 0, filmDrips = 0, rebindings = 0;
         double filmDripped = 0;
         double dripped = 0, tipped = 0;
         unsigned cuts = 0;
