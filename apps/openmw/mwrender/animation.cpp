@@ -439,7 +439,7 @@ namespace
         // through the generic locomotion crossfade.
         static const std::shared_ptr<const SceneUtil::AnimBlendRules> rules = std::make_shared<SceneUtil::AnimBlendRules>(
             std::vector<SceneUtil::AnimBlendRules::BlendRule>{
-                { "*", "*", "*", "*", .06f, "sineOut" },
+                { "*", "*", "*", "*", .09f, "sineInOut" },
             });
         return rules;
     }

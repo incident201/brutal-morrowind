@@ -1272,13 +1272,16 @@ namespace MWRender
                 // stroke plane and reuse the optimum cleanly on all subsequent frames;
                 // `sameProblem` short-circuits so an anatomy-forced fallback never
                 // repeats a 768-candidate search while the target is unchanged.
+                const bool verticalChop = hasRealStroke && std::abs(strokeUnit.z()) > 0.65f;
+                const float minSolvedBladeZ = verticalChop ? -0.08f : 0.15f;
+                const bool uprightOk = pose.shield || worldAxis(goalItem).z() >= minSolvedBladeZ;
                 const bool strokeAligned = pose.shield
                     || (hasRealStroke ? std::abs(worldAxis(goalItem) * strokeUnit) < 0.35f
                                       : (pose.localStroke - pose.cachedStroke).length2() < .01f);
                 const float styleReuseCap = (!pose.urgent && !hasRealStroke) ? 3.5f : 1.f;
-                const bool reuseExact = exact
+                const bool reuseExact = exact && uprightOk
                     && (pose.shield || sameProblem || (strokeAligned && visualCost(solution) < styleReuseCap));
-                if (reuseExact || sameFailedProblem || (!pose.shield && exact))
+                if (reuseExact || sameFailedProblem || (!pose.shield && exact && uprightOk))
                 {
                     // Preserve the FK-validated exact guard as the incumbent
                     // while a changed target triggers a bounded style search.
@@ -1330,6 +1333,9 @@ namespace MWRender
                     = audit.impactWeight > 0.f ? (pose.shield ? 3u : GuardImpact::sMaxSingleFits) : 0u;
                 const unsigned searchLimit = maxCandidates - (pose.shield ? 32u : 0u) - recoilBudget;
                 bool suitableFound = false;
+                const bool verticalChop = hasRealStroke && std::abs(strokeUnit.z()) > 0.65f;
+                const float minBladeZ = verticalChop ? -0.05f : 0.25f;
+                const float minSolvedBladeZ = verticalChop ? -0.08f : 0.15f;
                 const auto tryCandidate = [&](const osg::Vec3f& axisWorld, int sign, float roll, unsigned i,
                                               float extraOffset, float swivel) {
                     // A one-handed target may need the interior-pronation
@@ -1340,6 +1346,10 @@ namespace MWRender
                     if ((pose.shield && sign < 0) || (pose.shield && std::abs(roll) > 30.f))
                         return false;
                     const auto candidateWorldAxis = axisWorld * float(sign);
+                    // Keep 1H parries upright / diagonal-up against slashes & thrusts, and never
+                    // inverted downward against chops so guard-break recoils never whip across the face.
+                    if (!pose.shield && candidateWorldAxis.z() < minBladeZ)
+                        return false;
                     auto candidateAxis = pose.shield ? normalToMetric(candidateWorldAxis)
                                                      : osg::Matrixf::transform3x3(candidateWorldAxis, worldToMetric);
                     candidateAxis.normalize();
@@ -1352,14 +1362,14 @@ namespace MWRender
                     const auto correction = osg::Matrixf::translate(-(candidate * sourceItem)) * rotation
                         * osg::Matrixf::translate(goalWorld * worldToMetric);
                     const auto handGoal = canonicalHand * correction;
-                    const float upsideDownPenalty = (pose.shield || !hasRealStroke) ? 0.f
-                        : candidateWorldAxis.z() < 0.0f ? 6.0f
+                    const float upsideDownPenalty = pose.shield ? 0.f
+                        : candidateWorldAxis.z() < 0.05f ? 3.5f
                         : candidateWorldAxis.z() < 0.25f ? 1.5f
                         : 0.f;
                     const float alignPenalty = (!pose.shield && hasRealStroke)
                         ? (std::abs(candidateWorldAxis * strokeUnit) * 1.8f + (1.f - sourceAxis * candidateAxis) * .15f
                             + upsideDownPenalty)
-                        : ((1.f - sourceAxis * candidateAxis) * .5f);
+                        : ((1.f - sourceAxis * candidateAxis) * .5f + upsideDownPenalty);
                     const float preference = (handGoal.getTrans() - canonicalHand.getTrans()).length() * .02f
                         + (candidate - pose.witnesses.front()).length() * .06f + extraOffset * .025f
                         + std::abs(roll) * .004f + alignPenalty;
@@ -1390,8 +1400,11 @@ namespace MWRender
                             score += .15f;
                     }
                     const auto candidateItem = rig.itemToHand * solution.world[2] * rig.metricToWorld;
-                    const bool exactCandidate
-                        = solution.metrics.working() && (candidate * candidateItem - goalWorld).length() < 1.f;
+                    const bool solvedUpright = pose.shield || worldAxis(candidateItem).z() >= minSolvedBladeZ;
+                    if (!solvedUpright)
+                        score += 20.f;
+                    const bool exactCandidate = solvedUpright && solution.metrics.working()
+                        && (candidate * candidateItem - goalWorld).length() < 1.f;
                     const bool alignedExact = exactCandidate && axisSatisfied;
                     // Style ranks feasible guards; it must never let a pleasant
                     // but non-contacting or invalid arm displace a real block, and

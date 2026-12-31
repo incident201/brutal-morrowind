@@ -1554,7 +1554,7 @@ namespace MWRender
                             gt.anim = anim;
                             gt.isParry = stats.mBrutalParry;
                             gt.guardMargin = slowMoPrecision
-                                ? (gt.isParry ? 6.5f : 4.0f)
+                                ? (gt.isParry ? 6.5f : 1.5f)
                                 : std::max(MWMechanics::sNpcGuardContactMargin, npcGuardSweepMargin(gt.isParry));
                             if (anim->prepareNpcGuardMeshForCombat(gt.mesh, gt.guardMargin)
                                 && gt.mesh.bounds.intersects(sweepBox))
@@ -2003,9 +2003,18 @@ namespace MWRender
                 }
                 if (!std::isfinite(firstHit) && bestGap2 > margin2)
                     continue;
-                const osg::Vec3f hitPt = std::isfinite(firstHit)
+                osg::Vec3f hitPt = std::isfinite(firstHit)
                     ? (seg.from + segVec * firstHit)
-                    : (bestPt + bestBladePt) * 0.5f;
+                    : (guard.isParry ? (bestPt + bestBladePt) * 0.5f : bestPt);
+                if (!guard.isParry && guard.mesh.bounds.valid())
+                {
+                    // Pull extreme outer-rim shield grazes slightly onto the visible shield face
+                    // so impact sparks burst cleanly off the metal rim/face instead of hanging in midair.
+                    osg::Vec3f inward = guard.mesh.bounds.center() - hitPt;
+                    const float distToCenter = inward.normalize();
+                    if (distToCenter > 2.f)
+                        hitPt += inward * std::min(distToCenter * 0.28f, 4.5f);
+                }
                 const float ratio = std::isfinite(firstHit)
                     ? firstHit
                     : std::clamp(((hitPt - seg.from) * segVec) / segLen2, 0.f, 1.f);

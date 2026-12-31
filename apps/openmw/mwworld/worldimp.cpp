@@ -1918,6 +1918,12 @@ namespace MWWorld
                     || (!player.isEmpty() && player.getRefData().getCustomData()
                         && player.getClass().getCreatureStats(player).mBrutalAdrenalineClashId != 0))
                     object = MWWorld::Ptr();
+                else if (mPhysics && mPhysics->isDynamicObject(object))
+                {
+                    const auto [linVel, angVel] = mPhysics->getReleasedEquipmentVelocity(object);
+                    if (linVel.length2() > 35.f * 35.f || angVel.length2() > 2.5f * 2.5f)
+                        object = MWWorld::Ptr();
+                }
             }
 
             // retrieve the object's top point's screen position so we know where to place the floating label

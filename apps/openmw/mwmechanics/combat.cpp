@@ -1742,8 +1742,8 @@ namespace MWMechanics
                     const osg::Vec3f sparkOut = -away;
                     const osg::Vec3f sparkBase
                         = hitPosition.length2() > 1e-4f ? hitPosition : getMeleeTorsoPosition(blocker);
-                    spawnBrutalClashSparks(sparkBase + sparkOut * 8.f, sparkOut,
-                        disarmed ? "weapon_block" : "shield_block", 2.5f);
+                    spawnBrutalClashSparks(sparkBase + sparkOut * 1.0f, sparkOut,
+                        disarmed ? "weapon_block" : "shield_block", disarmed ? 2.2f : 1.6f);
                 }
                 spendBrutalBlockStamina(attacker, blocker, true);
                 if (disarmed || shieldDisarmed || adrenalineStopsOnGuard)
@@ -1853,7 +1853,7 @@ namespace MWMechanics
                     const osg::Vec3f sparkOut = -away;
                     const osg::Vec3f sparkBase
                         = hitPosition.length2() > 1e-4f ? hitPosition : getMeleeTorsoPosition(blocker);
-                    spawnBrutalClashSparks(sparkBase + sparkOut * 8.f, sparkOut, "shield_block", 2.5f);
+                    spawnBrutalClashSparks(sparkBase + sparkOut * 1.0f, sparkOut, "shield_block", 1.6f);
                 }
                 if (Settings::game().mBrutalCombatSounds)
                 {
