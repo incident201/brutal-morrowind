@@ -476,7 +476,7 @@ namespace Liquid
         c.transient = true;
         float remaining = amount;
         shed(c, parent, detail(p.point, parent.size), remaining);
-        const float released = amount - remaining;
+        const double released = double(amount) - remaining;
         if (released <= 0)
             return;
         withdraw(p, released);

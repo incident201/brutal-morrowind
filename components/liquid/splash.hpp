@@ -3,9 +3,24 @@
 
 #include "simulation.hpp"
 
+#include <algorithm>
+
 namespace Liquid
 {
     float milliliters(float radiusMm);
+
+    // Amounts stored on drops are floats. Compute the smaller part as
+    // the difference of two nearby representable values so both stored
+    // portions sum to the original, even after many successive splits.
+    struct Portion
+    {
+        float remaining, taken;
+        Portion(float total, float request)
+            : remaining(std::clamp(total - request, 0.f, total))
+            , taken(total - remaining)
+        {
+        }
+    };
 
     // Local to a single event and purpose. Sampling mist never advances a
     // trajectory or the game RNG. Use the high 24 bits for exact float conversion.

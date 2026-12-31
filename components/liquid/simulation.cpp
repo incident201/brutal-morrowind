@@ -572,7 +572,10 @@ namespace Liquid
         tail.position = d.position;
         tail.velocity = Vec(d.velocity) * rng.between(.74f, .91f)
             + direction * (Constants::UnitsPerMeter * (.65f + .83f * extension));
-        tail.volume = amount * std::pow(std::min(1.f, m.maxRadius / r), 3.f);
+        const Portion neck(d.volume, amount * std::pow(std::min(1.f, m.maxRadius / r), 3.f));
+        if (neck.taken <= 0)
+            return;
+        tail.volume = neck.taken;
         tail.layer = d.layer;
         tail.material = d.material;
         tail.seed = mix(rng.state);
@@ -580,7 +583,7 @@ namespace Liquid
         ++d.splits;
         // The neck has already detached. Failing to resolve its spray must
         // not increase the surviving body's mass, radius or momentum.
-        d.volume -= tail.volume;
+        d.volume = neck.remaining;
         d.size = radius(d.volume);
         d.stretchRate -= 4.f;
         if (auto* child = add(tail, d.emission, Kind::Free, 1))
@@ -619,13 +622,13 @@ namespace Liquid
             // A heavy body or a slow splash disperses all of it locally.
             const float yield = std::clamp((share - .18f) / .82f, 0.f, 1.f);
             const float release = std::clamp((kick / meter - .4f) / 1.6f, 0.f, 1.f);
-            const float through = d.volume * (.90f * yield * release);
-            if (through < 5 || d.displacedCount == d.displaced.size())
+            const Portion through(d.volume, d.volume * (.90f * yield * release));
+            if (through.taken < 5 || d.displacedCount == d.displaced.size())
                 return false;
             d.displaced[d.displacedCount++] = c.receiver;
-            c.passing = through;
-            c.volume -= through;
-            mCounters.carried += through;
+            c.passing = through.taken;
+            c.volume = through.remaining;
+            mCounters.carried += through.taken;
         }
         else if (c.transient || c.surfaceVelocity.length2() > 0
             || (c.surface != Surface::Static && c.surface != Surface::Prop))

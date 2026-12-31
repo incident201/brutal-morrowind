@@ -477,4 +477,27 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, APerfectlySheddingTargetCannotCreateAResidualOrNegativeLoss)
+    {
+        MovingPlanes scene;
+        scene.mass = 0;
+        scene.receiver = Surface::Actor;
+        Simulation s;
+        auto e = parcel(10000, 12);
+        auto m = std::make_shared<Material>(*e.material);
+        m->adhesion = m->splash = 0;
+        e.material = m;
+        for (unsigned i = 1; i < 128; ++i)
+        {
+            s.clear();
+            s.beginFrame();
+            e.seed = mix(i);
+            s.emit(e);
+            s.advance(scene, .025f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            ASSERT_GE(s.counters().dispersed, 0) << i;
+            ASSERT_LE(s.flying(), e.volume + .00001) << i;
+        }
+    }
+
 }

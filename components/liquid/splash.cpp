@@ -91,14 +91,14 @@ namespace Liquid
         {
             Emission part = e;
             part.seed = mix(e.seed + i);
-            part.volume
-                = std::min(remaining, remaining / (count - i) * (i + 1 == count ? 1.f : rng.between(.65f, 1.35f)));
+            const Portion drop(remaining, remaining / (count - i) * (i + 1 == count ? 1.f : rng.between(.65f, 1.35f)));
+            part.volume = drop.taken;
             const float angle = (i + rng.unit()) * (circle / count);
             part.velocity = direction(n, side, up, angle, rng.between(cosLimit, 1.f))
                 * (e.velocity.length() * rng.between(.75f, 1.05f));
             if (!add(part, id, Kind::Free, 0))
                 break;
-            remaining -= part.volume;
+            remaining = drop.remaining;
         }
         mCounters.dispersed += remaining;
     }
@@ -310,7 +310,8 @@ namespace Liquid
         const float x = std::clamp(((edge - footprint) * out) / width, -1.f, 1.f);
         // Integral of 3/4 (1-x^2), not the area of a circular segment.
         const float fraction = .25f * (1 + x) * (1 + x) * (2 - x);
-        const float through = d.volume - d.volume * fraction;
+        const Portion cut(d.volume, d.volume * fraction);
+        const float through = cut.remaining;
         if (fraction > .98f || through < 4)
             return {};
         // First moment of each half. The supported centroid must actually
@@ -334,7 +335,7 @@ namespace Liquid
             return {};
         if (fraction > 0)
             static_cast<Hit&>(c) = hit;
-        c.volume = d.volume * fraction;
+        c.volume = cut.taken;
         c.passing = through;
         return Overhang{ exit, footprint + out * ((edge - footprint) * out) };
     }
@@ -394,11 +395,14 @@ namespace Liquid
                 e.material = parent.material;
                 e.layer = parent.layer;
                 e.seed = mix(rng.state + (head ? 1 : 0));
-                e.volume = amount * part;
+                const Portion strand(remaining, amount * part);
+                if (!strand.taken)
+                    break;
+                e.volume = strand.taken;
                 auto* d = add(e, c.emission, Kind::Drip, parent.generation + 1, replace);
                 if (!d)
                     return;
-                remaining -= e.volume;
+                remaining = strand.remaining;
                 depart(*d, parent, c);
                 if (options.deformation)
                 {
@@ -489,10 +493,10 @@ namespace Liquid
             // Mist accompanies fine spray. It cannot consume litres when
             // the maximum number and size of fine drops have been reached.
             const float sprayVolume = std::min(c.volume * share, limit * max * 1.5f);
-            const float mist = sprayVolume * .33f;
-            float available = sprayVolume - mist;
-            remaining -= mist;
-            mCounters.dispersed += mist;
+            const Portion mist(remaining, sprayVolume * .33f);
+            float available = sprayVolume - mist.taken;
+            remaining = mist.remaining;
+            mCounters.dispersed += mist.taken;
             // On a short fall, the fast thin rim sends a few finer drops
             // clear of the incoming body. Subdivide the same mass, leaving
             // jets, secondary landings and high-speed throws unchanged.
@@ -514,8 +518,11 @@ namespace Liquid
             {
                 const float angle = (i + rng.unit()) * (circle / target);
                 Emission part;
-                part.volume
-                    = std::clamp(available / (target - i) * rng.between(.34f, 1.66f), min, std::min(max, available));
+                const Portion drop(remaining,
+                    std::clamp(available / (target - i) * rng.between(.34f, 1.66f), min, std::min(max, available)));
+                if (!drop.taken)
+                    break;
+                part.volume = drop.taken;
                 part.position = c.point + c.normal * std::min(.2f, radius(part.volume) * .32f);
                 part.velocity = splashVelocity(c, side, up, angle, rng, rim) + c.surfaceVelocity;
                 part.material = parent.material;
@@ -526,7 +533,7 @@ namespace Liquid
                     break;
                 depart(*d, parent, c);
                 d->stretch = 1.f + .67f * m.deformation;
-                remaining -= part.volume;
+                remaining = drop.remaining;
                 available -= part.volume;
             }
         }
