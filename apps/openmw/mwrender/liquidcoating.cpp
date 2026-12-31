@@ -69,6 +69,7 @@ namespace MWRender
             float width;
             unsigned part;
             std::vector<Face>* faces;
+            bool accepted = false;
 
             void operator()(unsigned a, unsigned b, unsigned c)
             {
@@ -118,6 +119,7 @@ namespace MWRender
                 else
                     faces->push_back(f);
                 std::push_heap(faces->begin(), faces->end(), closer);
+                accepted = true;
             }
         };
 
@@ -213,7 +215,10 @@ namespace MWRender
                     static_cast<Collector&>(collector)
                         = { positions, normals, matrix, mSide, mDown, mHit, mWidth, mCount, &mFaces };
                     source->accept(collector);
-                    mParts[mCount++] = { &drawable, source, branch };
+                    // Ignore nearby but entirely dry parts. A multipart outfit
+                    // can otherwise exhaust the budget before reaching the hit.
+                    if (collector.accepted)
+                        mParts[mCount++] = { &drawable, source, branch };
                     return;
                 }
                 const bool smooth = normals && normals->size() == positions->size();
