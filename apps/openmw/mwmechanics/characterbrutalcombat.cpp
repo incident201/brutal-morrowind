@@ -372,6 +372,7 @@ namespace MWMechanics
         const bool staffSet = mAnimation && mAnimation->useBrutalStaffSet() && brutalStaffWeapon(mWeaponTypeId);
         if (staffSet || brutalPairedWeapon(mWeaponTypeId))
             mPtr.getClass().getCreatureStats(mPtr).mBrutalRushing = true;
+        captureBrutalAttackStealth();
         MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
         return true;
     }
@@ -561,6 +562,7 @@ namespace MWMechanics
                     return false;
                 }
                 mBrutalComboRelease = true;
+                captureBrutalAttackStealth();
                 world->breakInvisibility(mPtr);
                 return true;
             case BrutalCombo::Rush:
@@ -1048,6 +1050,8 @@ namespace MWMechanics
                     return;
                 if (mBrutalFastQueued)
                 {
+                    captureBrutalAttackStealth();
+                    MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
                     startBrutalFastNext();
                     refresh();
                 }
@@ -1072,6 +1076,8 @@ namespace MWMechanics
                 if (pressed && mBrutalFastGrace > 0.f && mBrutalFastResumeIndex > 0)
                 {
                     mBrutalFastIndex = mBrutalFastResumeIndex;
+                    captureBrutalAttackStealth();
+                    MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
                     startBrutalFastNext();
                     refresh();
                     return;
@@ -1089,6 +1095,8 @@ namespace MWMechanics
                 if (pressed && animPlaying && canRestart)
                 {
                     mBrutalFastIndex = 0;
+                    captureBrutalAttackStealth();
+                    MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
                     startBrutalFastNext();
                     refresh();
                 }
@@ -1168,6 +1176,8 @@ namespace MWMechanics
                     mBrutalFast = BrutalFast::None;
                     mBrutalFastIndex = 0;
                     mUpperBodyState = UpperBodyState::AttackRelease;
+                    captureBrutalAttackStealth();
+                    MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
                     prepareHit();
                     refresh();
                 }
@@ -2374,8 +2384,24 @@ namespace MWMechanics
         mAttackSuccess = false;
         mAttackVictim = MWWorld::Ptr();
         mUpperBodyState = UpperBodyState::AttackRelease;
+        captureBrutalAttackStealth();
         MWBase::Environment::get().getWorld()->breakInvisibility(mPtr);
         prepareHit();
+    }
+
+    void CharacterController::captureBrutalAttackStealth() const
+    {
+        if (mPtr != getPlayer())
+            return;
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto mech = MWBase::Environment::get().getMechanicsManager();
+        auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        const auto& effects = stats.getMagicEffects();
+        const bool wasInvis = effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f;
+        stats.mBrutalAttackStealthActive = mech->isSneaking(mPtr) || wasInvis
+            || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+        stats.mBrutalAttackInitiatedInvisible = wasInvis;
+        stats.mBrutalAttackStealthAt = world->getTimeManager()->getSimulationTime();
     }
 
     void CharacterController::brutalFastHit(std::string_view action, const std::string* swordKey)

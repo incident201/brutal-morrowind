@@ -579,6 +579,25 @@ namespace MWWorld
         mMagicBolts.push_back(std::move(state));
     }
 
+    int ProjectileManager::computeStealthInitiation(const MWWorld::Ptr& actor)
+    {
+        if (actor.isEmpty() || actor != MWMechanics::getPlayer())
+            return 0;
+        const auto& stats = actor.getClass().getCreatureStats(actor);
+        const auto world = MWBase::Environment::get().getWorld();
+        const double simNow = world->getTimeManager()->getSimulationTime();
+        if ((simNow - stats.mBrutalAttackStealthAt) <= 1.2)
+            return stats.mBrutalAttackInitiatedInvisible ? 2 : (stats.mBrutalAttackStealthActive ? 1 : 0);
+        const auto mech = MWBase::Environment::get().getMechanicsManager();
+        const auto& effects = stats.getMagicEffects();
+        if (effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f)
+            return 2;
+        if (mech->isSneaking(actor)
+            || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f)
+            return 1;
+        return 0;
+    }
+
     bool ProjectileManager::launchProjectile(const Ptr& actor, const ConstPtr& projectile, const osg::Vec3f& pos,
         const osg::Quat& orient, const Ptr& bow, float speed, float attackStrength, float attackWindUp, const Ptr& immediateTarget,
         float airLaunchSpeed, bool touchedWater)
@@ -711,27 +730,7 @@ namespace MWWorld
         state.mLastPosition = physicsPos;
         state.mProjectileId = mPhysics->addProjectile(actor, physicsPos, model, false);
         state.mToDelete = false;
-        if (actor == MWMechanics::getPlayer())
-        {
-            const auto& stats = actor.getClass().getCreatureStats(actor);
-            const auto world = MWBase::Environment::get().getWorld();
-            const double simNow = world->getTimeManager()->getSimulationTime();
-            if ((simNow - stats.mBrutalAttackStealthAt) <= 1.2)
-            {
-                state.mStealthInitiation = stats.mBrutalAttackInitiatedInvisible
-                    ? 2 : (stats.mBrutalAttackStealthActive ? 1 : 0);
-            }
-            else
-            {
-                const auto mech = MWBase::Environment::get().getMechanicsManager();
-                const auto& effects = stats.getMagicEffects();
-                if (effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f)
-                    state.mStealthInitiation = 2;
-                else if (mech->isSneaking(actor)
-                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f)
-                    state.mStealthInitiation = 1;
-            }
-        }
+        state.mStealthInitiation = computeStealthInitiation(actor);
         if (selected)
         {
             auto& stats = actor.getClass().getCreatureStats(actor);

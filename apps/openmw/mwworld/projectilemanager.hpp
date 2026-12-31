@@ -65,6 +65,9 @@ namespace MWWorld
         void launchMagicBolt(const ESM::RefId& spellId, const MWWorld::Ptr& caster, const osg::Vec3f& fallbackDirection,
             ESM::RefNum item, const std::optional<MWMechanics::MovingTarget>& movingTarget);
 
+        /// Capture launch-time stealth commitment for ranged sneak attacks (0 none, 1 sneak/chameleon, 2 invisibility).
+        static int computeStealthInitiation(const MWWorld::Ptr& actor);
+
         /// With a contact already in front of the muzzle, launch only a finisher locked on that actor.
         bool launchProjectile(const MWWorld::Ptr& actor, const MWWorld::ConstPtr& projectile, const osg::Vec3f& pos,
             const osg::Quat& orient, const MWWorld::Ptr& bow, float speed, float attackStrength, float attackWindUp,

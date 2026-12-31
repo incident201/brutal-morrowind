@@ -2981,19 +2981,7 @@ namespace MWMechanics
             const bool brutalClick = clickEnd >= 0.f && mAnimation->getCurrentTime(mCurrentWeapon) < clickEnd - 1e-3f
                 && (!usesBrutalStrikeSet() || previousUseHeld < brutalChargeThreshold());
             mUpperBodyState = UpperBodyState::AttackRelease;
-            if (mPtr == getPlayer())
-            {
-                // Capture stealth commitment BEFORE breaking Invisibility so an upright attack
-                // initiated from an actual Invisibility spell receives its sneak critical strike (M4).
-                auto& attackStats = mPtr.getClass().getCreatureStats(mPtr);
-                const auto mech = MWBase::Environment::get().getMechanicsManager();
-                const auto& effects = attackStats.getMagicEffects();
-                const bool wasInvis = effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f;
-                attackStats.mBrutalAttackStealthActive = mech->isSneaking(mPtr) || wasInvis
-                    || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
-                attackStats.mBrutalAttackInitiatedInvisible = wasInvis;
-                attackStats.mBrutalAttackStealthAt = world->getTimeManager()->getSimulationTime();
-            }
+            captureBrutalAttackStealth();
             world->breakInvisibility(mPtr);
             if (brutalClick)
             {

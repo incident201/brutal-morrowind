@@ -3565,8 +3565,10 @@ namespace MWWorld
                 mRendering->emitWaterRipple(result.mHitPos);
             const float kineticEnergyScale
                 = MWPhysics::projectileKineticEnergyScale(speed, airLaunchSpeed, touchedWater);
+            const int stealthInitiation = ProjectileManager::computeStealthInitiation(actor);
             mProjectileManager->landProjectile(actor, result.mHitObject, bow, projectile, result.mHitPos,
-                result.mHitNormal, forward * speed, attackStrength, attackWindUp, hitType, 0, false, kineticEnergyScale);
+                result.mHitNormal, forward * speed, attackStrength, attackWindUp, hitType, 0, false,
+                kineticEnergyScale, false, false, stealthInitiation);
             return;
         }
 
