@@ -2748,6 +2748,54 @@ namespace MWPhysics
             return static_cast<unsigned>(part - sSeveredHandPartBase);
         }
 
+        template <class Fn>
+        void forEachDynamicSeveredHand(const std::vector<std::weak_ptr<Actor>>& owners,
+            const MWWorld::Ptr& heldObject, unsigned heldFragment, Fn&& fn)
+        {
+            for (const auto& weakOwner : owners)
+            {
+                const auto owner = weakOwner.lock();
+                if (!owner)
+                    continue;
+                const auto ownerPtr = owner->getPtr();
+                if (!ownerPtr.isInCell() || !ownerPtr.getRefData().isEnabled())
+                    continue;
+                for (unsigned side = 0; side < 2; ++side)
+                {
+                    JPH::Body* body = owner->getDetachedHandBodyBySide(side);
+                    if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
+                        continue;
+                    const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
+                    if (ownerPtr == heldObject && heldFragment == handFrag)
+                        continue;
+                    fn(ownerPtr, *owner, side, handFrag, body);
+                }
+            }
+        }
+
+        JPH::Body* findNearestSeveredHand(const Actor& actor, const MWWorld::Ptr& target,
+            const MWWorld::Ptr& heldObject, unsigned heldFragment, const osg::Vec3f& point, float& bestDist2)
+        {
+            JPH::Body* best = nullptr;
+            const JPH::RVec3 jphPt(point.x(), point.y(), point.z());
+            for (unsigned side = 0; side < 2; ++side)
+            {
+                JPH::Body* body = actor.getDetachedHandBodyBySide(side);
+                if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
+                    continue;
+                const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
+                if (target == heldObject && heldFragment == handFrag)
+                    continue;
+                const float d2 = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt).LengthSq();
+                if (d2 < bestDist2)
+                {
+                    bestDist2 = d2;
+                    best = body;
+                }
+            }
+            return best;
+        }
+
         bool applySeveredHandVelocity(
             JPH::BodyInterface& bodies, JPH::Body* body, const osg::Vec3f& velocity, const osg::Vec3f& point)
         {
@@ -2798,51 +2846,23 @@ namespace MWPhysics
         }
         if (!mSeveredHandOwners.empty())
         {
-            const auto from = Misc::Convert::toJolt<JPH::RVec3>(origin);
-            const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
-            for (const auto& weakOwner : mSeveredHandOwners)
-            {
-                const auto owner = weakOwner.lock();
-                if (!owner)
-                    continue;
-                const auto ownerPtr = owner->getPtr();
-                if (!ownerPtr.isInCell() || !ownerPtr.getRefData().isEnabled())
-                    continue;
-                for (unsigned side = 0; side < 2; ++side)
-                {
-                    JPH::Body* body = owner->getDetachedHandBodyBySide(side);
-                    if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                        continue;
-                    const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                    if (ownerPtr == mHeldObject && mHeldFragment == handFrag)
-                        continue;
-                    const JPH::RVec3 com = body->GetCenterOfMassPosition();
-                    const osg::Vec3f offset = Misc::Convert::toOsg(com) - origin;
-                    osg::Vec3f flat(offset.x(), offset.y(), 0.f);
-                    if (flat.normalize() < 1e-3f || flat * forward < minimumDot)
-                        continue;
-                    const JPH::RRayCast ray(from, JPH::Vec3(com - from));
-                    JPH::RayCastResult hit;
-                    if (!body->GetTransformedShape().CastRay(ray, hit))
-                        continue;
-                    const auto contact = ray.GetPointOnRay(hit.mFraction);
-                    const float distance = JPH::Vec3(contact - from).Length();
-                    if (distance > reach || (bestDistance >= 0.f && distance >= bestDistance))
-                        continue;
-                    JPH::RayCastResult obstruction;
-                    if (distance > 0.f
-                        && query.CastRay(JPH::RRayCast(from, JPH::Vec3(contact - from)), obstruction, {},
-                            MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
-                        && obstruction.mFraction < .999f)
-                        continue;
-                    best = nullptr;
-                    bestHandOwner = owner.get();
-                    bestHandBody = body;
-                    bestPart = sSeveredHandPartBase + side;
-                    bestDistance = distance;
-                    hitPoint = Misc::Convert::toOsg(contact);
-                }
-            }
+            const auto& world = mTaskScheduler->world();
+            forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+                [&](const MWWorld::Ptr&, Actor& owner, unsigned side, unsigned, JPH::Body* body) {
+                    osg::Vec3f point;
+                    const float distance = findBodyKickHit(world, *body,
+                        Misc::Convert::toOsg(body->GetCenterOfMassPosition()), origin, forward, reach, minimumDot,
+                        bestDistance, point);
+                    if (distance >= 0.f)
+                    {
+                        best = nullptr;
+                        bestHandOwner = &owner;
+                        bestHandBody = body;
+                        bestPart = sSeveredHandPartBase + side;
+                        bestDistance = distance;
+                        hitPoint = point;
+                    }
+                });
         }
         if (bestHandOwner && bestHandBody)
         {
@@ -2886,7 +2906,6 @@ namespace MWPhysics
         {
             const auto jFrom = Misc::Convert::toJolt<JPH::RVec3>(from);
             const auto jTo = Misc::Convert::toJolt<JPH::RVec3>(to);
-            const auto jHip = Misc::Convert::toJolt<JPH::RVec3>(hip);
             const JPH::Vec3 disp(jTo - jFrom);
             const float r = std::max(radius, 0.5f);
             JPH::SphereShape sphere(r);
@@ -2896,47 +2915,21 @@ namespace MWPhysics
             castSettings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
             castSettings.mReturnDeepestPoint = true;
             const JPH::RShapeCast shapeCast(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(jFrom), disp);
-            const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
-            for (const auto& weakOwner : mSeveredHandOwners)
-            {
-                const auto owner = weakOwner.lock();
-                if (!owner)
-                    continue;
-                const auto ownerPtr = owner->getPtr();
-                if (!ownerPtr.isInCell() || !ownerPtr.getRefData().isEnabled())
-                    continue;
-                for (unsigned side = 0; side < 2; ++side)
-                {
-                    const JPH::Body* body = owner->getDetachedHandBodyBySide(side);
-                    if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                        continue;
-                    const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                    if (ownerPtr == mHeldObject && mHeldFragment == handFrag)
-                        continue;
-                    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
-                    body->GetTransformedShape().CastShape(shapeCast, castSettings, jFrom, hits);
-                    if (!hits.HadHit())
-                        continue;
-                    const float frac = hits.mHit.mFraction;
-                    if (bestFraction >= 0.f && frac >= bestFraction)
-                        continue;
-                    const JPH::RVec3 contact = jFrom + hits.mHit.mContactPointOn2;
-                    const JPH::Vec3 toContact(contact - jHip);
-                    if (toContact.LengthSq() > 1.f)
+            const auto& world = mTaskScheduler->world();
+            forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+                [&](const MWWorld::Ptr& ownerPtr, Actor&, unsigned side, unsigned, JPH::Body* body) {
+                    osg::Vec3f point;
+                    const float frac = sweepBodyKickBoot(
+                        world, *body, shapeCast, castSettings, from, hip, bestFraction, point);
+                    if (frac >= 0.f)
                     {
-                        JPH::RayCastResult obstruction;
-                        if (query.CastRay(JPH::RRayCast(jHip, toContact), obstruction, {},
-                                MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
-                            && obstruction.mFraction < 0.94f)
-                            continue;
+                        bestFraction = frac;
+                        best = nullptr;
+                        bestHandPtr = ownerPtr;
+                        bestPart = sSeveredHandPartBase + side;
+                        bestPoint = point;
                     }
-                    bestFraction = frac;
-                    best = nullptr;
-                    bestHandPtr = ownerPtr;
-                    bestPart = sSeveredHandPartBase + side;
-                    bestPoint = Misc::Convert::toOsg(contact);
-                }
-            }
+                });
         }
         if (!bestHandPtr.isEmpty())
         {
@@ -3207,23 +3200,8 @@ namespace MWPhysics
             }
             if (!handBody && !bestRagdoll)
             {
-                const JPH::RVec3 jphPt(contactPoint.x(), contactPoint.y(), contactPoint.z());
                 float bestHandDist2 = std::numeric_limits<float>::infinity();
-                for (unsigned side = 0; side < 2; ++side)
-                {
-                    JPH::Body* body = handActor->getDetachedHandBodyBySide(side);
-                    if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                        continue;
-                    const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                    if (target == mHeldObject && mHeldFragment == handFrag)
-                        continue;
-                    const float d2 = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt).LengthSq();
-                    if (d2 < bestHandDist2)
-                    {
-                        bestHandDist2 = d2;
-                        handBody = body;
-                    }
-                }
+                handBody = findNearestSeveredHand(*handActor, target, mHeldObject, mHeldFragment, contactPoint, bestHandDist2);
             }
         }
         if (!handBody && !bestRagdoll)
@@ -3283,23 +3261,9 @@ namespace MWPhysics
                     }
                 }
                 if (handActor && handActor->hasDetachedHands())
-                {
-                    for (unsigned side = 0; side < 2; ++side)
-                    {
-                        JPH::Body* body = handActor->getDetachedHandBodyBySide(side);
-                        if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                            continue;
-                        const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                        if (target == mHeldObject && mHeldFragment == handFrag)
-                            continue;
-                        const float d2 = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt).LengthSq();
-                        if (d2 < bestDist2)
-                        {
-                            bestDist2 = d2;
-                            handBody = body;
-                        }
-                    }
-                }
+                    if (JPH::Body* closer = findNearestSeveredHand(
+                            *handActor, target, mHeldObject, mHeldFragment, contactPoint, bestDist2))
+                        handBody = closer;
             }
             if (!std::isfinite(bestDist2))
                 return false;
@@ -3449,23 +3413,8 @@ namespace MWPhysics
         JPH::Body* hitHand = nullptr;
         if (handActor && handActor->hasDetachedHands())
         {
-            const JPH::RVec3 jphPt(hitPosition.x(), hitPosition.y(), hitPosition.z());
             float bestDist2 = ragdoll ? 20.f * 20.f : std::numeric_limits<float>::infinity();
-            for (unsigned side = 0; side < 2; ++side)
-            {
-                JPH::Body* body = handActor->getDetachedHandBodyBySide(side);
-                if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                    continue;
-                const unsigned handFrag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                if (target == mHeldObject && mHeldFragment == handFrag)
-                    continue;
-                const float d2 = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt).LengthSq();
-                if (d2 < bestDist2)
-                {
-                    bestDist2 = d2;
-                    hitHand = body;
-                }
-            }
+            hitHand = findNearestSeveredHand(*handActor, target, mHeldObject, mHeldFragment, hitPosition, bestDist2);
         }
         if (!hitHand && !ragdoll)
             return false;
@@ -5293,36 +5242,64 @@ namespace MWPhysics
         const JPH::Body* owner = holderActor ? holderActor->getCollisionObject() : nullptr;
         if (fragment)
         {
-            if (Actor::isDetachedHandFragment(fragment))
+            const bool severedHand = Actor::isDetachedHandFragment(fragment);
+            const Ragdoll* ragdoll = nullptr;
+            float fragMass = 0.f, fragMaxExtent = 0.f;
+            std::vector<JPH::Body*> bodies;
+            std::vector<RagdollEnhancement::ConeTwist*> joints;
+            if (severedHand)
             {
                 const Actor* handOwner = getActor(ptr);
                 JPH::Body* handBody = handOwner ? handOwner->getDetachedHandBody(fragment) : nullptr;
                 if (!handBody || !handBody->IsInBroadPhase() || !handBody->IsDynamic())
                     return false;
-                osg::Vec3f lo, hi, initLin, initAng;
-                const float mass = mTaskScheduler->holdDetachedFragment(
-                    { handBody }, {}, owner, lo, hi, mHeldPickupTransform, &initLin, &initAng);
-                if (mass <= 0.f)
+                bodies.push_back(handBody);
+            }
+            else
+            {
+                const auto found = mRagdolls.find(ptr.mRef);
+                if (found == mRagdolls.end())
                     return false;
-                mHeldObject = ptr;
-                mHeldFragment = fragment;
-                mHeldMass = mass;
-                mHeldPoseReady = false;
-                mHeldVelocity = {};
-                mHeldPickupCoastDist = 0.f;
-                mHeldPickupContacted = false;
-                auto clampVel = [](osg::Vec3f v, float limit) {
-                    if (!v.valid() || !std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z()))
-                        return osg::Vec3f();
-                    const float len = v.length();
-                    return len > limit ? v * (limit / len) : v;
-                };
-                mHeldPickupLinearVel = clampVel(initLin, 200.f);
-                mHeldPickupAngularVel = clampVel(initAng, 12.f);
-                mHeldGrip = {};
-                auto& grip = mHeldGrip;
-                grip.center = (lo + hi) * .5f;
-                grip.half = (hi - lo) * .5f;
+                ragdoll = found->second.get();
+                if (!ragdoll->canGrabDetachedFragment(fragment, &fragMass, &fragMaxExtent))
+                    return false;
+                bodies = ragdoll->detachedBodies(fragment);
+                if (JPH::Body* pinBody = found->second->wallPinBody();
+                    pinBody && std::find(bodies.begin(), bodies.end(), pinBody) != bodies.end())
+                    found->second->releaseWallPin(true);
+                const bool arm = fragment == 4u || fragment == 8u;
+                // Grip the forearm, retaining the elbow's relative pose. The upper-arm
+                // capsule can end at a broad clothing/cut surface that is not a handle.
+                if (arm && bodies.size() == 2)
+                    std::swap(bodies[0], bodies[1]);
+                joints = ragdoll->detachedJoints(fragment);
+            }
+            osg::Vec3f lo, hi, initLin, initAng;
+            const float mass = mTaskScheduler->holdDetachedFragment(
+                bodies, joints, owner, lo, hi, mHeldPickupTransform, &initLin, &initAng);
+            if (mass <= 0.f)
+                return false;
+            mHeldObject = ptr;
+            mHeldFragment = fragment;
+            mHeldMass = mass;
+            mHeldPoseReady = false;
+            mHeldVelocity = {};
+            mHeldPickupCoastDist = 0.f;
+            mHeldPickupContacted = false;
+            auto clampVel = [](osg::Vec3f v, float limit) {
+                if (!v.valid() || !std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z()))
+                    return osg::Vec3f();
+                const float len = v.length();
+                return len > limit ? v * (limit / len) : v;
+            };
+            mHeldPickupLinearVel = clampVel(initLin, 200.f);
+            mHeldPickupAngularVel = clampVel(initAng, 12.f);
+            mHeldGrip = {};
+            auto& grip = mHeldGrip;
+            grip.center = grip.contact = (lo + hi) * .5f;
+            grip.half = (hi - lo) * .5f;
+            if (severedHand)
+            {
                 // Bip01 L/R Hand: +X points from wrist cut toward fingertips; the
                 // thinner transverse axis (Y on stock/modded biped rigs) is palm normal.
                 grip.lengthAxis = 0;
@@ -5333,7 +5310,7 @@ namespace MWPhysics
                 // fingers extend upward above the fist.
                 const float gripAlong = grip.center[grip.lengthAxis] - grip.half[grip.lengthAxis] * .42f;
                 osg::BoundingBoxf slice;
-                if (const auto* hull = dynamic_cast<const JPH::ConvexHullShape*>(handBody->GetShape()))
+                if (const auto* hull = dynamic_cast<const JPH::ConvexHullShape*>(bodies.front()->GetShape()))
                 {
                     const JPH::Vec3 com = hull->GetCenterOfMass();
                     const float band = std::max(1.2f, grip.half[grip.lengthAxis] * .22f);
@@ -5356,61 +5333,18 @@ namespace MWPhysics
                 grip.firmGrip = true;
                 grip.endUpSign = 1;
                 grip.thickness = std::clamp(std::max(sliceDepth * 1.15f, sliceWidth * .72f), 1.85f, 3.4f);
-                if (info)
-                    *info = { grip.half, mass, grip.half.length(), grip.dual };
-                return true;
             }
-            const auto found = mRagdolls.find(ptr.mRef);
-            if (found == mRagdolls.end())
-                return false;
-            const auto& ragdoll = *found->second;
-            float fragMass = 0.f, fragMaxExtent = 0.f;
-            if (!ragdoll.canGrabDetachedFragment(fragment, &fragMass, &fragMaxExtent))
-                return false;
-            auto bodies = ragdoll.detachedBodies(fragment);
-            if (JPH::Body* pinBody = found->second->wallPinBody();
-                pinBody && std::find(bodies.begin(), bodies.end(), pinBody) != bodies.end())
-                found->second->releaseWallPin(true);
-            const bool arm = fragment == 4u || fragment == 8u;
-            // Grip the forearm, retaining the elbow's relative pose. The upper-arm
-            // capsule can end at a broad clothing/cut surface that is not a handle.
-            if (arm && bodies.size() == 2)
-                std::swap(bodies[0], bodies[1]);
-            osg::Vec3f lo, hi, initLin, initAng;
-            const float mass = mTaskScheduler->holdDetachedFragment(
-                bodies, ragdoll.detachedJoints(fragment), owner, lo, hi, mHeldPickupTransform, &initLin, &initAng);
-            if (mass <= 0.f)
-                return false;
-            mHeldObject = ptr;
-            mHeldFragment = fragment;
-            mHeldMass = mass;
-            mHeldPoseReady = false;
-            mHeldVelocity = {};
-            mHeldPickupCoastDist = 0.f;
-            mHeldPickupContacted = false;
-            auto clampVel = [](osg::Vec3f v, float limit) {
-                if (!v.valid() || !std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z()))
-                    return osg::Vec3f();
-                const float len = v.length();
-                return len > limit ? v * (limit / len) : v;
-            };
-            mHeldPickupLinearVel = clampVel(initLin, 200.f);
-            mHeldPickupAngularVel = clampVel(initAng, 12.f);
-            mHeldGrip = {};
-            auto& grip = mHeldGrip;
-            grip.center = grip.contact = (lo + hi) * .5f;
-            grip.half = (hi - lo) * .5f;
-            if (fragment == Ragdoll::HeadFragment)
+            else if (fragment == Ragdoll::HeadFragment)
             {
                 // Use the rendered bone to orient the face and crown in the body's frame.
-                const auto& bone = ragdoll.getHeadBoneFromBody();
+                const auto& bone = ragdoll->getHeadBoneFromBody();
                 grip.head = true;
                 grip.headUp = osg::Matrixf::transform3x3(osg::Vec3f(1, 0, 0), bone);
                 grip.headUp.normalize();
                 grip.headForward = osg::Matrixf::transform3x3(osg::Vec3f(0, 1, 0), bone);
                 grip.headForward -= grip.headUp * (grip.headForward * grip.headUp);
                 grip.headForward.normalize();
-                if (ragdoll.isCreature())
+                if (ragdoll->isCreature())
                 {
                     grip.contact -= grip.headUp * grip.half.y();
                     grip.thickness = std::clamp(grip.half[2], 3.f, 14.f);
@@ -5425,11 +5359,12 @@ namespace MWPhysics
                     for (int i = 0; i < 3; ++i)
                         grip.half[i] = std::max(std::abs(lo[i]), std::abs(hi[i]));
                 }
-                if (ragdoll.isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
+                if (ragdoll->isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
                     grip.dual = true;
             }
             else
             {
+                const bool arm = fragment == 4u || fragment == 8u;
                 // The grip collider's Y axis follows the forearm or calf. A limb
                 // needs a closed cylindrical grip rather than the open prop-support pose.
                 grip.lengthAxis = 1;
@@ -5437,10 +5372,10 @@ namespace MWPhysics
                 grip.contact = arm ? osg::Vec3f() : osg::Vec3f(0.f, -2.f, 0.f);
                 grip.narrowEnd = true;
                 grip.shaft = arm;
-                grip.thickness = ragdoll.isCreature()
+                grip.thickness = ragdoll->isCreature()
                     ? std::clamp(grip.half[2], arm ? 4.f : 5.f, 10.f)
                     : (arm ? 4.f : 5.f);
-                if (ragdoll.isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
+                if (ragdoll->isCreature() && (fragMass > 11.f || fragMaxExtent > 34.f))
                     grip.dual = true;
             }
             if (info)
@@ -7643,30 +7578,15 @@ namespace MWPhysics
     void PhysicsSystem::appendSeveredHandBounds(
         const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const
     {
-        for (const auto& weakOwner : mSeveredHandOwners)
-        {
-            const auto owner = weakOwner.lock();
-            if (!owner)
-                continue;
-            const auto ownerPtr = owner->getPtr();
-            if (!ownerPtr.isInCell() || !ownerPtr.getRefData().isEnabled())
-                continue;
-            for (unsigned side = 0; side < 2; ++side)
-            {
-                const JPH::Body* body = owner->getDetachedHandBodyBySide(side);
-                if (!body || !body->IsInBroadPhase() || !body->IsDynamic())
-                    continue;
-                const unsigned frag = side ? Actor::RightHandFragment : Actor::LeftHandFragment;
-                if (ownerPtr == mHeldObject && mHeldFragment == frag)
-                    continue;
+        forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+            [&](const MWWorld::Ptr&, Actor&, unsigned, unsigned, JPH::Body* body) {
                 const JPH::AABox bounds = body->GetWorldSpaceBounds();
                 osg::BoundingBoxf box(
                     osg::Vec3f(bounds.mMin.GetX() - 8.f, bounds.mMin.GetY() - 8.f, bounds.mMin.GetZ() - 8.f),
                     osg::Vec3f(bounds.mMax.GetX() + 8.f, bounds.mMax.GetY() + 8.f, bounds.mMax.GetZ() + 8.f));
                 if (box.intersects(queryBox))
                     out.push_back(box);
-            }
-        }
+            });
     }
 
     bool PhysicsSystem::hasHeldObject() const

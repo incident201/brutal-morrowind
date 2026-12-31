@@ -21,8 +21,12 @@
 #include "ragdollstep.hpp"
 namespace JPH
 {
+    class Body;
+    class PhysicsSystem;
     class RagdollSettings;
+    struct RShapeCast;
     class Shape;
+    class ShapeCastSettings;
     class SixDOFConstraint;
 }
 
@@ -36,6 +40,15 @@ namespace MWPhysics
 {
     class PhysicsTaskScheduler;
     struct CreatureRig;
+
+    // Shared single-body kick queries used by both Ragdoll bones and detached severed hands.
+    float findBodyKickHit(const JPH::PhysicsSystem& world, const JPH::Body& body, const osg::Vec3f& bodyPosition,
+        const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot, float bestDistance,
+        osg::Vec3f& outPoint);
+    float sweepBodyKickBoot(const JPH::PhysicsSystem& world, const JPH::Body& body, const JPH::RShapeCast& shapeCast,
+        const JPH::ShapeCastSettings& castSettings, const osg::Vec3f& from, const osg::Vec3f& hip,
+        float bestFraction, osg::Vec3f& outPoint);
+
     class Ragdoll
     {
     public:

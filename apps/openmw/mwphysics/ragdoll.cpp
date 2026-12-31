@@ -4074,6 +4074,65 @@ namespace MWPhysics
         return z;
     }
 
+    float findBodyKickHit(const JPH::PhysicsSystem& world, const JPH::Body& body, const osg::Vec3f& bodyPosition,
+        const osg::Vec3f& origin, const osg::Vec3f& forward, float reach, float minimumDot, float bestDistance,
+        osg::Vec3f& outPoint)
+    {
+        const osg::Vec3f offset = bodyPosition - origin;
+        osg::Vec3f flat(offset.x(), offset.y(), 0.f);
+        if (flat.normalize() < 1e-3f || flat * forward < minimumDot)
+            return -1.f;
+        const auto from = Misc::Convert::toJolt<JPH::RVec3>(origin);
+        const auto target = Misc::Convert::toJolt<JPH::RVec3>(bodyPosition);
+        const JPH::RRayCast ray(from, JPH::Vec3(target - from));
+        JPH::RayCastResult hit;
+        // A solid cast also finds a boot already inside the limb, with
+        // fraction zero. Compound hulls retain their empty spaces.
+        if (!body.GetTransformedShape().CastRay(ray, hit))
+            return -1.f;
+        const auto contact = ray.GetPointOnRay(hit.mFraction);
+        const float distance = JPH::Vec3(contact - from).Length();
+        if (distance > reach || (bestDistance >= 0.f && distance >= bestDistance))
+            return -1.f;
+        // Ragdolls and detached fragments are dynamic bodies; only solid world
+        // geometry blocks the boot-to-surface ray.
+        JPH::RayCastResult obstruction;
+        if (distance > 0.f
+            && world.GetNarrowPhaseQuery().CastRay(JPH::RRayCast(from, JPH::Vec3(contact - from)), obstruction, {},
+                MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
+            && obstruction.mFraction < .999f)
+            return -1.f;
+        outPoint = Misc::Convert::toOsg(contact);
+        return distance;
+    }
+
+    float sweepBodyKickBoot(const JPH::PhysicsSystem& world, const JPH::Body& body, const JPH::RShapeCast& shapeCast,
+        const JPH::ShapeCastSettings& castSettings, const osg::Vec3f& from, const osg::Vec3f& hip,
+        float bestFraction, osg::Vec3f& outPoint)
+    {
+        const auto jFrom = Misc::Convert::toJolt<JPH::RVec3>(from);
+        const auto jHip = Misc::Convert::toJolt<JPH::RVec3>(hip);
+        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
+        body.GetTransformedShape().CastShape(shapeCast, castSettings, jFrom, hits);
+        if (!hits.HadHit())
+            return -1.f;
+        const float frac = hits.mHit.mFraction;
+        if (bestFraction >= 0.f && frac >= bestFraction)
+            return -1.f;
+        const JPH::RVec3 contact = jFrom + hits.mHit.mContactPointOn2;
+        const JPH::Vec3 toContact(contact - jHip);
+        if (toContact.LengthSq() > 1.f)
+        {
+            JPH::RayCastResult obstruction;
+            if (world.GetNarrowPhaseQuery().CastRay(JPH::RRayCast(jHip, toContact), obstruction, {},
+                    MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
+                && obstruction.mFraction < 0.94f)
+                return -1.f;
+        }
+        outPoint = Misc::Convert::toOsg(contact);
+        return frac;
+    }
+
     float Ragdoll::findKickPart(const osg::Vec3f& origin, const osg::Vec3f& forward, float reach,
         float minimumDot, std::size_t& part, osg::Vec3f& point) const
     {
@@ -4081,34 +4140,21 @@ namespace MWPhysics
         // Render interpolation intentionally trails physics. Target the latest
         // completed physical pose, then measure reach to its collision surface.
         const auto transforms = mTaskScheduler->readRigidBodyTransforms(mBodies);
-        const auto from = Misc::Convert::toJolt<JPH::RVec3>(origin);
-        const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
+        const auto& world = mTaskScheduler->world();
         for (std::size_t i = 0; i < mParts.size() && i < transforms.size(); ++i)
         {
             if (!mBodies[i]->IsInBroadPhase())
                 continue;
-            const osg::Vec3f offset = Misc::Convert::toOsg(transforms[i].GetTranslation()) - origin;
-            osg::Vec3f flat(offset.x(), offset.y(), 0.f);
-            if (flat.normalize() < 1e-3f || flat * forward < minimumDot) continue;
-            const auto& body = *mBodies[i];
-            const JPH::RRayCast ray(from, JPH::Vec3(transforms[i].GetTranslation() - from));
-            JPH::RayCastResult hit;
-            // A solid cast also finds a boot already inside the limb, with
-            // fraction zero. Compound hulls retain their empty spaces.
-            if (!body.GetTransformedShape().CastRay(ray, hit))
-                continue;
-            const auto contact = ray.GetPointOnRay(hit.mFraction);
-            const float distance = JPH::Vec3(contact - from).Length();
-            if (distance > reach || (best >= 0.f && distance >= best)) continue;
-            // Ragdolls are dynamic bodies; only solid world geometry blocks the
-            // boot-to-surface ray. A reachable corpse behind a wall is not a hit.
-            JPH::RayCastResult obstruction;
-            if (distance > 0 && query.CastRay(JPH::RRayCast(from, JPH::Vec3(contact - from)), obstruction, {},
-                    MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL)) && obstruction.mFraction < .999f)
-                continue;
-            best = distance;
-            part = i;
-            point = Misc::Convert::toOsg(contact);
+            osg::Vec3f hitPoint;
+            const float distance = findBodyKickHit(world, *mBodies[i],
+                Misc::Convert::toOsg(transforms[i].GetTranslation()), origin, forward, reach, minimumDot, best,
+                hitPoint);
+            if (distance >= 0.f)
+            {
+                best = distance;
+                part = i;
+                point = hitPoint;
+            }
         }
         return best;
     }
@@ -4119,7 +4165,6 @@ namespace MWPhysics
         float bestFraction = -1.f;
         const auto jFrom = Misc::Convert::toJolt<JPH::RVec3>(from);
         const auto jTo = Misc::Convert::toJolt<JPH::RVec3>(to);
-        const auto jHip = Misc::Convert::toJolt<JPH::RVec3>(hip);
         const JPH::Vec3 disp(jTo - jFrom);
         const float r = std::max(radius, 0.5f);
         JPH::SphereShape sphere(r);
@@ -4129,33 +4174,21 @@ namespace MWPhysics
         castSettings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
         castSettings.mReturnDeepestPoint = true;
         const JPH::RShapeCast shapeCast(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(jFrom), disp);
-        const auto& query = mTaskScheduler->world().GetNarrowPhaseQuery();
+        const auto& world = mTaskScheduler->world();
 
         for (std::size_t i = 0; i < mParts.size() && i < mBodies.size(); ++i)
         {
             if (!mBodies[i] || !mBodies[i]->IsInBroadPhase())
                 continue;
-            const auto& body = *mBodies[i];
-            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hits;
-            body.GetTransformedShape().CastShape(shapeCast, castSettings, jFrom, hits);
-            if (!hits.HadHit())
-                continue;
-            const float frac = hits.mHit.mFraction;
-            if (bestFraction >= 0.f && frac >= bestFraction)
-                continue;
-            const JPH::RVec3 contact = jFrom + hits.mHit.mContactPointOn2;
-            const JPH::Vec3 toContact(contact - jHip);
-            if (toContact.LengthSq() > 1.f)
+            osg::Vec3f hitPoint;
+            const float frac = sweepBodyKickBoot(
+                world, *mBodies[i], shapeCast, castSettings, from, hip, bestFraction, hitPoint);
+            if (frac >= 0.f)
             {
-                JPH::RayCastResult obstruction;
-                if (query.CastRay(JPH::RRayCast(jHip, toContact), obstruction, {},
-                        MaskedObjectLayerFilter(Layers::SCENERY, Layers::RAGDOLL))
-                    && obstruction.mFraction < 0.94f)
-                    continue;
+                bestFraction = frac;
+                part = i;
+                point = hitPoint;
             }
-            bestFraction = frac;
-            part = i;
-            point = Misc::Convert::toOsg(contact);
         }
         return bestFraction;
     }
