@@ -318,6 +318,56 @@ namespace
         EXPECT_EQ(sourceVbo->getNumBufferData(), initialDataCount);
     }
 
+    TEST_F(RigGeometryTest, SparsePoseMatchesFullSkinAcrossMotionAndReusesStorage)
+    {
+        osg::ref_ptr<osg::MatrixTransform> child = new osg::MatrixTransform;
+        child->setName("child");
+        skeleton->addChild(child);
+        for (unsigned i = 1; i < 5; ++i)
+        {
+            positions->push_back(osg::Vec3(i, 2 * i, 1));
+            normals->push_back(osg::Vec3(0, 0, 1));
+            tangents->push_back(osg::Vec4(1, 0, 0, 1));
+        }
+        rig->setSourceGeometry(source);
+        SceneUtil::RigGeometry::BoneInfo torso;
+        torso.mName = "bone";
+        auto other = torso;
+        other.mName = "child";
+        rig->setBoneInfo({ torso, other });
+        rig->setInfluences({ { { 1, 1.f } }, { { 0, 1.f } }, { { 1, .6f }, { 0, .4f } }, { { 1, 1.f } }, {} });
+        osg::NodeVisitor visit(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        visit.pushOntoNodePath(skeleton.get());
+        visit.pushOntoNodePath(skin.get());
+        visit.pushOntoNodePath(rig.get());
+        SceneUtil::RigGeometry::SkinSamples samples;
+        const std::array<unsigned short, 3> unique{ 4, 2, 0 };
+        ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, samples));
+        const auto* allocation = samples.positions.data();
+        const auto* bones = samples.matrices.data();
+        for (unsigned k = 0; k < 4; ++k)
+        {
+            bone->setMatrix(osg::Matrixf::translate(1 + k, -2, 3));
+            child->setMatrix(osg::Matrixf::rotate(.65f * k, osg::Vec3f(1, 0, 0)));
+            skeleton->forceUpdateBoneMatrices();
+            const auto full = rig->evaluateCurrentSkin(&visit);
+            ASSERT_TRUE(full);
+            ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, samples));
+            ASSERT_EQ(samples.positions.size(), unique.size());
+            ASSERT_EQ(samples.normals.size(), unique.size());
+            EXPECT_EQ(samples.positions.data(), allocation);
+            EXPECT_EQ(samples.matrices.data(), bones);
+            for (std::size_t i = 0; i < unique.size(); ++i)
+            {
+                EXPECT_EQ((*full->positions)[unique[i]], samples.positions[i]);
+                EXPECT_EQ((*full->normals)[unique[i]], samples.normals[i]);
+            }
+        }
+        EXPECT_FALSE(rig->sampleCurrentSkin(nullptr, unique, samples));
+        EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 2>{ 0, 0 }, samples));
+        EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 1>{ 5 }, samples));
+    }
+
     TEST_F(RigGeometryTest, SnapshotWorldGeometryDoesNotTouchAnyVBO)
     {
         source->setUseVertexBufferObjects(true);

@@ -1603,7 +1603,8 @@ namespace SceneUtil
             RenderProfiler::current().rigCullOtherMs += std::max(0.0, RenderProfiler::elapsedMs(cullStart) - skinElapsed);
     }
 
-    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
+    std::optional<osg::Matrixf> RigGeometry::currentSkinMatrices(
+        osg::NodeVisitor* nv, std::vector<osg::Matrixf>& boneMats)
     {
         if (!mData || !mSourceGeometry || !nv)
             return std::nullopt;
@@ -1615,16 +1616,86 @@ namespace SceneUtil
         const auto& path = nv->getNodePath();
         const osg::Matrixf xform = skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
 
-        std::vector<osg::Matrixf> boneMats(mNodes.size());
+        boneMats.resize(mNodes.size());
         for (std::size_t i = 0; i < mNodes.size(); ++i)
             if (mNodes[i] != nullptr)
                 boneMats[i] = mData->mBones[i].mInvBindMatrix * getBoneMatrix(i);
 
-        return evaluateSkin(xform, boneMats, false);
+        return xform;
     }
 
-    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateSkin(const osg::Matrixf& xform,
-        const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const
+    osg::Matrixf RigGeometry::skinMatrix(
+        const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats, const BoneWeights& influences) const
+    {
+        osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+        for (const auto& [index, weight] : influences)
+        {
+            if (index >= mNodes.size() || mNodes[index] == nullptr)
+                continue;
+            const float* boneMatPtr = boneMats[index].ptr();
+            float* resultMatPtr = resultMat.ptr();
+            for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
+                if (i % 4 != 3)
+                    *resultMatPtr += *boneMatPtr * weight;
+        }
+        resultMat *= xform;
+        return resultMat;
+    }
+
+    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
+    {
+        std::vector<osg::Matrixf> bones;
+        const auto transform = currentSkinMatrices(nv, bones);
+        if (!transform)
+            return std::nullopt;
+        return evaluateSkin(*transform, bones, false);
+    }
+
+    bool RigGeometry::sampleCurrentSkin(osg::NodeVisitor* nv, std::span<const unsigned short> unique, SkinSamples& out)
+    {
+        const auto transform = currentSkinMatrices(nv, out.matrices);
+        constexpr auto unused = std::numeric_limits<unsigned short>::max();
+        if (!transform || unique.empty() || unique.size() > unused)
+            return false;
+        const auto* src = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!src || src->empty())
+            return false;
+        const auto* normals = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const bool smooth = normals && normals->size() == src->size();
+        out.positions.resize(unique.size());
+        out.normals.resize(smooth ? unique.size() : 0);
+        out.slots.assign(src->size(), unused);
+        // Keep the source position for vertices without any influence.
+        for (std::size_t i = 0; i < unique.size(); ++i)
+        {
+            const auto v = unique[i];
+            if (v >= out.slots.size() || out.slots[v] != unused)
+                return false;
+            out.slots[v] = static_cast<unsigned short>(i);
+            out.positions[i] = (*src)[v];
+            if (smooth)
+                out.normals[i] = (*normals)[v];
+        }
+        for (const auto& [influences, vertices] : mData->mInfluences)
+        {
+            std::optional<osg::Matrixf> matrix;
+            for (const auto v : vertices)
+            {
+                if (v >= out.slots.size() || out.slots[v] == unused)
+                    continue;
+                if (!matrix)
+                    matrix = skinMatrix(*transform, out.matrices, influences);
+                const auto i = out.slots[v];
+                out.positions[i] = matrix->preMult((*src)[v]);
+                if (smooth)
+                    out.normals[i] = osg::Matrixf::transform3x3((*normals)[v], *matrix);
+            }
+        }
+        return true;
+    }
+
+    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateSkin(
+        const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const
     {
         if (!mSourceGeometry || !mData || mNodes.size() != boneMats.size())
             return std::nullopt;
@@ -1649,19 +1720,7 @@ namespace SceneUtil
 
         for (const auto& [influences, vertices] : mData->mInfluences)
         {
-            osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-            for (const auto& [index, weight] : influences)
-            {
-                if (index >= mNodes.size() || mNodes[index] == nullptr)
-                    continue;
-                const float* boneMatPtr = boneMats[index].ptr();
-                float* resultMatPtr = resultMat.ptr();
-                for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
-                    if (i % 4 != 3)
-                        *resultMatPtr += *boneMatPtr * weight;
-            }
-            resultMat *= xform;
-
+            const auto resultMat = skinMatrix(xform, boneMats, influences);
             for (unsigned short vertex : vertices)
             {
                 if (vertex >= out.positions->size())

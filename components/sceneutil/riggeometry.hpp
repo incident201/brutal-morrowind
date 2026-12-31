@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace osgUtil
@@ -137,6 +138,16 @@ namespace SceneUtil
         /// skeleton's current bone transforms, without allocating any OSG Geometry or VBO.
         std::optional<EvaluatedSkin> evaluateCurrentSkin(osg::NodeVisitor* nv);
 
+        /// Detached CPU workspace. Only the requested vertices and their
+        /// normals are written, in the order supplied by the caller.
+        struct SkinSamples
+        {
+            std::vector<osg::Vec3f> positions, normals;
+            std::vector<osg::Matrixf> matrices;
+            std::vector<unsigned short> slots;
+        };
+        bool sampleCurrentSkin(osg::NodeVisitor* nv, std::span<const unsigned short> unique, SkinSamples& out);
+
         SurfaceDecals* getOrCreateSurfaceDecals();
         const SurfaceDecals* getSurfaceDecals() const { return mSurfaceDecals.get(); }
         SurfaceDecals* getSurfaceDecals() { return mSurfaceDecals.get(); }
@@ -208,6 +219,9 @@ namespace SceneUtil
             BatchReadGuard& guard) const;
         std::optional<EvaluatedSkin> evaluateSkin(const osg::Matrixf& xform,
             const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const;
+        std::optional<osg::Matrixf> currentSkinMatrices(osg::NodeVisitor* nv, std::vector<osg::Matrixf>& bones);
+        osg::Matrixf skinMatrix(const osg::Matrixf& transform, const std::vector<osg::Matrixf>& bones,
+            const BoneWeights& weights) const;
         static std::shared_ptr<DynamicSkinBatch> rebuildSkeletonBatch(
             Skeleton* skel, const std::vector<RigGeometry*>& queuedRigs);
         void queueSkinning();
