@@ -62,7 +62,7 @@ namespace MWRender
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
             "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
             "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml,skins,skin_ml,skin_bindings,"
-            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds,sleep_culls,bounds_culls");
+            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds,sleep_culls,bounds_culls,paths");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -167,7 +167,7 @@ namespace MWRender
             const unsigned flags = o.collision | (o.deformation << 1) | (o.secondary << 2) | (o.surface << 3)
                 | (o.decals << 4) | (o.render << 5) | ((o.layerOverride == Liquid::Layer::Glow) << 6)
                 | (o.refraction << 7) | (o.push << 8);
-            unsigned k[4]{}, generation[3]{}, moving = 0, samples = 0, tracked = 0;
+            unsigned k[4]{}, generation[3]{}, moving = 0, samples = 0, tracked = 0, paths = 0;
             double oldest = 0, strands = 0;
             for (const auto& d : s.drops())
             {
@@ -178,9 +178,13 @@ namespace MWRender
             }
             for (const auto& patch : s.patches())
             {
-                moving += patch.stop == Liquid::FlowStop::Moving;
+                paths += 1 + patch.branches;
+                for (unsigned i = 0; i <= patch.branches; ++i)
+                {
+                    moving += patch.path(i).stop == Liquid::FlowStop::Moving;
+                    samples += patch.path(i).count;
+                }
                 tracked += patch.surface == Liquid::Surface::Prop;
-                samples += patch.count;
                 oldest = std::max(oldest, s.time() - patch.wetted);
             }
             const auto& hits = c.hits;
@@ -213,7 +217,7 @@ namespace MWRender
                 water.marks, water.pending, water.attached, c.lost(Liquid::Loss::Mist), c.lost(Liquid::Loss::Budget),
                 c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue), s.coatings().size(), water.skins,
                 tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit, c.rebindings,
-                costs.sleepCulls, costs.boundsCulls);
+                costs.sleepCulls, costs.boundsCulls, paths);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {
@@ -235,8 +239,8 @@ namespace MWRender
                         : event.index ? "flow"
                                       : "spot",
                     h.emission, h.id, event.index, unsigned(h.surface), h.receiver, h.point.x(), h.point.y(),
-                    h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), h.volume, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0,
-                    0, 0, 0, 0, 0, 0);
+                    h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), h.volume, 0, 0, 0, int(event.branch), 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             }
             for (const auto& release : s.releases())
             {

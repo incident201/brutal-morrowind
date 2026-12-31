@@ -867,7 +867,9 @@ namespace
                     const auto& edge = wall ? p.fold : p.outlet.lip;
                     EXPECT_EQ(edge.receiver, 7u);
                     EXPECT_LT(edge.point.length(), .001f * meter);
-                    EXPECT_LE(sim.counters().support, wall ? 6u : 15u);
+                    // Four axes, a side probe and two seam checks. The
+                    // opposite edge must be queried even after a hit.
+                    EXPECT_LE(sim.counters().support, wall ? 7u : 15u);
                     if (wall)
                         EXPECT_EQ(p.turns, 1u);
                     else
@@ -1039,4 +1041,177 @@ namespace
         EXPECT_GT(departures, 2u);
     }
 
+    TEST(LiquidBoundary, NarrowShelfDrainsBothEdgesFromOneFiniteReservoir)
+    {
+        for (const int hz : { 15, 60, 120 })
+        {
+            Course shelf;
+            shelf.face(-.11f, 0, .12f, 0);
+            shelf.face(-1, -.65f, 1, -.65f, 2);
+            Simulation sim;
+            sim.options.secondary = false;
+            auto e = shelf.spill(0, 0);
+            e.volume = 1000;
+            const auto id = sim.emit(e);
+            double left = 0, right = 0;
+            Id pool = 0;
+            for (int i = 0; i < 5 * hz; ++i)
+            {
+                if (i == hz)
+                {
+                    ASSERT_NE(sim.emit(e), 0);
+                }
+                tick(sim, shelf, 1.f / hz);
+                if (i == 0)
+                {
+                    ASSERT_FALSE(sim.patches().empty());
+                    pool = sim.patches().front().id;
+                }
+                for (const auto& release : sim.releases())
+                {
+                    ASSERT_EQ(release.patch, pool);
+                    const auto* d = sim.find(release.drop);
+                    ASSERT_NE(d, nullptr);
+                    EXPECT_EQ(d->emission, id);
+                    const float x = release.lip.point.x();
+                    EXPECT_NEAR(x, (x > 0 ? .12f : -.11f) * meter, .001f * meter);
+                    (x < 0 ? left : right) += d->volume;
+                }
+                sim.beginFrame();
+            }
+            EXPECT_GT(left, 4);
+            EXPECT_GT(right, 4);
+            EXPECT_NEAR(left + right, sim.counters().dripped, .001);
+            EXPECT_LE(left + right, 500);
+            EXPECT_FALSE(sim.patches().empty());
+            EXPECT_NEAR(sim.patches().front().volume + left + right, 2000, .001);
+            EXPECT_TRUE(sim.beads().empty());
+        }
+    }
+
+    TEST(LiquidBoundary, OppositeFoldedFacesKeepDistinctStampsAcrossProjectionResume)
+    {
+        Course shelf;
+        shelf.face(-.11f, 0, .12f, 0);
+        shelf.face(.12f, 0, .12f, -.5f);
+        shelf.face(-.11f, -.5f, -.11f, 0);
+        Simulation s;
+        s.options.secondary = false;
+        Projection view;
+        auto e = shelf.spill(0, 0);
+        e.volume = 800;
+        s.emit(e);
+        for (unsigned i = 0; i < 90; ++i)
+        {
+            tick(s, shelf, .016f, &view);
+            s.beginFrame();
+        }
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_NEAR(s.inventory().pools, 800, .001);
+        EXPECT_EQ(s.counters().wraps, 2);
+        for (unsigned pass = 0; pass < 2; ++pass)
+        {
+            unsigned positive = 0, negative = 0, roots = 0;
+            for (const auto& decal : view.decals())
+            {
+                if (decal.wetting.folded())
+                {
+                    positive += decal.normal.x() > .99f;
+                    negative += decal.normal.x() < -.99f;
+                }
+                else if (decal.pool())
+                    ++roots;
+            }
+            EXPECT_EQ(positive, 1);
+            EXPECT_EQ(negative, 1);
+            EXPECT_EQ(roots, 1);
+            view.resume(s);
+            for (unsigned k = 0; k < 8; ++k)
+            {
+                tick(s, shelf, .016f, &view);
+                s.beginFrame();
+            }
+        }
+    }
+
+    TEST(LiquidBoundary, RefillingAOneSidedPoolReachesTheFarEdge)
+    {
+        Course shelf;
+        shelf.face(-.06f, 0, .24f, 0);
+        Simulation s;
+        s.options.secondary = false;
+        auto e = shelf.spill(0, 0);
+        e.volume = 96;
+        s.emit(e);
+        tick(s, shelf, .02f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_EQ(s.patches().front().branches, 0u);
+        EXPECT_LT(s.patches().front().outlet.outward.x(), -.9f);
+        bool crossed = false;
+        for (int i = 0; i < 200; ++i)
+        {
+            s.beginFrame();
+            if (i < 15)
+                s.emit(e);
+            tick(s, shelf, .02f);
+            for (const auto& release : s.releases())
+                crossed |= release.lip.point.x() > .20f * meter;
+        }
+        EXPECT_TRUE(crossed);
+        ASSERT_EQ(s.patches().size(), 1u);
+        const auto& p = s.patches().front();
+        ASSERT_EQ(p.branches, 1u);
+        EXPECT_NEAR(p.share + p.path(1).share, 1.f, .00001f);
+        EXPECT_NEAR(p.volume + s.counters().dripped, s.counters().emitted, .001);
+        EXPECT_LE(s.counters().dripped, s.counters().emitted * .4);
+    }
+
+    TEST(LiquidBoundary, RefillCannotCreateACrosswiseOutletAboveAKnownBevel)
+    {
+        Course shelf;
+        shelf.pose.emplace().rotation.makeRotate(1.515, Vec(0, 0, 1));
+        shelf.twoSided = true;
+        shelf.face(-1, 0, 0, 0, 7, Surface::Prop);
+        shelf.face(0, 0, 0, -.055f, 7, Surface::Prop);
+        Simulation s;
+        s.options.secondary = false;
+        auto e = shelf.spill(-.003f, 0);
+        e.volume = 12;
+        s.emit(e);
+        tick(s, shelf, .015f);
+        ASSERT_EQ(s.patches().front().turns, 1u);
+        s.beginFrame();
+        e.volume = 180;
+        s.emit(e);
+        tick(s, shelf, .015f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_EQ(s.patches().front().branches, 0u);
+        EXPECT_LE(s.counters().support, 10u);
+    }
+
+    TEST(LiquidBoundary, TwoOutletsFollowTheirShelfAndDisappearTogetherOnRemoval)
+    {
+        Course shelf;
+        shelf.pose.emplace();
+        shelf.face(-.09f, 0, .1f, 0, 7, Surface::Prop);
+        Simulation s;
+        s.options.secondary = false;
+        s.emit(shelf.spill(0, 0));
+        tick(s, shelf, .10f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        ASSERT_EQ(s.patches().front().branches, 1u);
+        s.beginFrame();
+        shelf.pose->position.y() += .25f;
+        tick(s, shelf, .025f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        for (unsigned i = 0; i < 2; ++i)
+            EXPECT_NEAR(s.patches().front().path(i).outlet.lip.point.y(), .25f, .0001f);
+        s.beginFrame();
+        shelf.pose.reset();
+        tick(s, shelf, .02f);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_TRUE(s.beads().empty());
+        EXPECT_TRUE(s.releases().empty());
+        EXPECT_NEAR(s.counters().dispersed, 500, .001);
+    }
 }

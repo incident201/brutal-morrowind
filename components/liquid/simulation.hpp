@@ -25,13 +25,13 @@ namespace Liquid
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
-        static constexpr unsigned turns = 4, beads = 32;
+        static constexpr unsigned turns = 4, beads = 32, paths = 4;
         static constexpr unsigned films = 8, filmBindings = 2, filmFaces = 1024, outlets = 3;
         static constexpr unsigned displaced = 4;
         static constexpr unsigned deposits = drops + bursts;
-        // A tilt or detached bead updates both sides of a folded footprint.
-        // Also allow a new fold before appending this frame's flow samples.
-        static constexpr unsigned changes = 2 * (deposits + beads) + patches * (segments + 3);
+        // Each transfer can refresh the pool and its connected folds.
+        static constexpr unsigned changes
+            = (paths + 1) * (deposits + beads + patches) + patches * paths * (segments + 1);
         static constexpr double maxSurfaceDelay = .14;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
@@ -458,20 +458,18 @@ namespace Liquid
         Vec point, normal;
     };
 
-    struct SurfacePatch : WetSpot
+    // A front owns only a share of the mobile water. The root is the
+    // single volume owner even when several sides of a shelf are wet.
+    struct FlowPath
     {
-        // The root never changes receivers. The travelling front can turn
-        // at a common edge, with one strip on each actual supporting face.
         Hit head;
         Hit fold;
         Crease crease;
-        SupportPose pose;
-        Vec localOrigin;
-        bool canTip = false;
         Outlet outlet;
         double arrival = 0;
-        float searched = 0;
-        Wetting foldedSpot(bool refresh = false) const;
+        float share = 1;
+        Vec heading;
+        unsigned branch = 0;
         Vec velocity, displacement;
         float mobile = 0, distance = 0, reach = 0;
         // A growing pool can reach the crease after a short lateral
@@ -481,7 +479,25 @@ namespace Liquid
         std::array<FlowSample, Limits::samples> trail;
         const Vec& end() const { return head.point; }
         const Vec& endNormal() const { return head.normal; }
-        double lastWet() const { return count ? std::max(wetted, trail[count - 1].wetted) : wetted; }
+    };
+
+    struct SurfacePatch : WetSpot, FlowPath
+    {
+        SupportPose pose;
+        Vec localOrigin;
+        bool canTip = false;
+        float searched = 0;
+        double searchedVolume = 0;
+        unsigned branches = 0;
+        std::array<std::optional<FlowPath>, Limits::paths - 1> sides;
+        const FlowPath& path(unsigned index) const
+        {
+            return index ? *sides[index - 1] : static_cast<const FlowPath&>(*this);
+        }
+        FlowPath& path(unsigned index) { return index ? *sides[index - 1] : static_cast<FlowPath&>(*this); }
+        Wetting foldedSpot(bool refresh = false, unsigned index = 0) const;
+        double lastWet() const;
+        bool draining() const;
     };
 
     // Delta for consumers that should not rediscover the entire trail each
@@ -495,6 +511,7 @@ namespace Liquid
         bool small;
         bool refresh = false;
         Vec foldNormal{};
+        unsigned branch = 0;
         bool folded() const { return foldNormal.length2() > .5f; }
     };
 
@@ -637,14 +654,17 @@ namespace Liquid
             const Scene& scene, const Hit& source, const Vec& direction, float reach, FlowStop reason, Hit candidate);
         // False only when the probe budget prevents a decision.
         bool spread(const Scene& scene, SurfacePatch& p);
-        bool openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width);
-        void feed(SurfacePatch& p, float available);
+        std::optional<Hit> traceLip(const Scene& scene, const Hit& face, const Vec& direction, float reach);
+        bool openEdge(
+            const Scene& scene, const SurfacePatch& pool, FlowPath& p, const Vec& direction, float reach, float width);
+        void feed(const SurfacePatch& pool, FlowPath& path, float available);
+        void refresh(const SurfacePatch& pool);
         void withdraw(SurfacePatch& p, double amount);
         void tip(SurfacePatch& p, const Vec& velocity);
-        void drain(const Scene& scene, SurfacePatch& p);
-        void advanceFilm(SurfacePatch& p, const Hit& next, float length, float width);
-        void turn(SurfacePatch& p, const Bend& bend, float width);
-        void flow(const Scene& scene, SurfacePatch& p, float dt);
+        void drain(const Scene& scene, SurfacePatch& pool, FlowPath& path);
+        void advanceFilm(const SurfacePatch& pool, FlowPath& p, const Hit& next, float length, float width);
+        void turn(const SurfacePatch& pool, FlowPath& p, const Bend& bend, float width);
+        void flow(const Scene& scene, const SurfacePatch& pool, FlowPath& path, float dt);
         void updateSurfaces(const Scene& scene, float dt);
 
         Counters mCounters;

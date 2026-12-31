@@ -90,11 +90,11 @@ namespace Liquid
         return Bend{ candidate, outside };
     }
 
-    Wetting SurfacePatch::foldedSpot(bool refresh) const
+    Wetting SurfacePatch::foldedSpot(bool refresh, unsigned index) const
     {
         WetSpot other = *this;
-        static_cast<Hit&>(other) = fold;
-        return { other, point, birth, 0, false, refresh, normal };
+        static_cast<Hit&>(other) = path(index).fold;
+        return { other, point, birth, 0, false, refresh, normal, index };
     }
 
     bool Simulation::spread(const Scene& scene, SurfacePatch& p)
@@ -104,11 +104,18 @@ namespace Liquid
         // have a downhill path.
         const auto& m = *p.material;
         const bool level = p.normal.z() > .975f;
-        if (!options.collision || m.gravity <= 0 || p.volume < 6 || p.mobile < .25f
+        const unsigned prior = p.heading.length2() > 0 ? 1 + p.branches : 0;
+        const float mobility = .46f * (1.f - .55f * m.adhesion);
+        const float available = prior ? float(p.volume - p.searchedVolume) * mobility : p.mobile;
+        if (!options.collision || m.gravity <= 0 || p.volume < 6 || available < .25f
             || (level && p.surface == Surface::Terrain) || (!level && std::abs(p.normal.z()) > .15f))
             return true;
 
-        const float reach = std::min(.89f * p.size, .66f * p.reach);
+        const float length
+            = prior ? meter * std::min(m.flowLength, .145f * std::cbrt(float(p.volume) * mobility)) : p.reach;
+        const float reach = std::min(.89f * p.size, .66f * length);
+        if (reach <= 0 || prior == Limits::paths)
+            return true;
         // Keep the four probes aligned with the receiver. World axes
         // undersample a rotated ledge and put the outlet off-centre.
         // On walls use the horizontal tangent regardless of the model.
@@ -125,11 +132,37 @@ namespace Liquid
             u = perpendicular(p.normal);
         const Vec v = p.normal ^ u;
         const Vec start = p.point + p.normal * (.012f * meter);
-        std::optional<Vec> open;
+        struct Edge
+        {
+            Hit face;
+            Vec direction;
+            float distance, weight;
+            bool fold;
+        };
+        std::array<Edge, 4> found;
+        std::array<Vec, 4> open;
+        unsigned openings = 0;
+        unsigned edges = 0;
+        const auto add = [&](const Hit& face, const Vec& direction, bool folded) {
+            const float distance = (face.point - p.point).length();
+            if (distance > reach || face.normal.z() < -.12f || prior + edges >= Limits::paths)
+                return;
+            for (unsigned i = 0; i < prior; ++i)
+                if (folded && p.path(i).fold.normal * face.normal > .97f)
+                    return;
+            const float coverage = 1 - distance / reach;
+            const float bias = std::clamp(p.velocity * direction / meter, -.5f, .5f);
+            found[edges++] = { face, direction, distance, (.10f + coverage) * (1 + bias), folded };
+        };
         for (const Vec& direction : { u, -u, v, -v })
         {
             // Look sideways on a wall. The ordinary flow handles its foot.
             if (!level && std::abs(direction.z()) > .5f)
+                continue;
+            bool occupied = false;
+            for (unsigned i = 0; i < prior; ++i)
+                occupied |= p.path(i).heading * direction > .95f;
+            if (occupied)
                 continue;
             const Vec end = p.point + direction * reach;
             const auto h = supportRay(scene, start, end - p.normal * (.0007f * meter));
@@ -141,62 +174,127 @@ namespace Liquid
             if (level && !outside)
                 continue;
             const auto joint = bend(scene, p, direction, reach, outside ? FlowStop::Edge : FlowStop::Obstacle, h);
+            // Confirm all reachable sides before allocating the mobile
+            // share. Never let direction order decide which edge gets fed.
+            if (mCounters.support >= Limits::supportRays || mCounters.rays >= Limits::rays)
+                return false;
             if (!joint)
             {
-                // A grazing ray can miss a board's side even when it runs
-                // the entire width. Prefer a confirmed bend on either axis
-                // to detaching a bead in the first unsupported direction.
-                if (level && outside && !open)
-                    open = direction;
-                if (mCounters.support >= Limits::supportRays || mCounters.rays >= Limits::rays)
-                    return false;
+                if (level && outside)
+                    open[openings++] = direction;
                 continue;
             }
-            const Vec delta = joint->face.point - p.point;
-            const float distance = delta.length();
-            if (distance > reach || joint->face.normal.z() < -.12f)
+            // Do not open two channels on the same diagonal face.
+            if (std::ranges::any_of(std::span(found).first(edges), [&](const Edge& e) {
+                    return e.face.receiver == joint->face.receiver && e.face.normal * joint->face.normal > .97f;
+                }))
                 continue;
-            // Match the footprint growth interval. The part inside the
-            // pool has no independent strip or second volume of liquid.
-            const float progress = std::clamp(distance / p.size, 0.f, 1.f);
-            p.arrival = std::max(mTime, p.birth + (.135f + .49f * m.viscosity) * progress);
-            p.fold = joint->face;
-            p.foldStart = p.count;
-            p.crease = { p.fold.point, p.normal };
-            p.head = p.fold;
-            p.stop = FlowStop::Moving;
-            const float moved = p.mobile * std::max(0.f, distance - p.distance) / (p.reach - p.distance);
-            p.distance = std::max(p.distance, distance);
-            mCounters.transferred += moved;
-            p.mobile -= moved;
-            const Vec impulse = direction * (m.flowSpeed * meter * .54f);
-            p.velocity = transport(impulse + p.velocity * .35f, p.normal, p.fold.normal);
-            p.displacement = {};
-            ++p.turns;
-            ++mCounters.wraps;
-            mWettings.push_back(p.foldedSpot());
-            return true;
+            add(joint->face, direction, true);
+            if (!level || edges == Limits::paths)
+                break;
         }
-        if (open)
+        // A grazing probe may miss the side of a thick shelf that was
+        // already confirmed on the other axis. Do not drip through it.
+        const auto folds = std::span(found).first(edges);
+        for (const Vec& direction : std::span(open).first(openings))
         {
-            if (!openEdge(scene, p, *open, reach, 0))
-                return mCounters.support < Limits::supportRays && mCounters.rays < Limits::rays;
-            p.stop = FlowStop::Edge;
-            p.mobile = 0;
-            p.velocity = p.displacement = {};
-            ++mCounters.edges;
+            const auto across = [&](const Hit& face) {
+                const float cosine = direction * face.normal;
+                return cosine > 0 && (face.point - p.point) * face.normal <= reach * cosine;
+            };
+            // On refill the best view of a bevel is often an existing
+            // branch. Its probes have already been skipped above.
+            bool blocked = false;
+            for (unsigned i = 0; i < prior; ++i)
+                blocked |= across(p.path(i).fold);
+            if (blocked || std::ranges::any_of(folds, [&](const Edge& e) { return across(e.face); }))
+                continue;
+            if (const auto lip = traceLip(scene, p, direction, reach))
+                add(*lip, direction, false);
+            if (mCounters.support >= Limits::supportRays || mCounters.rays >= Limits::rays)
+                return false;
+        }
+        if (!edges)
+            return true;
+        // A tiny deposit has enough water for a single contact line.
+        if (available < 4 && edges > 1)
+        {
+            const auto best = std::ranges::max_element(std::span(found).first(edges), {}, &Edge::weight);
+            found[0] = *best;
+            edges = 1;
+        }
+        float weight = float(prior);
+        for (const auto& e : std::span(found).first(edges))
+            weight += e.weight;
+        // A refill can reach an additional edge. Existing routes keep their
+        // history and relinquish a proportional share of pending water.
+        const float retained = prior / weight;
+        for (unsigned i = 0; i < prior; ++i)
+        {
+            auto& current = p.path(i);
+            current.share *= retained;
+            current.mobile *= retained;
+            current.outlet.pending *= retained;
+            current.outlet.portion = std::min(current.outlet.pending, current.outlet.portion);
+        }
+        const Vec velocity = prior ? Vec{} : p.velocity;
+        for (unsigned i = prior; i < prior + edges; ++i)
+        {
+            const auto& e = found[i - prior];
+            if (i)
+            {
+                p.sides[i - 1].emplace();
+                p.branches = i;
+            }
+            auto& f = p.path(i);
+            f.branch = i;
+            f.heading = e.direction;
+            f.share = e.weight / weight;
+            f.mobile = available * f.share;
+            f.reach = length;
+            // A smaller share takes longer to wet the lip. Give separate
+            // pinning sites their own reproducible delay before detachment.
+            Random rng{ mix(p.seed ^ (0x4ab79d5fu * (i + 1))) };
+            const float delay = (1.f - f.share) * rng.between(.04f, .22f);
+            const float wait = (.135f + .49f * m.viscosity) * e.distance / p.size + delay;
+            if (!e.fold)
+            {
+                f.outlet.lip = e.face;
+                f.outlet.outward = e.direction;
+                f.outlet.outward.z() = 0;
+                f.outlet.outward.normalize();
+                feed(p, f, f.mobile);
+                f.outlet.start += wait;
+                f.stop = FlowStop::Edge;
+                f.mobile = 0;
+                f.velocity = f.displacement = {};
+                ++mCounters.edges;
+                continue;
+            }
+            f.arrival = std::max(mTime, p.birth + wait);
+            f.fold = e.face;
+            f.foldStart = f.count;
+            f.crease = { f.fold.point, p.normal };
+            f.head = f.fold;
+            f.stop = FlowStop::Moving;
+            const float moved = f.mobile * std::max(0.f, e.distance - f.distance) / (f.reach - f.distance);
+            f.distance = std::max(f.distance, e.distance);
+            mCounters.transferred += moved;
+            f.mobile -= moved;
+            const Vec impulse = e.direction * (m.flowSpeed * meter * .54f);
+            f.velocity = transport(impulse + velocity * .35f, p.normal, f.fold.normal);
+            f.displacement = {};
+            ++f.turns;
+            ++mCounters.wraps;
+            mWettings.push_back(p.foldedSpot(false, i));
         }
         return true;
     }
 
-    bool Simulation::openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width)
+    std::optional<Hit> Simulation::traceLip(const Scene& scene, const Hit& face, const Vec& direction, float reach)
     {
-        const auto& m = *p.material;
-        const Hit& face = width > 0 ? p.head : static_cast<const Hit&>(p);
-        if (m.gravity <= 0 || p.mobile < .5f || face.normal.z() < -.12f || direction.z() > .2f
-            || !scene.active(face.point + direction * reach))
-            return false;
-
+        if (!scene.active(face.point + direction * reach))
+            return {};
         // A missing face can be a thin ledge or a mesh with an open side.
         // Narrow the last supported interval, never seeking the floor below.
         const Vec lift = face.normal * (.002f * meter);
@@ -215,46 +313,59 @@ namespace Liquid
             else if (h.surface == Surface::None || compatible(face, h))
                 hi = distance;
             else
-                return false;
+                return {};
         }
         if (hi == reach || !scene.active(lip.point))
-            return false;
+            return {};
 
+        return lip;
+    }
+
+    bool Simulation::openEdge(
+        const Scene& scene, const SurfacePatch& pool, FlowPath& p, const Vec& direction, float reach, float width)
+    {
+        const auto& m = *pool.material;
+        const Hit& face = p.head;
+        if (m.gravity <= 0 || p.mobile < .5f || face.normal.z() < -.12f || direction.z() > .2f)
+            return false;
+        const auto end = traceLip(scene, face, direction, reach);
+        if (!end)
+            return false;
+        const auto& lip = *end;
         Vec outward = face.normal.z() > .7f ? direction : face.normal;
         outward.z() = 0;
         if (outward.normalize() < .1f)
             return false;
         const float span = (lip.point - face.point).length();
-        if (span >= (width > 0 ? p.reach - p.distance : p.reach))
+        if (span >= p.reach - p.distance)
             return false;
-        if (width > 0 && span > .025f)
-            advanceFilm(p, lip, span, width);
+        if (span > .025f)
+            advanceFilm(pool, p, lip, span, width);
 
         auto& outlet = p.outlet;
         outlet.lip = lip;
         outlet.outward = outward;
-        feed(p, p.mobile);
-        // Wait for either the expanding footprint or the last strip to arrive.
-        outlet.start += width > 0 ? std::min(.2f, span / std::max(p.velocity.length(), 1.f))
-                                  : (.135f + .49f * m.viscosity) * span / p.size;
+        feed(pool, p, p.mobile);
+        outlet.start += std::min(.2f, span / std::max(p.velocity.length(), 1.f));
         return true;
     }
 
-    void Simulation::feed(SurfacePatch& p, float available)
+    void Simulation::feed(const SurfacePatch& p, FlowPath& path, float available)
     {
-        auto& o = p.outlet;
+        auto& o = path.outlet;
         const auto& m = *p.material;
         if (o.pending == 0)
             o.start = mTime;
         // Bound both the tail after a jet stops and the share pulled off the
         // surface. A refill adds only its own contribution to the reservoir.
         const float cap = std::min(64.f, 9.f * milliliters(m.maxRadius));
-        o.pending = std::min({ cap, float(p.volume), o.pending + available * (.38f - .21f * m.adhesion) });
+        o.pending = std::min({ cap * std::sqrt(path.share), float(p.volume) * path.share,
+            o.pending + available * (.38f - .21f * m.adhesion) });
     }
 
-    void Simulation::drain(const Scene& scene, SurfacePatch& p)
+    void Simulation::drain(const Scene& scene, SurfacePatch& p, FlowPath& path)
     {
-        auto& o = p.outlet;
+        auto& o = path.outlet;
         const auto& m = *p.material;
         const float min = std::max(.06f, milliliters(m.minRadius));
         if (!options.collision || mTime - p.lastWet() >= std::min(6.f, m.dryTime) || o.pending < min
@@ -271,7 +382,7 @@ namespace Liquid
             o.pending = o.portion = 0;
             return;
         }
-        const auto seed = mix(p.seed ^ (0xa6335d31u + o.serial));
+        const auto seed = mix(p.seed ^ (0xa6335d31u + o.serial + 0x7d35c5adu * path.branch));
         const bool starting = o.portion <= 0;
         if (starting)
         {
@@ -344,18 +455,18 @@ namespace Liquid
         o.start += o.interval;
     }
 
-    void Simulation::turn(SurfacePatch& p, const Bend& joint, float width)
+    void Simulation::turn(const SurfacePatch& pool, FlowPath& p, const Bend& joint, float width)
     {
         Hit arrival = p.head;
         const Vec delta = joint.face.point - arrival.point;
         const float length = delta.length();
         arrival.point = joint.face.point;
         if (length > .025f)
-            advanceFilm(p, arrival, length, width);
+            advanceFilm(pool, p, arrival, length, width);
 
         const Vec& a = arrival.normal;
         const Vec& b = joint.face.normal;
-        const float loss = (joint.outside ? .22f : .38f) + .28f * p.material->viscosity;
+        const float loss = (joint.outside ? .22f : .38f) + .28f * pool.material->viscosity;
         const float keep = 1.f - loss * std::min(1.f, 1.f - a * b);
         p.velocity = transport(p.velocity, a, b) * keep;
         p.displacement = transport(p.displacement - delta, a, b) * keep;

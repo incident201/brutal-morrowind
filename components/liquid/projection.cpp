@@ -24,7 +24,7 @@ namespace Liquid
 
         bool same(const Wetting& a, const Wetting& b)
         {
-            return a.spot.id == b.spot.id && a.index == b.index && a.folded() == b.folded();
+            return a.spot.id == b.spot.id && a.index == b.index && a.branch == b.branch && a.folded() == b.folded();
         }
 
         double squaredDistance(const Area::Triangle& tri, const osg::Vec3d& centre)
@@ -183,7 +183,7 @@ namespace Liquid
     {
         mPending.reserve(Limits::projections);
         mDecals.reserve(Limits::decals);
-        mPools.reserve(2 * Limits::patches);
+        mPools.reserve((Limits::paths + 1) * Limits::patches);
         mVertices.reserve(Limits::decalVertices);
         mIndices.reserve(maxIndices);
         for (auto& region : mAreas)
@@ -240,26 +240,30 @@ namespace Liquid
             queue({ p, p.point, p.birth, 0, false });
         for (const auto& p : sim.patches())
         {
-            const bool folded = p.fold.surface != Surface::None;
-            if (folded)
-                queue(p.foldedSpot());
-            Vec from = p.point;
-            double start = p.birth;
-            for (unsigned i = 0; i < p.count; ++i)
+            for (unsigned k = 0; k <= p.branches; ++k)
             {
-                if (mPending.size() == Limits::projections)
-                    return;
-                if (folded && i == p.foldStart)
+                const auto& f = p.path(k);
+                const bool folded = f.fold.surface != Surface::None;
+                if (folded)
+                    queue(p.foldedSpot(false, k));
+                Vec from = p.point;
+                double start = p.birth;
+                for (unsigned i = 0; i < f.count; ++i)
                 {
-                    from = p.fold.point;
-                    start = p.arrival;
+                    if (mPending.size() == Limits::projections)
+                        return;
+                    if (folded && i == f.foldStart)
+                    {
+                        from = f.fold.point;
+                        start = f.arrival;
+                    }
+                    const auto& t = f.trail[i];
+                    WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
+                        p.seed, start, t.wetted, 0, t.size };
+                    queue({ sample, from, start, i + 1, false, false, {}, k });
+                    from = t.point;
+                    start = t.wetted;
                 }
-                const auto& t = p.trail[i];
-                WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
-                    p.seed, start, t.wetted, 0, t.size };
-                queue({ sample, from, start, i + 1, false });
-                from = t.point;
-                start = t.wetted;
             }
         }
         for (const auto& mark : sim.marks())
@@ -381,7 +385,8 @@ namespace Liquid
                 to.revision = mRevision;
                 // A channel blends into the coordinates of its own impact
                 // film. Keep that in slot zero, even as a neighbour spreads.
-                const bool parent = to.wetting.index && to.wetting.spot.id == pool.wetting.spot.id;
+                const bool parent = to.wetting.index && to.wetting.spot.id == pool.wetting.spot.id
+                    && to.wetting.branch == pool.wetting.branch;
                 const float margin = parent ? std::numeric_limits<float>::infinity() : pool.radius() - distance;
                 auto& c = to.covers;
                 if (c[0].index == source)
@@ -710,7 +715,7 @@ namespace Liquid
         decal.revision = ++mRevision;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
-                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1
+                if (it->wetting.spot.id == spot.id && it->wetting.branch == e.branch && it->wetting.index == e.index - 1
                     && it->wetting.spot.point == e.from)
                 {
                     Vec join = it->axis + axis;

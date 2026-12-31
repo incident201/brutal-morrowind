@@ -39,7 +39,7 @@ namespace Liquid
             return last + std::max(m.dryTime, m.layerLife);
         }
 
-        void stopFlow(SurfacePatch& p, FlowStop reason)
+        void stopFlow(FlowPath& p, FlowStop reason)
         {
             p.stop = reason;
             p.velocity = {};
@@ -73,6 +73,34 @@ namespace Liquid
     float WetSpot::wetness(double now) const
     {
         return std::clamp(1 - float(now - wetted) / material->dryTime, 0.f, 1.f);
+    }
+
+    double SurfacePatch::lastWet() const
+    {
+        double last = wetted;
+        for (unsigned i = 0; i <= branches; ++i)
+        {
+            const auto& f = path(i);
+            if (f.count)
+                last = std::max(last, f.trail[f.count - 1].wetted);
+        }
+        return last;
+    }
+
+    bool SurfacePatch::draining() const
+    {
+        for (unsigned i = 0; i <= branches; ++i)
+            if (path(i).outlet.pending > 0)
+                return true;
+        return false;
+    }
+
+    void Simulation::refresh(const SurfacePatch& p)
+    {
+        mWettings.push_back({ p, p.point, p.birth, 0, false, true });
+        for (unsigned i = 0; i <= p.branches; ++i)
+            if (p.path(i).fold.surface != Surface::None)
+                mWettings.push_back(p.foldedSpot(true, i));
     }
 
     bool Simulation::retained(Id id, bool small) const
@@ -188,7 +216,8 @@ namespace Liquid
                 p.wetted = std::max(p.wetted, c.time);
             p.volume += c.volume;
             p.size = sizeFor(p.volume, m, mark);
-            mWettings.push_back({ p, p.point, p.birth, 0, mark, true });
+            if (mark)
+                mWettings.push_back({ p, p.point, p.birth, 0, true, true });
             ++mCounters.merged;
             return true;
         };
@@ -196,12 +225,21 @@ namespace Liquid
         for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
             if (merge(*it, false))
             {
-                if (it->fold.surface != Surface::None)
-                    mWettings.push_back(it->foldedSpot(true));
-                if (!d.small && it->outlet.lip.surface != Surface::None)
-                    feed(*it, c.volume);
-                else if (!d.small && !it->turns && !it->count && it->stop == FlowStop::Rest)
-                    startFlow(*it, c);
+                refresh(*it);
+                if (!d.small)
+                {
+                    bool supplied = false;
+                    for (unsigned i = 0; i <= it->branches; ++i)
+                    {
+                        auto& path = it->path(i);
+                        if (path.outlet.lip.surface == Surface::None)
+                            continue;
+                        feed(*it, path, c.volume * path.share);
+                        supplied = true;
+                    }
+                    if (!supplied && !it->turns && !it->count && it->stop == FlowStop::Rest)
+                        startFlow(*it, c);
+                }
                 return;
             }
         if (d.small)
@@ -235,9 +273,9 @@ namespace Liquid
             ++mCounters.patchLimit;
             // A landing drop must not evict the film holding the next one.
             auto oldest = std::ranges::min_element(mPatches, {}, [](const SurfacePatch& patch) {
-                return std::pair{ patch.outlet.pending > 0, patch.lastWet() };
+                return std::pair{ patch.draining(), patch.lastWet() };
             });
-            if (oldest->outlet.pending > 0 || mTime - oldest->lastWet() < .25)
+            if (oldest->draining() || mTime - oldest->lastWet() < .25)
             {
                 discard(c.volume);
                 return;
@@ -266,7 +304,7 @@ namespace Liquid
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
     }
 
-    void Simulation::advanceFilm(SurfacePatch& p, const Hit& next, float length, float width)
+    void Simulation::advanceFilm(const SurfacePatch& pool, FlowPath& p, const Hit& next, float length, float width)
     {
         const Vec from = p.end();
         const float moved = p.mobile * std::min(1.f, length / (p.reach - p.distance));
@@ -276,14 +314,14 @@ namespace Liquid
         const double last = p.count > p.foldStart ? p.trail[p.count - 1].wetted : p.arrival;
         p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
         p.head = next;
-        WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
-        mWettings.push_back({ spot, from, last, p.count, false });
+        WetSpot spot{ next, pool.id, pool.emission, pool.material, pool.layer, pool.seed, last, mTime, moved, width };
+        mWettings.push_back({ spot, from, last, p.count, false, false, {}, p.branch });
         ++mCounters.flowSamples;
     }
 
-    void Simulation::flow(const Scene& scene, SurfacePatch& p, float dt)
+    void Simulation::flow(const Scene& scene, const SurfacePatch& pool, FlowPath& p, float dt)
     {
-        const auto& m = *p.material;
+        const auto& m = *pool.material;
         const float age = std::max(0.f, float(mTime - p.arrival));
         const float remaining = p.reach - p.distance;
         if (!options.collision || age >= std::min(maxFlowSeconds, m.dryTime) || p.mobile <= .01f || remaining < .05f)
@@ -299,7 +337,7 @@ namespace Liquid
         const float speed = m.flowSpeed * meter * (1 - .49f * m.viscosity) * (1 - .18f * m.adhesion);
         // A small pinned lateral variation follows the local tangent and
         // disappears entirely on a level surface or without gravity.
-        const float phase = float(mix(p.seed) & 255) * .02454f;
+        const float phase = float(mix(pool.seed + p.branch * 0x7d35c5adu) & 255) * .02454f;
         const float drift = (.06f + .11f * m.adhesion) * std::sin(phase + 13.f * p.distance / meter)
             + .042f * std::sin(phase * 2 + 25.f * p.distance / meter);
         downhill += (n ^ downhill) * drift;
@@ -347,8 +385,9 @@ namespace Liquid
             // narrows as it drains. Its footprint must also fit at the next
             // join, including very short runs with only a few samples.
             const float left = std::max(0.f, (p.reach - p.distance - step) / p.reach);
-            const float flat = std::clamp(p.size * (.15f + .11f * left), .01f * meter, .067f * meter);
-            const float full = std::clamp(p.size * .26f, .01f * meter, .067f * meter);
+            const float flat
+                = std::clamp(pool.size * std::sqrt(p.share) * (.15f + .11f * left), .01f * meter, .067f * meter);
+            const float full = std::clamp(pool.size * std::sqrt(p.share) * .26f, .01f * meter, .067f * meter);
             const float drained = full * std::lerp(.18f, 1.f, left * left * (3.f - 2.f * left));
             const float spread = std::lerp(flat, drained, std::min(1.f, 2.f * grade * grade * m.gravity));
             const bool continuing = p.count > p.foldStart;
@@ -370,13 +409,13 @@ namespace Liquid
                             {
                                 if (!joint->outside || joint->face.normal.z() >= -.12f)
                                 {
-                                    turn(p, *joint, width);
+                                    turn(pool, p, *joint, width);
                                     return;
                                 }
                             }
                         }
                         if (reason == FlowStop::Edge)
-                            openEdge(scene, p, movement / step, step, width);
+                            openEdge(scene, pool, p, movement / step, step, width);
                     }
                     ++mCounters.edges;
                 }
@@ -384,7 +423,7 @@ namespace Liquid
                 return;
             }
             p.displacement = tangent(p.displacement - movement, next.normal);
-            advanceFilm(p, next, step, width);
+            advanceFilm(pool, p, next, step, width);
             if (p.reach - p.distance < .05f || p.mobile <= .01f)
             {
                 stopFlow(p, FlowStop::Spent);
@@ -408,26 +447,31 @@ namespace Liquid
             p.pose = pose;
             p.point = pose.position + pose.rotation * p.localOrigin;
             p.normal = change.rotation * p.normal;
-            p.velocity = change.rotation * p.velocity;
-            p.displacement = change.rotation * p.displacement;
-            change.carry(p.head);
-            if (p.fold.surface != Surface::None)
-                change.carry(p.fold);
-            if (p.crease.normal.length2() > 0)
+            for (unsigned i = 0; i <= p.branches; ++i)
             {
-                p.crease.point = change.point(p.crease.point);
-                p.crease.normal = change.rotation * p.crease.normal;
-            }
-            if (p.outlet.lip.surface != Surface::None)
-            {
-                change.carry(p.outlet.lip);
-                p.outlet.outward = change.rotation * p.outlet.outward;
-            }
-            for (auto& sample : std::span(p.trail).first(p.count))
-            {
-                sample.point = change.point(sample.point);
-                sample.normal = change.rotation * sample.normal;
-                sample.velocity = change.rotation * sample.velocity;
+                auto& f = p.path(i);
+                f.heading = change.rotation * f.heading;
+                f.velocity = change.rotation * f.velocity;
+                f.displacement = change.rotation * f.displacement;
+                change.carry(f.head);
+                if (f.fold.surface != Surface::None)
+                    change.carry(f.fold);
+                if (f.crease.normal.length2() > 0)
+                {
+                    f.crease.point = change.point(f.crease.point);
+                    f.crease.normal = change.rotation * f.crease.normal;
+                }
+                if (f.outlet.lip.surface != Surface::None)
+                {
+                    change.carry(f.outlet.lip);
+                    f.outlet.outward = change.rotation * f.outlet.outward;
+                }
+                for (auto& sample : std::span(f.trail).first(f.count))
+                {
+                    sample.point = change.point(sample.point);
+                    sample.normal = change.rotation * sample.normal;
+                    sample.velocity = change.rotation * sample.velocity;
+                }
             }
         }
     }
@@ -436,14 +480,16 @@ namespace Liquid
     {
         p.volume -= amount;
         mCounters.deposited -= amount;
-        p.mobile = std::min(p.mobile, float(p.volume));
-        p.outlet.pending = std::min(p.outlet.pending, float(p.volume));
-        p.outlet.portion = std::min(p.outlet.portion, p.outlet.pending);
-        // Pin the wetted outline and its original drying clock. Both parts
-        // of a folded footprint now sample the thinner film.
-        mWettings.push_back({ p, p.point, p.birth, 0, false, true });
-        if (p.fold.surface != Surface::None)
-            mWettings.push_back(p.foldedSpot(true));
+        for (unsigned i = 0; i <= p.branches; ++i)
+        {
+            auto& f = p.path(i);
+            const float available = float(p.volume) * f.share;
+            f.mobile = std::min(f.mobile, available);
+            f.outlet.pending = std::min(f.outlet.pending, available);
+            f.outlet.portion = std::min(f.outlet.portion, f.outlet.pending);
+        }
+        // Keep the original drying clock and thin all connected faces.
+        refresh(p);
     }
 
     void Simulation::tip(SurfacePatch& p, const Vec& velocity)
@@ -548,7 +594,15 @@ namespace Liquid
         mBeads.clear();
         for (auto& p : mPatches)
         {
-            if (!p.turns && p.size > p.searched * 1.3f)
+            if (p.heading.length2() > 0 && p.normal.z() > .975f && p.size > p.searched * 1.15f)
+            {
+                if (spread(scene, p) || mTime - p.wetted > Limits::maxSurfaceDelay)
+                {
+                    p.searched = p.size;
+                    p.searchedVolume = p.volume;
+                }
+            }
+            else if (!p.turns && !p.branches && p.size > p.searched * 1.3f)
             {
                 // A stream's first parcels can move away from the lip.
                 // Recheck the root only on substantial growth and while its
@@ -566,12 +620,17 @@ namespace Liquid
                     if (!spread(scene, p) && !p.count && mTime - p.birth < Limits::maxSurfaceDelay)
                         continue;
                     p.searched = p.size;
+                    p.searchedVolume = p.volume;
                 }
             }
-            if (p.stop == FlowStop::Moving)
-                flow(scene, p, dt);
-            if (p.outlet.pending > 0)
-                drain(scene, p);
+            for (unsigned i = 0; i <= p.branches; ++i)
+            {
+                auto& f = p.path(i);
+                if (f.stop == FlowStop::Moving)
+                    flow(scene, p, f, dt);
+                if (f.outlet.pending > 0)
+                    drain(scene, p, f);
+            }
         }
     }
 
@@ -603,12 +662,18 @@ namespace Liquid
         std::erase_if(mMarks, [&](const WetSpot& p) { return inside(p.point) && remove(p.volume); });
         std::erase_if(mCoatings, [&](const Coating& p) { return inside(p.point) && remove(p.volume); });
         std::erase_if(mPatches, [&](const SurfacePatch& p) {
-            if (inside(p.point) || (p.fold.surface != Surface::None && inside(p.fold.point))
-                || (p.outlet.lip.surface != Surface::None && inside(p.outlet.lip.point)))
+            if (inside(p.point))
                 return remove(p.volume);
-            for (unsigned i = 0; i < p.count; ++i)
-                if (inside(p.trail[i].point))
+            for (unsigned i = 0; i <= p.branches; ++i)
+            {
+                const auto& f = p.path(i);
+                if ((f.fold.surface != Surface::None && inside(f.fold.point))
+                    || (f.outlet.lip.surface != Surface::None && inside(f.outlet.lip.point)))
                     return remove(p.volume);
+                for (const auto& sample : std::span(f.trail).first(f.count))
+                    if (inside(sample.point))
+                        return remove(p.volume);
+            }
             return false;
         });
         const auto attached = [&](Id id) {

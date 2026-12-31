@@ -759,14 +759,17 @@ namespace MWRender
                     const auto patches = sim.patches();
                     const auto it = std::ranges::find(patches, e.spot.id, &SurfacePatch::id);
                     float front = 0;
-                    if (it != patches.end())
-                        for (unsigned i = it->foldStart; i < it->count; ++i)
+                    if (it != patches.end() && e.branch <= it->branches)
+                    {
+                        const auto& path = it->path(e.branch);
+                        for (unsigned i = path.foldStart; i < path.count; ++i)
                         {
-                            const auto& t = it->trail[i];
+                            const auto& t = path.trail[i];
                             if (t.normal * e.spot.normal < .965f)
                                 break;
                             front = std::max(front, (t.point - e.spot.point) * down);
                         }
+                    }
                     field.set(-1 - front / d.radius(), down * d.axis, down * (d.normal ^ d.axis),
                         std::max(0.f, (e.spot.point - d.centre) * down / d.radius()));
                     continue;
@@ -1001,32 +1004,36 @@ namespace MWRender
                         line(tip, tip - down * (p.size * .32f) + side, cyan);
                         line(tip, tip - down * (p.size * .32f) - side, cyan);
                     }
-                    previous = origin;
-                    for (unsigned i = 0; i < p.count; ++i)
+                    for (unsigned k = 0; k <= p.branches; ++k)
                     {
-                        if (i == p.foldStart && p.fold.surface != Surface::None)
+                        const auto& path = p.path(k);
+                        previous = origin;
+                        for (unsigned i = 0; i < path.count; ++i)
                         {
-                            previous = p.fold.point + p.fold.normal * .32f;
-                            line(origin, previous, color(p.arrival));
+                            if (i == path.foldStart && path.fold.surface != Surface::None)
+                            {
+                                previous = path.fold.point + path.fold.normal * .32f;
+                                line(origin, previous, color(path.arrival));
+                            }
+                            const auto& sample = path.trail[i];
+                            const Vec next = sample.point + sample.normal * .32f;
+                            Vec width = (next - previous) ^ sample.normal;
+                            width.normalize();
+                            width *= sample.size;
+                            line(previous, next, color(sample.wetted));
+                            line(next - width, next + width, color(sample.wetted));
+                            previous = next;
                         }
-                        const auto& sample = p.trail[i];
-                        const Vec next = sample.point + sample.normal * .32f;
-                        Vec width = (next - previous) ^ sample.normal;
-                        width.normalize();
-                        width *= sample.size;
-                        line(previous, next, color(sample.wetted));
-                        line(next - width, next + width, color(sample.wetted));
-                        previous = next;
-                    }
-                    if (p.stop == FlowStop::Moving)
-                        line(previous, previous + p.velocity * .35f, orange);
-                    else
-                    {
-                        const bool blocked = p.stop == FlowStop::Edge || p.stop == FlowStop::Obstacle;
-                        const auto c = blocked ? red : p.stop == FlowStop::Limit ? osg::Vec4f(1, 0, 1, 1) : cyan;
-                        const Vec a = (u + v) * 1.5f, z = (u - v) * 1.5f;
-                        line(previous - a, previous + a, c);
-                        line(previous - z, previous + z, c);
+                        if (path.stop == FlowStop::Moving)
+                            line(previous, previous + path.velocity * .35f, orange);
+                        else
+                        {
+                            const bool blocked = path.stop == FlowStop::Edge || path.stop == FlowStop::Obstacle;
+                            const auto c = blocked ? red : path.stop == FlowStop::Limit ? osg::Vec4f(1, 0, 1, 1) : cyan;
+                            const Vec a = (u + v) * 1.5f, z = (u - v) * 1.5f;
+                            line(previous - a, previous + a, c);
+                            line(previous - z, previous + z, c);
+                        }
                     }
                 }
             }
