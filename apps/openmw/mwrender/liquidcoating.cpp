@@ -5,8 +5,10 @@
 #include <limits>
 
 #include <osg/NodeVisitor>
+#include <osg/Switch>
 #include <osg/TriangleIndexFunctor>
 #include <osg/observer_ptr>
+#include <typeinfo>
 
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/decalprojector.hpp>
@@ -134,6 +136,9 @@ namespace MWRender
             std::uintptr_t branch;
             unsigned region;
             osg::observer_ptr<const osg::StateAttribute> material;
+            std::vector<osg::observer_ptr<osg::Node>> path;
+            std::vector<unsigned> childHints;
+            SceneUtil::RigGeometry::SkinSubset fullSubset, anchorSubset;
             unsigned first = 0, count = 0, samples = 0, required = 0, anchors = 0;
             bool seen = false;
         };
@@ -325,40 +330,8 @@ namespace MWRender
                     traverse(node);
             }
 
-            void apply(osg::Drawable& drawable) override
+            void processDrawable(osg::Drawable& drawable, Part* part, std::uintptr_t branch, unsigned region)
             {
-                if (mNodes++ >= 1536)
-                    return;
-                // The same mesh can be instanced on both arms. Distinguish
-                // occurrences by the path, without retaining parent nodes.
-                std::uintptr_t branch = 0;
-                for (const auto* node : getNodePath())
-                    branch = (branch * 1000003u) ^ reinterpret_cast<std::uintptr_t>(node);
-                Part* part = nullptr;
-                unsigned region = mRegion;
-                if (mBinding)
-                {
-                    if (mCount == mParts.size())
-                        return;
-                    if (mLayout)
-                    {
-                        region = mRegions->at(getNodePath());
-                        if (mRegions->previous(region, mNewCuts) != mRegion)
-                            return;
-                    }
-                }
-                else
-                {
-                    auto parts = std::span(mParts).first(mCount);
-                    const auto found = std::ranges::find_if(parts, [&](const Part& p) {
-                        return p.count && !p.seen && p.branch == branch && p.drawable.get() == &drawable;
-                    });
-                    if (found == parts.end())
-                        return;
-                    part = &*found;
-                    if (mAnchorsOnly && !mCheckRest && !part->anchors)
-                        return;
-                }
                 // Checking a detached limb locks its visibility entries.
                 // On an existing film only wet branches need that check.
                 const auto& actor = *mActor.get();
@@ -408,6 +381,111 @@ namespace MWRender
                 samplePart(drawable, source, rig, part, matrix, branch, region);
             }
 
+            bool validatePartPath(Part& part, osg::Node& owner, bool& active)
+            {
+                active = false;
+                if (part.path.size() < 2)
+                    return false;
+                osg::Node* root = part.path.front().get();
+                osg::Drawable* leaf = part.drawable.get();
+                if (root != &owner || !leaf || part.path.back().get() != leaf)
+                    return false;
+                if (!validNodeMask(*root))
+                    return true;
+                for (std::size_t i = 1; i < part.path.size(); ++i)
+                {
+                    osg::Node* parentNode = part.path[i - 1].get();
+                    osg::Node* child = part.path[i].get();
+                    if (!parentNode || !child)
+                        return false;
+                    const auto* group = parentNode->asGroup();
+                    if (!group)
+                        return false;
+                    const auto* sw = parentNode->asSwitch();
+                    if (!sw && !parentNode->asTransform() && typeid(*parentNode) != typeid(osg::Group))
+                        return false;
+                    unsigned idx = part.childHints[i - 1];
+                    if (idx >= group->getNumChildren() || group->getChild(idx) != child)
+                    {
+                        idx = group->getChildIndex(child);
+                        if (idx >= group->getNumChildren())
+                            return false;
+                        part.childHints[i - 1] = idx;
+                    }
+                    if (sw && !sw->getValue(idx))
+                        return true;
+                    if (!validNodeMask(*child))
+                        return true;
+                }
+                active = true;
+                return true;
+            }
+
+            bool tryDirectParts(osg::Node& owner)
+            {
+                std::array<bool, maxParts> active{};
+                auto wetParts = std::span(mParts).first(mCount);
+                for (std::size_t i = 0; i < wetParts.size(); ++i)
+                {
+                    auto& part = wetParts[i];
+                    if (!part.count || (mAnchorsOnly && !mCheckRest && !part.anchors))
+                        continue;
+                    if (!validatePartPath(part, owner, active[i]))
+                        return false;
+                }
+                auto& path = getNodePath();
+                path.clear();
+                for (std::size_t i = 0; i < wetParts.size(); ++i)
+                {
+                    if (!active[i])
+                        continue;
+                    auto& part = wetParts[i];
+                    path.clear();
+                    for (const auto& entry : part.path)
+                        path.push_back(entry.get());
+                    processDrawable(*part.drawable.get(), &part, part.branch, part.region);
+                }
+                path.clear();
+                return true;
+            }
+
+            void apply(osg::Drawable& drawable) override
+            {
+                if (mNodes++ >= 1536)
+                    return;
+                // The same mesh can be instanced on both arms. Distinguish
+                // occurrences by the path, without retaining parent nodes.
+                std::uintptr_t branch = 0;
+                for (const auto* node : getNodePath())
+                    branch = (branch * 1000003u) ^ reinterpret_cast<std::uintptr_t>(node);
+                Part* part = nullptr;
+                unsigned region = mRegion;
+                if (mBinding)
+                {
+                    if (mCount == mParts.size())
+                        return;
+                    if (mLayout)
+                    {
+                        region = mRegions->at(getNodePath());
+                        if (mRegions->previous(region, mNewCuts) != mRegion)
+                            return;
+                    }
+                }
+                else
+                {
+                    auto parts = std::span(mParts).first(mCount);
+                    const auto found = std::ranges::find_if(parts, [&](const Part& p) {
+                        return p.count && !p.seen && p.branch == branch && p.drawable.get() == &drawable;
+                    });
+                    if (found == parts.end())
+                        return;
+                    part = &*found;
+                    if (mAnchorsOnly && !mCheckRest && !part->anchors)
+                        return;
+                }
+                processDrawable(drawable, part, branch, region);
+            }
+
             void samplePart(osg::Drawable& drawable, const osg::Geometry* source, SceneUtil::RigGeometry* rig,
                 Part* part, const osg::Matrixd& matrix, std::uintptr_t branch, unsigned region)
             {
@@ -443,7 +521,20 @@ namespace MWRender
                     // Ignore nearby but entirely dry parts. A multipart outfit
                     // can otherwise exhaust the budget before reaching the hit.
                     if (collector.accepted)
-                        mParts[mCount++] = { &drawable, source, branch, region, surfaceMaterial(getNodePath()) };
+                    {
+                        auto& entry = mParts[mCount++];
+                        entry = {};
+                        entry.drawable = &drawable;
+                        entry.source = source;
+                        entry.branch = branch;
+                        entry.region = region;
+                        entry.material = surfaceMaterial(getNodePath());
+                        const auto& nodePath = getNodePath();
+                        entry.path.reserve(nodePath.size());
+                        for (auto* node : nodePath)
+                            entry.path.emplace_back(node);
+                        entry.childHints.assign(nodePath.size() > 1 ? nodePath.size() - 1 : 0, 0);
+                    }
                     return;
                 }
                 if (positions->size() < part->required)
@@ -452,30 +543,37 @@ namespace MWRender
                 const auto base = mVertices.size();
                 const auto first = part->first * 3;
                 const auto count = mAnchorsOnly ? part->anchors : part->samples;
-                if (rig && !rig->sampleCurrentSkin(this, std::span(mSources).subspan(first, count), mSamples))
+                auto* subset = mAnchorsOnly ? &part->anchorSubset : &part->fullSubset;
+                if (rig && !rig->sampleCurrentSkin(this, std::span(mSources).subspan(first, count), mSamples, subset))
                     return;
-                const auto position = [&](unsigned i) -> const Vec& {
-                    return rig ? mSamples.positions[mSamples.slots[i]] : (*positions)[i];
-                };
-                for (auto corner : std::span(mCorners).subspan(first, count))
+                const osg::Vec3d origin = matrix.getTrans();
+                const osg::Matrixf rotScale(matrix);
+                const auto corners = std::span(mCorners).subspan(first, count);
+                for (unsigned idx = 0; idx < count; ++idx)
                 {
-                    const auto& f = mFaces[corner / 3];
+                    const auto corner = corners[idx];
+                    const unsigned tri = corner / 3;
+                    const auto& f = mFaces[tri];
                     const unsigned k = f.index[corner % 3];
+                    const Vec& localPos = rig ? mSamples.positions[idx] : (*positions)[k];
                     Vec n;
                     if (smooth)
                     {
-                        const auto& normal = rig ? mSamples.normals[mSamples.slots[k]] : (*normals)[k];
-                        n = osg::Matrixd::transform3x3(normal, matrix);
+                        const Vec& normal = rig ? mSamples.normals[idx] : (*normals)[k];
+                        n = osg::Matrixf::transform3x3(normal, rotScale);
                     }
                     if (n.normalize() < 1.e-5f)
                     {
-                        n = osg::Matrixd::transform3x3((position(f.index[1]) - position(f.index[0]))
-                                ^ (position(f.index[2]) - position(f.index[0])),
-                            matrix);
+                        const auto cornerPos = [&](unsigned c) -> const Vec& {
+                            return rig ? mSamples.positions[mLocalIndices[3 * tri + c]] : (*positions)[f.index[c]];
+                        };
+                        n = osg::Matrixf::transform3x3(
+                            (cornerPos(1) - cornerPos(0)) ^ (cornerPos(2) - cornerPos(0)), rotScale);
                         if (n.normalize() < 1.e-5f)
                             n = mHit.normal;
                     }
-                    mVertices.push_back({ osg::Vec3d(position(k)) * matrix, n, f.uvw[corner % 3] });
+                    mVertices.push_back(
+                        { origin + osg::Vec3d(osg::Matrixf::transform3x3(localPos, rotScale)), n, f.uvw[corner % 3] });
                 }
                 if (!mAnchorsOnly)
                 {
@@ -818,7 +916,8 @@ namespace MWRender
                         part.seen = false;
                     mNodes = 0;
                     mRemaining = 24576;
-                    owner->accept(*this);
+                    if (!tryDirectParts(*owner))
+                        owner->accept(*this);
                 };
                 // A sleeping ragdoll publishes no new bones until it wakes.
                 // Still check the paths, masks and world transforms of every
@@ -866,6 +965,13 @@ namespace MWRender
                 bytes.active += sizeof(*this);
                 bytes.add(true, mFaces, mVertices, mIndices, mWetAnchors);
                 bytes.add(true, mCorners, mLocalIndices, mSources, mRestTransforms);
+                for (const auto& part : std::span(mParts).first(mCount))
+                {
+                    bytes.add(true, part.path, part.childHints);
+                    for (const auto* subset : { &part.fullSubset, &part.anchorSubset })
+                        bytes.add(true, subset->bones, subset->groups, subset->srcVertices, subset->dstSlots,
+                            subset->uninfluencedSrc, subset->uninfluencedDst);
+                }
                 bytes.add(false, mSamples.positions, mSamples.normals, mSamples.matrices, mSamples.slots);
             }
         };

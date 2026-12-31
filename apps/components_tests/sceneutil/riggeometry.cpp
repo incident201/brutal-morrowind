@@ -340,11 +340,15 @@ namespace
         visit.pushOntoNodePath(skeleton.get());
         visit.pushOntoNodePath(skin.get());
         visit.pushOntoNodePath(rig.get());
-        SceneUtil::RigGeometry::SkinSamples samples;
+        SceneUtil::RigGeometry::SkinSamples samples, subsetSamples;
+        SceneUtil::RigGeometry::SkinSubset subset;
         const std::array<unsigned short, 3> unique{ 4, 2, 0 };
         ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, samples));
+        ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, subsetSamples, &subset));
+        EXPECT_TRUE(subset.valid);
         const auto* allocation = samples.positions.data();
         const auto* bones = samples.matrices.data();
+        const auto* subsetAlloc = subsetSamples.positions.data();
         for (unsigned k = 0; k < 4; ++k)
         {
             bone->setMatrix(osg::Matrixf::translate(1 + k, -2, 3));
@@ -353,19 +357,25 @@ namespace
             const auto full = rig->evaluateCurrentSkin(&visit);
             ASSERT_TRUE(full);
             ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, samples));
+            ASSERT_TRUE(rig->sampleCurrentSkin(&visit, unique, subsetSamples, &subset));
             ASSERT_EQ(samples.positions.size(), unique.size());
             ASSERT_EQ(samples.normals.size(), unique.size());
             EXPECT_EQ(samples.positions.data(), allocation);
             EXPECT_EQ(samples.matrices.data(), bones);
+            EXPECT_EQ(subsetSamples.positions.data(), subsetAlloc);
             for (std::size_t i = 0; i < unique.size(); ++i)
             {
                 EXPECT_EQ((*full->positions)[unique[i]], samples.positions[i]);
                 EXPECT_EQ((*full->normals)[unique[i]], samples.normals[i]);
+                EXPECT_LT(((*full->positions)[unique[i]] - subsetSamples.positions[i]).length(), 1e-5f);
+                EXPECT_LT(((*full->normals)[unique[i]] - subsetSamples.normals[i]).length(), 1e-5f);
             }
         }
         EXPECT_FALSE(rig->sampleCurrentSkin(nullptr, unique, samples));
         EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 2>{ 0, 0 }, samples));
         EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 1>{ 5 }, samples));
+        EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 2>{ 0, 0 }, subsetSamples, &subset));
+        EXPECT_FALSE(rig->sampleCurrentSkin(&visit, std::array<unsigned short, 1>{ 5 }, subsetSamples, &subset));
     }
 
     TEST_F(RigGeometryTest, SnapshotWorldGeometryDoesNotTouchAnyVBO)

@@ -146,7 +146,48 @@ namespace SceneUtil
             std::vector<osg::Matrixf> matrices;
             std::vector<unsigned short> slots;
         };
-        bool sampleCurrentSkin(osg::NodeVisitor* nv, std::span<const unsigned short> unique, SkinSamples& out);
+        /// Cached influence subset for a fixed vertex selection (e.g. a wet patch).
+        struct SkinSubset
+        {
+            struct Group
+            {
+                std::uint32_t influence = 0;
+                std::uint32_t first = 0;
+                std::uint32_t count = 0;
+            };
+            std::weak_ptr<const void> data;
+            std::size_t sourceVertices = 0;
+            std::size_t sampleCount = 0;
+            std::vector<std::uint16_t> bones;
+            std::vector<Group> groups;
+            std::vector<std::uint16_t> srcVertices;
+            std::vector<std::uint16_t> dstSlots;
+            std::vector<std::uint16_t> uninfluencedSrc;
+            std::vector<std::uint16_t> uninfluencedDst;
+            bool valid = false;
+
+            void clear()
+            {
+                data.reset();
+                sourceVertices = sampleCount = 0;
+                bones.clear();
+                groups.clear();
+                srcVertices.clear();
+                dstSlots.clear();
+                uninfluencedSrc.clear();
+                uninfluencedDst.clear();
+                valid = false;
+            }
+        };
+        bool sampleCurrentSkin(osg::NodeVisitor* nv, std::span<const unsigned short> unique, SkinSamples& out,
+            SkinSubset* subset = nullptr);
+        /// Read the last published skinned positions without allocating an OSG array.
+        /// When reading directly from a streamed batch, outLocalToRig carries the
+        /// transform from batch output space back to rig-local space so callers can
+        /// fold it into their own object-to-world matrix.
+        bool readSkinnedPositions(const osg::Vec3f*& outPtr, std::size_t& outCount, osg::Matrixf& outLocalToRig,
+            std::vector<osg::Vec3f>& scratch, BatchReadGuard& guard) const;
+        const osg::BoundingBox& getTightBoundingBox() const { return mTightBoundingBox; }
 
         SurfaceDecals* getOrCreateSurfaceDecals();
         const SurfaceDecals* getSurfaceDecals() const { return mSurfaceDecals.get(); }
@@ -214,6 +255,8 @@ namespace SceneUtil
         bool refreshBatchEffectiveNodeMask();
         osg::Matrixf evaluateCachedSkinTransform() const;
         osg::Matrixf evaluateRigToSkeletonMatrix() const;
+        bool evaluatePositionsInto(const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats,
+            std::vector<osg::Vec3f>& out) const;
         bool getLastSkinnedRigLocalPositions(
             const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch,
             BatchReadGuard& guard) const;
