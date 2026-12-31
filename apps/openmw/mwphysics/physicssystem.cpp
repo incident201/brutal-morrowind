@@ -485,7 +485,7 @@ namespace MWPhysics
                 return layer == ObjectLayers::ACTOR || layer == ObjectLayers::RAGDOLL;
             }
         };
-        constexpr std::size_t bodyBudget = 384;
+        constexpr std::size_t bodyBudget = 1024;
         struct Candidates final : JPH::CollideShapeBodyCollector
         {
             std::array<JPH::BodyID, bodyBudget> ids;
@@ -527,12 +527,16 @@ namespace MWPhysics
             if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
                 continue;
             const bool ragdoll = body.GetObjectLayer() == ObjectLayers::RAGDOLL;
-            const float distance = rank ? body.GetWorldSpaceBounds().GetSqDistanceTo(box.GetCenter()) : 0.f;
+            const auto& joltBounds = body.GetWorldSpaceBounds();
+            const osg::BoundingBox bodyBounds(
+                Misc::Convert::toOsg(joltBounds.mMin), Misc::Convert::toOsg(joltBounds.mMax));
+            const float distance = rank ? joltBounds.GetSqDistanceTo(box.GetCenter()) : 0.f;
             auto filled = storage.first(count);
             auto it = std::ranges::find(filled, ptr, &ActorCandidate::actor);
             if (it != filled.end())
             {
                 it->ragdoll |= ragdoll;
+                it->bounds.expandBy(bodyBounds);
                 auto& nearest = distances[it - filled.begin()];
                 nearest = std::min(nearest, distance);
                 continue;
@@ -549,7 +553,7 @@ namespace MWPhysics
             else
                 ++count;
             distances[slot] = distance;
-            storage[slot] = { ptr, ragdoll };
+            storage[slot] = { ptr, ragdoll, bodyBounds };
         }
         return storage.first(count);
     }

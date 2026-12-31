@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include <osg/BoundingBox>
 #include <osg/Vec3f>
 
 #include "../mwworld/ptr.hpp"
@@ -33,7 +34,8 @@ namespace MWPhysics
         struct ActorCandidate
         {
             MWWorld::Ptr actor;
-            bool ragdoll;
+            bool ragdoll = false;
+            osg::BoundingBox bounds{};
         };
         // Distinct live hulls or ragdoll owners intersecting a world-space box.
         // These are broad-phase candidates only. Returns the populated prefix

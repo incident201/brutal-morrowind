@@ -65,6 +65,7 @@ namespace MWRender
             bool prepared = false;
             unsigned first = 0, count = 0;
             osg::BoundingBox bounds{};
+            osg::BoundingBox hullBounds{};
             const ActorAnimation* sleeping = nullptr;
         };
         struct Part

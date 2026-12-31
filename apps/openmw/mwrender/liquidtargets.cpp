@@ -243,20 +243,28 @@ namespace MWRender
         const osg::BoundingBox region(box._min - pad, box._max + pad);
         mRegions[mRegionCount++] = region;
         bool truncated = false;
-        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 24> storage;
+        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 32> storage;
         const auto candidates = world.queryActorBounds(region._min - reach, region._max + reach, storage, truncated);
         ++costs.poseQueries;
         costs.poseLimit += truncated;
         costs.crowdLimit += truncated;
+        const Vec hullMargin = Vec(1, 1, 1) * (.35f * meter);
         for (const auto& candidate : candidates)
         {
             const auto& actor = candidate.actor;
             const auto* node = actor.getRefData().getBaseNode();
             if (!node || !node->getNodeMask())
                 continue;
+            osg::BoundingBox hull;
+            if (candidate.bounds.valid())
+                hull.set(candidate.bounds._min - hullMargin, candidate.bounds._max + hullMargin);
             const auto targets = std::span(mTargets).first(mTargetCount);
-            if (std::ranges::find(targets, node, &Target::root) != targets.end())
+            if (auto it = std::ranges::find(targets, node, &Target::root); it != targets.end())
+            {
+                if (hull.valid())
+                    it->hullBounds.expandBy(hull);
                 continue;
+            }
             if (mTargetCount == mTargets.size())
             {
                 ++costs.poseLimit;
@@ -278,6 +286,7 @@ namespace MWRender
             auto& target = mTargets[mTargetCount++];
             target = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor, actor == player,
                 split };
+            target.hullBounds = hull;
             if (sleeping)
             {
                 target.sleeping = sleeping;
@@ -326,6 +335,8 @@ namespace MWRender
         }
         const auto* group = node.asGroup();
         if (!group || !group->getNumChildren())
+            return;
+        if (!regions.actor && group->isCullingActive() && !group->getBound().valid())
             return;
         const auto* sw = node.asSwitch();
         if (regions.actor)
@@ -561,6 +572,12 @@ namespace MWRender
                 if (target.bounds.valid() && !target.bounds.intersects(queryBox))
                 {
                     ++costs.sleepCulls;
+                    continue;
+                }
+                if (target.type == Surface::Ragdoll && target.hullBounds.valid()
+                    && !target.hullBounds.intersects(queryBox))
+                {
+                    ++costs.boundsCulls;
                     continue;
                 }
                 // A post-simulation ragdoll can lie outside an old skeletal

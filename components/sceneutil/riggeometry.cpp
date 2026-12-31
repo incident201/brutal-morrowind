@@ -1743,7 +1743,9 @@ namespace SceneUtil
             return false;
         skel->updateBoneMatricesIfDirty();
         const auto& path = nv->getNodePath();
-        const osg::Matrixf transform = skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
+        const osg::Matrixf transform = hasValidSkinTransformCache(*skel)
+            ? evaluateCachedSkinTransform()
+            : skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
 
         if (subset)
         {
