@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include <components/misc/constants.hpp>
 
@@ -220,8 +221,11 @@ namespace Liquid
         if (mPatches.size() == Limits::patches)
         {
             ++mCounters.patchLimit;
-            auto oldest = std::ranges::min_element(mPatches, {}, &SurfacePatch::lastWet);
-            if (mTime - oldest->lastWet() < .25)
+            // A landing drop must not evict the film holding the next one.
+            auto oldest = std::ranges::min_element(mPatches, {}, [](const SurfacePatch& patch) {
+                return std::pair{ patch.outlet.pending > 0, patch.lastWet() };
+            });
+            if (oldest->outlet.pending > 0 || mTime - oldest->lastWet() < .25)
             {
                 discard(c.volume);
                 return;
