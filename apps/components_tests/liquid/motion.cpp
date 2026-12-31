@@ -368,4 +368,53 @@ namespace
         EXPECT_NEAR(s.flying() + s.counters().dispersed, 1000, .005);
     }
 
+    TEST(LiquidMotion, SprayPressureDoesNotChangeTheVolumeOrImpulseAtTheObstacle)
+    {
+        MovingPlanes scene;
+        scene.first = 1.5f * meter;
+        std::optional<Contact> baseline;
+        for (const bool loaded : { false, true })
+        {
+            Simulation s;
+            s.options.push = true;
+            s.beginFrame();
+            auto e = parcel();
+            auto m = std::make_shared<Material>(*e.material);
+            m->breakup = 1;
+            e.material = m;
+            const auto id = s.emit(e);
+            ASSERT_NE(id, 0);
+            if (loaded)
+            {
+                auto spray = parcel(1000, 1);
+                spray.shape = Shape::Cone;
+                for (int i = 0; i < 25; ++i)
+                    s.emit(spray);
+                ASSERT_GT(s.counters().dropLimit, 0);
+            }
+            for (int i = 0; i < 10 && s.contacts().empty(); ++i)
+            {
+                s.beginFrame();
+                s.advance(scene, .02f);
+                const auto& c = s.counters();
+                EXPECT_NEAR(s.flying() + c.deposited + c.dispersed, c.emitted, .01);
+            }
+            ASSERT_FALSE(s.contacts().empty());
+            const auto& hit = s.contacts().front();
+            ASSERT_EQ(hit.emission, id);
+            if (!loaded)
+            {
+                ASSERT_LT(hit.volume + hit.passing, e.volume);
+                baseline = hit;
+            }
+            else
+            {
+                EXPECT_FLOAT_EQ(hit.volume, baseline->volume);
+                EXPECT_FLOAT_EQ(hit.passing, baseline->passing);
+                EXPECT_FLOAT_EQ(hit.impulse.x(), baseline->impulse.x());
+                EXPECT_DOUBLE_EQ(hit.time, baseline->time);
+            }
+        }
+    }
+
 }

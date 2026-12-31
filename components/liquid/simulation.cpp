@@ -571,17 +571,21 @@ namespace Liquid
         tail.seed = mix(rng.state);
         tail.ignorePlayer = d.ignorePlayer;
         ++d.splits;
+        // The neck has already detached. Failing to resolve its spray must
+        // not increase the surviving body's mass, radius or momentum.
+        d.volume -= tail.volume;
+        d.size = radius(d.volume);
+        d.stretchRate -= 4.f;
         if (auto* child = add(tail, d.emission, Kind::Free, 1))
         {
             child->age = d.age;
             child->stretch = d.stretch;
-            d.volume -= tail.volume;
-            d.size = radius(d.volume);
-            d.stretchRate -= 4.f;
             ++mCounters.splits;
             if (options.surface)
                 link(d.id, *child, false);
         }
+        else
+            mCounters.dispersed += tail.volume;
     }
 
     bool Simulation::partition(const Scene& scene, Drop& d, Contact& c, const Vec& centre, float elapsed)
