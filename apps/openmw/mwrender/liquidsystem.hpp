@@ -8,9 +8,9 @@
 #include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
 
-#include "liquidtargets.hpp"
 #include "liquiddiagnostics.hpp"
 #include "liquidrenderer.hpp"
+#include "liquidtargets.hpp"
 
 namespace MWRender
 {
@@ -32,9 +32,16 @@ namespace MWRender
         void removeCell(const MWWorld::CellStore& store);
         std::string command(std::string_view args, const Camera& camera, float nearClip);
         void repeat(int scan, const Camera& camera, float nearClip);
-        void update(float dt, bool paused, unsigned frame, const Camera& camera, const LiquidViewport& viewport);
+        void schedule(float dt, bool paused) { mStep = Step{ dt, paused }; }
+        void afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport);
 
     private:
+        struct Step
+        {
+            float dt;
+            bool paused;
+        };
+        std::optional<Step> mStep;
         Liquid::BufferUsage storage() const;
         LiquidDiagnostics mDiagnostics;
         Liquid::Experiment mExperiment;

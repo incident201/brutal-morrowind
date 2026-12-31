@@ -893,9 +893,7 @@ namespace MWRender
         }
         mCamera->update(dt, paused);
         if (mLiquid)
-            mLiquid->update(dt, paused, mViewer->getFrameStamp()->getFrameNumber(), *mCamera,
-                { mViewer->getCamera()->getProjectionMatrix(), Settings::video().mResolutionY, mNearClip,
-                    mViewDistance });
+            mLiquid->schedule(dt, paused);
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 
@@ -1024,6 +1022,13 @@ namespace MWRender
 
     void RenderingManager::updateDynamicRigidBatch(unsigned int frameNumber)
     {
+        // The animation callbacks and parallel skinning pass have now
+        // published this frame's pose. Coat that pose before rigid batching
+        // and before cull, still on the world thread.
+        if (mLiquid)
+            mLiquid->afterPose(frameNumber, *mCamera,
+                { mViewer->getCamera()->getProjectionMatrix(), Settings::video().mResolutionY, mNearClip,
+                    mViewDistance });
         if (mObjects)
             mObjects->updateDynamicRigidBatch(frameNumber);
     }

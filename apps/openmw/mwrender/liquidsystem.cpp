@@ -228,6 +228,7 @@ namespace MWRender
 
     void LiquidSystem::clear()
     {
+        mStep.reset();
         mTargets.forget();
         mExperiment.clear();
         mDiagnostics.reset();
@@ -323,9 +324,12 @@ namespace MWRender
         }
     }
 
-    void LiquidSystem::update(
-        float dt, bool paused, unsigned frame, const Camera& camera, const LiquidViewport& viewport)
+    void LiquidSystem::afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport)
     {
+        if (!mStep)
+            return;
+        const auto [dt, paused] = *mStep;
+        mStep.reset();
         const float nearClip = viewport.nearClip;
         using Clock = std::chrono::steady_clock;
         const auto elapsed
