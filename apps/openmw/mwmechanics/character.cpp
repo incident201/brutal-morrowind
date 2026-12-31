@@ -3944,7 +3944,8 @@ namespace MWMechanics
             mInJump = false;
             // Preserve buffered vertical input until physics consumes it. Most
             // actors have neither a vertical component nor a pending jump.
-            const bool checkJump = !sneak && !inwater && !flying && solid
+            const bool sneakJumpBlocked = isPlayer && (stats.mBrutalSlideBlocked || stats.mBrutalSlidePhase != 0);
+            const bool checkJump = (!sneak || (isPlayer && !sneakJumpBlocked)) && !inwater && !flying && solid
                 && (vec.z() != 0.f || movementSettings.mPosition[2] != 0.f);
             const float jumpHeight = checkJump ? cls.getJump(mPtr) : 0.f;
             if (jumpHeight <= 0.f)
@@ -3975,7 +3976,7 @@ namespace MWMechanics
                 // Started a jump.
                 else if (mJumpState != JumpState_InAir && vec.z() > 0.f)
                 {
-                    if (isPlayer && !wasInJump)
+                    if (isPlayer && !wasInJump && !sneak)
                         BrutalFootsteps::playJump(mPtr);
                     mInJump = true;
                     if (kineticPlayer || (vec.x() == 0 && vec.y() == 0))
