@@ -682,7 +682,7 @@ namespace MWMechanics
         return equipped != inventory.end() && *equipped == mWeapon;
     }
 
-    bool CharacterController::isValidBackstabTarget(const MWWorld::Ptr& target, bool maintain) const
+    bool CharacterController::isBackstabVictimEligible(const MWWorld::Ptr& target) const
     {
         if (target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled()
             || !target.getClass().isActor() || target == mPtr)
@@ -702,6 +702,15 @@ namespace MWMechanics
             || !world->isOnGround(target) || world->isSwimming(target) || world->isFlying(target)
             || world->isNpcGroundedRagdoll(target))
             return false;
+        return true;
+    }
+
+    bool CharacterController::isValidBackstabTarget(const MWWorld::Ptr& target, bool maintain) const
+    {
+        if (!isBackstabVictimEligible(target))
+            return false;
+
+        const auto world = MWBase::Environment::get().getWorld();
 
         const auto& playerPosData = mPtr.getRefData().getPosition();
         const auto& targetPosData = target.getRefData().getPosition();
@@ -777,8 +786,11 @@ namespace MWMechanics
 
     bool CharacterController::startBackstabExecution(const MWWorld::Ptr& victim)
     {
-        if (victim.isEmpty() || !canPlayBackstab(true))
+        if (victim.isEmpty() || !canPlayBackstab(true) || !isBackstabVictimEligible(victim))
+        {
+            cancelBackstab(true);
             return false;
+        }
         const auto world = MWBase::Environment::get().getWorld();
         auto* victimAnim = world->getAnimation(victim);
         const auto& playerPosition = mPtr.getRefData().getPosition();
@@ -1217,10 +1229,8 @@ namespace MWMechanics
                 : findBackstabTarget(true);
             if (target.isEmpty())
             {
-                const bool canGrace = canPlayBackstab(false)
-                    && !locked.isEmpty() && locked.isInCell() && locked.getRefData().isEnabled()
-                    && locked.getClass().isActor() && !locked.getClass().getCreatureStats(locked).isDead()
-                    && isTargetUnawareOfAttacker(mPtr, locked, true);
+                // Grace relaxes geometry/alignment only; mandatory victim safety checks remain strict (H4).
+                const bool canGrace = canPlayBackstab(false) && isBackstabVictimEligible(locked);
                 bool withinGraceArc = false;
                 if (canGrace)
                 {
