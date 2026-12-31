@@ -370,7 +370,8 @@ namespace Liquid
         };
         void deposit(const Scene& scene, const Deposit& d);
         Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
-        FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0);
+        FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0,
+            bool leavingBend = false);
         struct Bend
         {
             Hit face;

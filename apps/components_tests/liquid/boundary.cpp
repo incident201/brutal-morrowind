@@ -8,7 +8,7 @@ namespace
     using namespace Liquid;
     constexpr float meter = Constants::UnitsPerMeter;
 
-    // Finite one-sided faces in a vertical section, extruded across Y.
+    // Finite faces in a vertical section, extruded across Y.
     // Test against each face separately, just as a tread can have a plank
     // above it and a wall or an empty space below the lip.
     struct Course final : Scene, Collector
@@ -22,6 +22,7 @@ namespace
         };
         std::vector<Face> faces;
         Vec origin;
+        bool twoSided = false;
         bool active(const Vec&) const override { return true; }
         void face(float x, float z, float endX, float endZ, Id id = 1, Surface type = Surface::Static)
         {
@@ -37,7 +38,7 @@ namespace
             for (const auto& f : faces)
             {
                 const float speed = f.normal * (from - to);
-                if (speed <= 0)
+                if (speed == 0 || (!twoSided && speed < 0))
                     continue;
                 const float time = (from - f.a) * f.normal / speed;
                 if (time < 0 || time > best)
@@ -47,7 +48,7 @@ namespace
                 if (along < -.0001f || along > f.length + .0001f)
                     continue;
                 best = time;
-                nearest = { f.type, point, f.normal, f.id };
+                nearest = { f.type, point, speed > 0 ? f.normal : -f.normal, f.id };
             }
             return nearest;
         }
@@ -176,6 +177,9 @@ namespace
             Course scene;
             scene.face(-1, 0, 0, 0);
             scene.face(0, 0, 0, -.2f);
+            // The vanilla stair reports the previous riser at fraction zero
+            // when the next clearance ray starts exactly in its plane.
+            scene.twoSided = true;
             scene.face(0, -.2f, 1, -.2f);
             Simulation s;
             s.options.secondary = s.options.render = s.options.decals = false;

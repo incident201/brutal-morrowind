@@ -74,7 +74,8 @@ namespace Liquid
         return std::ranges::find(mPatches, id, &WetSpot::id) != mPatches.end();
     }
 
-    FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip)
+    FlowStop Simulation::supported(
+        const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip, bool leavingBend)
     {
         // Both the gap between samples and the arrival point need support.
         // Check for a lip in the path too. Never search for a detached floor below.
@@ -83,7 +84,8 @@ namespace Liquid
             ++mCounters.supportLimit;
             return FlowStop::Limit;
         }
-        const Vec lift = surface.normal * (.023f * meter);
+        const Vec lift = surface.normal * ((leavingBend ? .001f : .023f) * meter);
+        Vec start = surface.point + lift;
         Vec front = target + lift;
         if (tip > 0)
         {
@@ -91,10 +93,15 @@ namespace Liquid
             // Let the same clearance ray reach the lip before it crosses
             // into a floor or wall meeting this surface at an angle.
             Vec direction = target - surface.point;
-            direction.normalize();
+            const float length = direction.normalize();
+            // Jolt also tests backfaces. A ray beginning on the crease can
+            // hit the old riser at fraction zero as it travels away from it.
+            // Move just the probe into the strip verified by bend().
+            if (leavingBend)
+                start += direction * std::min(length * .25f, .0014f * meter);
             front = target + direction * tip + surface.normal * (.003f * meter);
         }
-        result = supportRay(scene, surface.point + lift, front);
+        result = supportRay(scene, start, front);
         if (result.surface != Surface::None)
             return result.surface == Surface::Budget ? FlowStop::Limit : FlowStop::Obstacle;
         for (const Vec& p : { (surface.point + target) * .5f, target })
@@ -304,7 +311,9 @@ namespace Liquid
             const float drained = full * std::lerp(.18f, 1.f, left * left * (3.f - 2.f * left));
             const float spread = std::lerp(flat, drained, std::min(1.f, 2.f * grade * grade * m.gravity));
             const float width = p.count ? std::max(spread, .7f * p.trail[p.count - 1].size) : spread;
-            const auto reason = supported(scene, p.head, from + movement, next, width);
+            const Vec& previous = p.count ? p.trail[p.count - 1].normal : p.normal;
+            const auto reason
+                = supported(scene, p.head, from + movement, next, width, previous * p.head.normal < .985f);
             if (reason != FlowStop::Moving)
             {
                 if (reason != FlowStop::Limit)
