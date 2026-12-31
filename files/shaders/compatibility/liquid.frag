@@ -320,8 +320,23 @@ vec4 movingFilm(vec3 V)
     float bead = (1.0 - smoothstep(0.12, 1.0, dot(bulb, bulb)))
         * smoothstep(0.28, 0.71, random.z) * (1.0 - smoothstep(0.005, 0.022, pixel));
     float pulse = 0.5 + 0.5 * cos(8.7 * p.y - slide * 5.2 + 1.7 * sin(7.0 * p.x) + 0.73 * cos(streak));
+    float fade = 1.0 - smoothstep(0.72, 4.2, age);
     float rivulet = pow(ribs, 7.0) * (0.54 + 0.46 * down) * (0.35 + 0.65 * pulse);
-    float surface = (0.12 * pulse + 0.34 * rivulet + bead * 0.64) * contact;
+    // The impact pushes a broad front down the surface. The remaining
+    // mobile layer narrows towards the three drainage locations.
+    vec3 lanes = vec3(-0.41, 0.06, 0.43);
+    vec3 phase = vec3(3.2, 0.1, 5.1) + seed;
+    vec3 run = vec3(0.89, 1.16, 0.98);
+    vec3 y = (p.y + .22) / (run + .22);
+    vec3 x = p.x - lanes * (0.75 + 0.25 * y)
+        + (1.0 - clamp(y, 0.0, 1.0)) * (0.048 * sin(phase + 8.6*y) + 0.023 * cos(phase + 15.0*y));
+    vec3 globs = 0.5 + 0.5 * cos(y * 10.1 - slide * vec3(14.1, 11.6, 12.8) + phase);
+    vec3 spread = (0.023 + globs * 0.044) * (1.0 - 0.46 * smoothstep(0.1, 1.0, y));
+    vec3 sheets = exp(-x*x / (spread*spread))
+        * (1.0 - smoothstep(0.95, 1.1, y)) * (0.27 + 0.73 * globs);
+    float flow = dot(sheets, vec3(1.0)) * smoothstep(-0.26, 0.18, p.y) * fade;
+    float front = 1.0 - smoothstep(0.0, 0.42, abs(q.y - 0.13 - 1.75 * gravity));
+    float surface = (0.09 * pulse + 0.19 * rivulet + bead * 0.52 + flow * 0.42 + 0.11 * front) * contact;
     vec2 slope = vec2(dFdx(surface), dFdy(surface)) / max(0.045, pixel * 17.0);
     if (contact * wet < 0.004)
         discard;
@@ -340,9 +355,10 @@ vec4 movingFilm(vec3 V)
     vec3 film = mix(wetTint(facing) * 0.32, tint.rgb * 0.95, enamel) * (ambient + diffuse * 0.7);
     vec3 reflection = skyLight(ambient, sky);
     float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 72.0);
-    float glint = min(1.0, 0.64 * bead + 0.24 * rivulet + 0.23 * length(slope));
-    film += (reflection * (fresnel + 0.07 + 0.35 * sky * sky + glint * (0.22 + 0.63 * sky))
-        + specular + sun.diffuse.rgb * shine * 0.78) * gloss;
+    float glint = min(1.0, 0.36 * bead + 0.30 * rivulet + 0.21 * length(slope) + 0.53 * flow);
+    float gleam = 0.12 + 0.13 * pulse + 0.15 * front + 0.43 * sky * sky;
+    film += (reflection * (fresnel + gleam * (0.39 + 0.61 * fade) + glint * (0.35 + 0.59 * sky))
+        + specular * (0.45 + 0.52 * glint) + sun.diffuse.rgb * shine * 0.53) * gloss;
     film += tint.rgb * optics.y + vec3(1.35, 0.39, 0.045) * optics.z;
     float opacity = contact * wet * tint.a * (0.78 + 0.21 * enamel + 0.51 * glint + 0.27 * fresnel);
     return applyFogAtPos(vec4(film, min(1.0, opacity)), viewPos, near, far);
