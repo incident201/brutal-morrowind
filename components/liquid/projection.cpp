@@ -15,6 +15,7 @@ namespace Liquid
         using Projector = SceneUtil::DecalProjector;
         constexpr float meter = Constants::UnitsPerMeter;
         constexpr float lift = .075f;
+        constexpr double minAlignment = .72;
 
         double expiry(const WetSpot& p)
         {
@@ -47,7 +48,7 @@ namespace Liquid
                 const osg::Vec3d a(t[0]), b(t[1]), c(t[2]);
                 const auto n = (b - a) ^ (c - a);
                 const double alignment = n * outward;
-                if (alignment == 0 || alignment * alignment < .72 * .72 * n.length2())
+                if (alignment == 0 || alignment * alignment < minAlignment * minAlignment * n.length2())
                     continue;
                 const double height = ((a - point) * n) / alignment;
                 if (height < -2.5 || height > .075 * meter || (supported && height <= front))
@@ -623,13 +624,17 @@ namespace Liquid
         // 32-face patch including both extra boundary planes. Larger STL
         // nodes can fall back to the default resource.
         std::pmr::monotonic_buffer_resource scratch(mScratch.data(), mScratch.size());
+        // A sphere on a lip can see both the top and the end face at
+        // zero distance. Prefer the verified skin over triangle order.
+        // Without that evidence keep the nearest face as an occluder.
         const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
-            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, planes, &scratch);
+            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, planes, &scratch,
+            skin ? minAlignment : Projector::defaultSeedAlignment);
         const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
-        mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
-            unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(offset),
-            float(clip.normal * spot.normal) };
-        if (clip.vertices.empty() || clip.normal * spot.normal < .72)
+        auto& sample = mSamples[mSampleCount++];
+        sample = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
+            unsigned(mTriangles.size()), 0, float(offset), float(clip.normal * spot.normal) };
+        if (clip.vertices.empty() || clip.normal * spot.normal < minAlignment)
         {
             ++mStats.skipped;
             return;
@@ -724,6 +729,7 @@ namespace Liquid
             join(decal, *parent);
             parent->revision = mRevision;
         }
+        sample.vertices = unsigned(mIndices.size()) - firstIndex;
         mDecals.push_back(std::move(decal));
         link(index);
         if (mDecals.back().pool())

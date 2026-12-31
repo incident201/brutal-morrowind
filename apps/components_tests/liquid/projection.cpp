@@ -722,4 +722,51 @@ namespace
         EXPECT_TRUE(p.vertices().empty());
         EXPECT_TRUE(p.decals().empty());
     }
+
+    TEST(LiquidDecals, SweptSphereOnAShelfSeedsTheSupportingFaceAndSkipsUnsupportedHits)
+    {
+        struct Shelf : Receiver
+        {
+            bool top = true;
+            void collect(Area& area) override
+            {
+                const Vec edge(0, meter, 0), down(0, 0, -meter), back(-meter, 0, 0);
+                // The two planes meet exactly at the contact. The end
+                // face comes first in the model, like an open bookshelf.
+                area.add({ -edge, -edge + down, edge });
+                if (top)
+                    area.add({ -edge, edge, -edge + back });
+            }
+        };
+        for (const bool top : { false, true })
+        {
+            Shelf shelf;
+            shelf.top = top;
+            Simulation sim;
+            Projection projection;
+            sim.options.secondary = false;
+            auto e = shelf.burst();
+            e.target.normal = { .6f, 0, .8f };
+            e.target.normal.normalize();
+            sim.emit(e);
+            sim.advance(shelf, .01f);
+            projection.update(sim, shelf);
+            ASSERT_EQ(projection.samples().size(), 1u);
+            const auto& sample = projection.samples().front();
+            if (top)
+            {
+                ASSERT_EQ(projection.decals().size(), 1u);
+                EXPECT_NEAR(sample.alignment, .8f, .001f);
+                EXPECT_EQ(sample.vertices, projection.indices().size());
+                for (const auto& v : projection.vertices())
+                    EXPECT_NEAR(v.position.z(), .075f, .001f);
+            }
+            else
+            {
+                EXPECT_TRUE(projection.decals().empty());
+                EXPECT_TRUE(projection.vertices().empty());
+                EXPECT_EQ(sample.vertices, 0u);
+            }
+        }
+    }
 }

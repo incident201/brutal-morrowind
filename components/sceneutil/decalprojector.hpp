@@ -67,10 +67,15 @@ namespace SceneUtil
             return { va / sum, vb / sum, vc / sum };
         }
 
+        // Restrict only the initial face. Steeper neighbours must remain
+        // available for the connected patch and its clipping boundaries.
+        static constexpr double defaultSeedAlignment = .15;
+
         static Result project(const std::vector<osg::Vec3d>& positions, const std::vector<Triangle>& triangles,
             const osg::Vec3d& contact, osg::Vec3d outward, osg::Vec3d tangent, double width, double height,
             double depth = 4.0, double maxDistance = 16.0, bool curved = false,
-            std::span<const osg::Plane> barriers = {}, std::pmr::memory_resource* scratch = nullptr)
+            std::span<const osg::Plane> barriers = {}, std::pmr::memory_resource* scratch = nullptr,
+            double minSeedAlignment = defaultSeedAlignment)
         {
             Result out;
             const auto finite = [](const osg::Vec3d& v) {
@@ -106,7 +111,7 @@ namespace SceneUtil
                 const auto w = closestWeights(contact, a, b, c);
                 const auto p = a + (b - a) * w.y() + (c - a) * w.z();
                 const double distance = (p - contact).length();
-                if (distance < out.distance && std::abs(n * outward) > .15)
+                if (distance < out.distance && std::abs(n * outward) > minSeedAlignment)
                 {
                     seed = i;
                     out.distance = distance;
