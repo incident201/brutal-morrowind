@@ -742,6 +742,20 @@ namespace Liquid
             join(*parent, decal);
             join(decal, *parent);
             parent->revision = mRevision;
+            // At a box corner the two side sheets meet each other too.
+            // Joining each one only to the top leaves a depth-bias-wide
+            // slit down the vertical edge. Keep distinct receivers apart.
+            if (e.folded() && e.branch)
+                for (const auto i : mPools)
+                {
+                    auto& sideSheet = mDecals[i];
+                    const auto& prior = sideSheet.wetting;
+                    if (!prior.folded() || prior.spot.id != spot.id || prior.spot.receiver != spot.receiver)
+                        continue;
+                    join(sideSheet, decal);
+                    join(decal, sideSheet);
+                    sideSheet.revision = mRevision;
+                }
         }
         sample.vertices = unsigned(mIndices.size()) - firstIndex;
         mDecals.push_back(std::move(decal));

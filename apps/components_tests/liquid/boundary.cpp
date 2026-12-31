@@ -1306,4 +1306,60 @@ namespace
             EXPECT_NEAR(s.inventory().pools, 500, .0001);
         }
     }
+
+    TEST(LiquidBoundary, ThreeFacesMeetAtOneVisibleWetCorner)
+    {
+        struct Box final : Course
+        {
+            Hit cast(const Vec& from, const Vec& to, float radius, bool ignore) const override
+            {
+                const auto swap = [](const Vec& p) { return Vec(p.y(), p.x(), p.z()); };
+                Hit nearest = Course::cast(from, to, radius, ignore);
+                if (nearest.point.y() > .0001f)
+                    nearest = {};
+                Hit other = Course::cast(swap(from), swap(to), radius, ignore);
+                if (other.surface != Surface::None && other.point.y() <= .0001f
+                    && (nearest.surface == Surface::None
+                        || (swap(from) - other.point).length2() < (from - nearest.point).length2()))
+                {
+                    other.point = swap(other.point);
+                    other.normal = swap(other.normal);
+                    return other;
+                }
+                return nearest;
+            }
+            void collect(Area& area) override
+            {
+                const Vec x(-meter, 0, 0), y(0, -meter, 0), z(0, 0, -meter);
+                for (const auto& [a, b] : { std::pair{ x, y }, std::pair{ y, z }, std::pair{ z, x } })
+                {
+                    area.add({ Vec{}, a, a + b }, false);
+                    area.add({ Vec{}, a + b, b }, false);
+                }
+            }
+        } box;
+        box.face(-1, 0, 0, 0);
+        box.face(0, 0, 0, -1);
+        auto e = box.spill(-.1f, 0);
+        e.target.point.y() = e.position.y() = -.1f * meter;
+        Projection view;
+        Simulation s;
+        s.options.secondary = false;
+        s.emit(e);
+        tick(s, box, .012f, &view);
+        ASSERT_EQ(view.decals().size(), 3u);
+        Vec corner;
+        for (const auto& decal : view.decals())
+        {
+            auto vertices = view.vertices().subspan(decal.first, decal.count);
+            const auto peak
+                = std::ranges::min_element(vertices, {}, [](const DecalVertex& v) { return v.position.length2(); });
+            ASSERT_NE(peak, vertices.end());
+            if (!decal.wetting.folded())
+                corner = peak->position;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                EXPECT_GT(corner[axis], 0.f);
+            EXPECT_LT((peak->position - corner).length(), .001f);
+        }
+    }
 }
