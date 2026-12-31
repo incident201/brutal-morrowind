@@ -27,6 +27,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/EmptyShape.h>
@@ -5320,9 +5321,41 @@ namespace MWPhysics
                 mHeldPickupAngularVel = clampVel(initAng, 12.f);
                 mHeldGrip = {};
                 auto& grip = mHeldGrip;
-                grip.center = grip.contact = (lo + hi) * .5f;
+                grip.center = (lo + hi) * .5f;
                 grip.half = (hi - lo) * .5f;
-                grip.thickness = std::clamp(std::min({ grip.half.x(), grip.half.y(), grip.half.z() }) * 1.25f, 2.f, 4.5f);
+                // Bip01 L/R Hand: +X points from wrist cut toward fingertips; the
+                // thinner transverse axis (Y on stock/modded biped rigs) is palm normal.
+                grip.lengthAxis = 0;
+                grip.depthAxis = grip.half.y() <= grip.half.z() ? 1 : 2;
+                const int widthAxis = 3 - grip.lengthAxis - grip.depthAxis;
+                // Grip around the narrow wrist just above the cut so the player's fingers
+                // and thumb wrap visibly around the wrist while the severed palm and
+                // fingers extend upward above the fist.
+                const float gripAlong = grip.center[grip.lengthAxis] - grip.half[grip.lengthAxis] * .42f;
+                osg::BoundingBoxf slice;
+                if (const auto* hull = dynamic_cast<const JPH::ConvexHullShape*>(handBody->GetShape()))
+                {
+                    const JPH::Vec3 com = hull->GetCenterOfMass();
+                    const float band = std::max(1.2f, grip.half[grip.lengthAxis] * .22f);
+                    for (JPH::uint i = 0; i < hull->GetNumPoints(); ++i)
+                    {
+                        const osg::Vec3f pt = Misc::Convert::toOsg(hull->GetPoint(i) - com);
+                        if (std::abs(pt[grip.lengthAxis] - gripAlong) <= band)
+                            slice.expandBy(pt);
+                    }
+                }
+                grip.contact = slice.valid() ? slice.center() : grip.center;
+                grip.contact[grip.lengthAxis] = gripAlong;
+                const float sliceDepth = slice.valid()
+                    ? (slice._max[grip.depthAxis] - slice._min[grip.depthAxis]) * .5f
+                    : grip.half[grip.depthAxis];
+                const float sliceWidth = slice.valid()
+                    ? (slice._max[widthAxis] - slice._min[widthAxis]) * .5f
+                    : grip.half[widthAxis];
+                grip.narrowEnd = true;
+                grip.firmGrip = true;
+                grip.endUpSign = 1;
+                grip.thickness = std::clamp(std::max(sliceDepth * 1.15f, sliceWidth * .72f), 1.85f, 3.4f);
                 if (info)
                     *info = { grip.half, mass, grip.half.length(), grip.dual };
                 return true;
