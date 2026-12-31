@@ -366,4 +366,38 @@ namespace
             EXPECT_LE(s.counters().rays, Limits::rays);
         }
     }
+    TEST(LiquidImpact, BoundedProbeWorkWhenManyLargeDropsStraddleTheSameLip)
+    {
+        Simulation s;
+        s.options.secondary = false;
+        s.beginFrame();
+        for (unsigned i = 0; i < 32; ++i)
+        {
+            auto e = fall();
+            e.position.y() = i * .12f * meter;
+            ASSERT_TRUE(s.emit(e));
+        }
+        s.advance(Shelf{}, .14f);
+        EXPECT_GT(s.counters().cuts, 0);
+        EXPECT_GT(s.counters().supportLimit, 0);
+        EXPECT_EQ(s.contacts().size(), 32);
+        EXPECT_LE(s.counters().support, Limits::supportRays);
+        EXPECT_LE(s.counters().spheres, Limits::spheres);
+        EXPECT_EQ(s.counters().dispersed, 0);
+        EXPECT_NEAR(s.counters().deposited + s.flying(), 32000, .01);
+    }
+
+    TEST(LiquidImpact, AGapNarrowerThanTheRemainderCannotBounceItBetweenBothLips)
+    {
+        Shelf scene;
+        scene.gap = 1.6f * radius(1000);
+        Simulation s;
+        s.options.secondary = s.options.deformation = false;
+        s.emit(fall(.35f * radius(1000)));
+        s.beginFrame();
+        s.advance(scene, .2f);
+        EXPECT_EQ(s.counters().cuts, 0);
+        EXPECT_EQ(s.contacts().size(), 1);
+        EXPECT_EQ(s.counters().deposited, 1000);
+    }
 }

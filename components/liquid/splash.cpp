@@ -308,9 +308,14 @@ namespace Liquid
         const float size = radius(through);
         const Vec shift = reach * (moment / (1 - fraction));
         const Vec exit = centre + shift + out * std::max(0.f, (edge - centre - shift) * out + size + .0015f * meter);
-        if (!scene.active(exit) || probe(exit - n * ((exit - top.point) * n)).surface != Surface::None
-            || mCounters.spheres + 1 >= Limits::spheres
-            || cast(scene, centre, exit, size, d.ignorePlayer && d.age < .15f).surface != Surface::None)
+        // Check the whole opening at the height of the lip. A ray through
+        // the centre alone can fit between two boards that keep batting the
+        // remaining sphere back and forth in the very same time step.
+        const Vec opening = exit + along * ((exit - top.point) * n);
+        const bool ignore = d.ignorePlayer && d.age < .15f;
+        if (!scene.active(exit) || !scene.active(opening) || mCounters.spheres + 2 >= Limits::spheres
+            || cast(scene, centre, exit, size, ignore).surface != Surface::None
+            || cast(scene, exit, opening, size, ignore).surface != Surface::None)
             return {};
         if (fraction > 0)
             static_cast<Hit&>(c) = hit;
