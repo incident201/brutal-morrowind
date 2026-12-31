@@ -93,7 +93,9 @@ namespace
             s.beginFrame();
         };
         auto left = floor.burst();
-        auto right = floor.burst(.28f * meter);
+        // The irregular borders overlap but the cores must remain
+        // separate so retirement exercises both neighbour indices.
+        auto right = floor.burst(.39f * meter);
         auto other = left;
         other.layer = Layer::Glow;
         s.emit(other);
@@ -108,7 +110,7 @@ namespace
         EXPECT_FALSE(linked(1, 0));
         EXPECT_TRUE(linked(1, 2));
         EXPECT_TRUE(linked(2, 1));
-        s.unload(.27f * meter, -1, .30f * meter, 1);
+        s.unload(.38f * meter, -1, .40f * meter, 1);
         p.invalidate(s);
         ASSERT_EQ(p.decals().size(), 2);
         EXPECT_FALSE(linked(1, 2));

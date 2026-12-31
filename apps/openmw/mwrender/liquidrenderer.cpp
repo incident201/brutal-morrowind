@@ -770,8 +770,18 @@ namespace MWRender
                             front = std::max(front, (t.point - e.spot.point) * down);
                         }
                     }
-                    field.set(-1 - front / d.radius(), down * d.axis, down * (d.normal ^ d.axis),
+                    const float stretch = d.majorRadius() / d.radius();
+                    field.set(-1 - front / d.radius(), (down * d.axis) * stretch,
+                        (down * (d.normal ^ d.axis)) / stretch,
                         std::max(0.f, (e.spot.point - d.centre) * down / d.radius()));
+                    continue;
+                }
+                if (e.priorRadius > 0)
+                {
+                    // A free horizontal footprint has no downhill channel.
+                    // Send the old radius and centre in the new UV frame.
+                    field.set(0, e.priorRadius / d.majorRadius(), e.centreShift / d.majorRadius(),
+                        e.priorRadius / d.minorRadius());
                     continue;
                 }
                 if (!d.drainage || profiles >= Limits::patches)
@@ -878,8 +888,9 @@ namespace MWRender
                     // The newer pool owns the overlap. Running tips and
                     // specks always yield to an existing pool.
                     const float sign = !decal.pool() || index > i ? 1.f : -1.f;
-                    const Vec x = d.axis / d.radius();
-                    return { d.centre, x, d.normal ^ x, sign * (d.phase() + 1.f), float(d.wetting.start),
+                    const Vec x = d.axis / d.majorRadius();
+                    const Vec y = (d.normal ^ d.axis) / d.minorRadius();
+                    return { d.centre, x, y, sign * (d.phase() + 1.f), float(d.wetting.start),
                         float(d.wetting.spot.wetted), d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
@@ -888,6 +899,8 @@ namespace MWRender
                 // angle rather than giving every fleck a full pool's opacity.
                 const float spread = e.small ? .76f + .23f * std::cos(phase * 7) : 1.f;
                 const float size = spread * decal.radius();
+                const float alongRadius = decal.pool() ? decal.majorRadius() : size;
+                const float acrossRadius = decal.pool() ? decal.minorRadius() : size;
                 const osg::Vec4f tint(m.color, m.opacity);
                 // Neighbouring strips share one coordinate along the path.
                 // Vary the width continuously across their common boundary.
@@ -910,7 +923,8 @@ namespace MWRender
                     (*wet.colors)[j] = tint;
                     (*wet.props)[j] = props;
                     (*wet.axes)[j] = osg::Vec4f(v.normal, extent);
-                    (*wet.offsets)[j].set(v.uv.x() / size, v.uv.y() / size, float(e.start), float(spot.wetted));
+                    (*wet.offsets)[j].set(
+                        v.uv.x() / alongRadius, v.uv.y() / acrossRadius, float(e.start), float(spot.wetted));
                     (*ageing)[j] = ages;
                     (*joins)[j].set(e.index ? (v.position - e.from) * decal.startPlane : decal.drainage,
                         e.index ? (spot.point - v.position) * decal.endPlane : depth, a.drainage, b.drainage);

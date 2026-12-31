@@ -396,6 +396,11 @@ namespace Liquid
         std::uint32_t seed;
         double birth, wetted, volume;
         float size;
+        // Extra reach along the long axis in world units. The short
+        // radius contracts so that the nominal wet area stays pi*r^2.
+        Vec extension{};
+        float majorRadius() const;
+        float radiusAlong(const Vec& unitDirection) const;
         float wetness(double now) const;
     };
 
@@ -512,6 +517,8 @@ namespace Liquid
         bool refresh = false;
         Vec foldNormal{};
         unsigned branch = 0;
+        float priorRadius = 0;
+        float centreShift = 0;
         bool folded() const { return foldNormal.length2() > .5f; }
     };
 
@@ -642,6 +649,7 @@ namespace Liquid
             bool small;
         };
         void deposit(const Scene& scene, const Deposit& d);
+        bool coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size);
         Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
         FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0,
             const Crease* crease = nullptr);

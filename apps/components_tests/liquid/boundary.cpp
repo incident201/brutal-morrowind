@@ -1214,4 +1214,96 @@ namespace
         EXPECT_TRUE(s.releases().empty());
         EXPECT_NEAR(s.counters().dispersed, 500, .001);
     }
+
+    TEST(LiquidBoundary, OverlappingDepositsSettleIntoOneFiniteFootprint)
+    {
+        for (bool sameFrame : { true, false })
+        {
+            Course shelf;
+            shelf.face(-2, 0, 2, 0);
+            Projection view;
+            Simulation s;
+            s.options.secondary = false;
+            auto left = shelf.spill(-.155f, 0), right = shelf.spill(.155f, 0);
+            left.volume = right.volume = 250;
+            s.emit(left);
+            if (!sameFrame)
+            {
+                tick(s, shelf, .05f, &view);
+                s.beginFrame();
+            }
+            s.emit(right);
+            tick(s, shelf, .05f, &view);
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& wet = s.patches().front();
+            EXPECT_NEAR(wet.volume, 500, .0001);
+            EXPECT_NEAR(wet.point.x(), 0, .01f);
+            EXPECT_EQ(s.counters().merged, 1);
+            EXPECT_EQ(view.decals().size(), 1u);
+            ASSERT_FALSE(view.decals().empty());
+            const auto& stamp = view.decals().front();
+            EXPECT_NEAR(stamp.centre.x(), wet.point.x(), .01f);
+            EXPECT_NEAR(stamp.wetting.spot.volume, wet.volume, .001);
+            EXPECT_GT(stamp.majorRadius(), stamp.minorRadius() * 1.2f);
+            EXPECT_NEAR(stamp.minorRadius() * stamp.majorRadius(), wet.size * wet.size, .001f);
+            EXPECT_NEAR(wet.radiusAlong(Vec(1, 0, 0)), stamp.majorRadius(), .001f);
+            EXPECT_NEAR(wet.radiusAlong(Vec(0, 1, 0)), stamp.minorRadius(), .001f);
+            EXPECT_GT(stamp.axis.x(), .99f);
+            EXPECT_NEAR(wet.head.point.x(), wet.point.x(), .01f);
+            EXPECT_NEAR(s.inventory().pools, 500, .0001);
+        }
+    }
+
+    TEST(LiquidBoundary, JoiningPreservesTheCentreOfMassInEitherOrder)
+    {
+        for (bool reverse : { true, false })
+        {
+            Course shelf;
+            shelf.face(-2, 0, 2, 0, 6, Surface::Prop);
+            shelf.pose.emplace();
+            Simulation s;
+            s.options.secondary = false;
+            auto left = shelf.spill(-.165f, 0), right = shelf.spill(.165f, 0);
+            left.volume = 300;
+            right.volume = 500;
+            s.emit(reverse ? right : left);
+            s.emit(reverse ? left : right);
+            tick(s, shelf, .05f);
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& wet = s.patches().front();
+            const Vec centroid = (left.position * 300 + right.position * 500) / 800;
+            EXPECT_NEAR((wet.point - centroid).length(), 0, .002f);
+            EXPECT_NEAR((wet.localOrigin - centroid).length(), 0, .002f);
+            s.beginFrame();
+            shelf.pose->position.y() += .25f;
+            tick(s, shelf, .02f);
+            ASSERT_EQ(s.patches().size(), 1u);
+            EXPECT_NEAR((s.patches().front().point - centroid - shelf.pose->position).length(), 0, .002f);
+        }
+    }
+
+    TEST(LiquidBoundary, NoPoolJoinsAcrossAGapPartitionOrSeparateReceiver)
+    {
+        for (int kind = 0; kind < 5; ++kind)
+        {
+            Course split;
+            split.face(-2, 0, kind == 0 ? -.03f : 0, 0);
+            split.face(kind == 0 ? .03f : 0, 0, 2, 0, kind == 2 ? 2 : 1);
+            if (kind == 1)
+                split.face(0, 0, 0, .4f);
+            Simulation s;
+            s.options.secondary = false;
+            auto a = split.spill(-.155f, 0), b = split.spill(.155f, 0, kind == 3 ? "oil" : "water");
+            if (kind == 2)
+                b.target.receiver = 2;
+            if (kind == 4)
+                b.position.x() = b.target.point.x() = .3f * meter;
+            a.volume = b.volume = 250;
+            s.emit(a);
+            s.emit(b);
+            tick(s, split, .04f);
+            EXPECT_EQ(s.patches().size(), 2u) << kind;
+            EXPECT_NEAR(s.inventory().pools, 500, .0001);
+        }
+    }
 }

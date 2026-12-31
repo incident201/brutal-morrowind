@@ -113,8 +113,9 @@ namespace Liquid
 
         const float length
             = prior ? meter * std::min(m.flowLength, .145f * std::cbrt(float(p.volume) * mobility)) : p.reach;
-        const float reach = std::min(.89f * p.size, .66f * length);
-        if (reach <= 0 || prior == Limits::paths)
+        const auto reachFor
+            = [&](const Vec& direction) { return std::min(.89f * p.radiusAlong(direction), .66f * length); };
+        if (length <= 0 || prior == Limits::paths)
             return true;
         // Keep the four probes aligned with the receiver. World axes
         // undersample a rotated ledge and put the outlet off-centre.
@@ -145,6 +146,7 @@ namespace Liquid
         unsigned edges = 0;
         const auto add = [&](const Hit& face, const Vec& direction, bool folded) {
             const float distance = (face.point - p.point).length();
+            const float reach = reachFor(direction);
             if (distance > reach || face.normal.z() < -.12f || prior + edges >= Limits::paths)
                 return;
             for (unsigned i = 0; i < prior; ++i)
@@ -164,6 +166,7 @@ namespace Liquid
                 occupied |= p.path(i).heading * direction > .95f;
             if (occupied)
                 continue;
+            const float reach = reachFor(direction);
             const Vec end = p.point + direction * reach;
             const auto h = supportRay(scene, start, end - p.normal * (.0007f * meter));
             if (h.surface == Surface::Budget)
@@ -198,6 +201,7 @@ namespace Liquid
         const auto folds = std::span(found).first(edges);
         for (const Vec& direction : std::span(open).first(openings))
         {
+            const float reach = reachFor(direction);
             const auto across = [&](const Hit& face) {
                 const float cosine = direction * face.normal;
                 return cosine > 0 && (face.point - p.point) * face.normal <= reach * cosine;

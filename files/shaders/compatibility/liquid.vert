@@ -194,6 +194,14 @@ void main()
     else
     {
         tint.a *= liquidFilm.w;
+        if (liquidChannel.x == 0.0 && liquidChannel.w > 0.0)
+        {
+            // Pull the old perimeter towards the second impact on the
+            // shader clock. No per-frame geometry edits or second layer.
+            float t = smoothstep(0.0, 0.14 + 0.36 * liquidFilm.z, age);
+            shapeUv.x += (1.0 - t) * liquidChannel.z;
+            shapeUv /= mix(liquidChannel.yw, vec2(1.0), t);
+        }
         optics.zw = vec2(layer * liquidAgeing.z, liquidAgeing.y);
         drainage.x = drain(liquidJoins.x, liquidOffset.z);
         wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);

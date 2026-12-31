@@ -362,7 +362,7 @@ namespace Liquid
                 return;
             const Vec offset = b.centre - a.centre;
             const float distance2 = offset.length2();
-            const float reach = (a.radius() + b.radius()) * 1.22f + a.halfLength + b.halfLength;
+            const float reach = (a.majorRadius() + b.majorRadius()) * 1.22f + a.halfLength + b.halfLength;
             if (distance2 > reach * reach || a.normal * b.normal < .965f || !a.barriers.contains(b.centre)
                 || !b.barriers.contains(a.centre) || (x.material != y.material && *x.material != *y.material))
                 return;
@@ -387,7 +387,7 @@ namespace Liquid
                 // film. Keep that in slot zero, even as a neighbour spreads.
                 const bool parent = to.wetting.index && to.wetting.spot.id == pool.wetting.spot.id
                     && to.wetting.branch == pool.wetting.branch;
-                const float margin = parent ? std::numeric_limits<float>::infinity() : pool.radius() - distance;
+                const float margin = parent ? std::numeric_limits<float>::infinity() : pool.majorRadius() - distance;
                 auto& c = to.covers;
                 if (c[0].index == source)
                     c[0].margin = margin;
@@ -603,6 +603,11 @@ namespace Liquid
                 * std::min(1.f, m.flowSpeed * 6.f) * std::min(1.f, m.flowLength * 5.f);
             if (drainage > 0)
                 tangent = down;
+            else if (spot.extension.length2() > 0)
+            {
+                tangent = spot.extension;
+                tangent.normalize();
+            }
         }
         // The second projection is anchored inside the neighbouring face.
         // Its virtual origin lies across the hinge, so both sides evaluate
@@ -760,6 +765,7 @@ namespace Liquid
         };
         const auto move = [](Wetting& event, const SupportMotion& m) {
             m.carry(event.spot);
+            event.spot.extension = m.rotation * event.spot.extension;
             event.from = m.point(event.from);
             event.foldNormal = m.rotation * event.foldNormal;
         };

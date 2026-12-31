@@ -70,6 +70,21 @@ namespace Liquid
         }
     }
 
+    float WetSpot::majorRadius() const
+    {
+        return std::min(.45f * meter, size + extension.length());
+    }
+
+    float WetSpot::radiusAlong(const Vec& unitDirection) const
+    {
+        Vec axis = extension;
+        if (axis.normalize() == 0)
+            return size;
+        const float stretch = majorRadius() / size;
+        const float c = std::clamp(unitDirection * axis, -1.f, 1.f);
+        return size / std::sqrt(c * c / (stretch * stretch) + (1 - c * c) * stretch * stretch);
+    }
+
     float WetSpot::wetness(double now) const
     {
         return std::clamp(1 - float(now - wetted) / material->dryTime, 0.f, 1.f);
@@ -165,6 +180,66 @@ namespace Liquid
         return FlowStop::Moving;
     }
 
+    bool Simulation::coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size)
+    {
+        // Let two substantial pools form one footprint. Jets hitting the
+        // existing core use the much cheaper stationary refresh. A pinned
+        // stream or pendant must never teleport to a new support.
+        const auto& c = d.contact;
+        if (!options.collision || p.count || p.turns || p.heading.length2() > 0 || p.outlet.lip.surface != Surface::None
+            || p.normal.z() < .99f || c.normal * p.normal < .999f || c.surface != p.surface || c.receiver != p.receiver
+            || d.layer != p.layer || c.volume < .16 * p.volume || p.volume < .16 * c.volume)
+            return false;
+        const Vec delta = c.point - p.point;
+        const float separation2 = delta.length2();
+        const float core = .62f * std::max(p.size, size);
+        const float reach = .82f * (p.majorRadius() + size);
+        if (separation2 < core * core || separation2 > reach * reach || std::abs(delta * p.normal) > .003f * meter
+            || (p.material != d.material && *p.material != *d.material))
+            return false;
+        Vec axis = tangent(delta, p.normal);
+        const float distance = axis.normalize();
+        if (distance > .82f * (p.radiusAlong(axis) + size))
+            return false;
+
+        Hit check;
+        if (supported(scene, p, c.point, check) != FlowStop::Moving)
+            return false;
+        // The middle and end are known. Check each shoulder and the real
+        // centre of mass too, in case the support has a gap or a low step.
+        const float fraction = float(c.volume / (p.volume + c.volume));
+        const Vec lift = p.normal * (.004f * meter);
+        for (const float t : { .25f, .75f, fraction })
+        {
+            const Vec mid = p.point + delta * t;
+            const auto h = supportRay(scene, mid + lift, mid - lift);
+            if (h.surface != p.surface || h.receiver != p.receiver || h.normal * p.normal < .999f
+                || !scene.active(h.point))
+                return false;
+            check = h;
+        }
+
+        // Give the larger footprint a fresh projection at its new centre.
+        // An obsolete request may still be waiting in this very frame.
+        std::erase_if(mWettings, [&](const Wetting& w) { return w.spot.id == p.id; });
+        ++mRetired;
+        p.id = reserveId();
+        const float prior = p.size;
+        p.point = check.point;
+        p.localOrigin = p.pose.rotation.inverse() * (p.point - p.pose.position);
+        p.volume += c.volume;
+        p.size = sizeFor(p.volume, *p.material, false);
+        p.extension = axis * (.42f * distance * std::sqrt(fraction * (1.f - fraction)));
+        p.wetted = std::max(p.wetted, c.time);
+        p.searched = 0;
+        p.displacement = {};
+        startFlow(p, c);
+        const bool settled = c.time - p.birth > .12;
+        mWettings.push_back({ p, p.point, p.birth, 0, false, false, {}, 0, settled ? prior : 0, distance * fraction });
+        ++mCounters.merged;
+        return true;
+    }
+
     void Simulation::deposit(const Scene& scene, const Deposit& d)
     {
         const auto& c = d.contact;
@@ -199,7 +274,9 @@ namespace Liquid
             const Vec delta = p.point - c.point;
             // A stream can land anywhere in the existing pool, not just
             // at its centre. Merge flecks on contact with a neighbouring bead.
-            const float width = mark ? .88f * (p.size + size) : .90f * p.size + .11f * std::min(size, p.size);
+            const float local
+                = p.extension.length2() > 0 && delta.length2() > .001f ? p.radiusAlong(delta / delta.length()) : p.size;
+            const float width = mark ? .88f * (p.size + size) : .90f * local + .11f * std::min(size, local);
             if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter
                 || (p.material != d.material && *p.material != m))
                 return false;
@@ -223,6 +300,9 @@ namespace Liquid
         };
 
         for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
+        {
+            if (!d.small && coalesce(scene, *it, d, size))
+                return;
             if (merge(*it, false))
             {
                 refresh(*it);
@@ -242,6 +322,7 @@ namespace Liquid
                 }
                 return;
             }
+        }
         if (d.small)
         {
             // Only neighbours in a short impact history are merge candidates.
@@ -447,6 +528,7 @@ namespace Liquid
             p.pose = pose;
             p.point = pose.position + pose.rotation * p.localOrigin;
             p.normal = change.rotation * p.normal;
+            p.extension = change.rotation * p.extension;
             for (unsigned i = 0; i <= p.branches; ++i)
             {
                 auto& f = p.path(i);

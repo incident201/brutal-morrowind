@@ -144,6 +144,8 @@ namespace Liquid
         Id revision = 0;
         bool pool() const { return !wetting.index && !wetting.small; }
         float radius() const { return std::min(wetting.spot.size, scale * .82f); }
+        float majorRadius() const { return std::min(wetting.spot.majorRadius(), scale * .82f); }
+        float minorRadius() const { return radius() * radius() / majorRadius(); }
         float phase() const { return float(wetting.spot.seed % 1024) * .006135923f; }
     };
 
