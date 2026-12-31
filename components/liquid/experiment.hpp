@@ -51,10 +51,22 @@ namespace Liquid
             Rain,
             Stress
         };
+        struct FormSetting
+        {
+            enum Axis
+            {
+                Up,
+                Side,
+                Forward
+            };
+            Axis axis = Up;
+            float aspect = 0; // Automatic
+        };
         struct Recipe
         {
             Action action;
             Emission emission;
+            FormSetting form;
             float distance = 0;
             unsigned count = 1;
         };
@@ -68,6 +80,7 @@ namespace Liquid
         std::vector<Command> mPending;
         std::shared_ptr<const Material> mMaterial = std::make_shared<Material>();
         std::string mName = "water";
+        FormSetting mForm;
         std::optional<Recipe> mLast;
         std::optional<std::uint32_t> mSeed;
         std::uint32_t mSequence, mLastSeed = 0;

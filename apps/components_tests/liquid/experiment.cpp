@@ -184,4 +184,69 @@ namespace
         EXPECT_LE(s.counters().rays, Limits::rays);
         EXPECT_EQ(x.pending(), 0);
     }
+
+    TEST(LiquidCommands, InitialFormIsIndependentOfVelocityAndFollowsTheNewViewOnRepeat)
+    {
+        Experiment x;
+        const Aim front{ straight.eye, straight.direction, 2, { 1, 0, 0 } };
+        const Aim turned{ straight.eye, { 1, 0, 0 }, 2, { 0, -1, 0 } };
+        x.execute("form 3 side", front);
+        x.execute("spawn 250 .8", front);
+        x.execute("form auto", front);
+        x.update(Room{}, turned, .01f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        auto d = x.simulation().drops().front();
+        EXPECT_GT(d.stretch, 1.8f);
+        EXPECT_GT(d.axis.x(), .99f);
+        EXPECT_LT(d.velocity.z(), 0.f);
+        x.clear();
+        x.execute("repeat", turned);
+        x.update(Room{}, front, .01f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        const auto repeated = x.simulation().drops().front();
+        EXPECT_EQ(repeated.stretch, d.stretch);
+        EXPECT_LT(repeated.axis.y(), -.99f);
+        EXPECT_EQ(repeated.velocity, d.velocity);
+        x.clear();
+        x.execute("form .4 up", down);
+        x.execute("drop 250 1", down);
+        x.update(Room{}, front, .01f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        EXPECT_LT(x.simulation().drops().front().stretch, .7f);
+        EXPECT_GT(x.simulation().drops().front().axis.z(), .99f);
+        x.clear();
+        x.execute("form 1", front);
+        x.execute("throw 250 10", front);
+        x.update(Room{}, front, .001f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        EXPECT_NEAR(x.simulation().drops().front().stretch, 1.f, .005f);
+        x.clear();
+        x.execute("form auto", front);
+        x.execute("throw 250 10", front);
+        x.update(Room{}, front, .001f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        EXPECT_GT(x.simulation().drops().front().stretch, 1.5f);
+    }
+
+    TEST(LiquidCommands, FormValidationAndClearance)
+    {
+        Experiment x;
+        x.execute("form 4 forward", straight);
+        for (auto args : { "form", "form banana", "form 1 ups", "form .399", "form 4.1", "form nan", "form 0",
+                 "form auto side", "form 2 side 1" })
+        {
+            EXPECT_THROW(x.execute(args, straight), std::invalid_argument) << args;
+            EXPECT_NE(x.execute("show", straight).find("form 4 forward"), std::string::npos);
+        }
+        Room room;
+        room.wall = true;
+        x.execute("spawn 1000 .11", straight);
+        EXPECT_FALSE(x.update(room, straight, .01f, 0).empty());
+        EXPECT_TRUE(x.simulation().empty());
+        x.execute("deformation off", straight);
+        x.execute("spawn 1000 .11", straight);
+        EXPECT_TRUE(x.update(room, straight, .01f, 0).empty());
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        EXPECT_EQ(x.simulation().drops().front().stretch, 1.f);
+    }
 }

@@ -18,6 +18,7 @@ namespace Liquid
     {
         constexpr float meter = Constants::UnitsPerMeter;
         constexpr std::string_view qualityNames[]{ "auto", "low", "medium", "high" };
+        constexpr std::string_view axisNames[]{ "up", "side", "forward" };
         constexpr std::string_view debugNames[]{ "off", "on", "flow" };
         struct Switch
         {
@@ -41,6 +42,7 @@ namespace Liquid
             { "throw", "<ml> <speed m/s>" },
             { "spawn", "<ml> [distance m=1.5]" },
             { "drop", "<ml> [height m=1]" },
+            { "form", "auto | <length/width 0.4..4> [up|side|forward] (spawn, drop, throw)" },
             { "burst", "<ml> [speed m/s=10]" },
             { "spray", "<ml> [speed m/s=8] [degrees=spread]" },
             { "stream", "<ml/s 1..10000> [speed m/s=6]" },
@@ -167,6 +169,7 @@ namespace Liquid
             out += std::format("\n{} {} {}", p.name, m.*p.member, p.unit);
         for (const auto& sw : switches)
             out += std::format("\n{} {}", sw.name, toggleName(o.*sw.flag));
+        out += mForm.aspect ? std::format("\nform {} {}", mForm.aspect, axisNames[mForm.axis]) : "\nform auto";
         for (const auto& s : mSimulation.sources())
             out += std::format("\nsource {} {} {}", s.id, s.emission.shape == Shape::Rain ? "rain" : "stream",
                 s.enabled ? "active" : "blocked");
@@ -235,6 +238,24 @@ namespace Liquid
                 options.*sw.flag = in.toggle();
                 return std::string(args);
             }
+        if (key == "form")
+        {
+            FormSetting form;
+            if (in.text != "auto")
+            {
+                form.aspect = in.number(BlobForm::minAspect, BlobForm::maxAspect, "length/width");
+                if (!in.text.empty())
+                {
+                    const auto axis = std::ranges::find(axisNames, in.take());
+                    if (axis == std::end(axisNames))
+                        throw std::invalid_argument(help(key));
+                    form.axis = FormSetting::Axis(axis - axisNames);
+                }
+                in.end();
+            }
+            mForm = form;
+            return std::string(args);
+        }
         if (key == "profile")
         {
             const auto name = in.take();
@@ -368,6 +389,8 @@ namespace Liquid
         in.end();
         if (key != "repeat")
         {
+            if (e.shape == Shape::Blob)
+                recipe.form = mForm;
             e.material = mMaterial;
             e.seed = mSeed ? *mSeed : mix(++mSequence);
             e.layer = options.layerOverride.value_or(Layer::None);
@@ -454,7 +477,20 @@ namespace Liquid
         if (!scene.active(aim.eye))
             return "Liquid launch point is outside the active world";
         Emission e = r.emission;
-        const float size = radius(e.volume);
+        float size = radius(e.volume);
+        if (r.form.aspect && mSimulation.options.deformation && e.material->deformation > 0)
+        {
+            Vec axis(0, 0, 1);
+            if (r.form.axis == FormSetting::Forward)
+                axis = aim.direction;
+            if (r.form.axis == FormSetting::Side)
+                axis = aim.right.length2() > .25f ? aim.right : perpendicular(aim.direction);
+            e.form = BlobForm{ axis, r.form.aspect };
+            // Reserve room for the longest semi-axis at the source without
+            // changing the volume radius used for ballistic sweeps.
+            const float s = e.form->stretch();
+            size *= std::max(s, 1.f / std::sqrt(s));
+        }
         if (r.action == Action::Burst || r.action == Action::Stress || r.action == Action::Drop
             || r.action == Action::Rain)
         {
