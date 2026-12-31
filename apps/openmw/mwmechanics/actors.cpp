@@ -2346,10 +2346,10 @@ namespace MWMechanics
                     {
                         inactiveStats.mBrutalBlindCombatActive = false;
                         inactiveStats.setAttackingOrSpell(false);
-                        inactiveStats.mBrutalHasLastKnownPlayerPos = false;
-                        inactiveStats.mBrutalLastHitFromPlayerAt = -1e9;
-                        inactiveStats.mBrutalLastHitPlayerAt = -1e9;
                     }
+                    inactiveStats.mBrutalHasLastKnownPlayerPos = false;
+                    inactiveStats.mBrutalLastHitFromPlayerAt = -1e9;
+                    inactiveStats.mBrutalLastHitPlayerAt = -1e9;
                     inactiveStats.setHitAttemptActor({});
                     ESM::RefNum playerHitNum = player.getClass().getCreatureStats(player).getHitAttemptActor();
                     if (playerHitNum.isSet() && playerHitNum == actor.getPtr().getCellRef().getRefNum())

@@ -231,14 +231,21 @@ local function setCombatState(state, value)
     state.combatState = value
 end
 
+local function actorHasInvisibility(actor)
+    if not actor then
+        return false
+    end
+    local effects = types.Actor.activeEffects(actor)
+    local inv = effects and core.magic and core.magic.EFFECT_TYPE
+        and effects:getEffect(core.magic.EFFECT_TYPE.Invisibility)
+    return inv ~= nil and inv.magnitude > 0
+end
+
 local function targetHasInvisibility(target)
     if not target or not types.Player.objectIsInstance(target) then
         return false
     end
-    local effects = types.Actor.activeEffects(target)
-    local inv = effects and core.magic and core.magic.EFFECT_TYPE
-        and effects:getEffect(core.magic.EFFECT_TYPE.Invisibility)
-    return inv ~= nil and inv.magnitude > 0
+    return actorHasInvisibility(target)
 end
 
 local function targetIsMagicallyHidden(target)
@@ -318,19 +325,23 @@ local function onExternalAiUpdated()
     local st = mercy.state
     local fightState = (st and st.COMBAT_STATE and st.COMBAT_STATE.FIGHT) or 'FIGHT'
     local retreatState = (st and st.COMBAT_STATE and st.COMBAT_STATE.RETREAT) or 'RETREAT'
+    local hideState = (st and st.COMBAT_STATE and st.COMBAT_STATE.HIDE) or 'HIDE'
     local hp = types.Actor.stats.dynamic.health(omwself)
     local hpRatio = (hp and hp.base > 0) and (hp.current / hp.base) or 1
     local enemy = st and st.enemyActor or nil
     if not enemy and I.AI and I.AI.getActiveTarget then
         enemy = I.AI.getActiveTarget('Combat')
     end
-    if S.get('enabled') and st ~= nil and st.combatState == retreatState and not otherSuppress
+    local isInvisFlightState = st ~= nil and (st.combatState == retreatState
+        or (st.combatState == hideState and not actorHasInvisibility(omwself)))
+    if S.get('enabled') and isInvisFlightState and not otherSuppress
         and hpRatio >= 0.45 and hpRatio >= prevHpRatio - 0.15
         and (prevMercyCombatState == fightState or (prevMercyCombatState == nil and hpRatio >= 0.85)) then
         if targetHasInvisibility(enemy) then
-            -- Mercy: CAO rolls a 50% Invisibility-only RETREAT before its pause checks.
-            -- Preserve legitimate low-HP retreats, but route healthy NPCs back to FIGHT so
-            -- Brutal's blind-combat AI handles Invisibility consistently instead of fleeing.
+            -- Mercy: CAO rolls a 50% Invisibility-only RETREAT before its pause checks,
+            -- and its Locomotion tree can synchronously transition RETREAT -> HIDE on the same frame.
+            -- Preserve legitimate low-HP retreats and Mercy's own Vanish-to-hide spell, but route
+            -- healthy NPCs back to FIGHT so Brutal's blind-combat AI handles Invisibility consistently.
             pcall(setCombatState, st, fightState)
         end
     end
@@ -564,6 +575,8 @@ local engineHandlers = {
         wantPauseLocomotion = false
         prevLock = 0
         postActionTimer = 0
+        prevMercyCombatState = nil
+        prevHpRatio = 1
         scheduleFallbackProbe()
     end,
     _onBrutalExternalAiUpdated = onExternalAiUpdated,

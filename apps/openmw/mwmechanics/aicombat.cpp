@@ -1407,16 +1407,51 @@ namespace MWMechanics
             }
             else if (stealthAllowed && !storage.mBrutalFleeing)
             {
-                clearDefence();
-                const int blindRes = updateBlindCombat(
-                    actor, target, characterController, storage, duration, isTargetMagicallyHidden(target));
-                if (blindRes < 0)
+                const auto mech = MWBase::Environment::get().getMechanicsManager();
+                const bool magicalConcealment = isTargetMagicallyHidden(target);
+                const bool stealthConcealed = magicalConcealment || mech->isSneaking(target);
+                if (stealthConcealed)
                 {
-                    finishCombatOnTimeout(actor, target, storage);
-                    return true;
+                    clearDefence();
+                    const int blindRes = updateBlindCombat(
+                        actor, target, characterController, storage, duration, magicalConcealment);
+                    if (blindRes < 0)
+                    {
+                        finishCombatOnTimeout(actor, target, storage);
+                        return true;
+                    }
+                    if (blindRes > 0)
+                        return false;
                 }
-                if (blindRes > 0)
-                    return false;
+                else
+                {
+                    // Non-stealth LOS break (doorway/pillar/corner): let normal pathing chase around
+                    // obstacles without freezing on !mBrutalHasLastKnownPlayerPos, while still timing out at 20s.
+                    actorStats.mBrutalBlindCombatActive = false;
+                    storage.mBlind.mActive = false;
+                    const double simNow = world->getTimeManager()->getSimulationTime();
+                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
+                    {
+                        const double age = simNow - actorStats.mBrutalLastHitFromPlayerAt;
+                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                        if (age <= 2.5)
+                            storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
+                    {
+                        const double age = simNow - actorStats.mBrutalLastHitPlayerAt;
+                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+                        if (age <= 2.5)
+                            storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    storage.mBlind.mUndetectedTimer += duration;
+                    if (storage.mBlind.mUndetectedTimer >= 20.0f)
+                    {
+                        clearDefence();
+                        finishCombatOnTimeout(actor, target, storage);
+                        return true;
+                    }
+                }
             }
             else
             {
@@ -1817,8 +1852,10 @@ namespace MWMechanics
             const auto world = MWBase::Environment::get().getWorld();
             const auto mech = MWBase::Environment::get().getMechanicsManager();
             const bool detected = storage.mLOS && mech->awarenessCheck(target, actor, true);
-            const bool externalRangedBusy = luaControls.mBrutalExternalRanged
-                || (luaControls.mBrutalTakeCover && luaControls.mChanged);
+            // Under Mercy/external AI, luaControls.mChanged is Mercy's normal per-frame combat input;
+            // active Take Cover / external ranged ownership is signalled via mBrutalExternalRanged
+            // and mBrutalExternalAiBlockNative.
+            const bool externalRangedBusy = luaControls.mBrutalExternalRanged;
             if (detected)
             {
                 const double simNow = world->getTimeManager()->getSimulationTime();
@@ -1835,22 +1872,59 @@ namespace MWMechanics
             }
             else if (!luaControls.mBrutalExternalAiBlockNative && !externalRangedBusy)
             {
-                clearDefence();
-                cancelBrutalPickup(actor, storage);
-                const int blindRes = updateBlindCombat(
-                    actor, target, characterController, storage, duration, isTargetMagicallyHidden(target));
-                if (blindRes < 0)
+                const bool magicalConcealment = isTargetMagicallyHidden(target);
+                const bool stealthConcealed = magicalConcealment || mech->isSneaking(target);
+                if (stealthConcealed)
                 {
-                    finishCombatOnTimeout(actor, target, storage);
-                    return -1;
+                    clearDefence();
+                    cancelBrutalPickup(actor, storage);
+                    const int blindRes = updateBlindCombat(
+                        actor, target, characterController, storage, duration, magicalConcealment);
+                    if (blindRes < 0)
+                    {
+                        finishCombatOnTimeout(actor, target, storage);
+                        return -1;
+                    }
+                    if (blindRes > 0)
+                        return 3;
                 }
-                if (blindRes > 0)
-                    return 3;
+                else
+                {
+                    // Non-stealth LOS break around a tree/pillar: keep Mercy in charge of pathing
+                    // instead of pausing it with lock=3, while still advancing the 20s out-of-LOS timeout.
+                    actorStats.mBrutalBlindCombatActive = false;
+                    storage.mBlind.mActive = false;
+                    const double simNow = world->getTimeManager()->getSimulationTime();
+                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
+                    {
+                        const double age = simNow - actorStats.mBrutalLastHitFromPlayerAt;
+                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                        if (age <= 2.5)
+                            storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
+                    {
+                        const double age = simNow - actorStats.mBrutalLastHitPlayerAt;
+                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+                        if (age <= 2.5)
+                            storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    storage.mBlind.mUndetectedTimer += duration;
+                    if (storage.mBlind.mUndetectedTimer >= 20.0f)
+                    {
+                        clearDefence();
+                        cancelBrutalPickup(actor, storage);
+                        finishCombatOnTimeout(actor, target, storage);
+                        return -1;
+                    }
+                }
             }
             else
             {
                 actorStats.mBrutalBlindCombatActive = false;
                 storage.mBlind.mActive = false;
+                if (storage.mAttack)
+                    actorStats.setAttackingOrSpell(false);
                 storage.stopAttack();
                 clearDefence();
                 storage.mBlind.mUndetectedTimer += duration;
@@ -3177,18 +3251,22 @@ namespace MWMechanics
             }
         }
 
-        // Drop ranged bow/crossbow action if its ammunition has been exhausted (M3).
+        // Drop ranged bow/crossbow/thrown action if its ammunition or stack has been exhausted (M3).
         if (storage.mCurrentAction && storage.mCurrentAction->getWeapon() && actor.getClass().hasInventoryStore(actor))
         {
             const auto wt = storage.mCurrentAction->getWeapon()->mData.mType;
-            if (wt == ESM::WeaponType::MarksmanBow || wt == ESM::WeaponType::MarksmanCrossbow)
+            const auto& inv = actor.getClass().getInventoryStore(actor);
+            if ((wt == ESM::WeaponType::MarksmanBow || wt == ESM::WeaponType::MarksmanCrossbow)
+                && inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition) == inv.end())
             {
-                const auto& inv = actor.getClass().getInventoryStore(actor);
-                if (inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition) == inv.end())
-                {
-                    storage.mCurrentAction.reset();
-                    storage.mActionCooldown = 0.f;
-                }
+                storage.mCurrentAction.reset();
+                storage.mActionCooldown = 0.f;
+            }
+            else if (wt == ESM::WeaponType::MarksmanThrown
+                && inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight) == inv.end())
+            {
+                storage.mCurrentAction.reset();
+                storage.mActionCooldown = 0.f;
             }
         }
 
@@ -3218,6 +3296,8 @@ namespace MWMechanics
         if (dynamic_cast<const ActionWeapon*>(storage.mCurrentAction.get()) != nullptr
             && actorStats.getDrawState() != DrawState::Weapon)
             actorStats.setDrawState(DrawState::Weapon);
+        else if (isSpell && actorStats.getDrawState() != DrawState::Spell)
+            actorStats.setDrawState(DrawState::Spell);
 
         auto& blind = storage.mBlind;
         if (blind.mSearchCell && curCell && blind.mSearchCell != curCell)
