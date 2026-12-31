@@ -13,6 +13,7 @@
 #include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/strings/algorithm.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/inputmanager.hpp"
@@ -24,6 +25,7 @@
 #include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/worldmodel.hpp"
 #include "camera.hpp"
+#include "liquidcoating.hpp"
 #include "liquidcollector.hpp"
 
 namespace MWRender
@@ -58,6 +60,15 @@ namespace MWRender
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
             std::optional<SupportPose> supportPose(const Hit& hit) const override { return liquidSupportPose(hit); }
+
+            std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float radius) const override
+            {
+                auto actor = resolve(hit.receiver);
+                if (actor.isEmpty() || actor == mPlayer)
+                    return {};
+                auto* root = actor.getRefData().getBaseNode();
+                return root ? bindLiquidFilm(*root, hit, radius) : nullptr;
+            }
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
             {

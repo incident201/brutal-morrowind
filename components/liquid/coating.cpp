@@ -64,7 +64,17 @@ namespace Liquid
             const float width
                 = d.kind == Kind::Stream ? .24f * meter : std::clamp(4.5f * d.size, .085f * meter, .51f * meter);
             ++mCounters.bindings;
-            auto binding = scene.bindFilm(c, width);
+            // A protruding seam or a grazing triangle can have a normal
+            // pointing almost straight down. Project from the incident side
+            // so the lower edge stays on the struck side of the receiver.
+            Hit footprint = c;
+            Vec incident = -c.velocity;
+            if (incident.normalize() > .1f * meter && incident * c.normal > .08f)
+            {
+                footprint.normal = incident * .73f + c.normal * .27f;
+                footprint.normal.normalize();
+            }
+            auto binding = scene.bindFilm(footprint, width);
             if (!binding)
                 return false;
             const auto pose = binding->sample();
