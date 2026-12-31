@@ -2026,14 +2026,17 @@ namespace MWMechanics
         bool isPlayerDetectedForCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
         {
             const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
-            const bool invisible = attackerStats.getMagicEffects()
-                .getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f;
-            if (invisible)
+            const auto& effects = attackerStats.getMagicEffects();
+            const float invisibility = effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude();
+            const float chameleon = effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude();
+            if (invisibility > 0.f || chameleon >= 100.f)
                 return false;
+            auto mech = MWBase::Environment::get().getMechanicsManager();
+            if (isTargetMagicallyHidden(attacker))
+                return mech->isActorDetected(attacker, victim);
             const auto& victimStats = victim.getClass().getCreatureStats(victim);
             if (victimStats.getAiSequence().isInCombat())
                 return true;
-            auto mech = MWBase::Environment::get().getMechanicsManager();
             return !mech->isSneaking(attacker) || mech->isActorDetected(attacker, victim);
         }
 

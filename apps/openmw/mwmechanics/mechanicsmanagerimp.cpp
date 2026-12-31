@@ -1691,7 +1691,7 @@ namespace MWMechanics
         if (attacker == player && victim.getClass().isActor())
         {
             const auto& victimStats = victim.getClass().getCreatureStats(victim);
-            if (!victimStats.mBrutalKillFromPowered)
+            if (!victimStats.mBrutalKillFromPowered && !victimStats.mBrutalSilentBackstab)
                 MWBase::Environment::get().getLuaManager()->playerAdrenalineKill(
                     victim, victimStats.mBrutalKillFromGroundFinisher);
         }
