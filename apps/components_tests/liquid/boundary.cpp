@@ -273,12 +273,31 @@ namespace
                 };
                 EXPECT_NEAR((uv(a) - uv(b)).length(), 0, .02f);
             }
-            for (const auto& v : projection.vertices().subspan(b.first, b.count))
-            {
-                EXPECT_NEAR(v.position.x(), scene.origin.x() + .075f, .01f);
-                EXPECT_LE(v.position.z(), scene.origin.z() + .01f);
-                EXPECT_NEAR(v.uv.x(), (v.position - b.centre) * b.axis, .02f);
-            }
+            const auto touches = [&](const Decal& d) {
+                unsigned seam = 0;
+                for (const auto& v : projection.vertices().subspan(d.first, d.count))
+                {
+                    Vec physical = v.position - d.normal * .075f;
+                    if (std::abs(v.position.z() - scene.origin.z() - .075f) < .01f
+                        && std::abs(v.position.x() - scene.origin.x() - .075f) < .01f)
+                    {
+                        // UVs refer to the unlifted surface. Both outer
+                        // edges must meet after applying the depth bias.
+                        physical.x() = scene.origin.x();
+                        physical.z() = scene.origin.z();
+                        ++seam;
+                    }
+                    if (&d == &b)
+                    {
+                        EXPECT_NEAR(v.position.x(), scene.origin.x() + .075f, .01f);
+                        EXPECT_LE(physical.z(), scene.origin.z() + .01f);
+                    }
+                    EXPECT_NEAR(v.uv.x(), (physical - d.centre) * d.axis, .02f);
+                }
+                EXPECT_GE(seam, 2u);
+            };
+            touches(a);
+            touches(b);
         };
         verify();
         s.beginFrame();

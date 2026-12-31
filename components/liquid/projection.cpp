@@ -14,6 +14,7 @@ namespace Liquid
     {
         using Projector = SceneUtil::DecalProjector;
         constexpr float meter = Constants::UnitsPerMeter;
+        constexpr float lift = .075f;
         constexpr double maxWait = .14;
 
         double expiry(const WetSpot& p)
@@ -545,14 +546,17 @@ namespace Liquid
         std::array<osg::Plane, 3> cuts;
         auto planes = area.barriers.active();
         Vec shift;
+        Decal* parent = nullptr;
         if (e.folded())
         {
-            if (std::ranges::none_of(mPools,
-                    [&](unsigned i) { return mDecals[i].wetting.spot.id == spot.id && !mDecals[i].wetting.folded(); }))
+            const auto prior = std::ranges::find_if(mPools,
+                [&](unsigned i) { return mDecals[i].wetting.spot.id == spot.id && !mDecals[i].wetting.folded(); });
+            if (prior == mPools.end())
             {
                 ++mStats.skipped;
                 return;
             }
+            parent = &mDecals[*prior];
             tangent = transport(tangent, original, spot.normal);
             shift = transport(e.from - spot.point, original, spot.normal) + (spot.point - centre);
             std::ranges::copy(planes, cuts.begin());
@@ -602,7 +606,7 @@ namespace Liquid
             const bool reverse = n * clip.normal < 0;
             if (reverse)
                 n = -n;
-            const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * .075;
+            const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * double(lift);
             const auto uv = osg::Vec2f((2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale) - offsetUV;
             const auto existing = std::find_if(mVertices.begin() + first, mVertices.end(), [&](const DecalVertex& d) {
                 return (d.uv - uv).length2() < 1.e-8f && (d.position - p).length2() < 1.e-6f
@@ -635,8 +639,8 @@ namespace Liquid
         }
         const unsigned index = mDecals.size();
         Decal decal{ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
-            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075) + shift, Vec(clip.normal),
-            axis, axis, axis };
+            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * double(lift)) + shift,
+            Vec(clip.normal), axis, axis, axis };
         decal.drainage = drainage;
         decal.neighbours = reached;
         decal.barriers = area.barriers;
@@ -651,12 +655,39 @@ namespace Liquid
                     {
                         it->continued = true;
                         it->revision = mRevision;
-                        if (!crease)
+                        if (crease)
+                            parent = &*it;
+                        else
                             it->endPlane = decal.startPlane = join;
                         decal.startWidth = it->radius() / decal.radius();
                     }
                     break;
                 }
+        if (parent)
+        {
+            // Lifting each side along its own normal leaves a slit at a
+            // convex edge. Slide only the common boundary vertices to the
+            // intersection of the lifted planes. Preserve the original UVs.
+            const float cosine = parent->normal * decal.normal;
+            if (std::abs(cosine) < .96f)
+            {
+                const auto join = [&](const Decal& a, const Decal& b) {
+                    const Vec adjust = (b.normal - a.normal * cosine) / (1 - cosine * cosine);
+                    for (auto& vertex : std::span(mVertices).subspan(a.first, a.count))
+                    {
+                        const float gap = (vertex.position - b.centre) * b.normal;
+                        if (std::abs(gap - lift * (cosine - 1)) < .04f)
+                        {
+                            vertex.position -= adjust * gap;
+                            mBounds.expandBy(vertex.position);
+                        }
+                    }
+                };
+                join(*parent, decal);
+                join(decal, *parent);
+                parent->revision = mRevision;
+            }
+        }
         mDecals.push_back(std::move(decal));
         link(index);
         if (mDecals.back().pool())
