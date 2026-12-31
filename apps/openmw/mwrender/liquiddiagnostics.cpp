@@ -166,7 +166,7 @@ namespace MWRender
             double oldest = 0;
             for (const auto& d : s.drops())
             {
-                ++k[unsigned(d.kind)];
+                ++k[unsigned(d.kind == Liquid::Kind::Drip ? Liquid::Kind::Free : d.kind)];
                 ++generation[d.generation];
             }
             for (const auto& patch : s.patches())

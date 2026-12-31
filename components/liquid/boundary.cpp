@@ -295,13 +295,13 @@ namespace Liquid
             if (size > .01f)
             {
                 auto& bead = mBeads.emplace_back(Drop{ p.id, p.emission, e.position, {}, t * e.volume, size, p.material,
-                    seed, Kind::Free, p.layer, false, 1 });
+                    seed, Kind::Drip, p.layer, false, 1 });
                 bead.axis = axis;
                 bead.stretch = stretch;
             }
             return;
         }
-        auto* drop = add(e, p.emission, Kind::Free, 1);
+        auto* drop = add(e, p.emission, Kind::Drip, 1);
         if (!drop)
         {
             o.pending = o.portion = 0;

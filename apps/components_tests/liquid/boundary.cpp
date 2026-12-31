@@ -333,7 +333,7 @@ namespace
                 {
                     EXPECT_EQ(d.emission, id);
                     EXPECT_EQ(d.layer, Layer::Glow);
-                    EXPECT_EQ(d.kind, Kind::Free);
+                    EXPECT_EQ(d.kind, Kind::Drip);
                     EXPECT_EQ(d.generation, 1u);
                     EXPECT_GT(d.position.x(), 0);
                     EXPECT_GT(d.size, 0);
@@ -482,7 +482,13 @@ namespace
             {
                 const auto* drop = s.find(r.drop);
                 ASSERT_NE(drop, nullptr);
-                ASSERT_EQ(s.patches().size(), 1u);
+                ASSERT_LE(s.patches().size(), 2u);
+                ASSERT_FALSE(s.patches().empty());
+                if (s.patches().size() == 2)
+                {
+                    EXPECT_EQ(s.patches().back().receiver, 2u);
+                    EXPECT_EQ(s.patches().back().outlet.lip.surface, Surface::None);
+                }
                 EXPECT_EQ(s.patches().front().id, r.patch);
                 EXPECT_EQ(r.lip.receiver, 1u);
                 EXPECT_LT(std::abs(r.lip.point.x()), .001f * meter);
@@ -643,6 +649,45 @@ namespace
                 EXPECT_EQ(d.wetting.spot.receiver, 7);
             }
         }
+    }
+
+    TEST(LiquidBoundary, RunoffCollectsOnTheNextShelfWithoutLosingVolume)
+    {
+        Course scene;
+        scene.pose.emplace();
+        scene.face(-1, 0, 0, 0, 7, Surface::Prop);
+        scene.face(-1, -.38f, 1, -.38f, 7, Surface::Prop);
+        Simulation s;
+        s.options.secondary = false;
+        Projection projection;
+        auto e = scene.spill(-.065f, 0);
+        const auto id = s.emit(e);
+        double delivered = 0;
+        for (int i = 0; i < 320; ++i)
+        {
+            tick(s, scene, 1.f / 60, &projection);
+            for (const auto& hit : s.contacts())
+                if (hit.generation)
+                    delivered += hit.volume;
+            s.beginFrame();
+        }
+        EXPECT_GT(delivered, 10);
+        EXPECT_NEAR(s.counters().dripped, delivered, .001);
+        ASSERT_EQ(s.patches().size(), 2u);
+        const auto& lower = s.patches().back();
+        EXPECT_EQ(lower.receiver, 7);
+        EXPECT_EQ(lower.emission, id);
+        EXPECT_NEAR(lower.point.z(), -.38f * meter, .01f);
+        EXPECT_NEAR(lower.volume, delivered, .001);
+        EXPECT_DOUBLE_EQ(s.counters().dispersed, 0);
+        EXPECT_TRUE(s.marks().empty());
+        EXPECT_TRUE(
+            std::ranges::any_of(projection.decals(), [&](const Decal& d) { return d.wetting.spot.id == lower.id; }));
+        scene.pose.reset();
+        tick(s, scene, 1.f / 60, &projection);
+        EXPECT_TRUE(s.empty());
+        EXPECT_TRUE(projection.decals().empty());
+        EXPECT_NEAR(s.counters().dispersed, e.volume, .001);
     }
 
 }

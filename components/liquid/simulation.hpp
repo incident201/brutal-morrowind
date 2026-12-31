@@ -190,7 +190,8 @@ namespace Liquid
         Blob,
         Stream,
         Rain,
-        Free
+        Free,
+        Drip
     };
 
     struct Drop

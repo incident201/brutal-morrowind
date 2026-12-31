@@ -190,7 +190,10 @@ namespace Liquid
                 available -= part.volume;
             }
         }
-        const bool small = parent.kind == Kind::Free || (parent.kind != Kind::Stream && remaining < 3.f);
+        // A series of drops from a lip feeds a new pool like a slow stream,
+        // even when an individual parcel would only make a tiny spray mark.
+        const bool feed = parent.kind == Kind::Stream || parent.kind == Kind::Drip;
+        const bool small = parent.kind == Kind::Free || (!feed && remaining < 3.f);
         // A prop must be trackable before it can own a patch. Do not retain
         // a per-frame transform dependency for individual flecks of spray.
         if (remaining > 0 && (fixed || (!small && c.surface == Surface::Prop && c.receiver)))
