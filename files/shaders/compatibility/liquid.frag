@@ -317,7 +317,7 @@ vec4 movingFilm(vec3 V)
     vec2 bulb = fract(grid) - (0.2 + 0.6 * random.xy);
     float radius = 0.045 + 0.126 * random.z * random.z;
     bulb /= radius;
-    float bead = (1.0 - smoothstep(0.12, 1.0, dot(bulb, bulb)))
+    float bead = (1.0 - smoothstep(0.0, 1.38, dot(bulb, bulb)))
         * smoothstep(0.28, 0.71, random.z) * (1.0 - smoothstep(0.005, 0.022, pixel));
     float pulse = 0.5 + 0.5 * cos(8.7 * p.y - slide * 5.2 + 1.7 * sin(7.0 * p.x) + 0.73 * cos(streak));
     float fade = 1.0 - smoothstep(0.72, 4.2, age);
@@ -336,13 +336,14 @@ vec4 movingFilm(vec3 V)
         * (1.0 - smoothstep(0.95, 1.1, y)) * (0.27 + 0.73 * globs);
     float flow = dot(sheets, vec3(1.0)) * smoothstep(-0.26, 0.18, p.y) * fade;
     float front = 1.0 - smoothstep(0.0, 0.42, abs(q.y - 0.13 - 1.75 * gravity));
-    float surface = (0.09 * pulse + 0.19 * rivulet + bead * 0.52 + flow * 0.42 + 0.11 * front) * contact;
+    float surface = (0.10 * pulse + 0.22 * rivulet + bead * 0.32 + flow * 0.42 + 0.11 * front) * contact;
     vec2 slope = vec2(dFdx(surface), dFdy(surface)) / max(0.045, pixel * 17.0);
+    vec3 N = normalize(viewNormal);
+    // At a folded hem, keep the wet sheen on the visible face. The bias
+    // used to avoid z-fighting should never expose its reverse side.
+    contact *= smoothstep(-0.02, 0.28, dot(N, V));
     if (contact * wet < 0.004)
         discard;
-    vec3 N = normalize(viewNormal);
-    if (dot(N,V) < 0.0)
-        N = -N;
     N = normalize(N - vec3(clamp(slope, vec2(-0.74), vec2(0.74)), 0.0));
     vec3 diffuse, ambient, specular;
     float gloss = optics.x;
@@ -350,15 +351,15 @@ vec4 movingFilm(vec3 V)
     vec3 R = reflect(-V,N);
     float facing = clamp(dot(N, V), 0.0, 1.0);
     float sky = smoothstep(-0.12, 0.67, (mat3(osg_ViewMatrixInverse) * R).z);
-    float fresnel = 0.028 + 0.76 * pow(1.0 - facing, 4.0);
+    float fresnel = 0.028 + 0.42 * pow(1.0 - facing, 4.0);
     float enamel = smoothstep(0.78, 1.0, tint.a);
     vec3 film = mix(wetTint(facing) * 0.32, tint.rgb * 0.95, enamel) * (ambient + diffuse * 0.7);
     vec3 reflection = skyLight(ambient, sky);
     float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 72.0);
-    float glint = min(1.0, 0.36 * bead + 0.30 * rivulet + 0.21 * length(slope) + 0.53 * flow);
-    float gleam = 0.12 + 0.13 * pulse + 0.15 * front + 0.43 * sky * sky;
-    film += (reflection * (fresnel + gleam * (0.39 + 0.61 * fade) + glint * (0.35 + 0.59 * sky))
-        + specular * (0.45 + 0.52 * glint) + sun.diffuse.rgb * shine * 0.53) * gloss;
+    float glint = min(1.0, 0.31 * bead + 0.35 * rivulet + 0.16 * length(slope) + 0.66 * flow);
+    float gleam = 0.10 + 0.13 * pulse + 0.16 * front + 0.25 * sky * sky;
+    film += (reflection * (fresnel + gleam * (0.36 + 0.64 * fade) + glint * (0.29 + 0.46 * sky))
+        + min(vec3(0.47), specular * (0.32 + 0.58 * glint)) + sun.diffuse.rgb * shine * 0.38) * gloss;
     film += tint.rgb * optics.y + vec3(1.35, 0.39, 0.045) * optics.z;
     float opacity = contact * wet * tint.a * (0.78 + 0.21 * enamel + 0.51 * glint + 0.27 * fresnel);
     return applyFogAtPos(vec4(film, min(1.0, opacity)), viewPos, near, far);
