@@ -231,8 +231,12 @@ local function setCombatState(state, value)
     state.combatState = value
 end
 
+local function isValidObject(obj)
+    return type(obj) == 'userdata' and obj:isValid()
+end
+
 local function actorHasInvisibility(actor)
-    if not actor then
+    if not isValidObject(actor) then
         return false
     end
     local effects = types.Actor.activeEffects(actor)
@@ -242,14 +246,14 @@ local function actorHasInvisibility(actor)
 end
 
 local function targetHasInvisibility(target)
-    if not target or not types.Player.objectIsInstance(target) then
+    if not isValidObject(target) or not types.Player.objectIsInstance(target) then
         return false
     end
     return actorHasInvisibility(target)
 end
 
 local function targetIsMagicallyHidden(target)
-    if not target or not types.Player.objectIsInstance(target) then
+    if not isValidObject(target) or not types.Player.objectIsInstance(target) then
         return false
     end
     local effects = types.Actor.activeEffects(target)
@@ -329,8 +333,11 @@ local function onExternalAiUpdated()
     local hp = types.Actor.stats.dynamic.health(omwself)
     local hpRatio = (hp and hp.base > 0) and (hp.current / hp.base) or 1
     local enemy = st and st.enemyActor or nil
-    if not enemy and I.AI and I.AI.getActiveTarget then
-        enemy = I.AI.getActiveTarget('Combat')
+    if not isValidObject(enemy) then
+        enemy = nil
+        if I.AI and I.AI.getActiveTarget then
+            enemy = I.AI.getActiveTarget('Combat')
+        end
     end
     local isInvisFlightState = st ~= nil and (st.combatState == retreatState
         or (st.combatState == hideState and not actorHasInvisibility(omwself)))

@@ -22,6 +22,10 @@ local heldItem, requestedItem = nil, nil
 local heldFragment = nil
 local pendingWakeItem = nil
 local resumeRequested = false
+local resumeElapsed = 0
+local resumeRetryWait = 0
+local RESUME_TIMEOUT = 0.6
+local RESUME_RETRY_DELAY = 0.05
 local activeAnimGroup, activeAnimBaseSpeed, activeAnimSpeed = nil, 1, nil
 local dualGrip = false
 local meleeWeapon = false
@@ -122,6 +126,7 @@ local function restoreStance()
         types.Actor.setStance(self, prev)
     end
     heldItem, requestedItem, heldFragment = nil, nil, nil
+    resumeRequested, resumeElapsed, resumeRetryWait = false, 0, 0
     dualGrip, meleeWeapon, pocketTake = false, false, false
     state, stateTime = 'idle', 0
     pickupCuePlayed = false
@@ -248,6 +253,7 @@ local function startDrop(immediate)
     end
     state, stateTime = 'dropping', 0
     throwQueued = false
+    syncCarryingState(true, false)
     playSection(grabGroup(), 'drop start', 'drop stop', 0, true)
     return true
 end
@@ -447,6 +453,7 @@ local function savedObject(value)
 end
 
 local function abandonResume()
+    resumeRequested, resumeElapsed, resumeRetryWait = false, 0, 0
     if not heldFragment then pendingWakeItem = requestedItem end
     core.sendGlobalEvent('BrutalResumeAbandoned', {})
     restoreStance()
@@ -458,13 +465,18 @@ local function onUpdate(dt)
     if state == 'resuming' then
         if dt <= 0 or I.UI.getMode() then return end
         stateTime = stateTime + dt
+        resumeElapsed = resumeElapsed + dt
         if resumeRequested then
             if stateTime > .5 then abandonResume() end
             return
         end
-        if stateTime > .6 then
+        if resumeElapsed > RESUME_TIMEOUT then
             abandonResume()
             return
+        end
+        if resumeRetryWait > 0 then
+            resumeRetryWait = resumeRetryWait - dt
+            if resumeRetryWait > 0 then return end
         end
         if heldFragment then
             -- A local corpse restores its cuts asynchronously. A remote
@@ -705,6 +717,8 @@ return {
             pocketTake = state == 'taking' and data.pocketTake == true
             stateTime = 0
             if state == 'resuming' then
+                resumeRequested, resumeElapsed, resumeRetryWait = false, 0, 0
+                core.sendGlobalEvent('BrutalResumeConfirmed', { object = data.object })
                 state = 'holding'
                 pickupCuePlayed = true
                 playSection(grabGroup(), 'hold start', 'hold stop', 100000, false)
@@ -724,7 +738,14 @@ return {
         BrutalObjectHoldFailed = function(data)
             if data and data.object and requestedItem and data.object ~= requestedItem then return end
             if state == 'resuming' then
-                abandonResume()
+                if not (data and data.permanent) and (heldFragment == 64 or heldFragment == 128)
+                    and resumeElapsed < RESUME_TIMEOUT then
+                    resumeRequested = false
+                    resumeRetryWait = RESUME_RETRY_DELAY
+                    stateTime = 0
+                else
+                    abandonResume()
+                end
             elseif state == 'picking' then
                 stats.rejected = stats.rejected + 1
                 restoreStance()
@@ -747,7 +768,7 @@ return {
             end
         end,
         BrutalThrownObjectHit = function(data)
-            if type(data) ~= 'table' then return end
+            if type(data) ~= 'table' or data.thrown == false then return end
             if data.headHit then stats.headHits = stats.headHits + 1 else stats.bodyHits = stats.bodyHits + 1 end
             if data.knockedDown then stats.knockdowns = stats.knockdowns + 1 end
             stats.lastReaction = data.reaction or ''
@@ -777,7 +798,7 @@ return {
                 previousStance = types.Actor.STANCE.Nothing
             end
             heldItem, requestedItem, heldFragment, dualGrip, meleeWeapon, pocketTake, savedStance = nil, nil, nil, false, false, false, nil
-            resumeRequested = false
+            resumeRequested, resumeElapsed, resumeRetryWait = false, 0, 0
             pendingWakeItem = savedObject(data.droppedItem)
             state, stateTime, useDown, throwQueued, releaseFired, throwAdrenaline = 'idle', 0, false, false, false, false
             pickupCuePlayed = false

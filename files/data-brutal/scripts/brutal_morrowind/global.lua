@@ -174,7 +174,7 @@ return {
             if resume then
                 savedGrip, savedFragment = nil, nil
                 if player and player:isValid() then
-                    player:sendEvent('BrutalObjectHoldFailed', { object = item })
+                    player:sendEvent('BrutalObjectHoldFailed', { object = item, permanent = true })
                 end
             end
         end
@@ -205,9 +205,15 @@ return {
             rejectResume()
             return
         end
-        savedGrip, savedFragment = nil, nil
+        if not resume then
+            savedGrip, savedFragment = nil, nil
+        end
         heldPocketItem = data.pocketTake and item or nil
         world.holdObject(item, player, data.fragment, data.eye, data.far, data.pocketTake == true, resume)
+    end, BrutalResumeConfirmed = function(data)
+        if not data or not data.object or data.object == savedGrip then
+            savedGrip, savedFragment = nil, nil
+        end
     end, BrutalResumeAbandoned = function()
         savedGrip, savedFragment = nil, nil
     end, BrutalTakeCommit = function(data)
@@ -221,6 +227,9 @@ return {
         if data.expectedObject and type(world.getHeldObject) == 'function'
             and world.getHeldObject() ~= data.expectedObject then
             return
+        end
+        if not data.expectedObject or data.expectedObject == savedGrip then
+            savedGrip, savedFragment = nil, nil
         end
         if not data.expectedObject or data.expectedObject == heldPocketItem then
             heldPocketItem = nil

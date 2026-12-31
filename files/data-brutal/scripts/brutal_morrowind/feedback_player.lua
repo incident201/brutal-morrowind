@@ -131,7 +131,8 @@ return {interfaceName='BrutalPlayerFeedback',interface={count=function(category)
     BrutalAdrenalineSlowMotionEnded = function(e)
         if not e or types.Actor.isDead(self) or I.UI.getMode() then return end
         local naturalClash = e.mode == 'clash' and (e.reason == 'blocked' or e.reason == 'interrupted'
-            or e.reason == 'hit_resolve' or e.reason == 'miss' or e.reason == 'clinch'
+            or e.reason == 'hit_resolve' or e.reason == 'hit' or e.reason == 'dodged'
+            or e.reason == 'miss' or e.reason == 'missed' or e.reason == 'clinch'
             or e.reason == 'wall' or e.reason == 'expired')
         if e.reason == 'expired' or naturalClash then cue('slow_motion_out', 0.2) end
     end,

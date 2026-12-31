@@ -5,12 +5,29 @@ local core = require('openmw.core')
 local world = require('openmw.world')
 local types = require('openmw.types')
 local lease
+local pendingScale
+local pendingScaleSeen = false
 local pauseStartedAt
 local accepted, rejected, restored = 0, 0, 0
 local seen, order = {}, {}
 local lastReason = 'idle'
 local function finite(n) return type(n) == 'number' and n == n and math.abs(n) < math.huge end
 local function same(a, b) return math.abs(a-b) < 0.0001 end
+local function queueScale(scale)
+    pendingScale = scale
+    pendingScaleSeen = false
+    world.setSimulationTimeScale(scale)
+end
+local function recordOwned(l, scale)
+    if not finite(scale) then return end
+    local h = l.ownedHistory
+    if not h then h = {}; l.ownedHistory = h end
+    for i = 1, #h do
+        if same(h[i], scale) then return end
+    end
+    h[#h + 1] = scale
+    if #h > 6 then table.remove(h, 1) end
+end
 local function validPlayer(p)
     return p and p:isValid() and types.Player.objectIsInstance(p)
 end
@@ -26,6 +43,11 @@ end
 local function matchesOwned(current, l)
     if same(current, l.owned) then return true end
     if l.prevOwned and same(current, l.prevOwned) then return true end
+    if l.ownedHistory then
+        for i = 1, #l.ownedHistory do
+            if same(current, l.ownedHistory[i]) then return true end
+        end
+    end
     return false
 end
 local function finish(reason)
@@ -38,7 +60,7 @@ local function finish(reason)
     -- setter runs, queue its inverse only when timescale still matches our owned
     -- target or our captured pre-lease scale — never clobber an external speed change.
     if matchesOwned(current, old) or (old.pending and same(current, old.previous)) then
-        world.setSimulationTimeScale(old.previous)
+        queueScale(old.previous)
         restored = restored + 1
     end
     lastReason = reason
@@ -66,29 +88,32 @@ local function startClash(data)
         if lease.mode == 'finisher' then return end
         local owned = lease.previous * factor
         local currentScale = core.getSimulationTimeScale()
+        local effectiveScale = pendingScale or currentScale
         lease.clashId = clashId
         lease.prevOwned = matchesOwned(currentScale, lease) and currentScale or lease.owned
+        recordOwned(lease, lease.owned)
         lease.owned = owned
+        recordOwned(lease, owned)
         lease.expires = core.getRealTime() + duration
         lease.rampStart = nil
         lease.rampFrom = nil
         lease.rampDuration = 0.45
         lease.endReason = nil
-        lease.pending = not same(currentScale, owned)
+        lease.pending = not same(effectiveScale, owned)
         if lease.pending then
-            world.setSimulationTimeScale(owned)
+            queueScale(owned)
         end
         return
     end
-    local previous = core.getSimulationTimeScale()
+    local previous = pendingScale or core.getSimulationTimeScale()
     if not finite(previous) or previous <= 0 then return end
     pauseStartedAt = nil
     local owned = previous * factor
     lease = {mode = 'clash', player = data.player, clashId = clashId, previous = previous,
-        owned = owned, prevOwned = previous, expires = core.getRealTime() + duration,
+        owned = owned, prevOwned = previous, ownedHistory = {owned}, expires = core.getRealTime() + duration,
         rampDuration = 0.45, pending = true}
     accepted, lastReason = accepted + 1, 'clash'
-    world.setSimulationTimeScale(owned)
+    queueScale(owned)
     data.player:sendEvent('BrutalAdrenalineSlowMotionStarted',
         {mode = 'clash', clashId = clashId, duration = duration, factor = factor})
 end
@@ -105,6 +130,7 @@ local CLASH_TAIL = {
     dead        = {hold = 0.00, ramp = 0.18},
     lethal      = {hold = 0.00, ramp = 0.18},
     clinch      = {hold = 0.18, ramp = 0.30},
+    wall        = {hold = 0.25, ramp = 0.40},
 }
 local function endClash(data)
     if not lease or lease.mode ~= 'clash' or type(data) ~= 'table' then return end
@@ -140,7 +166,7 @@ local function start(data)
     if seen[data.attackId] then reject(data, 'duplicate'); return end
     if lease and lease.mode ~= 'clash' then reject(data, 'busy'); return end
     local upgraded = lease ~= nil and lease.mode == 'clash'
-    local previous = upgraded and lease.previous or core.getSimulationTimeScale()
+    local previous = upgraded and lease.previous or (pendingScale or core.getSimulationTimeScale())
     if not finite(previous) or previous <= 0 then reject(data, 'invalid-clock'); return end
     seen[data.attackId] = true
     order[#order+1] = data.attackId
@@ -148,14 +174,22 @@ local function start(data)
     pauseStartedAt = nil
     local owned = previous * data.factor
     local currentScale = core.getSimulationTimeScale()
-    local alreadyAtTarget = same(currentScale, owned)
+    local effectiveScale = pendingScale or currentScale
+    local alreadyAtTarget = same(effectiveScale, owned)
     local prevOwned = (upgraded and not matchesOwned(currentScale, lease)) and lease.owned or currentScale
+    local ownedHistory = {owned}
+    if upgraded then
+        if lease.ownedHistory then
+            for i = 1, #lease.ownedHistory do ownedHistory[#ownedHistory + 1] = lease.ownedHistory[i] end
+        end
+        recordOwned({ownedHistory = ownedHistory}, lease.owned)
+    end
     lease = {mode = 'finisher', player = data.player, attackId = data.attackId, previous = previous,
-        owned = owned, prevOwned = prevOwned, expires = core.getRealTime()+data.duration,
+        owned = owned, prevOwned = prevOwned, ownedHistory = ownedHistory, expires = core.getRealTime()+data.duration,
         rampDuration = 0.45, pending = not alreadyAtTarget}
     accepted, lastReason = accepted+1, 'started'
     if not alreadyAtTarget then
-        world.setSimulationTimeScale(owned)
+        queueScale(owned)
     end
     data.player:sendEvent('BrutalAdrenalineSlowMotionStarted',
         {mode = 'finisher', attackId = data.attackId, duration = data.duration, factor = data.factor, upgraded = upgraded})
@@ -178,14 +212,17 @@ return {
                 -- Pull back into full slow-mo if extended during the exit ramp.
                 local owned = lease.rampFrom or lease.owned
                 local currentScale = core.getSimulationTimeScale()
+                local effectiveScale = pendingScale or currentScale
                 lease.prevOwned = matchesOwned(currentScale, lease) and currentScale or lease.owned
+                recordOwned(lease, lease.owned)
                 lease.owned = owned
+                recordOwned(lease, owned)
                 lease.rampStart = nil
                 lease.rampFrom = nil
                 lease.expires = core.getRealTime() + seconds
-                lease.pending = not same(currentScale, owned)
+                lease.pending = not same(effectiveScale, owned)
                 if lease.pending then
-                    world.setSimulationTimeScale(owned)
+                    queueScale(owned)
                 end
             else
                 lease.expires = lease.expires + seconds
@@ -193,7 +230,7 @@ return {
         end,
         BrutalAdrenalineSlowMotionCancel = function(data)
             if lease and type(data) == 'table' and data.player == lease.player
-                and (data.attackId == nil or lease.attackId == data.attackId) then
+                and (data.attackId == nil or lease.attackId == data.attackId or (data.clash and lease.mode == 'clash')) then
                 finish(data.reason or 'cancelled')
             end
         end,
@@ -210,7 +247,19 @@ return {
                 finish('disabled')
                 return
             end
-            if not lease then pauseStartedAt = nil; return end
+            if not lease then
+                pauseStartedAt = nil
+                if pendingScale then
+                    if same(core.getSimulationTimeScale(), pendingScale) or pendingScaleSeen then
+                        pendingScale = nil
+                        pendingScaleSeen = false
+                    elseif dt and dt > 0 then
+                        -- Wait one full synchronizedUpdate() cycle before clearing a queued restore.
+                        pendingScaleSeen = true
+                    end
+                end
+                return
+            end
             if not validPlayer(lease.player) or types.Actor.isDead(lease.player) then finish('death'); return end
             if not dt or dt <= 0 then
                 pauseStartedAt = pauseStartedAt or core.getRealTime()
@@ -227,8 +276,13 @@ return {
             local current = core.getSimulationTimeScale()
             if same(current, lease.owned) then
                 lease.pending = false
-            elseif lease.prevOwned and same(current, lease.prevOwned) then
-                -- Queued scale transition still applying from previous frame.
+                if pendingScale and same(current, pendingScale) then pendingScale = nil end
+                if not lease.rampStart then
+                    lease.prevOwned = lease.owned
+                    lease.ownedHistory = {lease.owned}
+                end
+            elseif matchesOwned(current, lease) then
+                -- Queued scale transition still applying from previous frame(s).
             else
                 finish('external-speed-change')
                 return
@@ -253,13 +307,19 @@ return {
                 local target = lease.rampFrom + (lease.previous - lease.rampFrom) * (u * u)
                 if not same(target, lease.owned) then
                     lease.prevOwned = lease.owned
+                    recordOwned(lease, lease.owned)
                     lease.owned = target
+                    recordOwned(lease, target)
                     lease.pending = true
-                    world.setSimulationTimeScale(target)
+                    queueScale(target)
                 end
             end
         end,
-        onPlayerAdded = function() finish('player-added') end,
+        onPlayerAdded = function()
+            finish('player-added')
+            pendingScale = nil
+            pendingScaleSeen = false
+        end,
         onSave = function()
             if lease then
                 return {previous = lease.previous, owned = lease.owned, prevOwned = lease.prevOwned}
@@ -267,11 +327,13 @@ return {
         end,
         onLoad = function(data)
             lease = nil
+            pendingScale = nil
+            pendingScaleSeen = false
             if data and world._isLoadingSave and not world._isLoadingSave()
                 and finite(data.previous) and data.previous > 0 and finite(data.owned) then
                 local cur = core.getSimulationTimeScale()
                 if same(cur, data.owned) or (finite(data.prevOwned) and same(cur, data.prevOwned)) then
-                    world.setSimulationTimeScale(data.previous)
+                    queueScale(data.previous)
                 end
             end
             pauseStartedAt = nil

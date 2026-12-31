@@ -367,7 +367,8 @@ interface.adjustDamageForDifficulty = function(attack, defendant)
         and not attack.brutalWeak and not attack.brutalShieldRush and not attack.brutalBash
         and not attack.brutalKick then
         local key = attack.brutalCharged and 'normalDismembermentChance' or 'fastAttackDismembermentChance'
-        local poweredFinisher = attack.brutalPowered and settings.get('finisherEnabled') and settings.get('adrenalineEnabled')
+        local poweredFinisher = attack.brutalPowered and not attack.brutalPoweredResisted
+            and settings.get('finisherEnabled') and settings.get('adrenalineEnabled')
         attack.brutalWristChance = poweredFinisher and 100 or settings.get(key)
     end
 end

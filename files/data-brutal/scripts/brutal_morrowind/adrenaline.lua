@@ -279,7 +279,7 @@ end
 local function cancelSlowMotion(reason)
     if slowAttackId or clashActive then
         core.sendGlobalEvent('BrutalAdrenalineSlowMotionCancel',
-            {player=self,attackId=slowAttackId,reason=reason})
+            {player=self,attackId=slowAttackId,clash=clashActive,reason=reason})
     end
     slowAttackId,slowActive,clashActive=nil,false,false
 end
@@ -885,7 +885,7 @@ return {
             if e and e.attackId==slowAttackId then slowAttackId,slowActive=nil,false;slowEnded=slowEnded+1 end
         end,
         BrutalAdrenalineSlowMotionRejected=function(e)
-            if e.attackId==slowAttackId then slowAttackId,slowActive=nil,false end
+            if e and e.attackId==slowAttackId then slowAttackId,slowActive=nil,false end
         end,
     },
     engineHandlers={
