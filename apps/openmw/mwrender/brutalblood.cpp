@@ -1001,6 +1001,8 @@ namespace MWRender
 
     bool BrutalBlood::rainReachesActor(const MWWorld::Ptr& actor)
     {
+        if (!mAccess.rainReaches)
+            return false;
         const auto world = MWBase::Environment::get().getWorld();
         const float height = world->getHalfExtents(actor).z() * 2.f * Constants::TorsoHeight;
         ++mRainActorChecks;
@@ -1101,6 +1103,8 @@ namespace MWRender
             mSplats.erase(oldest);
         }
         splat.id = mNextId++;
+        if (splat.exposure == RainExposure::Unchecked)
+            mHasUncheckedSplats = true;
         mSplats.push_back(std::move(splat));
         mNextScan = mRealTime;
     }
@@ -1846,6 +1850,7 @@ namespace MWRender
     {
         unloadSplats();
         mSplats.clear();
+        mHasUncheckedSplats = false;
         mItems.clear();
         mPoolSources.clear();
         mShoes.clear();
@@ -1970,32 +1975,56 @@ namespace MWRender
         constexpr unsigned MaxRainChecks = 4;
         unsigned checks = 0;
         const double rain = raining && exterior ? elapsed : 0.;
-        for (auto it = mSplats.begin(); it != mSplats.end();)
+        if (exterior && (rain > 0. || mHasUncheckedSplats))
         {
-            if (it->exposure == RainExposure::Unchecked && exterior && it->worldspace == worldspace)
+            bool anyUnchecked = false;
+            // Process newest-first to match buildSplat() so fresh nearby combat blood
+            // is classified immediately instead of starving behind old splats.
+            for (std::size_t i = mSplats.size(); i-- > 0;)
             {
-                // A miss outside the loaded scene says nothing about cover.
-                if (checks < MaxRainChecks && (it->position - player).length2() <= BuildRange * BuildRange)
+                auto& splat = mSplats[i];
+                if (splat.exposure == RainExposure::Unchecked && splat.worldspace == worldspace)
                 {
-                    ++checks;
-                    const bool open = mAccess.rainReaches(it->position + it->normal * 2.f);
-                    it->exposure = open ? RainExposure::Exposed : RainExposure::Sheltered;
-                    if (open)
-                        it->wash += it->pendingRain;
-                    it->pendingRain = 0.;
+                    // A miss outside the loaded scene says nothing about cover.
+                    const auto retry = mRetryAt.find(splat.id);
+                    const bool canProbe = retry == mRetryAt.end() || retry->second <= mRealTime;
+                    if (mAccess.rainReaches && canProbe && checks < MaxRainChecks
+                        && (splat.position - player).length2() <= BuildRange * BuildRange)
+                    {
+                        ++checks;
+                        const bool surfaceLoaded = !mAccess.castStatic
+                            || mAccess.castStatic(splat.position + splat.normal * 4.f,
+                                splat.position - splat.normal * 16.f).has_value();
+                        if (surfaceLoaded)
+                        {
+                            mRetryAt.erase(splat.id);
+                            const bool open = mAccess.rainReaches(splat.position + splat.normal * 2.f);
+                            splat.exposure = open ? RainExposure::Exposed : RainExposure::Sheltered;
+                            if (open)
+                                splat.wash += splat.pendingRain;
+                            splat.pendingRain = 0.;
+                        }
+                        else
+                        {
+                            mRetryAt[splat.id] = mRealTime + 1.f;
+                            if (rain > 0.)
+                                splat.pendingRain = std::min(washHours(splat.mark), splat.pendingRain + rain);
+                        }
+                    }
+                    else if (rain > 0.)
+                        splat.pendingRain = std::min(washHours(splat.mark), splat.pendingRain + rain);
                 }
-                else if (rain > 0.)
-                    it->pendingRain = std::min(washHours(it->mark), it->pendingRain + rain);
+                if (rain > 0. && splat.exposure == RainExposure::Exposed && splat.worldspace == worldspace)
+                    splat.wash += rain;
+                if (splat.wash >= washHours(splat.mark))
+                {
+                    removeBuilt(splat.id);
+                    mSplats.erase(mSplats.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+                else if (splat.exposure == RainExposure::Unchecked)
+                    anyUnchecked = true;
             }
-            if (rain > 0. && it->exposure == RainExposure::Exposed && it->worldspace == worldspace)
-                it->wash += rain;
-            if (it->wash >= washHours(it->mark))
-            {
-                removeBuilt(it->id);
-                it = mSplats.erase(it);
-            }
-            else
-                ++it;
+            mHasUncheckedSplats = anyUnchecked;
         }
 
         mRainSplatChecks += checks;
@@ -2429,6 +2458,8 @@ namespace MWRender
             for (auto& [key, blood] : mItems)
                 blood.revision = nextRevision();
             mSplats = std::move(splats);
+            mHasUncheckedSplats = std::any_of(mSplats.begin(), mSplats.end(),
+                [](const Splat& s) { return s.exposure == RainExposure::Unchecked; });
             mShoes = std::move(shoes);
             mPoolSources = std::move(sources);
             mNextId = nextId;
@@ -2559,6 +2590,8 @@ namespace MWRender
             for (auto& [key, blood] : mItems)
                 blood.revision = nextRevision();
             mSplats = std::move(splats);
+            mHasUncheckedSplats = std::any_of(mSplats.begin(), mSplats.end(),
+                [](const Splat& s) { return s.exposure == RainExposure::Unchecked; });
             mShoes = std::move(shoes);
             mPoolSources = std::move(sources);
             mNextId = nextId;

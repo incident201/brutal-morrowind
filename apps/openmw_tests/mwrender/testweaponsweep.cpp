@@ -1242,9 +1242,10 @@ namespace
             EXPECT_NEAR(hitNormal.z(), 1.f, 1e-4f);
         }
 
-        // 6. Non-finite inputs must be rejected cleanly without producing NaN contacts.
+        // 6. Non-finite inputs (NaN and Inf) must be rejected cleanly without producing NaN contacts.
         {
             const float qnan = std::numeric_limits<float>::quiet_NaN();
+            const float inf = std::numeric_limits<float>::infinity();
             const osg::Vec3f dir(0.f, 1.f, 0.f);
             EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
                 osg::Vec3f(qnan, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), basePos, radius, standingHeight, dir,
@@ -1252,6 +1253,15 @@ namespace
             EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
                 osg::Vec3f(100.f, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), basePos, qnan, standingHeight, dir,
                 ratio, hitPos, hitNormal));
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                osg::Vec3f(inf, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), basePos, radius, standingHeight, dir,
+                ratio, hitPos, hitNormal));
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                osg::Vec3f(100.f, 200.f, 70.f), osg::Vec3f(100.f, -inf, 70.f), basePos, radius, standingHeight, dir,
+                ratio, hitPos, hitNormal));
+            EXPECT_FALSE(MWRender::segmentIntersectsSolidCylinder(
+                osg::Vec3f(100.f, 200.f, 70.f), osg::Vec3f(100.f, 210.f, 70.f), osg::Vec3f(0.f, inf, 0.f), radius,
+                standingHeight, dir, ratio, hitPos, hitNormal));
         }
     }
 

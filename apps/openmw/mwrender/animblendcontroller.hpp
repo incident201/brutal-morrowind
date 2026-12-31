@@ -38,6 +38,7 @@ namespace MWRender
 
         bool getBlendTrigger() const { return mBlendTrigger; }
         bool isBlending() const { return mBlendTrigger || mInterpActive; }
+        bool isBlendingFromBounce() const { return (mBlendTrigger || mInterpActive) && mBlendingFromBounce; }
         const std::string& lastStartKey() const { return mAnimState.mStartKey; }
 
     protected:
@@ -50,6 +51,7 @@ namespace MWRender
         bool mBlendTrigger = false;
         bool mInterpActive = false;
         bool mBlendAnimationTime = false;
+        bool mBlendingFromBounce = false;
 
         AnimBlendStateData mAnimState;
         std::shared_ptr<const SceneUtil::AnimBlendRules> mAnimBlendRules;

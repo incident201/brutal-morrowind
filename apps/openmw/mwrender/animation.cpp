@@ -254,21 +254,32 @@ namespace
                     {
                         if (mState->mThrowMode != DaggerItemState::ThrowMode::Out)
                         {
+                            const float prevElapsed = mState->mElapsed;
+                            const bool fromIn = mState->mThrowMode == DaggerItemState::ThrowMode::In;
                             mState->mThrowMode = DaggerItemState::ThrowMode::Out;
                             mState->mReverse = true;
                             mState->mFast = false;
-                            mState->mElapsed = 0.f;
+                            if (fromIn && hasThrowPrimitives())
+                            {
+                                const float inDur = mThrowIn.mStop - mThrowIn.mStart;
+                                const float outDur = mThrowOut.mStop - mThrowOut.mStart;
+                                const float progress = inDur > 1e-4f ? std::clamp(prevElapsed / inDur, 0.f, 1.f) : 1.f;
+                                mState->mElapsed = std::max(0.f, outDur) * (1.f - progress);
+                            }
+                            else
+                                mState->mElapsed = 0.f;
                         }
                     }
                     continue;
                 }
+                const bool wasInThrow = mState->mThrowMode != DaggerItemState::ThrowMode::None;
                 mState->mThrowMode = DaggerItemState::ThrowMode::None;
                 // Preserve the visible item pose/clock for a repeated grip.
                 // The source server sometimes changes the right sequence ID
                 // for this request, but actual reference renders do not rewind
                 // the blade through the opposite grip. Replaying its raw first
                 // pose here would create an extra 180-degree spin.
-                if (mState->mReverse == command.mReverse)
+                if (!wasInThrow && mState->mReverse == command.mReverse)
                     continue;
                 mState->mReverse = command.mReverse;
                 mState->mFast = command.mFast;
@@ -2525,6 +2536,7 @@ namespace MWRender
                 {
                     activeState.mLoopCount--;
                     activeState.setTime(activeState.mLoopStartTime);
+                    activeState.mEntryTime = activeState.mLoopStartTime;
                     activeState.mPlaying = true;
                     if (activeState.getTime() >= activeState.mLoopStopTime)
                         break;
@@ -3510,7 +3522,8 @@ namespace MWRender
                     if (const auto spine2 = getNodeMap().find("Bip01 Spine2"); spine2 != getNodeMap().end())
                         if (const auto ctrl = mAnimBlendControllers.find(spine2->second);
                             ctrl != mAnimBlendControllers.end())
-                            exitingFamilyBounceTorso = ctrl->second->lastStartKey().starts_with("bounce");
+                            exitingFamilyBounceTorso = ctrl->second->lastStartKey().starts_with("bounce")
+                                || ctrl->second->isBlendingFromBounce();
                 }
                 const bool familyBounceTorso = player && blendMask == BoneGroup_Torso
                     && animsrc->mImportedFamilyArms
@@ -4446,6 +4459,7 @@ namespace MWRender
                     ++loopIterations;
                     state.mLoopCount--;
                     state.setTime(state.mLoopStartTime);
+                    state.mEntryTime = state.mLoopStartTime;
                     state.mPlaying = true;
 
                     textkey = textkeys.lowerBound(state.getTime());

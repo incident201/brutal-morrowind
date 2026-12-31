@@ -1376,9 +1376,10 @@ namespace MWRender
         {
             if (auto* nif = dynamic_cast<NifOsg::MatrixTransform*>(node.get()))
             {
-                const osg::Matrixf& m = nif->getMatrix();
-                nif->setRotation(m.getRotate());
-                nif->setTranslation(m.getTrans());
+                const osg::Matrix savedMat = nif->getMatrix();
+                nif->setRotation(savedMat.getRotate());
+                nif->setTranslation(savedMat.getTrans());
+                nif->setMatrix(savedMat);
             }
         }
 
@@ -8963,7 +8964,7 @@ namespace MWRender
         }
     }
 
-    void NpcAnimation::fitBowArm()
+    void NpcAnimation::fitBowArm(std::optional<std::optional<osg::Vec3f>>* aimCache)
     {
         if (!mArrowMount || mViewMode != VM_FirstPerson || useFullBodyFirstPerson() || mBodyAwareness
             || mViewmodelSet != BrutalViewmodel_Bow)
@@ -9042,7 +9043,18 @@ namespace MWRender
         {
             if (const auto restOpt = getBowRestWorld())
             {
-                if (const auto aimPt = getFirstPersonBowAimPoint(95.f))
+                std::optional<osg::Vec3f> localAimPt;
+                const auto resolveAimPt = [&]() -> const std::optional<osg::Vec3f>& {
+                    if (aimCache)
+                    {
+                        if (!aimCache->has_value())
+                            aimCache->emplace(getFirstPersonBowAimPoint(95.f));
+                        return **aimCache;
+                    }
+                    localAimPt = getFirstPersonBowAimPoint(95.f);
+                    return localAimPt;
+                };
+                if (const auto& aimPt = resolveAimPt())
                 {
                     osg::Vec3f rawDir = *restOpt - *nockOpt;
                     const float restDist = rawDir.normalize();
@@ -9148,7 +9160,8 @@ namespace MWRender
 
     void NpcAnimation::fitNockedArrow()
     {
-        fitBowArm();
+        std::optional<std::optional<osg::Vec3f>> aimCache;
+        fitBowArm(&aimCache);
         fitBowstring();
 
         if (!mAmmunition)
@@ -9218,13 +9231,15 @@ namespace MWRender
                             validForward = false;
                     }
                     if (validForward && !mNpcBowEquipped && mViewMode == VM_FirstPerson
-                        && mViewmodelSet == BrutalViewmodel_Bow && maxAttack > pull && time >= pull)
+                        && mViewmodelSet == BrutalViewmodel_Bow && pull >= 0.f && maxAttack > pull && time >= pull)
                     {
                         const float u = std::clamp((time - pull) / (maxAttack - pull), 0.f, 1.f);
                         const float aimW = u * u * (3.f - 2.f * u);
                         if (aimW > 1e-4f)
                         {
-                            if (const auto aimPt = getFirstPersonBowAimPoint(95.f))
+                            if (!aimCache.has_value())
+                                aimCache.emplace(getFirstPersonBowAimPoint(95.f));
+                            if (const auto& aimPt = *aimCache)
                             {
                                 osg::Vec3f aimDir = *aimPt - nock;
                                 if (aimDir.normalize() > 1e-3f)

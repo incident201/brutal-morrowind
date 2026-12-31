@@ -5,6 +5,7 @@
 
 #include <osgAnimation/Bone>
 
+#include <algorithm>
 #include <cassert>
 #include <string>
 #include <vector>
@@ -173,6 +174,9 @@ namespace MWRender
         if (newState.mGroupname != mAnimState.mGroupname || newState.mStartKey != mAnimState.mStartKey
             || kft != mKeyframeTrack)
         {
+            mBlendingFromBounce = mAnimState.mStartKey.starts_with("bounce")
+                || ((mBlendTrigger || mInterpActive) && mBlendingFromBounce);
+
             // Default blend settings
             mBlendDuration = 0;
             mBlendAnimationTime = false;
@@ -210,7 +214,7 @@ namespace MWRender
     void AnimBlendController::calculateInterpFactor(float time)
     {
         if (mBlendDuration != 0)
-            mTimeFactor = std::min((time - mBlendStartTime) / mBlendDuration, 1.0f);
+            mTimeFactor = std::clamp((time - mBlendStartTime) / mBlendDuration, 0.0f, 1.0f);
         else
             mTimeFactor = 1;
 
@@ -219,7 +223,10 @@ namespace MWRender
         if (mInterpActive)
             mInterpFactor = mEasingFn(mTimeFactor);
         else
+        {
             mInterpFactor = 1.0f;
+            mBlendingFromBounce = false;
+        }
     }
 
     void BoneAnimBlendController::gatherRecursiveBoneTransforms(osgAnimation::Bone* bone, bool isRoot)

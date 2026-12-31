@@ -646,7 +646,7 @@ namespace MWRender
         osg::Vec3f& outNormal)
     {
         if (!std::isfinite(radius) || !std::isfinite(height) || radius <= 0.f || height <= 0.f
-            || !a.valid() || !b.valid() || !basePos.valid())
+            || !isFiniteVec(a) || !isFiniteVec(b) || !isFiniteVec(basePos))
             return false;
         const osg::Vec3f d = b - a;
         const float zMin = basePos.z();
@@ -2006,7 +2006,7 @@ namespace MWRender
                 osg::Vec3f hitPt = std::isfinite(firstHit)
                     ? (seg.from + segVec * firstHit)
                     : (guard.isParry ? (bestPt + bestBladePt) * 0.5f : bestPt);
-                if (!guard.isParry && guard.mesh.bounds.valid())
+                if (!std::isfinite(firstHit) && !guard.isParry && guard.mesh.bounds.valid())
                 {
                     // Pull extreme outer-rim shield grazes slightly onto the visible shield face
                     // so impact sparks burst cleanly off the metal rim/face instead of hanging in midair.
@@ -2607,7 +2607,7 @@ namespace MWRender
                 // improve that contact; ignore it so follow-through recasts skip it completely.
                 for (const auto& c : result.actorContacts)
                 {
-                    if (segment.t0 > c.when + 0.026f
+                    if (segment.t0 > c.when + guardTieWindow + 0.001f
                         && std::find(baseSegIgnore.begin(), baseSegIgnore.end(), c.target) == baseSegIgnore.end())
                         baseSegIgnore.push_back(c.target);
                 }

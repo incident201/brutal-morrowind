@@ -271,6 +271,7 @@ namespace MWRender
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mProceduralLooks;
         osg::ref_ptr<osg::Group> mSplatBatches;
         bool mSplatBatchesDirty = false;
+        bool mHasUncheckedSplats = false;
         using BucketKey = std::tuple<int, int, int>;
         struct SplatBucketCache
         {

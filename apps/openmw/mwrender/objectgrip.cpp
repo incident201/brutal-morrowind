@@ -978,13 +978,26 @@ namespace MWRender
             // normal so the thin flat rests flush on the palm (cutting edge +X pointing forward-away).
             // During spear windup/throw (or while lowering back from windup), keep holdFlat in the
             // upward hemisphere so a transitioning left hand never flips the crossguard upside down.
+            osg::Vec3f upProj = up - holdDir * (holdDir * up);
+            if (upProj.normalize() < .001f)
+                upProj = up;
+
             osg::Vec3f holdFlat = lNormal;
             holdFlat -= holdDir * (holdDir * holdFlat);
-            if (holdFlat.normalize() < .001f || holdFlat * up < 0.1f)
+            if (holdFlat.normalize() < .001f)
             {
-                holdFlat = up - holdDir * (holdDir * up);
-                if (holdFlat.normalize() < .001f)
-                    holdFlat = up;
+                holdFlat = upProj;
+            }
+            else
+            {
+                const float upDot = holdFlat * up;
+                if (upDot < 0.35f)
+                {
+                    const float t = std::clamp((0.35f - upDot) / 0.30f, 0.f, 1.f);
+                    const float blend = t * t * (3.f - 2.f * t);
+                    osg::Vec3f blended = holdFlat * (1.f - blend) + upProj * blend;
+                    holdFlat = blended.normalize() >= .001f ? blended : upProj;
+                }
             }
             osg::Vec3f holdEdge = holdDir ^ holdFlat;
             if (holdEdge.normalize() < .001f)

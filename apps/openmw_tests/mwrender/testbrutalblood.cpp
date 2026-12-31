@@ -10,6 +10,7 @@
 
 #include <apps/openmw/mwrender/bloodrecords.hpp>
 #include <apps/openmw/mwrender/npcblood.hpp>
+#include <apps/openmw/mwworld/ptr.hpp>
 #include <components/sceneutil/surfacedecals.hpp>
 
 namespace
@@ -963,10 +964,11 @@ namespace
         ASSERT_TRUE(mBlood.load(repaired));
         EXPECT_EQ(report.mDiscarded, 5u);
 
-        // Null ResourceSystem safety for woundStates() and invalidateStateCaches().
+        // Null ResourceSystem safety for woundStates(), rainReachesActor() with empty callback, and invalidateStateCaches().
         const auto& wounds = mBlood.woundStates();
         for (const auto& st : wounds)
             EXPECT_EQ(st, nullptr);
+        EXPECT_FALSE(mBlood.rainReachesActor(MWWorld::Ptr()));
         mBlood.invalidateStateCaches();
     }
 }

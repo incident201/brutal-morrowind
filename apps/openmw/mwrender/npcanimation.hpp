@@ -523,7 +523,7 @@ namespace MWRender
         std::optional<osg::Vec3f> getBowNockWorld(bool readOnly = false) const;
         std::optional<osg::Vec3f> getBowRestWorld(bool readOnly = false) const;
         std::optional<osg::Vec3f> getBowstringNockWorld() const;
-        void fitBowArm();
+        void fitBowArm(std::optional<std::optional<osg::Vec3f>>* aimCache = nullptr);
         void collectBowstringMorphs(osg::Node& root);
         void fitBowstring();
         bool hasPolearmViewmodel() const
