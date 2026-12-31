@@ -114,6 +114,10 @@ namespace MWRender
     std::span<const MWWorld::ConstPtr> LiquidTargets::looseItems(
         const MWBase::World& world, const osg::BoundingBox& box, LiquidCosts& costs)
     {
+        // Keep Jolt's rigid shapes if the next sweep cannot afford to
+        // test a full set of cached meshes. Actors never use this fallback.
+        if (costs.poseCandidates > maxCandidates - maxFaces)
+            return {};
         const auto found = [&]() { return std::span(mItems).first(mItemCount); };
         for (const auto& region : std::span(mItemRegions).first(mItemRegionCount))
             if (region.contains(box._min) && region.contains(box._max))
@@ -145,7 +149,7 @@ namespace MWRender
                     || p.y() + width < pivots.yMin())
                     continue;
             }
-            if (mItemCount == mItems.size() || mTargetCount == mTargets.size())
+            if (costs.itemCandidates == maxItems || mTargetCount == mTargets.size())
                 break;
             cell->forEachConst([&](const MWWorld::ConstPtr& item) {
                 const auto& data = item.getRefData();
@@ -155,14 +159,26 @@ namespace MWRender
                 if (!node || !node->getNodeMask() || !near(node->getBound(), region)
                     || std::ranges::find(found(), item) != found().end())
                     return true;
-                if (mItemCount == mItems.size() || mTargetCount == mTargets.size())
+                if (costs.itemCandidates == maxItems || mTargetCount == mTargets.size())
                 {
                     ++costs.poseLimit;
                     return false;
                 }
-                mItems[mItemCount++] = item;
-                mTargets[mTargetCount++] = { node, receiver(item), Surface::Prop, false };
                 ++costs.itemCandidates;
+                // Only suppress a rigid shape after all its nearby geometry
+                // is usable. At the mesh budget a skipped item must still
+                // stop the liquid in the same scenery cast.
+                const auto before = costs.poseLimit;
+                const auto first = mFaces.size();
+                Target target{ node, receiver(item), Surface::Prop, false };
+                prepare(target, costs);
+                for (auto& part : std::span(mParts).subspan(target.first, target.count))
+                    prepare(part, costs);
+                if (costs.poseLimit == before && mFaces.size() > first)
+                {
+                    mItems[mItemCount++] = item;
+                    mTargets[mTargetCount++] = target;
+                }
                 return true;
             });
         }
@@ -260,6 +276,16 @@ namespace MWRender
             descend(matrix);
     }
 
+    void LiquidTargets::prepare(Target& target, LiquidCosts& costs)
+    {
+        target.first = mParts.size();
+        visit(*target.root, osg::Matrixd::identity(), costs);
+        target.count = mParts.size() - target.first;
+        for (const auto& part : std::span(mParts).subspan(target.first))
+            target.bounds.expandBy(part.bounds);
+        target.prepared = true;
+    }
+
     void LiquidTargets::prepare(Part& part, LiquidCosts& costs)
     {
         const auto* drawable = part.drawable;
@@ -333,12 +359,7 @@ namespace MWRender
                 if (target.type != Surface::Ragdoll && target.root->isCullingActive()
                     && !near(target.root->getBound(), box))
                     continue;
-                target.first = mParts.size();
-                visit(*target.root, osg::Matrixd::identity(), costs);
-                target.count = mParts.size() - target.first;
-                for (const auto& part : std::span(mParts).subspan(target.first))
-                    target.bounds.expandBy(part.bounds);
-                target.prepared = true;
+                prepare(target, costs);
             }
             if (!target.bounds.intersects(box))
                 continue;
@@ -352,7 +373,7 @@ namespace MWRender
                     ++costs.poseReused;
                 if (!part.count)
                     continue;
-                if (costs.poseCandidates + part.count > 262144)
+                if (costs.poseCandidates + part.count > maxCandidates)
                 {
                     ++costs.poseLimit;
                     return;

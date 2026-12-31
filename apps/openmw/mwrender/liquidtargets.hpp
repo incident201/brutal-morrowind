@@ -22,6 +22,7 @@ namespace MWRender
     class LiquidTargets
     {
     public:
+        static constexpr unsigned maxItems = 24;
         LiquidTargets();
         void finishFrame();
         void forget();
@@ -60,11 +61,11 @@ namespace MWRender
             osg::Vec3d origin;
             unsigned first, count, firstBlock, blockCount;
         };
-        static constexpr unsigned maxParts = 512, maxFaces = 24576;
+        static constexpr unsigned maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
         std::array<osg::BoundingBox, 16> mRegions;
         std::array<Target, 48> mTargets;
         std::array<osg::BoundingBox, 8> mItemRegions;
-        std::array<MWWorld::ConstPtr, 24> mItems;
+        std::array<MWWorld::ConstPtr, maxItems> mItems;
         unsigned mItemRegionCount = 0, mItemCount = 0;
         unsigned mRegionCount = 0, mTargetCount = 0;
         std::vector<Part> mParts;
@@ -77,6 +78,7 @@ namespace MWRender
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);
         void visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs);
+        void prepare(Target& target, LiquidCosts& costs);
         void prepare(Part& part, LiquidCosts& costs);
     };
 }
