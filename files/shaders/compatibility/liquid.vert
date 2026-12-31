@@ -32,6 +32,11 @@ varying vec4 drainage;
 varying vec4 runoff;
 varying vec4 course;
 
+float pigmentStrength()
+{
+    return smoothstep(0.78, 1.0, liquidColor.a);
+}
+
 // All vertices of a footprint share these clocks. A covering footprint
 // keeps its own birth and last wetting, even when the stream moves away.
 vec3 filmState(float age, float layer)
@@ -39,7 +44,8 @@ vec3 filmState(float age, float layer)
     float glow = layer * liquidAgeing.z * (1.0 - smoothstep(0.0, liquidAgeing.y, age));
     float moisture = liquidMaterial.w * (1.0 - smoothstep(0.03, 0.8, age / liquidAgeing.x));
     float fade = 1.0 - smoothstep(0.44, 1.0, age / liquidAgeing.x);
-    float alpha = liquidColor.a * max(fade, glow) * (0.53 + 0.21 * moisture);
+    float coverage = mix(0.53 + 0.21 * moisture, 0.82 + 0.18 * moisture, pigmentStrength());
+    float alpha = liquidColor.a * max(fade, glow) * coverage;
     return vec3(moisture, glow, min(1.0, alpha * (1.0 + 0.55 * glow)));
 }
 
@@ -142,7 +148,10 @@ void main()
     drainage.y = drain(liquidJoins.z, liquidFilm.x);
     drainage.z = drain(liquidJoins.w, liquidFilm.y);
     drainage.w = smoothstep(0.08, 0.92, liquidFilm.z);
-    runoff = vec4(liquidTime - liquidOffset.z, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)), liquidJoins.y);
+    // Keep material opacity independent of coverage and drying. Only
+    // strips use a second clock, so a pool can carry its depth here.
+    float startAgeOrDepth = liquidAxis.w > 0.0 ? liquidTime - liquidOffset.z : liquidJoins.y;
+    runoff = vec4(startAgeOrDepth, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)), pigmentStrength());
     bool tip = liquidAgeing.w >= 0.0;
     float head = liquidChannel.y - liquidChannel.z * max(0.0, liquidChannel.w - liquidTime);
     course = vec4(liquidChannel.x, max(0.0, head), liquidTime - liquidOffset.z,

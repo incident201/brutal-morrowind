@@ -22,6 +22,12 @@ vec3 wetTint(float depth)
     return tint.rgb * (0.27 - 0.11 * depth);
 }
 
+vec3 bodyTint(float thickness, float dense)
+{
+    vec3 pigment = mix(tint.rgb, tint.rgb * tint.rgb, thickness * 0.45);
+    return mix(wetTint(thickness), pigment, dense);
+}
+
 vec3 skyLight(vec3 ambient, float sky)
 {
     return ambient * (0.67 + 0.55 * sky) + sun.diffuse.rgb * (0.17 + 0.32 * sky);
@@ -116,14 +122,14 @@ vec4 filmTap(vec2 offset, vec2 dz)
 
 vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density, float pixels)
 {
-    if (pixels <= 16.0 || !liquidRefraction || isReflection)
+    if (pixels <= 16.0 || runoff.w >= 1.0 || !liquidRefraction || isReflection)
         return lit;
     vec2 scale = pixelScale();
     // The filter extends two pixels on either side of the visible film.
     vec2 border = min(gl_FragCoord.xy, screenRes - gl_FragCoord.xy);
     float amount = smoothstep(2.0, 5.0, min(border.x, border.y))
         * smoothstep(16.0, 32.0, pixels) * smoothstep(0.025, 0.71, height * scale.y)
-        * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
+        * (1.0 - runoff.w) * (1.0 - density) * min(1.9, 0.82 / max(density, 0.01));
     if (amount < 0.01)
         return lit;
 
@@ -397,7 +403,7 @@ void main()
     // The projected UV metric gives the current channel width in world units.
     // A spreading pool instead distributes its volume over the wetted area.
     float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
-    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.w * min(3.0, 1.0 / (reach * reach));
+    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.x * min(3.0, 1.0 / (reach * reach));
     float envelope = trail ? 1.0 : smoothstep(-0.74, 0.62, uv.x);
     float retained = (0.50 + 0.26 * drainage.w) * (0.53 + 0.47 * envelope);
     float film = mix(retained, 0.88, fresh) + 0.05 * pooling;
@@ -442,7 +448,7 @@ void main()
     vec3 reflected = mat3(osg_ViewMatrixInverse) * reflect(-V, N);
     float sky = smoothstep(-0.15, 0.68, reflected.z);
     vec3 reflection = skyLight(ambient, sky);
-    color = wetTint(moisture) * (ambient + diffuse);
+    color = bodyTint(moisture, runoff.w) * (ambient + diffuse);
     float glint = max(0.0, -dot(radial, V) + 0.23 + 0.17 * wave);
     float bead = rim * (1.0 - smoothstep(0.933 - aa, 0.975 + aa, d));
     float sheen = glint * (lip * 1.05 + max(0.0, crest) * 0.44) + abs(crest) * 0.044;
@@ -509,8 +515,7 @@ void main()
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(10.0, 130.0, gloss * gloss), 1.0, diffuse, ambient, specular);
     float dense = smoothstep(0.78, 1.0, tint.a);
-    vec3 pigment = mix(tint.rgb, tint.rgb * tint.rgb, thickness * 0.45);
-    vec3 scatter = mix(wetTint(thickness), pigment, dense);
+    vec3 scatter = bodyTint(thickness, dense);
     vec3 R = reflect(-V,N);
     // A broad sky reflection and a narrow highlight, with no scene colour copy.
     float elevation = (mat3(osg_ViewMatrixInverse) * R).z;
