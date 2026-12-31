@@ -186,7 +186,7 @@ namespace MWRender
                 break;
             case WORLD:
                 // WORLD also contains items and scenery awaiting promotion.
-                // Only fixed architecture may own world-space film.
+                // Only fixed architecture can skip the transform check.
                 const bool fixed = !object.isEmpty()
                     && (object.getType() == ESM::REC_STAT || object.getType() == ESM::REC_STAT4)
                     && world.getSceneryMass(object) <= 0;
@@ -201,6 +201,25 @@ namespace MWRender
         return hit;
     }
 
+    std::optional<Liquid::SupportPose> liquidSupportPose(Liquid::Id receiver)
+    {
+        const auto& env = MWBase::Environment::get();
+        const ESM::RefNum id{ std::uint32_t(receiver), std::int32_t(receiver >> 32) };
+        const auto ptr = env.getWorldModel()->getPtr(id);
+        if (ptr.isEmpty() || !ptr.isInCell() || ptr.getBase()->isDeleted() || !ptr.getRefData().isEnabled())
+            return {};
+        // Restrict tracked film to rigid furnishings. Loose items, actors
+        // and doors still receive the airborne splash only.
+        const auto type = ptr.getType();
+        if (type != ESM::REC_STAT && type != ESM::REC_STAT4 && type != ESM::REC_CONT && type != ESM::REC_CONT4)
+            return {};
+        const auto* node = ptr.getRefData().getBaseNode();
+        if (!node || env.getWorldScene()->isPagedRef(ptr))
+            return {};
+        const auto& q = node->getAttitude();
+        return SupportPose{ node->getPosition(), node->getScale(), { q.x(), q.y(), q.z(), q.w() } };
+    }
+
     void LiquidCollector::collect(Area& area)
     {
         const auto& hit = area.hit;
@@ -208,7 +227,7 @@ namespace MWRender
         const auto world = env.getWorld();
         LocalMesh gather{ area };
         const MWWorld::CellStore* cell = nullptr;
-        if (hit.surface == Surface::Static && hit.receiver)
+        if ((hit.surface == Surface::Static || hit.surface == Surface::Prop) && hit.receiver)
         {
             const ESM::RefNum id{ std::uint32_t(hit.receiver), std::int32_t(hit.receiver >> 32) };
             const auto ptr = env.getWorldModel()->getPtr(id);
@@ -232,7 +251,7 @@ namespace MWRender
         // Oblique probes above a new root first encounter any partition.
         // On open ground their ends can nominate an adjoining panel. Jolt
         // never substitutes for the visible mesh or its welded topology.
-        if (area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
+        if (hit.surface != Surface::Prop && area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
         {
             const Vec u = perpendicular(hit.normal) * (.48f * Constants::UnitsPerMeter);
             const Vec v = hit.normal ^ u;

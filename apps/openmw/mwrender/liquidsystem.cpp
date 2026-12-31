@@ -49,6 +49,8 @@ namespace MWRender
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
+            std::optional<SupportPose> supportPose(Id receiver) const override { return liquidSupportPose(receiver); }
+
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
             {
                 using namespace MWPhysics::Layers;
