@@ -3470,19 +3470,38 @@ namespace MWWorld
         const bool missileAmmo = projType != nullptr
             && (projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow
                 || projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt);
-        if (physical && missileAmmo && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && !MWBase::Environment::get().getWindowManager()->isGuiMode()
+        osg::Quat launchOrient = orient;
+        bool alreadyConverged = false;
+        if (physical && missileAmmo && speed > 0.f && actor == MWMechanics::getPlayer()
+            && MWMechanics::brutalDmFirstPerson() && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
             const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
             const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, maxRange, true);
-            if (aim.mHit && (aim.mHitObject.isEmpty()
-                    || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject())))
+            const bool validTarget = aim.mHit
+                && (aim.mHitObject.isEmpty()
+                    || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject()));
+            osg::Vec3f targetPt;
+            if (validTarget)
+                targetPt = aim.mHitPointWorld;
+            else
             {
-                osg::Vec3f toAim = aim.mHitPointWorld - worldPos;
-                if (toAim.normalize() >= 12.f && toAim * forward > 0.80f)
-                    forward = toAim;
+                const auto* cam = mRendering->getCamera();
+                targetPt = osg::Vec3f(cam->getViewPosition()) + cam->getOrient() * osg::Vec3f(0.f, 4096.f, 0.f);
             }
+            osg::Vec3f toAim = targetPt - worldPos;
+            if (toAim.normalize() >= 20.f && toAim * forward > 0.80f)
+            {
+                osg::Vec3f right = toAim ^ osg::Z_AXIS;
+                if (right.normalize() < 1e-4f)
+                    right = osg::X_AXIS;
+                const osg::Vec3f up = right ^ toAim;
+                const osg::Matrixf mat(right.x(), right.y(), right.z(), 0.f, toAim.x(), toAim.y(), toAim.z(), 0.f,
+                    up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
+                launchOrient.set(mat);
+                forward = toAim;
+            }
+            alreadyConverged = true;
         }
         const osg::Vec3f sourcePos = worldPos - forward * 64.f;
 
@@ -3555,8 +3574,9 @@ namespace MWWorld
                 const float lead = std::min(24.f, (result.mHitPos - sourcePos).length());
                 const osg::Vec3f clearPos = result.mHitPos - forward * lead;
                 if ((physical || !isUnderwater(actor.getCell(), clearPos))
-                    && mProjectileManager->launchProjectile(actor, projectile, clearPos, orient, bow, speed,
-                        attackStrength, attackWindUp, result.mHitObject, airLaunchSpeed, touchedWater))
+                    && mProjectileManager->launchProjectile(actor, projectile, clearPos, launchOrient, bow, speed,
+                        attackStrength, attackWindUp, result.mHitObject, airLaunchSpeed, touchedWater,
+                        alreadyConverged))
                     return;
             }
             const auto hitType = shieldHit ? MWPhysics::ProjectileHitType::Shield
@@ -3580,8 +3600,8 @@ namespace MWWorld
             return;
         }
 
-        mProjectileManager->launchProjectile(
-            actor, projectile, worldPos, orient, bow, speed, attackStrength, attackWindUp, {}, airLaunchSpeed, touchedWater);
+        mProjectileManager->launchProjectile(actor, projectile, worldPos, launchOrient, bow, speed, attackStrength,
+            attackWindUp, {}, airLaunchSpeed, touchedWater, alreadyConverged);
     }
 
     void World::launchMagicBolt(const ESM::RefId& spellId, const MWWorld::Ptr& caster,

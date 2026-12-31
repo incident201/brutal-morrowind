@@ -71,7 +71,8 @@ namespace MWWorld
         /// With a contact already in front of the muzzle, launch only a finisher locked on that actor.
         bool launchProjectile(const MWWorld::Ptr& actor, const MWWorld::ConstPtr& projectile, const osg::Vec3f& pos,
             const osg::Quat& orient, const MWWorld::Ptr& bow, float speed, float attackStrength, float attackWindUp,
-            const MWWorld::Ptr& immediateTarget = {}, float airLaunchSpeed = 0.f, bool touchedWater = false);
+            const MWWorld::Ptr& immediateTarget = {}, float airLaunchSpeed = 0.f, bool touchedWater = false,
+            bool alreadyConverged = false);
 
         void updateCasters();
         bool checkLaunchShield(const Ptr& caster, const osg::Vec3f& from, const osg::Vec3f& to,

@@ -599,8 +599,8 @@ namespace MWWorld
     }
 
     bool ProjectileManager::launchProjectile(const Ptr& actor, const ConstPtr& projectile, const osg::Vec3f& pos,
-        const osg::Quat& orient, const Ptr& bow, float speed, float attackStrength, float attackWindUp, const Ptr& immediateTarget,
-        float airLaunchSpeed, bool touchedWater)
+        const osg::Quat& orient, const Ptr& bow, float speed, float attackStrength, float attackWindUp,
+        const Ptr& immediateTarget, float airLaunchSpeed, bool touchedWater, bool alreadyConverged)
     {
         ProjectileState state;
         state.mCaster = actor.getCellRef().getRefNum();
@@ -644,12 +644,12 @@ namespace MWWorld
                 = ProjectileState::Finisher{ MWWorld::SafePtr(selected->mActor), guidedSpeed, distance / guidedSpeed + 1.f };
         }
 
-        bool converged = false;
+        bool converged = alreadyConverged;
         const bool bolt = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt;
         const bool arrow = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow;
-        if (!selected && speed > 0.f && actor == MWMechanics::getPlayer() && MWMechanics::brutalDmFirstPerson()
-            && (bolt || arrow || Settings::game().mBrutalDynamicProps) && MWMechanics::physicalProjectiles()
-            && !MWBase::Environment::get().getWindowManager()->isGuiMode()
+        if (!selected && !alreadyConverged && speed > 0.f && actor == MWMechanics::getPlayer()
+            && MWMechanics::brutalDmFirstPerson() && (bolt || arrow || Settings::game().mBrutalDynamicProps)
+            && MWMechanics::physicalProjectiles() && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
             // Converge first-person bow/crossbow shots onto the exact visible point under the
@@ -713,7 +713,8 @@ namespace MWWorld
         osg::Vec3f physicsPos = pos;
         if ((arrow || bolt) && MWMechanics::physicalProjectiles())
         {
-            const float tipLen = std::max(0.f, missileTip(model, state.mModelFacesBackward));
+            const float rawTip = missileTip(model, state.mModelFacesBackward);
+            const float tipLen = state.mModelFacesBackward ? std::max(0.f, -rawTip) : std::max(0.f, rawTip);
             osg::Vec3f dir = state.mVelocity;
             if (tipLen > 1.f && dir.normalize() > 1e-4f)
             {
@@ -1429,6 +1430,7 @@ namespace MWWorld
         // Prevent arrows/bolts from sticking into stone/metal walls covered by a thin static cloth
         // tapestry/carpet/banner.
         bool thinOverlayOnHardSurface = false;
+        bool freeHangingCloth = false;
         if (material == MWWorld::SurfaceMaterial::Cloth)
         {
             const bool holdableSoft = !struck.isEmpty()
@@ -1450,16 +1452,24 @@ namespace MWWorld
                     const auto backing = mPhysics->castRay(point - flight * 2.f, point + flight * 28.f,
                         backIgnore, {}, MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP);
                     if (!backing.mHit)
+                    {
                         thinOverlayOnHardSurface = true;
+                        freeHangingCloth = true;
+                    }
                     else
                     {
+                        const float backGap = (backing.mHitPos - point) * flight;
+                        const float backLead = std::min(6.f, std::max(0.5f, backGap * 0.5f));
                         const auto backSurf = mRendering->castRayForSurface(
-                            backing.mHitPos - flight * 6.f, backing.mHitPos + flight * 12.f);
-                        const MWWorld::Ptr backObj = !backSurf.mObject.isEmpty() ? backSurf.mObject : backing.mHitObject;
+                            backing.mHitPos - flight * backLead, backing.mHitPos + flight * 12.f);
+                        const bool hitSameCloth = !backSurf.mObject.isEmpty() && backSurf.mObject == struck;
+                        const MWWorld::Ptr backObj = (!hitSameCloth && !backSurf.mObject.isEmpty())
+                            ? backSurf.mObject : backing.mHitObject;
+                        const std::string backTex = hitSameCloth ? std::string() : backSurf.mTexture;
                         const std::string backModel = !backObj.isEmpty()
                             ? std::string(backObj.getClass().getCorrectedModel(backObj).value()) : std::string();
                         const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(
-                            backSurf.mTexture, backModel, MWWorld::SurfaceMaterial::Stone);
+                            backTex, backModel, MWWorld::SurfaceMaterial::Stone);
                         if (!MWWorld::takesMissiles(backMat))
                         {
                             thinOverlayOnHardSurface = true;
@@ -1504,6 +1514,11 @@ namespace MWWorld
                 material == MWWorld::SurfaceMaterial::Metal ? "Brutal Arrow Metal"
                     : (material == MWWorld::SurfaceMaterial::Stone ? "Brutal Arrow Stone" : "Brutal Arrow Wood"),
                 materialName);
+            return;
+        }
+        if (freeHangingCloth)
+        {
+            glance(point, normal, 0.12f, false, "Brutal Arrow Wood", materialName);
             return;
         }
         glance(point, normal, 0.25f, breakable,
@@ -1742,7 +1757,9 @@ namespace MWWorld
             state.mFinisher.reset();
             return false;
         }
-        const osg::Vec3f position(state.mNode->getPosition());
+        const auto* projectile = mPhysics->getProjectile(state.mProjectileId);
+        const osg::Vec3f position
+            = projectile ? projectile->getSimulationPosition() : osg::Vec3f(state.mNode->getPosition());
         osg::Vec3f direction = *point - position;
         const float distance = direction.normalize();
         if (distance <= 1e-4f)
@@ -2375,11 +2392,37 @@ namespace MWWorld
                     ? MWMechanics::getWeaponType(ptr.get<ESM::Weapon>()->mBase->mData.mType)
                     : nullptr;
                 state.mThrown = projType != nullptr && projType->mWeaponClass == ESM::WeaponType::Thrown;
+                const bool arrowOrBolt = projType != nullptr
+                    && (ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow
+                        || ptr.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt);
                 model = ptr.getClass().getCorrectedModel(ptr);
                 state.mModelFacesBackward = MWRender::projectileModelFacesBackward(model);
 
-                state.mProjectileId
-                    = mPhysics->addProjectile(state.getCaster(), osg::Vec3f(esm.mPosition), model, false);
+                const MWWorld::Ptr caster = state.getCaster();
+                osg::Vec3f physicsPos(esm.mPosition);
+                if (arrowOrBolt && MWMechanics::physicalProjectiles())
+                {
+                    const float rawTip = missileTip(model, state.mModelFacesBackward);
+                    const float tipLen
+                        = state.mModelFacesBackward ? std::max(0.f, -rawTip) : std::max(0.f, rawTip);
+                    osg::Vec3f dir = state.mVelocity;
+                    if (tipLen > 1.f && dir.normalize() > 1e-4f)
+                    {
+                        std::vector<MWWorld::ConstPtr> ignore;
+                        if (!caster.isEmpty())
+                            ignore.push_back(caster);
+                        const int mask = (0xff & ~MWPhysics::Layers::WATER) | MWPhysics::Layers::DYNAMIC_WORLD;
+                        const auto tipCheck = mPhysics->castRay(physicsPos, physicsPos + dir * tipLen, ignore, {},
+                            mask, MWPhysics::Layers::PROJECTILE);
+                        if (!tipCheck.mHit)
+                        {
+                            state.mModelTipOffset = tipLen;
+                            physicsPos += dir * tipLen;
+                        }
+                    }
+                }
+                state.mLastPosition = physicsPos;
+                state.mProjectileId = mPhysics->addProjectile(caster, physicsPos, model, false);
             }
             catch (const std::exception& e)
             {
