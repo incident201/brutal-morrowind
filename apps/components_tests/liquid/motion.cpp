@@ -153,4 +153,36 @@ namespace
         EXPECT_EQ(collide(.25f, 0, false, 1000, 1).impulse.length2(), 0);
         EXPECT_EQ(collide(0, 0, true, 1000, 1).impulse.length2(), 0);
     }
+    TEST(LiquidMotion, NewbornSprayOnlyClearsItsMovingSourceForTheSeparationInterval)
+    {
+        struct SceneWithWall : MovingPlanes
+        {
+            mutable unsigned clearing = 0;
+            SweepHit sweep(const Vec& a, const Vec& b, float r, bool ignore, const Sweep& s) const override
+            {
+                if (s.dt)
+                    return MovingPlanes::sweep(a, b, r, ignore, s);
+                EXPECT_EQ(s.ignored.size(), 1);
+                EXPECT_EQ(s.ignored.front(), 7);
+                EXPECT_EQ(r, 0);
+                ++clearing;
+                return {};
+            }
+        } scene;
+        scene.receiver = Surface::Actor;
+        scene.speed = -6 * meter;
+        Simulation s;
+        s.beginFrame();
+        s.emit(parcel(1000, 0));
+        s.advance(scene, .05f);
+        const auto count = s.drops().size();
+        ASSERT_GT(count, 0);
+        for (int i = 0; i < 5; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .02f);
+        }
+        EXPECT_EQ(scene.clearing, count * 3);
+        EXPECT_TRUE(s.patches().empty());
+    }
 }

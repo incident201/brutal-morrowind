@@ -256,6 +256,7 @@ namespace Liquid
         // up with the contact. Other receivers remain solid in this chord.
         std::array<Id, Limits::displaced> displaced{};
         unsigned displacedCount = 0;
+        float clearUntil = 0; // secondary only, age in seconds
     };
 
     struct Link

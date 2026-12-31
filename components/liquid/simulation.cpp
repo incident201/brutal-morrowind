@@ -191,8 +191,8 @@ namespace Liquid
         if (!mCounters.claim(size))
             return { { Surface::Budget, {}, {} } };
         const auto start = Clock::now();
-        auto h = sweep.dt > 0 ? scene.sweep(from, to, size, ignorePlayer, sweep)
-                              : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
+        auto h = sweep.dt > 0 || !sweep.ignored.empty() ? scene.sweep(from, to, size, ignorePlayer, sweep)
+                                                        : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         if (h.surface != Surface::None && h.surface != Surface::Budget)
         {
@@ -710,6 +710,8 @@ namespace Liquid
                 if (major)
                     sweep = { dt, (delay + elapsed) / dt, std::min(1.f, (delay + end) / dt),
                         std::span(d.displaced).first(d.displacedCount), options.push };
+                else if (d.age < d.clearUntil)
+                    sweep.ignored = std::span(d.displaced).first(d.displacedCount);
                 const auto h = !sphere && from == to
                     ? SweepHit{}
                     : query(scene, from, to, size, d.ignorePlayer && d.age < .15f, sweep);

@@ -418,6 +418,16 @@ namespace Liquid
                 if (!d)
                     break;
                 d->age = parent.age;
+                if (parent.kind == Kind::Blob && parent.id && c.receiver
+                    && (moving || c.surface == Surface::Actor || c.surface == Surface::Ragdoll))
+                {
+                    // Outgoing spray already inherited the receiver's
+                    // velocity. Give it a moment to clear the un-interpolated
+                    // physics hull. Nearby walls and other props still hit.
+                    d->displaced[0] = c.receiver;
+                    d->displacedCount = 1;
+                    d->clearUntil = d->age + .055f;
+                }
                 d->stretch = 1.f + .67f * m.deformation;
                 remaining -= part.volume;
                 available -= part.volume;

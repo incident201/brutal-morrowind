@@ -72,10 +72,17 @@ namespace MWRender
                 // discrete physics poses. Use just one contact surface for
                 // them, without allowing the test to skip the wall behind.
                 std::span<const MWWorld::ConstPtr> items;
+                MWWorld::ConstPtr departing;
                 if (interval.dt > 0)
                     items = mTargets.looseItems(mWorld, sweptBox(from, to, size + motionReach(interval.dt)), mCosts);
-                const auto raw = size > 0 ? mCasts.castSphere(from, to, size, SCENERY, 0xff, items)
-                                          : mCasts.castRay(from, to, SCENERY);
+                else if (!interval.ignored.empty())
+                {
+                    departing = resolve(interval.ignored.front());
+                    if (!departing.isEmpty())
+                        items = { &departing, 1 };
+                }
+                const auto raw = size > 0 || !items.empty() ? mCasts.castSphere(from, to, size, SCENERY, 0xff, items)
+                                                            : mCasts.castRay(from, to, SCENERY);
                 SweepHit hit{ liquidSceneryContact(raw, mWorld) };
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
