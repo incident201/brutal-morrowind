@@ -15,6 +15,8 @@ namespace MWBase
 
 namespace MWRender
 {
+    class ActorAnimation;
+    struct LiquidRegions;
     struct LiquidCosts;
 
     // All nodes and world handles are borrowed inside one update. Only a
@@ -40,6 +42,7 @@ namespace MWRender
             Liquid::Id id;
             Liquid::Surface type;
             bool player;
+            const ActorAnimation* split = nullptr;
             bool prepared = false;
             unsigned first = 0, count = 0;
             osg::BoundingBox bounds{};
@@ -50,6 +53,7 @@ namespace MWRender
             osg::Matrixd matrix;
             osg::BoundingBox bounds;
             std::uintptr_t key;
+            unsigned region;
             unsigned first = 0, count = 0;
             unsigned firstBlock = 0, blockCount = 0;
             bool tracked = false;
@@ -74,10 +78,12 @@ namespace MWRender
         std::vector<Previous> mHistory;
         std::vector<Liquid::Triangle> mOldFaces;
         std::vector<osg::BoundingBox> mOldBlocks;
+        osg::NodePath mPath;
 
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);
-        void visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs);
+        void visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs, const LiquidRegions& regions,
+            std::uintptr_t branch = 0);
         void prepare(Target& target, LiquidCosts& costs);
         void prepare(Part& part, LiquidCosts& costs);
     };

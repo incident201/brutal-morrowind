@@ -62,7 +62,7 @@ namespace MWRender
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
             "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
             "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml,skins,skin_ml,skin_bindings,"
-            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit");
+            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -212,16 +212,20 @@ namespace MWRender
                 costs.impulseErrors, tick ? s.supportMotions().size() : 0, strands, c.tipped, c.coalesced, water.pools,
                 water.marks, water.pending, water.attached, c.lost(Liquid::Loss::Mist), c.lost(Liquid::Loss::Budget),
                 c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue), s.coatings().size(), water.skins,
-                tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit);
+                tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit, c.rebindings);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {
             for (const auto& h : s.contacts())
                 row(mEvents, frame, h.time, "hit", h.emission, 0, h.generation, unsigned(h.surface), h.receiver,
                     h.point.x(), h.point.y(), h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), h.volume,
-                    h.velocity.x(), h.velocity.y(), h.velocity.z(), -1, 0, 0, 0, 0, 0, h.passing, h.surfaceVelocity.x(),
-                    h.surfaceVelocity.y(), h.surfaceVelocity.z(), h.impulseMass, h.impulse.x(), h.impulse.y(),
-                    h.impulse.z());
+                    h.velocity.x(), h.velocity.y(), h.velocity.z(), -1, h.region, 0, 0, 0, 0, h.passing,
+                    h.surfaceVelocity.x(), h.surfaceVelocity.y(), h.surfaceVelocity.z(), h.impulseMass, h.impulse.x(),
+                    h.impulse.y(), h.impulse.z());
+            for (const auto& f : s.coatings())
+                row(mEvents, frame, s.time(), "skin", f.emission, f.id, f.pose.region, unsigned(f.surface), f.receiver,
+                    f.point.x(), f.point.y(), f.point.z(), f.normal.x(), f.normal.y(), f.normal.z(), f.volume, 0, 0, 0,
+                    f.pose.revision, 0, 0, f.binding->vertices().size(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             for (const auto& event : s.wettings())
             {
                 const auto& h = event.spot;

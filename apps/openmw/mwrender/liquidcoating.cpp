@@ -12,10 +12,36 @@
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 
+#include "actoranimation.hpp"
+#include "limbsevering.hpp"
 #include "vismask.hpp"
 
 namespace MWRender
 {
+    LiquidRegions::LiquidRegions(const ActorAnimation* owner)
+        : actor(owner)
+        , body(actor ? actor->getDetachedLimbGeometry() : nullptr)
+        , head(actor && !body && actor->isHeadSevered() ? actor->getDetachedHeadNode() : nullptr)
+    {
+    }
+
+    unsigned LiquidRegions::at(const osg::NodePath& path) const
+    {
+        const auto contains = [&](const osg::Node* n) { return n && std::ranges::find(path, n) != path.end(); };
+        if (body)
+        {
+            for (std::size_t i = 0; i < body->cuts.size() && i + 1 < body->regions.size(); ++i)
+            {
+                const auto& cut = body->cuts[i];
+                if (contains(body->regions[i + 1]) || contains(cut.caps[1]))
+                    return cut.bit;
+                if (contains(cut.caps[0]))
+                    return cut.parentBit;
+            }
+        }
+        return contains(head) ? LimbSeveringGeometry::Head : 0;
+    }
+
     namespace
     {
         using namespace Liquid;
@@ -27,6 +53,7 @@ namespace MWRender
             std::array<unsigned, 3> index;
             std::array<Vec, 3> uvw;
             float distance, facing;
+            unsigned primitive;
         };
 
         // Barycentric locations of the impact and low points of the film.
@@ -55,9 +82,20 @@ namespace MWRender
             osg::observer_ptr<osg::Drawable> drawable;
             osg::observer_ptr<const osg::Geometry> source;
             std::uintptr_t branch;
+            unsigned region;
+            osg::observer_ptr<const osg::StateAttribute> material;
             unsigned first = 0, count = 0;
             bool seen = false;
         };
+
+        const osg::StateAttribute* surfaceMaterial(const osg::NodePath& path)
+        {
+            for (auto i = path.rbegin(); i != path.rend(); ++i)
+                if (const auto* state = (*i)->getStateSet())
+                    if (const auto* texture = state->getTextureAttribute(0, osg::StateAttribute::TEXTURE))
+                        return texture;
+            return nullptr;
+        }
 
         struct Collector
         {
@@ -70,16 +108,18 @@ namespace MWRender
             unsigned part;
             std::vector<Face>* faces;
             bool accepted = false;
+            unsigned ordinal = 0;
 
             void operator()(unsigned a, unsigned b, unsigned c)
             {
+                const unsigned primitive = ordinal++;
                 if (std::max({ a, b, c }) >= positions->size())
                     return;
                 const auto map = [&](unsigned i) {
                     const Vec p = (osg::Vec3d((*positions)[i]) * toWorld - osg::Vec3d(hit.point)) / width;
                     return Vec(p * side, p * down, p * hit.normal);
                 };
-                Face f{ part, { a, b, c }, { map(a), map(b), map(c) }, 0, 0 };
+                Face f{ part, { a, b, c }, { map(a), map(b), map(c) }, 0, 0, primitive };
                 const auto& p = f.uvw;
                 constexpr std::array<float, 3> lower{ -1.2f, -1.2f, -.82f }, upper{ 1.2f, 1.83f, .56f };
                 for (int i = 0; i < 3; ++i)
@@ -126,10 +166,19 @@ namespace MWRender
         class SkinFilm final : public FilmBinding, private osg::NodeVisitor
         {
             osg::observer_ptr<osg::Node> mOwner;
+            osg::observer_ptr<const ActorAnimation> mActor;
+            osg::observer_ptr<const osg::Node> mAssembly;
+            osg::observer_ptr<const osg::StateAttribute> mContactMaterial;
+            unsigned mLayout = 0, mRegion = 0, mRevision = 0;
+            Vec mSurfaceNormal;
+            std::string mBone;
+            osg::Vec3d mBonePoint, mBoneNormal;
+            bool mCapture = false;
             Hit mHit;
             float mWidth;
             Vec mSide, mDown;
-            std::array<Part, 24> mParts;
+            std::array<Part, 64> mParts;
+            std::optional<LiquidRegions> mRegions;
             unsigned mCount = 0, mNodes = 0, mRemaining = 0;
             bool mBinding = true, mCentred = false;
             std::vector<Face> mFaces;
@@ -138,6 +187,44 @@ namespace MWRender
             Anchor mCentre;
             std::array<Anchor, Limits::outlets> mTips;
             FilmPose mPose;
+
+            void captureBone(const ActorAnimation& actor, const SceneUtil::RigGeometry* rig, const Face& face,
+                const osg::Matrixd& toWorld)
+            {
+                // A cut can move an entire piece in a single frame. Take
+                // one local reference at binding time so a replacement is
+                // searched in the new pose, not at the old world point.
+                if (mBone.empty() && rig)
+                {
+                    osg::Matrixd local;
+                    if (local.invert(toWorld))
+                        mBone = rig->getHitBone(face.primitive, osg::Vec3d(mPose.centre) * local);
+                }
+                if (mBone.empty())
+                {
+                    const auto& path = getNodePath();
+                    for (auto it = path.rbegin(); it != path.rend(); ++it)
+                    {
+                        const auto& name = (*it)->getName();
+                        if (!name.empty() && (*it)->asTransform() && actor.getNode(name) == *it)
+                        {
+                            mBone = name;
+                            break;
+                        }
+                    }
+                }
+                if (mBone.empty())
+                    return;
+                const auto matrix = actor.getBoneWorldMatrix(mBone);
+                osg::Matrixd inverse;
+                if (!matrix || !inverse.invert(osg::Matrixd(*matrix)))
+                {
+                    mBone.clear();
+                    return;
+                }
+                mBonePoint = osg::Vec3d(mPose.centre) * inverse;
+                mBoneNormal = osg::Matrixd::transform3x3(osg::Vec3d(mSurfaceNormal), inverse);
+            }
 
             void apply(osg::Node& node) override
             {
@@ -148,6 +235,9 @@ namespace MWRender
             void apply(osg::Drawable& drawable) override
             {
                 if (mNodes++ >= 1536)
+                    return;
+                const auto& actor = *mActor.get();
+                if (actor.hasDetachedVisibility() && !actor.isVisibleForIntersection(getNodePath()))
                     return;
                 // The same mesh can be instanced on both arms. Distinguish
                 // occurrences by the path, without retaining parent nodes.
@@ -218,7 +308,8 @@ namespace MWRender
                     // Ignore nearby but entirely dry parts. A multipart outfit
                     // can otherwise exhaust the budget before reaching the hit.
                     if (collector.accepted)
-                        mParts[mCount++] = { &drawable, source, branch };
+                        mParts[mCount++] = { &drawable, source, branch, mRegions->at(getNodePath()),
+                            surfaceMaterial(getNodePath()) };
                     return;
                 }
                 const bool smooth = normals && normals->size() == positions->size();
@@ -263,6 +354,12 @@ namespace MWRender
                     {
                         mCentred = true;
                         mPose.centre = point(mCentre.weights);
+                        const auto& w = mCentre.weights;
+                        mSurfaceNormal = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
+                        if (mSurfaceNormal.normalize() < .5f)
+                            mSurfaceNormal = mHit.normal;
+                        if (mCapture)
+                            captureBone(actor, rig, f, matrix);
                     }
                     for (unsigned j = 0; j < mTips.size(); ++j)
                     {
@@ -278,34 +375,104 @@ namespace MWRender
                 }
             }
 
+            void orient(const Vec& normal)
+            {
+                mHit.normal = normal;
+                const Vec down(0, 0, -1);
+                mDown = down - normal * (down * normal);
+                if (mDown.normalize() < .04f)
+                    mDown = perpendicular(normal);
+                mSide = mDown ^ normal;
+            }
+
         public:
-            SkinFilm(osg::Node& root, const Hit& contact, float width)
+            SkinFilm(osg::Node& root, const ActorAnimation& actor, const Hit& contact, float width)
                 : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
                 , mOwner(&root)
+                , mActor(&actor)
                 , mHit(contact)
                 , mWidth(width)
             {
                 setTraversalMask(Mask_Actor | Mask_Player | Mask_ActorPickOnly | Mask_Object | Mask_ObjectPickOnly
                     | Mask_Static | Mask_Scene);
-                const Vec down(0, 0, -1);
-                mDown = down - contact.normal * (down * contact.normal);
-                if (mDown.normalize() < .04f)
-                    mDown = perpendicular(contact.normal);
-                mSide = mDown ^ contact.normal;
+                orient(contact.normal);
                 mFaces.reserve(Limits::filmFaces);
             }
 
             std::optional<FilmPose> sample() override
             {
                 osg::ref_ptr<osg::Node> owner;
-                if (!mOwner.lock(owner) || !owner->getNumParents())
+                osg::ref_ptr<const ActorAnimation> actor;
+                if (!mOwner.lock(owner) || !owner->getNumParents() || !mActor.lock(actor) || actor->getAlpha() <= 0)
                     return {};
+                const auto* parts = actor->getDetachedLimbGeometry();
+                const unsigned layout = parts ? parts->mask : actor->isHeadSevered() ? LimbSeveringGeometry::Head : 0;
+                const unsigned newRegions = layout & ~mLayout;
+                const auto* assembly = parts && !parts->regions.empty() ? parts->regions.front().get() : nullptr;
+                // Removing a cuirass reconstructs even a detached helmet.
+                // Only recover a coating on the same piece and material.
+                const bool rebuilt = !mBinding && assembly && layout == mLayout && mAssembly.get() != assembly;
+                const bool changed = !mBinding && (mLayout != layout || rebuilt);
+                if (changed)
+                {
+                    // The original meshes are replaced. Seed only at the
+                    // previous contact and never move the film to a remote
+                    // piece, or back onto a reassembled body.
+                    if ((mLayout & layout) != mLayout)
+                        return {};
+                    mHit.point = mPose.centre;
+                    Vec direction = mSurfaceNormal;
+                    if (!mBone.empty())
+                        if (const auto transform = actor->getBoneWorldMatrix(mBone))
+                        {
+                            const osg::Matrixd matrix(*transform);
+                            mHit.point = mBonePoint * matrix;
+                            direction = osg::Matrixd::transform3x3(mBoneNormal, matrix);
+                            if (direction.normalize() < .5f || !std::isfinite(mHit.point.length2()))
+                                return {};
+                        }
+                    orient(direction);
+                    for (auto& part : std::span(mParts).first(mCount))
+                        part = {};
+                    mNodes = mCount = 0;
+                    mFaces.clear();
+                    mCentre = {};
+                    mTips = {};
+                    mBinding = true;
+                    ++mRevision;
+                }
+                mLayout = layout;
+                mCapture = mBinding;
+                // CutSurface's wrapper retains the vertices from the instant
+                // of cutting. Intersection traversal samples the current pose
+                // while leaving all render buffers untouched.
+                setVisitorType(mLayout ? INTERSECTION_VISITOR : NODE_VISITOR);
                 if (mBinding)
                 {
+                    mAssembly = assembly;
                     mRemaining = 24576;
+                    mRegions.emplace(actor.get());
                     owner->accept(*this);
+                    mRegions.reset();
                     if (mFaces.empty())
                         return {};
+                    if (mLayout)
+                    {
+                        // A single reservoir, its outlets and every triangle
+                        // in the draw must belong to the same physical piece.
+                        Anchor closest;
+                        const unsigned expected = changed ? mRegion : mHit.region;
+                        for (unsigned i = 0; i < mFaces.size(); ++i)
+                        {
+                            const unsigned part = mParts[mFaces[i].part].region;
+                            if (part == expected || (changed && !expected && (part & newRegions)))
+                                closest.consider({}, mFaces[i].uvw, i);
+                        }
+                        if (closest.distance > .16f)
+                            return {};
+                        mRegion = mParts[mFaces[closest.triangle].part].region;
+                        std::erase_if(mFaces, [&](const Face& f) { return mParts[f.part].region != mRegion; });
+                    }
                     std::ranges::sort(mFaces, {}, &Face::part);
                     const std::array<Vec, 3> target{ Vec(-.41f, .89f, .19f), Vec(.06f, 1.16f, .21f),
                         Vec(.43f, .98f, .19f) };
@@ -321,8 +488,12 @@ namespace MWRender
                         for (unsigned j = 0; j < target.size(); ++j)
                             mTips[j].consider(target[j], f.uvw, i);
                     }
-                    if (mCentre.distance > .16f)
+                    if (mCentre.distance > (changed ? .0625f : .16f))
                         return {};
+                    const auto& material = mParts[mFaces[mCentre.triangle].part].material;
+                    if (rebuilt && (!mContactMaterial.valid() || mContactMaterial.get() != material.get()))
+                        return {};
+                    mContactMaterial = material;
                     for (auto& tip : mTips)
                         if (tip.distance > 1.15f)
                             tip = mCentre;
@@ -336,6 +507,8 @@ namespace MWRender
                     part.seen = false;
                 mCentred = false;
                 mPose = {};
+                mPose.region = mRegion;
+                mPose.revision = mRevision;
                 mNodes = 0;
                 mRemaining = 24576;
                 owner->accept(*this);
@@ -348,14 +521,17 @@ namespace MWRender
             std::span<const std::uint16_t> indices() const override { return mIndices; }
             void measure(BufferUsage& bytes) const override
             {
+                bytes.reserved += sizeof(*this);
+                bytes.active += sizeof(*this);
                 bytes.add(true, mFaces, mVertices, mIndices);
                 bytes.add(false, mSlots);
             }
         };
     }
 
-    std::shared_ptr<Liquid::FilmBinding> bindLiquidFilm(osg::Node& root, const Liquid::Hit& hit, float radius)
+    std::shared_ptr<Liquid::FilmBinding> bindLiquidFilm(
+        osg::Node& root, const ActorAnimation& actor, const Liquid::Hit& hit, float radius)
     {
-        return std::make_shared<SkinFilm>(root, hit, radius);
+        return std::make_shared<SkinFilm>(root, actor, hit, radius);
     }
 }

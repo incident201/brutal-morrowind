@@ -24,6 +24,7 @@
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/worldmodel.hpp"
+#include "actoranimation.hpp"
 #include "camera.hpp"
 #include "liquidcoating.hpp"
 #include "liquidcollector.hpp"
@@ -67,7 +68,8 @@ namespace MWRender
                 if (actor.isEmpty() || actor == mPlayer)
                     return {};
                 auto* root = actor.getRefData().getBaseNode();
-                return root ? bindLiquidFilm(*root, hit, radius) : nullptr;
+                const auto* animation = dynamic_cast<const ActorAnimation*>(mWorld.getAnimation(actor));
+                return root && animation ? bindLiquidFilm(*root, *animation, hit, radius) : nullptr;
             }
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override

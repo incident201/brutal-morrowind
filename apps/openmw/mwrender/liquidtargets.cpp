@@ -14,9 +14,12 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 
+#include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "actoranimation.hpp"
+#include "liquidcoating.hpp"
 #include "liquiddiagnostics.hpp"
 #include "vismask.hpp"
 
@@ -76,7 +79,7 @@ namespace MWRender
 
     void LiquidTargets::measure(BufferUsage& bytes) const
     {
-        bytes.add(false, mParts, mFaces, mBlocks, mHistory, mOldFaces, mOldBlocks);
+        bytes.add(false, mParts, mFaces, mBlocks, mHistory, mOldFaces, mOldBlocks, mPath);
     }
 
     void LiquidTargets::forget()
@@ -96,6 +99,7 @@ namespace MWRender
                     mHistory.push_back({ target.id, part.key, part.matrix.getTrans(), part.first, part.count,
                         part.firstBlock, part.blockCount });
             target.root = nullptr;
+            target.split = nullptr;
         }
         if (!mHistory.empty())
         {
@@ -107,6 +111,7 @@ namespace MWRender
         mItemCount = mItemRegionCount = 0;
         mRegionCount = mTargetCount = 0;
         mParts.clear();
+        mPath.clear();
         mFaces.clear();
         mBlocks.clear();
     }
@@ -220,12 +225,23 @@ namespace MWRender
                 ++costs.poseLimit;
                 break;
             }
-            mTargets[mTargetCount++]
-                = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor, actor == player };
+            const ActorAnimation* split = nullptr;
+            if (candidate.ragdoll)
+            {
+                const auto* animation
+                    = dynamic_cast<const ActorAnimation*>(MWBase::Environment::get().getWorld()->getAnimation(actor));
+                if (animation && animation->getAlpha() <= 0)
+                    continue;
+                if (animation && animation->requiresActiveRagdollBounds())
+                    split = animation;
+            }
+            mTargets[mTargetCount++] = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor,
+                actor == player, split };
         }
     }
 
-    void LiquidTargets::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs)
+    void LiquidTargets::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs,
+        const LiquidRegions& regions, std::uintptr_t branch)
     {
         if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
         {
@@ -239,19 +255,24 @@ namespace MWRender
                 & (Mask_Actor | Mask_Player | Mask_ActorPickOnly | Mask_Object | Mask_ObjectPickOnly | Mask_Static
                     | Mask_Scene)))
             return;
+        // A shared mesh may occur on both arms. Never interpolate a sweep
+        // between different branches, including a replacement after a cut.
+        branch = (branch * 1000003u) ^ reinterpret_cast<std::uintptr_t>(&node);
         if (const auto* drawable = node.asDrawable())
         {
             const auto& box = drawable->getBoundingBox();
-            if (!box.valid())
+            if (!box.valid() || (regions.actor && !regions.actor->isVisibleForIntersection(mPath)))
                 return;
-            mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix),
-                reinterpret_cast<std::uintptr_t>(drawable) });
+            mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix), branch,
+                regions.at(mPath) });
             return;
         }
         const auto* group = node.asGroup();
         if (!group || !group->getNumChildren())
             return;
         const auto* sw = node.asSwitch();
+        if (regions.actor)
+            mPath.push_back(const_cast<osg::Node*>(&node));
         const auto descend = [&](const osg::Matrixd& local) {
             for (unsigned i = 0; i < group->getNumChildren(); ++i)
             {
@@ -261,7 +282,7 @@ namespace MWRender
                     break;
                 }
                 if (!sw || sw->getValue(i))
-                    visit(*group->getChild(i), local, costs);
+                    visit(*group->getChild(i), local, costs, regions, branch);
             }
         };
         // A rig contains many plain groups, leaves and disabled branches.
@@ -274,12 +295,14 @@ namespace MWRender
         }
         else
             descend(matrix);
+        if (regions.actor)
+            mPath.pop_back();
     }
 
     void LiquidTargets::prepare(Target& target, LiquidCosts& costs)
     {
         target.first = mParts.size();
-        visit(*target.root, osg::Matrixd::identity(), costs);
+        visit(*target.root, osg::Matrixd::identity(), costs, LiquidRegions(target.split));
         target.count = mParts.size() - target.first;
         for (const auto& part : std::span(mParts).subspan(target.first))
             target.bounds.expandBy(part.bounds);
@@ -405,7 +428,8 @@ namespace MWRender
                 if (contact && contact->fraction <= fraction)
                 {
                     fraction = contact->fraction;
-                    hit = { { target.type, Vec(origin + osg::Vec3d(contact->point)), contact->normal, target.id },
+                    hit = { { target.type, Vec(origin + osg::Vec3d(contact->point)), contact->normal, target.id,
+                                part.region },
                         contact->velocity, 0, moving ? fraction : -1.f };
                     collided = true;
                 }
