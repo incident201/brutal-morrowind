@@ -266,11 +266,11 @@ namespace MWRender
                 bounds->box.expandBy(osg::BoundingSphere(origin, extent));
             }
 
-            void vertex(
-                const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material, float radius = 0)
+            void vertex(const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material,
+                float radius = 0, float coverage = 1)
             {
                 positions->push_back(p);
-                offsets->push_back({});
+                offsets->push_back({ 0, 0, 0, coverage });
                 axes->push_back(osg::Vec4f(normal, radius));
                 colors->push_back(color);
                 props->push_back(material);
@@ -382,8 +382,12 @@ namespace MWRender
             const float wave = std::sin(t * pi);
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
             const auto& m = *c.material;
-            const auto props = optics(sim, m, c.layer, age, 0);
-            const float growth = c.size * (1 + .8f * wave) + c.speed * age * (1 - .45f * t);
+            const auto props = optics(sim, m, c.layer, age, -1);
+            // A falling body feeds the sheet from a small contact patch.
+            // A directly emitted burst already starts at the surface.
+            const float feed = c.collapse > 0 ? std::min(1.f, age * 2.8f / c.collapse) : 1.f;
+            const float growth
+                = c.size * (.16f + .84f * std::sqrt(feed) + .93f * wave) + c.speed * age * (1 - .45f * t);
             if (!view.intersects(c.point, .09f + growth * 2.2f + c.drift.length() * age))
                 return;
             const float offset = float(c.seed % 127) * (.037f * pi);
@@ -392,9 +396,9 @@ namespace MWRender
             // into the footprint while a thicker, uneven lip rises and opens
             // along the low parts of the rim. Never tear the entire disc
             // along the edges of the triangles.
-            const float fill = std::max(0.f, 1.f - t * 4.f);
+            const float fill = c.collapse > 0 ? 0 : std::max(0.f, 1.f - t * 4.f);
             const float root = .018f + (.64f - .16f * m.viscosity) * t * t;
-            const float fade = std::min(1.f, (1.f - t) * 3.f);
+            const float fade = std::min(1.f, (1.f - t) * 3.f) * std::min(1.f, 3 * feed);
             const float thickness = c.size * (1.f - t) * (.1f + .57f * fill);
             Vec drift = c.drift * (age * (1.f - .42f * t));
             // At grazing incidence keep the attached edge from folding back
@@ -405,7 +409,7 @@ namespace MWRender
             std::array<std::array<Vec, crownRings>, petals> sheet;
             for (unsigned j = 0; j < petals; ++j)
                 heights[j] = float(mix(c.seed + j) & 1023) / 1023.f;
-            const std::array<float, crownRings> alpha{ 0.f, .18f + .50f * fill, .40f, .82f, 0.f };
+            const std::array<float, crownRings> alpha{ 0.f, .27f + .41f * fill, .60f, 1.f, 0.f };
             for (unsigned j = 0; j < petals; ++j)
             {
                 const float angle = j * (2 * pi / petals) + offset;
@@ -417,7 +421,7 @@ namespace MWRender
                     .015f + noise + .15f * std::sin(angle * 5 + offset) + .12f * std::cos(angle * 7 - offset), 0.f,
                     1.f);
                 const float radius = growth * (.85f + .24f * noise + .09f * std::cos(angle * 3 + offset));
-                const float lift = wave * growth * (.10f + .56f * crest * crest);
+                const float lift = wave * growth * (.12f + .77f * crest * crest);
                 const Vec reach = radial * radius + drift;
                 const float foot = root * (1.13f - .32f * crest);
                 auto& strip = sheet[j];
@@ -433,14 +437,14 @@ namespace MWRender
                 const unsigned prev = (j + petals - 1) % petals;
                 const unsigned next = (j + 1) % petals;
                 const auto& strip = sheet[j];
-                const float strength = m.opacity * fade * coverage[j];
+                const float strength = fade * coverage[j];
                 for (unsigned i = 0; i < crownRings; ++i)
                 {
                     const Vec across = sheet[next][i] - sheet[prev][i];
                     const Vec along = strip[std::min(i + 1, crownRings - 1)] - strip[i ? i - 1 : 0];
                     Vec normal = along ^ across;
                     normal.normalize();
-                    b.vertex(c.point + strip[i], normal, osg::Vec4f(m.color, strength * alpha[i]), props);
+                    b.vertex(c.point + strip[i], normal, osg::Vec4f(m.color, m.opacity), props, 0, strength * alpha[i]);
                     if (i)
                     {
                         const unsigned k = start + j * crownRings + i;

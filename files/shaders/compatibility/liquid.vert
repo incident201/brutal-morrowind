@@ -132,7 +132,7 @@ void main()
     viewPos = modelToView(vec4(world, 1.0)).xyz;
 #elif @liquidPass == 1 || @liquidPass == 5
     // Shared triangle batch for the sheet and the short liquid necks.
-    shapeUv.y = liquidAxis.w;
+    shapeUv = vec2(liquidOffset.w, liquidAxis.w);
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = modelToView(gl_Vertex).xyz;
 #elif @liquidPass == 4

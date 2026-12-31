@@ -540,6 +540,12 @@ void main()
     float top = max(0.0, elevation);
     float lobe = mix(0.86 * top * top * top * top, 0.09 + 0.33 * sky, shapeUv.x);
     color += reflectLight * lobe * gloss * transmission;
+#elif @liquidPass == 1
+    // A curved sheet reflects a broad patch of sky. Shading the
+    // material before applying coverage preserves even opaque pigments
+    // all the way to the ragged, feathered edge.
+    if (optics.w < -0.5)
+        color += reflectLight * (0.25 + 0.37 * sky) * gloss * transmission;
 #endif
     float emission = clamp(max(optics.y, optics.z), 0.0, 1.0);
     opacity *= 1.0 - 0.68 * transmission * (1.0 - sheen) * (1.0 - emission);
@@ -551,6 +557,9 @@ void main()
     color += vec3(1.35, 0.39, 0.045) * optics.z;
 #endif
     vec4 lit = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
+#if @liquidPass == 1
+    lit.a *= shapeUv.x;
+#endif
 #if @liquidPass == 0 || @liquidPass == 1
     // Opaque scene pixels already include fog. Preserve unfilled coverage
     // for other transparent geometry and near-plane fades.
