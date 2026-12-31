@@ -98,11 +98,21 @@ namespace Liquid
         Vec normal, uvw;
     };
 
+    // On a topology change a wet receiver may separate into pieces.
+    // Report the strongest other footprint in the same sampling frame.
+    struct FilmPiece
+    {
+        unsigned region = 0;
+        Vec point;
+        float share = 0;
+    };
+
     struct FilmPose
     {
         Vec centre;
         std::array<Hit, Limits::outlets> tips{};
         unsigned revision = 0, region = 0;
+        FilmPiece piece{};
     };
 
     struct FilmBinding

@@ -217,7 +217,8 @@ namespace MWRender
             Hit mHit;
             float mWidth;
             Vec mSide, mDown;
-            std::array<Part, 64> mParts;
+            static constexpr unsigned maxParts = 64;
+            std::array<Part, maxParts> mParts;
             std::optional<LiquidRegions> mRegions;
             CutReader mCut;
             unsigned mCount = 0, mNodes = 0, mRemaining = 0;
@@ -270,7 +271,10 @@ namespace MWRender
                     return;
                 }
                 mBonePoint = osg::Vec3d(mPose.centre) * inverse;
-                mBoneNormal = osg::Matrixd::transform3x3(osg::Vec3d(mSurfaceNormal), inverse);
+                // Preserve the projection frame of the incoming liquid.
+                // A contact triangle on a collar can point far away from
+                // the helmet even when both were visibly covered.
+                mBoneNormal = osg::Matrixd::transform3x3(osg::Vec3d(mHit.normal), inverse);
             }
 
             void apply(osg::Node& node) override
@@ -437,7 +441,7 @@ namespace MWRender
                     Vec n = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
                     if (n.normalize() < .5f)
                         n = a.normal;
-                    return Hit{ mHit.surface, p, n, mHit.receiver };
+                    return Hit{ mHit.surface, p, n, mHit.receiver, mRegion };
                 };
                 const auto partIndex = static_cast<unsigned>(part - mParts.data());
                 const auto& centre = mFaces[mCentre.triangle];
@@ -453,6 +457,76 @@ namespace MWRender
                 for (unsigned j = 0; j < mTips.size(); ++j)
                     if (mFaces[mTips[j].triangle].part == partIndex)
                         mPose.tips[j] = locate(mTips[j]);
+            }
+
+            FilmPiece separatedFootprint() const
+            {
+                // The collector already rejected hidden surfaces and
+                // descendants of other pieces. Integrate the visible wet
+                // area in impact UVs, not the number of mesh triangles.
+                struct Area
+                {
+                    unsigned region;
+                    float weight;
+                    Vec moment;
+                };
+                std::array<Area, 8> areas{};
+                unsigned count = 0;
+                for (const auto& face : mFaces)
+                {
+                    if (face.facing <= .08f)
+                        continue;
+                    const auto& p = face.uvw;
+                    const float area = std::abs(((p[1] - p[0]) ^ (p[2] - p[0])).z());
+                    const auto region = mParts[face.part].region;
+                    auto used = std::span(areas).first(count);
+                    const auto found = std::ranges::find(used, region, &Area::region);
+                    const auto index = found - used.begin();
+                    if (found == used.end())
+                    {
+                        if (count == areas.size())
+                            continue;
+                        areas[count++].region = region;
+                    }
+                    auto& a = areas[index];
+                    // Three interior samples capture the shoulder of a
+                    // broad triangle crossing the edge of the contact.
+                    const Vec sum = (p[0] + p[1] + p[2]) / 6;
+                    for (const auto& vertex : p)
+                    {
+                        const Vec q = sum + vertex * .5f;
+                        const float y = (q.y() - .13f) * (q.y() > .13f ? .91f : 1.26f);
+                        const float d2 = q.x() * q.x() + y * y + 1.17f * q.z() * q.z();
+                        const float w = area * std::clamp((1.f - d2) * 1.72f, 0.f, 1.f)
+                            * std::clamp((.55f - q.z()) / .27f, 0.f, 1.f);
+                        a.weight += w;
+                        a.moment += q * w;
+                    }
+                }
+                float total = 0;
+                const Area* other = nullptr;
+                for (const auto& a : std::span(areas).first(count))
+                {
+                    total += a.weight;
+                    if (a.region != mRegion && (!other || a.weight > other->weight))
+                        other = &a;
+                }
+                // Filter numerical slivers here. The owner of the actual
+                // liquid decides if this area can sustain another film.
+                if (!other || other->weight < .002f || total <= 0)
+                    return {};
+                const Vec centre = other->moment / other->weight;
+                Anchor anchor;
+                for (unsigned i = 0; i < mFaces.size(); ++i)
+                    if (mParts[mFaces[i].part].region == other->region && mFaces[i].facing > .08f)
+                        anchor.consider(centre, mFaces[i].uvw, i);
+                if (anchor.distance > .16f)
+                    return {};
+                const auto& p = mFaces[anchor.triangle].uvw;
+                const auto& w = anchor.weights;
+                const Vec q = p[0] * w.x() + p[1] * w.y() + p[2] * w.z();
+                const Vec point = mHit.point + (mSide * q.x() + mDown * q.y() + mHit.normal * q.z()) * mWidth;
+                return { other->region, point, other->weight / total };
             }
 
             void indexFootprint()
@@ -529,6 +603,8 @@ namespace MWRender
                 // Only recover a coating on the same piece and material.
                 const bool rebuilt = !mBinding && assembly && layout == mLayout && mAssembly.get() != assembly;
                 const bool changed = !mBinding && (mLayout != layout || rebuilt);
+                std::array<const osg::StateAttribute*, maxParts> materials;
+                unsigned materialCount = 0;
                 if (changed)
                 {
                     // The original meshes are replaced. Seed only at the
@@ -549,7 +625,11 @@ namespace MWRender
                         }
                     orient(direction);
                     for (auto& part : std::span(mParts).first(mCount))
+                    {
+                        if (rebuilt && part.count && part.material.valid())
+                            materials[materialCount++] = part.material.get();
                         part = {};
+                    }
                     mNodes = mCount = 0;
                     mFaces.clear();
                     mCentre = {};
@@ -560,6 +640,7 @@ namespace MWRender
                 mNewCuts = changed ? layout & ~mLayout : 0;
                 mLayout = layout;
                 mCapture = mBinding;
+                FilmPiece separated;
                 if (mBinding)
                 {
                     mAssembly = assembly;
@@ -567,6 +648,15 @@ namespace MWRender
                     mRegions.emplace(actor.get());
                     owner->accept(*this);
                     mRegions.reset();
+                    if (rebuilt)
+                    {
+                        // Keep the remaining helmet or sleeve, but never
+                        // wet a newly exposed shirt underneath its edge.
+                        const auto previous = std::span(materials).first(materialCount);
+                        std::erase_if(mFaces, [&](const Face& f) {
+                            return std::ranges::find(previous, mParts[f.part].material.get()) == previous.end();
+                        });
+                    }
                     if (mFaces.empty())
                         return {};
                     if (mLayout)
@@ -579,6 +669,8 @@ namespace MWRender
                         if (closest.distance > .16f)
                             return {};
                         mRegion = mParts[mFaces[closest.triangle].part].region;
+                        if (mNewCuts)
+                            separated = separatedFootprint();
                         std::erase_if(mFaces, [&](const Face& f) { return mParts[f.part].region != mRegion; });
                     }
                     std::ranges::sort(mFaces, {}, &Face::part);
@@ -640,6 +732,7 @@ namespace MWRender
                 mIndices.clear();
                 mCentred = false;
                 mPose = {};
+                mPose.piece = separated;
                 mPose.region = mRegion;
                 mPose.revision = mRevision;
                 traverseParts();

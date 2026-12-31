@@ -105,6 +105,8 @@ namespace Liquid
 
     void Simulation::followCoatings(const Scene& scene, float dt)
     {
+        std::array<Id, Limits::filmBindings> splits;
+        unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
             const bool dry = mTime + dt >= film.wetted + film.material->dryTime;
             const auto pose = dry ? std::nullopt : film.binding->sample();
@@ -125,6 +127,15 @@ namespace Liquid
                 // topology. Already detached liquid keeps its own flight.
                 film.lastDrop = 0;
                 ++mCounters.rebindings;
+                if (pose->piece.share > 0 && pose->piece.share < 1 && pose->piece.region != pose->region
+                    && pose->piece.share * film.volume >= 1.5
+                    && pose->piece.share * film.size * film.size >= (.035f * meter) * (.035f * meter))
+                {
+                    if (count < splits.size())
+                        splits[count++] = film.id;
+                    else
+                        ++mCounters.filmLimit;
+                }
             }
             for (unsigned i = 0; i < Limits::outlets; ++i)
             {
@@ -145,6 +156,52 @@ namespace Liquid
             film.point = pose->centre;
             return false;
         });
+
+        // Never grow the array while walking existing bindings. A missing
+        // piece or a full budget leaves the original reservoir intact.
+        for (const Id id : std::span(splits).first(count))
+        {
+            const auto parent = std::ranges::find(mCoatings, id, &Coating::id);
+            if (parent == mCoatings.end())
+                continue;
+            const auto& piece = parent->pose.piece;
+            if (mCoatings.size() >= Limits::films || mCounters.bindings >= Limits::filmBindings
+                || std::ranges::count(mCoatings, parent->receiver, &Coating::receiver) >= 3)
+            {
+                ++mCounters.filmLimit;
+                continue;
+            }
+            if (!std::isfinite(piece.point.length2()) || !scene.active(piece.point)
+                || (piece.point - parent->point).length2() > 2.25f * parent->size * parent->size)
+                continue;
+            Hit hit = *parent;
+            hit.point = piece.point;
+            hit.region = piece.region;
+            const float size = parent->size * std::sqrt(piece.share);
+            ++mCounters.bindings;
+            auto binding = scene.bindFilm(hit, size);
+            const auto pose = binding ? binding->sample() : std::nullopt;
+            if (!pose || !valid(*pose) || pose->region != hit.region || !scene.active(pose->centre)
+                || (pose->centre - hit.point).length2() > .16f * size * size)
+                continue;
+            Coating child;
+            static_cast<WetSpot&>(child) = *parent;
+            child.id = reserveId();
+            child.binding = std::move(binding);
+            child.pose = *pose;
+            child.region = hit.region;
+            child.point = pose->centre;
+            child.size = size;
+            child.seed = mix(parent->seed ^ piece.region ^ 0x876b9321u);
+            child.start = mTime + .06;
+            child.volume = parent->volume * piece.share;
+            child.draining = parent->draining * piece.share;
+            parent->volume -= child.volume;
+            parent->draining -= child.draining;
+            parent->size *= std::sqrt(1 - piece.share);
+            parent->portion = 0;
+            mCoatings.push_back(std::move(child));
+        }
     }
 
     void Simulation::drip(Coating& film)

@@ -509,6 +509,7 @@ namespace
             bool present = true;
             unsigned samples = 0;
             unsigned revision = 0, region = 0;
+            FilmPiece piece{};
             std::optional<FilmPose> sample() override
             {
                 ++samples;
@@ -517,6 +518,7 @@ namespace
                 FilmPose result;
                 result.revision = revision;
                 result.region = region;
+                result.piece = piece;
                 result.centre = Vec(.3f * meter, 0, 0) + offset;
                 for (auto& tip : result.tips)
                     tip = { Surface::Actor, result.centre - Vec(0, 0, 10), { -1, 0, 0 }, 7 };
@@ -691,4 +693,71 @@ namespace
         EXPECT_EQ(s.coatings().front().pose.region, 0);
         EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, 4000, 1.e-6);
     }
+
+    TEST(LiquidMotion, ASeparatedPieceCarriesOnlyItsShareOfAnExistingCoating)
+    {
+        for (int situation = 0; situation < 4; ++situation)
+        {
+            struct SplitTarget : WetTarget
+            {
+                std::shared_ptr<Skin> separated = std::make_shared<Skin>();
+                std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float) const override
+                {
+                    return hit.region ? separated : skin;
+                }
+            } target;
+            Simulation s;
+            s.options.secondary = false;
+            auto e = parcel(2000, 12);
+            e.material = std::make_shared<Material>();
+            s.emit(e);
+            s.advance(target, .04f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            const auto prior = s.coatings().front();
+            const auto removed = s.counters().lost(Loss::Removed);
+            target.skin->revision = 1;
+            target.separated->region = 8;
+            target.separated->offset.y() = .18f * meter;
+            target.skin->piece = { 8, prior.point + target.separated->offset, .32f };
+            if (situation == 1)
+                target.separated->present = false;
+            if (situation == 2)
+                target.skin->piece.share = 1.1f;
+            if (situation == 3)
+                target.separated->region = 4;
+            s.beginFrame();
+            s.advance(target, .01f);
+            EXPECT_EQ(s.inventory().skins, prior.volume);
+            if (situation)
+            {
+                EXPECT_EQ(s.coatings().size(), 1u);
+                continue;
+            }
+            ASSERT_EQ(s.coatings().size(), 2u);
+            const auto& a = s.coatings()[0];
+            const auto& b = s.coatings()[1];
+            EXPECT_EQ(a.id, prior.id);
+            EXPECT_NE(a.id, b.id);
+            EXPECT_EQ(a.emission, b.emission);
+            EXPECT_EQ(b.pose.region, 8u);
+            EXPECT_EQ(b.wetted, prior.wetted);
+            EXPECT_NEAR(b.volume, prior.volume * .32, .0001);
+            EXPECT_NEAR(a.draining + b.draining, prior.draining, .0001f);
+            EXPECT_NEAR(a.capacity() + b.capacity(), prior.capacity(), .001f);
+            for (unsigned k = 0; k < 4; ++k)
+            {
+                s.beginFrame();
+                s.advance(target, .01f);
+                ASSERT_EQ(s.coatings().size(), 2u);
+            }
+            const auto retained = b.volume;
+            target.skin->present = false;
+            s.beginFrame();
+            s.advance(target, .01f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            EXPECT_EQ(s.inventory().skins, retained);
+            EXPECT_NEAR(s.inventory().skins + s.counters().lost(Loss::Removed) - removed, prior.volume, .00001);
+        }
+    }
+
 }
