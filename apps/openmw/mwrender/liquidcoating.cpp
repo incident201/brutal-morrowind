@@ -41,8 +41,29 @@ namespace MWRender
                 if (contains(cut.caps[0]))
                     return cut.parentBit;
             }
+            if (!body->regions.empty() && contains(body->regions.front()))
+                return 0;
+            // Equipment entirely on one side of a cut can stay on its
+            // original bone. Test children before their ancestors, just
+            // as in the cut builder, after accounting for generated meshes.
+            for (const auto& cut : body->cuts)
+                if (contains(actor->getNode(cut.child)))
+                    return cut.bit;
         }
         return contains(head) ? LimbSeveringGeometry::Head : 0;
+    }
+
+    unsigned LiquidRegions::previous(unsigned region, unsigned newCuts) const
+    {
+        // A newly detached piece may itself come from an earlier fragment.
+        // Walk only the new joints back to the last published pose.
+        while (region & newCuts)
+        {
+            newCuts &= ~region;
+            const auto* cut = body ? body->find(region) : nullptr;
+            region = cut ? cut->parentBit : 0;
+        }
+        return region;
     }
 
     namespace
@@ -188,7 +209,7 @@ namespace MWRender
             osg::observer_ptr<const ActorAnimation> mActor;
             osg::observer_ptr<const osg::Node> mAssembly;
             osg::observer_ptr<const osg::StateAttribute> mContactMaterial;
-            unsigned mLayout = 0, mRegion = 0, mRevision = 0;
+            unsigned mLayout = 0, mNewCuts = 0, mRegion = 0, mRevision = 0;
             Vec mSurfaceNormal;
             std::string mBone;
             osg::Vec3d mBonePoint, mBoneNormal;
@@ -266,10 +287,17 @@ namespace MWRender
                 for (const auto* node : getNodePath())
                     branch = (branch * 1000003u) ^ reinterpret_cast<std::uintptr_t>(node);
                 Part* part = nullptr;
+                unsigned region = mRegion;
                 if (mBinding)
                 {
                     if (mCount == mParts.size())
                         return;
+                    if (mLayout)
+                    {
+                        region = mRegions->at(getNodePath());
+                        if (mRegions->previous(region, mNewCuts) != mRegion)
+                            return;
+                    }
                 }
                 else
                 {
@@ -313,7 +341,7 @@ namespace MWRender
                     // the call. Keep the wrapper as the persistent key.
                     const auto read = [&](const osg::Geometry* current) {
                         if (current && current != cut)
-                            samplePart(drawable, current, nullptr, part, matrix, branch);
+                            samplePart(drawable, current, nullptr, part, matrix, branch, region);
                     };
                     mCut.receive = std::ref(read);
                     cut->accept(mCut);
@@ -327,11 +355,11 @@ namespace MWRender
                                          : drawable.asGeometry();
                 if (!source || (!mBinding && !morph && part->source.get() != source))
                     return;
-                samplePart(drawable, source, rig, part, matrix, branch);
+                samplePart(drawable, source, rig, part, matrix, branch, region);
             }
 
             void samplePart(osg::Drawable& drawable, const osg::Geometry* source, SceneUtil::RigGeometry* rig,
-                Part* part, const osg::Matrixd& matrix, std::uintptr_t branch)
+                Part* part, const osg::Matrixd& matrix, std::uintptr_t branch, unsigned region)
             {
                 const auto* positions = dynamic_cast<const osg::Vec3Array*>(source->getVertexArray());
                 const auto* normals = dynamic_cast<const osg::Vec3Array*>(source->getNormalArray());
@@ -365,8 +393,7 @@ namespace MWRender
                     // Ignore nearby but entirely dry parts. A multipart outfit
                     // can otherwise exhaust the budget before reaching the hit.
                     if (collector.accepted)
-                        mParts[mCount++] = { &drawable, source, branch, mRegions->at(getNodePath()),
-                            surfaceMaterial(getNodePath()) };
+                        mParts[mCount++] = { &drawable, source, branch, region, surfaceMaterial(getNodePath()) };
                     return;
                 }
                 const bool smooth = normals && normals->size() == positions->size();
@@ -447,6 +474,7 @@ namespace MWRender
                 : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
                 , mOwner(&root)
                 , mActor(&actor)
+                , mRegion(contact.region)
                 , mHit(contact)
                 , mWidth(width)
             {
@@ -464,7 +492,6 @@ namespace MWRender
                     return {};
                 const auto* parts = actor->getDetachedLimbGeometry();
                 const unsigned layout = parts ? parts->mask : actor->isHeadSevered() ? LimbSeveringGeometry::Head : 0;
-                const unsigned newRegions = layout & ~mLayout;
                 const auto* assembly = parts && !parts->regions.empty() ? parts->regions.front().get() : nullptr;
                 // Removing a cuirass reconstructs even a detached helmet.
                 // Only recover a coating on the same piece and material.
@@ -498,6 +525,7 @@ namespace MWRender
                     mBinding = true;
                     ++mRevision;
                 }
+                mNewCuts = changed ? layout & ~mLayout : 0;
                 mLayout = layout;
                 mCapture = mBinding;
                 if (mBinding)
@@ -514,13 +542,8 @@ namespace MWRender
                         // A single reservoir, its outlets and every triangle
                         // in the draw must belong to the same physical piece.
                         Anchor closest;
-                        const unsigned expected = changed ? mRegion : mHit.region;
                         for (unsigned i = 0; i < mFaces.size(); ++i)
-                        {
-                            const unsigned part = mParts[mFaces[i].part].region;
-                            if (part == expected || (changed && !expected && (part & newRegions)))
-                                closest.consider({}, mFaces[i].uvw, i);
-                        }
+                            closest.consider({}, mFaces[i].uvw, i);
                         if (closest.distance > .16f)
                             return {};
                         mRegion = mParts[mFaces[closest.triangle].part].region;

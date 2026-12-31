@@ -15,6 +15,7 @@ namespace MWRender
     {
         explicit LiquidRegions(const ActorAnimation* owner);
         unsigned at(const osg::NodePath& path) const;
+        unsigned previous(unsigned region, unsigned newCuts) const;
         const ActorAnimation* actor;
         const LimbSeveringGeometry* body;
         const osg::Node* head;
