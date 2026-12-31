@@ -30,7 +30,7 @@ namespace Liquid
 
         // A grazing impact transfers tangential momentum. Only the normal
         // component can drive the sheet back out of the solid.
-        Vec splashVelocity(const Contact& c, const Vec& side, const Vec& up, float angle, Random& rng)
+        Vec splashVelocity(const Contact& c, const Vec& side, const Vec& up, float angle, Random& rng, float rim)
         {
             if (c.surface == Surface::None)
                 return c.velocity * .37f
@@ -40,8 +40,8 @@ namespace Liquid
             const Vec tangent = c.velocity + c.normal * approach;
             const float speed = std::min(approach, 16 * meter);
             const Vec outward = radial(side, up, angle);
-            return tangent * rng.between(.27f, .64f) + outward * (speed * rng.between(.13f, .46f))
-                + c.normal * (speed * rng.between(.045f, .28f));
+            return tangent * rng.between(.27f, .64f) + outward * (speed * rng.between(.13f, .46f) * (1 + .65f * rim))
+                + c.normal * (speed * rng.between(.045f + .055f * rim, .28f + .395f * rim));
         }
 
         float intensity(const Contact& c, const Material& m)
@@ -88,7 +88,7 @@ namespace Liquid
         mCounters.dispersed += remaining;
     }
 
-    void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density)
+    void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density, float rim)
     {
         const auto& m = *parent.material;
         const float scale = std::min(1.35f, std::sqrt(c.volume / 250.f)) * energy * density;
@@ -97,7 +97,7 @@ namespace Liquid
         {
             auto& pool = fog ? mMist : mFine;
             const unsigned max = fog ? Limits::mist : Limits::fine;
-            unsigned count = std::lround((fog ? 16 : 116) * scale * (1 - m.viscosity * .69f));
+            unsigned count = std::lround((fog ? 16 : 116 * (1 + rim)) * scale * (1 - m.viscosity * .69f));
             if (count + pool.size() > max)
             {
                 ++(fog ? mCounters.mistLimit : mCounters.fineLimit);
@@ -107,7 +107,7 @@ namespace Liquid
             for (unsigned i = 0; i < count; ++i)
             {
                 const float angle = (i + rng.unit()) * (circle / count);
-                const Vec velocity = splashVelocity(c, side, up, angle, rng) * (fog ? .35f : 1.27f);
+                const Vec velocity = splashVelocity(c, side, up, angle, rng, fog ? 0.f : rim) * (fog ? .35f : 1.27f);
                 const float size = meter * (fog ? rng.between(.017f, .052f) : rng.between(.0016f, .0047f));
                 float life = fog ? rng.between(.08f, .23f) : rng.between(.08f, .34f);
                 const float normalGravity = Constants::GravityUnits * m.gravity * c.normal.z();
@@ -198,15 +198,22 @@ namespace Liquid
             float available = c.volume * share - mist;
             remaining -= mist;
             mCounters.dispersed += mist;
-            spray(c, parent, energy, density);
+            // On a short fall, the fast thin rim sends a few finer drops
+            // clear of the incoming body. Subdivide the same mass, leaving
+            // jets, secondary landings and high-speed throws unchanged.
+            const float rim = parent.kind == Kind::Blob && (fixed || support)
+                ? (1 - m.viscosity) * m.splash * std::clamp((c.volume - 15) / 100, 0.f, 1.f)
+                    * std::clamp((4.8f - approach / meter) / 2.45f, 0.f, 1.f)
+                : 0.f;
+            spray(c, parent, energy, density, rim);
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.
             const float sizeFactor = std::min(1.f, std::sqrt(c.volume / 52.f));
-            const unsigned target
-                = std::clamp(int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f) * sizeFactor)), 0,
-                    int(Limits::children));
+            const unsigned target = std::clamp(
+                int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f) * sizeFactor * (1 + 1.6f * rim))),
+                0, int(Limits::children));
             Random rng{ mix(parent.seed ^ 0x9ca5e3u) };
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
             for (unsigned i = 0; i < target && available >= min; ++i)
@@ -216,7 +223,7 @@ namespace Liquid
                 part.volume
                     = std::clamp(available / (target - i) * rng.between(.34f, 1.66f), min, std::min(max, available));
                 part.position = c.point + c.normal * std::min(.2f, radius(part.volume) * .32f);
-                part.velocity = splashVelocity(c, side, up, angle, rng);
+                part.velocity = splashVelocity(c, side, up, angle, rng, rim);
                 part.material = parent.material;
                 part.layer = parent.layer;
                 part.seed = mix(parent.seed + i + 37);

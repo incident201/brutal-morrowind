@@ -431,7 +431,7 @@ namespace Liquid
         void advanceLinks(const Scene& scene);
         void split(Drop& d);
         void impact(const Contact& contact, const Drop& parent);
-        void spray(const Contact& c, const Drop& parent, float energy, float density);
+        void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);
 

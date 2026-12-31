@@ -755,4 +755,36 @@ namespace
             EXPECT_FALSE(s.crowns().front().cap(0));
         }
     }
+
+    TEST(Liquid, LowWaterDropSendsAThinSprayAboveTheSpreadingRim)
+    {
+        Simulation s;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        auto m = std::make_shared<Material>();
+        m->breakup = 0;
+        ASSERT_TRUE(s.emit({ { 0, 0, .35f * meter }, {}, 350, m, 407 }));
+        for (int i = 0; i < 40 && s.contacts().empty(); ++i)
+        {
+            s.beginFrame();
+            s.advance(Plane{}, .01f);
+        }
+        ASSERT_EQ(s.contacts().size(), 1);
+        ASSERT_EQ(s.crowns().size(), 1);
+        EXPECT_GE(s.drops().size(), 5);
+        EXPECT_LT(s.drops().size(), 15);
+        EXPECT_GT(s.fine().size(), 12);
+        // Finer breakup under a modest impact does not require more water.
+        EXPECT_GT(s.counters().deposited, .94 * 350);
+        unsigned raised = 0;
+        for (const auto& d : s.drops())
+        {
+            if (d.velocity.z() * d.velocity.z() > 2 * Constants::GravityUnits * radius(350))
+                ++raised;
+            EXPECT_GT(d.velocity.z(), 0);
+            EXPECT_LT(d.velocity.length(), s.contacts().front().velocity.length());
+        }
+        EXPECT_GE(raised, 2);
+        balanced(s);
+    }
 }
