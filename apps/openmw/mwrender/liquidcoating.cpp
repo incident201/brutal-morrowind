@@ -12,6 +12,7 @@
 #include <components/sceneutil/decalprojector.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/skeleton.hpp>
 
 #include "actoranimation.hpp"
 #include "cutsurface.hpp"
@@ -203,6 +204,10 @@ namespace MWRender
             std::vector<Face> mFaces;
             std::vector<FilmVertex> mVertices;
             std::vector<std::uint16_t> mIndices, mSlots;
+            osg::observer_ptr<const SceneUtil::Skeleton> mRestSkeleton;
+            unsigned mRestPose = 0, mRestStructure = 0;
+            std::vector<osg::Matrixd> mRestTransforms;
+            bool mCheckRest = false;
             Anchor mCentre;
             std::array<Anchor, Limits::outlets> mTips;
             FilmPose mPose;
@@ -281,9 +286,18 @@ namespace MWRender
                 const auto& actor = *mActor.get();
                 if (actor.hasDetachedVisibility() && !actor.isVisibleForIntersection(getNodePath()))
                     return;
-                if (part)
-                    part->seen = true;
                 const auto matrix = SceneUtil::computeLocalToWorldUnmasked(getNodePath());
+                if (part)
+                {
+                    if (mCheckRest)
+                    {
+                        part->seen = mRestTransforms[part - mParts.data()] == matrix;
+                        return;
+                    }
+                    part->seen = true;
+                    if (!mRestTransforms.empty())
+                        mRestTransforms[part - mParts.data()] = matrix;
+                }
                 if (mBinding)
                 {
                     const auto bounds
@@ -540,19 +554,46 @@ namespace MWRender
                     mIndices.reserve(mFaces.size() * 3);
                     mBinding = false;
                 }
+                const auto wetParts = std::span(mParts).first(mCount);
+                const auto traverseParts = [&] {
+                    for (auto& part : wetParts)
+                        part.seen = false;
+                    mNodes = 0;
+                    mRemaining = 24576;
+                    owner->accept(*this);
+                };
+                // Repeatedly posing a cut re-skins its original source mesh.
+                // A sleeping ragdoll publishes no new bones until it wakes.
+                // Still check the paths, masks and world transforms of every
+                // wet piece, including equipment and separately hidden limbs.
+                const auto* rest = assembly && actor->isRagdollAsleep() ? actor->getSkeleton() : nullptr;
+                if (rest && !mCapture && mRestSkeleton.get() == rest && mRestPose == rest->getPoseVersion()
+                    && mRestStructure == rest->getStructureVersion())
+                {
+                    mCheckRest = true;
+                    traverseParts();
+                    mCheckRest = false;
+                    if (std::ranges::all_of(wetParts, [](const Part& part) { return !part.count || part.seen; }))
+                        return mPose;
+                }
+                mRestTransforms.resize(rest ? mCount : 0);
+                if (rest)
+                {
+                    mRestPose = rest->getPoseVersion();
+                    mRestStructure = rest->getStructureVersion();
+                }
                 mVertices.clear();
                 mIndices.clear();
-                for (auto& part : std::span(mParts).first(mCount))
-                    part.seen = false;
                 mCentred = false;
                 mPose = {};
                 mPose.region = mRegion;
                 mPose.revision = mRevision;
-                mNodes = 0;
-                mRemaining = 24576;
-                owner->accept(*this);
+                traverseParts();
                 if (!mCentred)
                     return {};
+                // A hidden branch may become visible again at the very
+                // same transform. Never cache an incomplete footprint.
+                mRestSkeleton = mIndices.size() == 3 * mFaces.size() ? rest : nullptr;
                 return mPose;
             }
 
@@ -563,7 +604,7 @@ namespace MWRender
                 bytes.reserved += sizeof(*this);
                 bytes.active += sizeof(*this);
                 bytes.add(true, mFaces, mVertices, mIndices);
-                bytes.add(false, mSlots);
+                bytes.add(false, mSlots, mRestTransforms);
             }
         };
     }
