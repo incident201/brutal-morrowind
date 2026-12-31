@@ -1362,4 +1362,116 @@ namespace
             EXPECT_LT((peak->position - corner).length(), .001f);
         }
     }
+
+    TEST(LiquidBoundary, OnlyCompatiblePoolsMixByVolumeAndLeaveTheirSourcesUnchanged)
+    {
+        for (int variant = 0; variant < 6; ++variant)
+        {
+            Course shelf;
+            shelf.face(-2, 0, 2, 0);
+            Projection view;
+            Simulation s;
+            s.options.secondary = false;
+            Material red, blue;
+            red.color = { 1, 0, 0 };
+            red.mixGroup = variant == 0 ? 0 : 3;
+            red.viscosity = .18f;
+            red.density = 1.2f;
+            blue.color = { 0, 0, 1 };
+            blue.mixGroup = variant == 1 ? 4 : red.mixGroup;
+            blue.viscosity = .62f;
+            blue.density = .8f;
+            auto a = shelf.spill(0, 0), b = shelf.spill(variant == 3 ? .28f : 0, 0);
+            if (variant == 2)
+                b.layer = Layer::Glow;
+            a.volume = 250;
+            b.volume = 750;
+            a.material = std::make_shared<const Material>(red);
+            b.material = std::make_shared<const Material>(blue);
+            if (variant == 5)
+                std::swap(a, b);
+            s.emit(a);
+            tick(s, shelf, .02f, &view);
+            const auto prior = s.patches().front().material;
+            s.beginFrame();
+            s.emit(b);
+            tick(s, shelf, .02f, &view);
+            EXPECT_NEAR(s.inventory().pools, 1000, .001);
+            EXPECT_EQ(*prior, variant == 5 ? blue : red);
+            if (variant <= 2)
+            {
+                EXPECT_EQ(s.patches().size(), 2u);
+                continue;
+            }
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& mixed = *s.patches().front().material;
+            EXPECT_TRUE(mixed.valid());
+            EXPECT_EQ(mixed.mixGroup, 3u);
+            EXPECT_NEAR(mixed.density, .9, .0001);
+            EXPECT_NEAR(mixed.viscosity, .51, .0001);
+            EXPECT_NEAR(mixed.color.x(), .5371, .0002);
+            EXPECT_EQ(mixed.color.y(), 0.f);
+            EXPECT_NEAR(mixed.color.z(), .8808, .0002);
+            ASSERT_EQ(view.decals().size(), 1u);
+            EXPECT_EQ(*view.decals().front().wetting.spot.material, mixed);
+        }
+    }
+
+    TEST(LiquidBoundary, ARefillChangesTheFilmEvenWhenItsRadiusHasSaturated)
+    {
+        Course shelf;
+        shelf.face(-2, 0, 2, 0);
+        Projection view;
+        Simulation s;
+        s.options.secondary = false;
+        Material m;
+        m.mixGroup = 1;
+        auto e = shelf.spill(0, 0);
+        e.volume = 4000;
+        e.material = std::make_shared<const Material>(m);
+        s.emit(e);
+        tick(s, shelf, .01f, &view);
+        const auto radius = s.patches().front().size;
+        s.beginFrame();
+        m.color = { 1, 1, 1 };
+        e.material = std::make_shared<const Material>(m);
+        s.emit(e);
+        tick(s, shelf, .01f, &view);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_EQ(s.patches().front().size, radius);
+        ASSERT_EQ(view.decals().size(), 1u);
+        EXPECT_GT(view.decals().front().wetting.spot.material->color.x(), .66f);
+        EXPECT_EQ(view.decals().front().wetting.spot.volume, 8000);
+    }
+
+    TEST(LiquidBoundary, DyeBreaksOldOverlapMasksAndLeavesOtherPoolsUntouched)
+    {
+        Course shelf;
+        shelf.face(-2, 0, 2, 0);
+        Projection view;
+        Simulation s;
+        s.options.secondary = false;
+        Material m;
+        m.mixGroup = 3;
+        auto left = shelf.spill(0, 0), right = shelf.spill(.39f, 0);
+        left.volume = right.volume = 250;
+        left.material = right.material = std::make_shared<const Material>(m);
+        s.emit(left);
+        s.emit(right);
+        tick(s, shelf, .01f, &view);
+        ASSERT_EQ(view.decals().size(), 2u);
+        EXPECT_EQ(view.decals()[0].covers[0].index, 1u);
+        EXPECT_EQ(view.decals()[1].covers[0].index, 0u);
+        s.beginFrame();
+        m.color = { 1, 0, 0 };
+        left.material = std::make_shared<const Material>(m);
+        left.volume = 10;
+        s.emit(left);
+        tick(s, shelf, .01f, &view);
+        ASSERT_EQ(view.decals().size(), 2u);
+        EXPECT_EQ(view.decals()[0].covers[0].index, Decal::none);
+        EXPECT_EQ(view.decals()[1].covers[0].index, Decal::none);
+        EXPECT_EQ(view.decals()[1].wetting.spot.material, right.material);
+    }
+
 }

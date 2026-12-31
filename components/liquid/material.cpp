@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace Liquid
 {
@@ -43,6 +44,23 @@ namespace Liquid
             const float value = this->*p.member;
             return value >= p.min && value <= p.max;
         });
+    }
+
+    Material Material::blend(const Material& other, float fraction) const
+    {
+        Material result = *this;
+        for (const Parameter& p : parameters())
+            result.*p.member = std::lerp(this->*p.member, other.*p.member, fraction);
+        // Blend the displayed tints in linear light. Weight the colour by
+        // opacity so a clear component dilutes the pigment without dyeing it.
+        const auto linear = [](float x) { return x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f); };
+        const auto srgb = [](float x) { return x <= .0031308f ? 12.92f * x : 1.055f * std::pow(x, 1 / 2.4f) - .055f; };
+        const float weight = result.opacity > 0 ? fraction * other.opacity / result.opacity : fraction;
+        for (int i = 0; i < 3; ++i)
+            if (color[i] != other.color[i])
+                result.color[i]
+                    = std::clamp(srgb(std::lerp(linear(color[i]), linear(other.color[i]), weight)), 0.f, 1.f);
+        return result;
     }
 
     std::optional<Material> profile(std::string_view name)

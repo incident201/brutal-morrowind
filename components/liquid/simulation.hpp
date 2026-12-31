@@ -513,6 +513,11 @@ namespace Liquid
         Wetting foldedSpot(bool refresh = false, unsigned index = 0) const;
         double lastWet() const;
         bool draining() const;
+
+    private:
+        // Multiple parcels landing together publish one immutable snapshot.
+        friend class Simulation;
+        std::shared_ptr<Material> mixture;
     };
 
     // Delta for consumers that should not rediscover the entire trail each
@@ -660,6 +665,7 @@ namespace Liquid
         };
         void deposit(const Scene& scene, const Deposit& d);
         bool coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size);
+        void mixIn(SurfacePatch& p, const Deposit& d);
         Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
         FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0,
             const Crease* crease = nullptr);

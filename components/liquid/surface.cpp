@@ -180,6 +180,18 @@ namespace Liquid
         return FlowStop::Moving;
     }
 
+    void Simulation::mixIn(SurfacePatch& p, const Deposit& d)
+    {
+        if (p.material == d.material || *p.material == *d.material)
+            return;
+        const float fraction = float(d.contact.volume / (p.volume + d.contact.volume));
+        if (!p.mixture)
+            p.mixture = std::make_shared<Material>();
+        *p.mixture = p.material->blend(*d.material, fraction);
+        p.material = p.mixture;
+        mNextDry = std::min(mNextDry, expires(*p.material, std::max(p.wetted, d.contact.time)));
+    }
+
     bool Simulation::coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size)
     {
         // Let two substantial pools form one footprint. Jets hitting the
@@ -195,7 +207,8 @@ namespace Liquid
         const float core = .62f * std::max(p.size, size);
         const float reach = .82f * (p.majorRadius() + size);
         if (separation2 < core * core || separation2 > reach * reach || std::abs(delta * p.normal) > .003f * meter
-            || (p.material != d.material && *p.material != *d.material))
+            || (p.material != d.material && *p.material != *d.material
+                && (!p.material->mixGroup || p.material->mixGroup != d.material->mixGroup)))
             return false;
         Vec axis = tangent(delta, p.normal);
         const float distance = axis.normalize();
@@ -227,6 +240,7 @@ namespace Liquid
         const float prior = p.size;
         p.point = check.point;
         p.localOrigin = p.pose.rotation.inverse() * (p.point - p.pose.position);
+        mixIn(p, d);
         p.volume += c.volume;
         p.size = sizeFor(p.volume, *p.material, false);
         p.extension = axis * (.42f * distance * std::sqrt(fraction * (1.f - fraction)));
@@ -268,7 +282,8 @@ namespace Liquid
             return;
         }
 
-        const auto merge = [&](WetSpot& p, bool mark) {
+        const auto merge = [&](WetSpot& p, SurfacePatch* pool) {
+            const bool mark = pool == nullptr;
             if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
                 return false;
             const Vec delta = p.point - c.point;
@@ -277,8 +292,15 @@ namespace Liquid
             const float local
                 = p.extension.length2() > 0 && delta.length2() > .001f ? p.radiusAlong(delta / delta.length()) : p.size;
             const float width = mark ? .88f * (p.size + size) : .90f * local + .11f * std::min(size, local);
-            if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter
-                || (p.material != d.material && *p.material != m))
+            if (delta.length2() > width * width || std::abs(delta * p.normal) > .003f * meter)
+                return false;
+            // Only mix liquid still free to spread on the same support.
+            // Retinting a connected rivulet would rewrite its entire history.
+            const bool different = p.material != d.material && *p.material != m;
+            if (different
+                && (!pool || d.small || !m.mixGroup || p.material->mixGroup != m.mixGroup || p.normal.z() < .99f
+                    || pool->count || pool->turns || pool->heading.length2() > 0
+                    || pool->outlet.lip.surface != Surface::None))
                 return false;
             Hit check;
             if (delta.length2() > .001f
@@ -291,8 +313,10 @@ namespace Liquid
             const bool refresh = !d.small || mark || c.volume >= .05 * p.volume;
             if (refresh)
                 p.wetted = std::max(p.wetted, c.time);
+            if (different)
+                mixIn(*pool, d);
             p.volume += c.volume;
-            p.size = sizeFor(p.volume, m, mark);
+            p.size = sizeFor(p.volume, *p.material, mark);
             if (mark)
                 mWettings.push_back({ p, p.point, p.birth, 0, true, true });
             ++mCounters.merged;
@@ -303,7 +327,7 @@ namespace Liquid
         {
             if (!d.small && coalesce(scene, *it, d, size))
                 return;
-            if (merge(*it, false))
+            if (merge(*it, &*it))
             {
                 refresh(*it);
                 if (!d.small)
@@ -328,7 +352,7 @@ namespace Liquid
             // Only neighbours in a short impact history are merge candidates.
             const auto count = std::min<std::size_t>(mMarks.size(), 128);
             for (std::size_t i = 0; i < count; ++i)
-                if (merge(mMarks[mMarks.size() - i - 1], true))
+                if (merge(mMarks[mMarks.size() - i - 1], nullptr))
                     return;
         }
 
@@ -676,6 +700,7 @@ namespace Liquid
         mBeads.clear();
         for (auto& p : mPatches)
         {
+            p.mixture.reset();
             if (p.heading.length2() > 0 && p.normal.z() > .975f && p.size > p.searched * 1.15f)
             {
                 if (spread(scene, p) || mTime - p.wetted > Limits::maxSurfaceDelay)

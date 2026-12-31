@@ -150,7 +150,8 @@ namespace Liquid
             throw std::invalid_argument("Unknown command. See liq help");
         if (command == "set")
         {
-            result += "color 0..1 sRGB, minRadius <= maxRadius\n";
+            result
+                += "color 0..1 sRGB, minRadius <= maxRadius\nmixGroup 0..255 (0 keeps distinct materials separate)\n";
             for (const auto& p : parameters())
                 result += std::format("{} {}..{} {}\n", p.name, p.min, p.max, p.unit);
         }
@@ -166,6 +167,7 @@ namespace Liquid
             mName, mSeed ? "" : "auto / last ", seed(), qualityNames[static_cast<unsigned>(o.quality)],
             o.layerOverride == Layer::Glow ? "glow" : "off", debugNames[static_cast<unsigned>(o.debug)],
             toggleName(mOverlay), m.color.x(), m.color.y(), m.color.z());
+        out += std::format("\nmixGroup {}", m.mixGroup);
         for (const auto& p : parameters())
             out += std::format("\n{} {} {}", p.name, m.*p.member, p.unit);
         for (const auto& sw : switches)
@@ -289,6 +291,8 @@ namespace Liquid
                 for (int i = 0; i < 3; ++i)
                     m.color[i] = in.number(0.f, 1.f, "sRGB");
             }
+            else if (Misc::StringUtils::ciEqual(name, "mixGroup"))
+                m.mixGroup = in.number(0u, 255u, "mixGroup");
             else
             {
                 const auto params = parameters();

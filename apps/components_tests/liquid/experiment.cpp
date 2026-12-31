@@ -76,6 +76,9 @@ namespace
         x.execute("seed auto", straight);
         x.execute("profile viscous", straight);
         x.execute("set color 1 .5 0", straight);
+        x.execute("set mixGroup 12", straight);
+        EXPECT_THROW(x.execute("set mixGroup 2.5", straight), std::invalid_argument);
+        EXPECT_THROW(x.execute("set mixGroup 256", straight), std::invalid_argument);
         x.execute("throw 250 10", straight);
         const auto seed = x.seed();
         x.execute("profile oil", down);
@@ -91,6 +94,7 @@ namespace
         EXPECT_LT(copy.velocity.x(), 0);
         EXPECT_NEAR(copy.velocity.length(), meter * 10.f, meter * .04f);
         EXPECT_EQ(copy.material->color, Vec(1, .5f, 0));
+        EXPECT_EQ(copy.material->mixGroup, 12u);
         EXPECT_EQ(seed, copy.seed);
         x.execute("clear", down);
         x.execute("layer glow", down);

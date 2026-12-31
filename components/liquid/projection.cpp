@@ -418,14 +418,34 @@ namespace Liquid
             for (auto& d : mDecals)
                 if (same(d.wetting, e))
                 {
-                    if (e.spot.wetted - d.wetting.spot.wetted > std::min(.06f, e.spot.material->layerLife * .25f)
+                    const bool mixed = e.spot.material != d.wetting.spot.material;
+                    if (mixed
+                        || e.spot.wetted - d.wetting.spot.wetted > std::min(.06f, e.spot.material->layerLife * .25f)
                         || e.spot.size > d.wetting.spot.size * 1.08f || e.spot.volume < d.wetting.spot.volume)
                     {
                         const float previous = d.radius();
                         d.wetting = e;
                         d.revision = ++mRevision;
-                        if (d.pool() && d.radius() > previous)
-                            link(&d - mDecals.data());
+                        const unsigned index = &d - mDecals.data();
+                        if (mixed)
+                        {
+                            // Old neighbours no longer have the same tint.
+                            // Remove both directions before matching again.
+                            d.covers = {};
+                            for (auto& other : mDecals)
+                            {
+                                for (auto& mask : other.covers)
+                                    if (mask.index == index)
+                                    {
+                                        mask = {};
+                                        other.revision = mRevision;
+                                    }
+                                if (other.covers[0].index == Decal::none)
+                                    std::swap(other.covers[0], other.covers[1]);
+                            }
+                        }
+                        if (d.pool() && (mixed || d.radius() > previous))
+                            link(index);
                     }
                     ++mStats.merged;
                     return;

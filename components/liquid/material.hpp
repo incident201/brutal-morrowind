@@ -35,8 +35,10 @@ namespace Liquid
         float layerLife = 2.f;
         float layerIntensity = .9f;
         float density = 1.f; // kg per litre
+        unsigned mixGroup = 0; // zero keeps distinct materials separate
 
         bool valid() const;
+        Material blend(const Material& other, float fraction) const;
         bool operator==(const Material&) const = default;
     };
 
