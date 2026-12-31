@@ -5,6 +5,8 @@
 
 namespace Liquid
 {
+    float milliliters(float radiusMm);
+
     // Local to a single event and purpose. Sampling mist never advances a
     // trajectory or the game RNG. Use the high 24 bits for exact float conversion.
     struct Random

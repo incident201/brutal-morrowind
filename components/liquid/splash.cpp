@@ -8,15 +8,15 @@
 
 namespace Liquid
 {
+    float milliliters(float radiusMm)
+    {
+        return (4.f * std::numbers::pi_v<float> / 3000.f) * radiusMm * radiusMm * radiusMm;
+    }
+
     namespace
     {
         constexpr float meter = Constants::UnitsPerMeter;
         constexpr float circle = 2 * std::numbers::pi_v<float>;
-
-        float milliliters(float radiusMm)
-        {
-            return (4.f * std::numbers::pi_v<float> / 3000.f) * radiusMm * radiusMm * radiusMm;
-        }
 
         Vec radial(const Vec& side, const Vec& up, float angle)
         {

@@ -58,6 +58,8 @@ namespace Liquid
     {
         mSources.reserve(Limits::sources);
         mDrops.reserve(Limits::drops);
+        mBeads.reserve(Limits::beads);
+        mReleases.reserve(Limits::beads);
         mLinks.reserve(Limits::links);
         mCrowns.reserve(Limits::crowns);
         mFine.reserve(Limits::fine);
@@ -71,9 +73,9 @@ namespace Liquid
 
     void Simulation::measure(BufferUsage& bytes) const
     {
-        bytes.add(true, mSources, mDrops, mLinks, mCrowns, mFine, mMist, mPatches, mMarks);
+        bytes.add(true, mSources, mDrops, mBeads, mLinks, mCrowns, mFine, mMist, mPatches, mMarks);
         bytes.add(!empty(), mTraces);
-        bytes.add(false, mDeposits, mContacts, mWettings);
+        bytes.add(false, mDeposits, mContacts, mWettings, mReleases);
     }
 
     void Simulation::clear()
@@ -83,6 +85,8 @@ namespace Liquid
         mCounters = {};
         mSources.clear();
         mDrops.clear();
+        mBeads.clear();
+        mReleases.clear();
         mLinks.clear();
         mCrowns.clear();
         mFine.clear();
@@ -131,6 +135,7 @@ namespace Liquid
             mTraces.clear();
         mContacts.clear();
         mWettings.clear();
+        mReleases.clear();
         mCounters.spheres = mCounters.rays = mCounters.support = 0;
         mCounters.queryMs = 0;
         if (options.quality == Quality::Auto)

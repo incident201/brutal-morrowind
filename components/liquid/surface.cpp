@@ -172,7 +172,9 @@ namespace Liquid
             {
                 if (it->fold.surface != Surface::None)
                     mWettings.push_back(it->foldedSpot(true));
-                if (!d.small && !it->turns && !it->count && it->stop == FlowStop::Rest)
+                if (!d.small && it->outlet.lip.surface != Surface::None)
+                    feed(*it, c.volume);
+                else if (!d.small && !it->turns && !it->count && it->stop == FlowStop::Rest)
                     startFlow(*it, c);
                 return;
             }
@@ -328,10 +330,15 @@ namespace Liquid
                                 return;
                             if (distance <= available + .05f && distance < p.reach - p.distance)
                             {
-                                turn(p, *joint, width);
-                                return;
+                                if (!joint->outside || joint->face.normal.z() >= -.12f)
+                                {
+                                    turn(p, *joint, width);
+                                    return;
+                                }
                             }
                         }
+                        if (reason == FlowStop::Edge)
+                            openEdge(scene, p, movement / step, step, width);
                     }
                     ++mCounters.edges;
                 }
@@ -381,12 +388,15 @@ namespace Liquid
                 if (d.small == small)
                     deposit(scene, d);
         mDeposits.clear();
+        mBeads.clear();
         for (auto& p : mPatches)
         {
             if (p.stop == FlowStop::Moving && !p.count && !p.turns && p.size > p.searched * 1.3f)
                 spread(scene, p);
             if (p.stop == FlowStop::Moving)
                 flow(scene, p, dt);
+            if (p.outlet.pending > 0)
+                drain(scene, p);
         }
     }
 
@@ -417,12 +427,15 @@ namespace Liquid
         std::erase_if(mDeposits, [&](const Deposit& d) { return inside(d.contact.point) && remove(d.contact.volume); });
         std::erase_if(mMarks, [&](const WetSpot& p) { return inside(p.point) && remove(p.volume); });
         std::erase_if(mPatches, [&](const SurfacePatch& p) {
-            if (inside(p.point))
+            if (inside(p.point) || (p.fold.surface != Surface::None && inside(p.fold.point))
+                || (p.outlet.lip.surface != Surface::None && inside(p.outlet.lip.point)))
                 return remove(p.volume);
             for (unsigned i = 0; i < p.count; ++i)
                 if (inside(p.trail[i].point))
                     return remove(p.volume);
             return false;
         });
+        std::erase_if(mBeads, [&](const Drop& d) { return !retained(d.id, false); });
+        std::erase_if(mReleases, [&](const Release& r) { return !find(r.drop) || !retained(r.patch, false); });
     }
 }

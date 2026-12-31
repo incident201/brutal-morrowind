@@ -309,4 +309,190 @@ namespace
         tick(s, scene, .02f, &projection);
         verify();
     }
+    TEST(LiquidBoundary, EdgeDrainsIntoRealBallisticDropsWithoutMintingVolume)
+    {
+        for (const int hz : { 30, 60, 120 })
+        {
+            SCOPED_TRACE(hz);
+            Course scene;
+            scene.face(-1, 0, 0, 0);
+            scene.face(-1, -.4f, 1, -.4f, 2);
+            Simulation s;
+            s.options.secondary = s.options.decals = s.options.render = false;
+            auto e = scene.spill(-.065f, 0);
+            e.layer = Layer::Glow;
+            const auto id = s.emit(e);
+            double delivered = 0;
+            unsigned hits = 0;
+            for (int i = 0; i < 6 * hz; ++i)
+            {
+                tick(s, scene, 1.f / hz);
+                for (const auto& d : s.drops())
+                {
+                    EXPECT_EQ(d.emission, id);
+                    EXPECT_EQ(d.layer, Layer::Glow);
+                    EXPECT_EQ(d.kind, Kind::Free);
+                    EXPECT_EQ(d.generation, 1u);
+                    EXPECT_GT(d.position.x(), 0);
+                    EXPECT_GT(d.size, 0);
+                }
+                for (const auto& c : s.contacts())
+                    if (c.generation)
+                    {
+                        EXPECT_EQ(c.receiver, 2u);
+                        EXPECT_GT(c.point.x(), 0);
+                        EXPECT_LT(c.velocity.z(), -2.f * meter);
+                        EXPECT_NEAR(c.point.z(), -.4f * meter, .01f);
+                        EXPECT_GT(c.time, .30);
+                        ++hits;
+                        delivered += c.volume;
+                    }
+                s.beginFrame();
+            }
+            EXPECT_GE(hits, 2u);
+            EXPECT_LT(hits, 20u);
+            ASSERT_FALSE(s.patches().empty());
+            EXPECT_NEAR(s.patches().front().volume + delivered, e.volume, .001f);
+            EXPECT_GT(delivered, 1);
+            EXPECT_LT(delivered, .4 * e.volume);
+            EXPECT_TRUE(s.drops().empty());
+            for (int i = 0; i < 150; ++i)
+            {
+                tick(s, scene, .1f);
+                s.beginFrame();
+            }
+            EXPECT_TRUE(s.empty());
+        }
+    }
+
+    TEST(LiquidBoundary, PinningAndClearancePreventUnsupportedSpawns)
+    {
+        for (const auto mode : { "pinned", "dry", "no_gravity", "distant", "tight", "blocked", "no_collision" })
+        {
+            SCOPED_TRACE(mode);
+            const std::string_view test(mode);
+            Course scene;
+            scene.face(-1, 0, 0, 0);
+            if (test == "tight")
+                scene.face(.0036f, 0, 1, 0, 2);
+            if (test == "blocked")
+                scene.face(-1, -.008f, 1, -.008f, 2);
+            Simulation s;
+            s.options.secondary = false;
+            s.options.collision = test != "no_collision";
+            auto e = scene.spill(test == "distant" ? -.7f : -.02f, 0);
+            auto m = std::make_shared<Material>(*e.material);
+            if (test == "pinned")
+                m->flowSpeed = 0;
+            if (test == "no_gravity")
+                m->gravity = 0;
+            if (test == "dry")
+                e.volume = .35f;
+            e.material = m;
+            s.emit(e);
+            for (int i = 0; i < 120; ++i)
+            {
+                tick(s, scene, .03f);
+                ASSERT_TRUE(s.drops().empty());
+                s.beginFrame();
+            }
+            EXPECT_NEAR(s.counters().deposited, e.volume, .001);
+        }
+    }
+
+    TEST(LiquidBoundary, PendantWaitsThroughPauseAndIsCancelledOnUnloadOrClear)
+    {
+        Course scene;
+        scene.face(-1, 0, 0, 0);
+        for (const bool unload : { false, true })
+        {
+            Simulation s;
+            s.options.secondary = false;
+            auto e = scene.spill(-.065f, 0, "viscous");
+            s.emit(e);
+            float largest = 0;
+            unsigned probes = 0;
+            for (int i = 0; i < 30; ++i)
+            {
+                tick(s, scene, .01f);
+                probes += s.counters().support;
+                if (!s.beads().empty())
+                {
+                    ASSERT_EQ(s.beads().size(), 1u);
+                    const auto& bead = s.beads().front();
+                    EXPECT_GT(bead.size, largest);
+                    EXPECT_EQ(bead.material, e.material);
+                    EXPECT_GT(bead.stretch, 1.f);
+                    EXPECT_LT(bead.position.z(), 0);
+                    EXPECT_DOUBLE_EQ(s.flying(), 0);
+                    largest = bead.size;
+                }
+                s.beginFrame();
+            }
+            ASSERT_FALSE(s.beads().empty());
+            const auto pose = s.beads().front().position;
+            const auto now = s.time();
+            tick(s, scene, 0);
+            EXPECT_EQ(now, s.time());
+            ASSERT_EQ(s.beads().size(), 1u);
+            EXPECT_EQ(s.beads().front().position, pose);
+            EXPECT_LE(probes, 20u) << "Holding a bead must not repeat all lip probes every frame";
+            if (unload)
+                s.unload(-2 * meter, -meter, 2 * meter, meter);
+            else
+                s.clear();
+            EXPECT_TRUE(s.beads().empty());
+            EXPECT_TRUE(s.empty());
+            tick(s, scene, .3f);
+            EXPECT_TRUE(s.releases().empty());
+        }
+    }
+
+    TEST(LiquidBoundary, RenewingAStreamReusesOneOutletAndRestartsAfterAQuietInterval)
+    {
+        Course scene;
+        scene.face(-1, 0, 0, 0);
+        scene.face(-1, -.4f, 1, -.4f, 2);
+        Simulation s;
+        s.options.secondary = false;
+        s.options.quality = Quality::High;
+        auto e = scene.spill(-.04f, 0);
+        e.shape = Shape::Stream;
+        e.position.z() = .1f * meter;
+        e.volume = 500;
+        const auto id = s.start(e);
+        ASSERT_NE(id, 0);
+        unsigned first = 0, second = 0;
+        for (unsigned i = 0; i < 600; ++i)
+        {
+            if (i == 180)
+                s.stop(id);
+            if (i == 420)
+            {
+                EXPECT_TRUE(s.beads().empty());
+                EXPECT_TRUE(s.drops().empty());
+                ASSERT_TRUE(s.start(e));
+            }
+            tick(s, scene, 1.f / 60);
+            EXPECT_LE(s.beads().size(), 1u);
+            EXPECT_LE(s.releases().size(), 1u);
+            for (const auto& r : s.releases())
+            {
+                const auto* drop = s.find(r.drop);
+                ASSERT_NE(drop, nullptr);
+                ASSERT_EQ(s.patches().size(), 1u);
+                EXPECT_EQ(s.patches().front().id, r.patch);
+                EXPECT_EQ(r.lip.receiver, 1u);
+                EXPECT_LT(std::abs(r.lip.point.x()), .001f * meter);
+                if (i < 180)
+                    ++first;
+                if (i >= 420)
+                    ++second;
+            }
+            s.beginFrame();
+        }
+        EXPECT_GT(first, 6u);
+        EXPECT_GT(second, 6u);
+        EXPECT_LT(s.counters().dripped, s.counters().emitted * .3);
+    }
 }

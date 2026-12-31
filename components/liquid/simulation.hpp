@@ -23,7 +23,7 @@ namespace Liquid
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
-        static constexpr unsigned turns = 4;
+        static constexpr unsigned turns = 4, beads = 32;
         static constexpr unsigned deposits = drops + bursts;
         static constexpr unsigned changes = 2 * deposits + patches * (segments + 1);
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
@@ -261,12 +261,31 @@ namespace Liquid
     };
 
     struct Wetting;
+
+    // The pending amount is part of the parent film until a real drop
+    // obtains a flight slot. No second source or physics body is needed.
+    struct Outlet
+    {
+        Hit lip;
+        Vec outward;
+        double start = 0;
+        float pending = 0, portion = 0, interval = 0;
+        unsigned serial = 0;
+    };
+
+    struct Release
+    {
+        Hit lip;
+        Id patch, drop;
+    };
+
     struct SurfacePatch : WetSpot
     {
         // The root never changes receivers. The travelling front can turn
         // at a common edge, with one strip on each actual supporting face.
         Hit head;
         Hit fold;
+        Outlet outlet;
         double arrival = 0;
         float searched = 0;
         Wetting foldedSpot(bool refresh = false) const;
@@ -305,6 +324,8 @@ namespace Liquid
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
         unsigned flowSamples = 0, edges = 0, wraps = 0;
+        unsigned drips = 0, beadLimit = 0;
+        double dripped = 0;
         unsigned traceLimit = 0;
         double queryMs = 0;
     };
@@ -318,6 +339,9 @@ namespace Liquid
         double time() const { return mTime; }
         std::span<const Source> sources() const { return mSources; }
         std::span<const Drop> drops() const { return mDrops; }
+        // Render-only samples of still attached liquid, in the same mesh budget.
+        std::span<const Drop> beads() const { return mBeads; }
+        std::span<const Release> releases() const { return mReleases; }
         std::span<const Link> links() const { return mLinks; }
         std::span<const Crown> crowns() const { return mCrowns; }
         std::span<const Spray> fine() const { return mFine; }
@@ -380,6 +404,9 @@ namespace Liquid
         std::optional<Bend> bend(
             const Scene& scene, const Hit& source, const Vec& direction, float reach, FlowStop reason, Hit candidate);
         void spread(const Scene& scene, SurfacePatch& p);
+        bool openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width);
+        void feed(SurfacePatch& p, float available);
+        void drain(const Scene& scene, SurfacePatch& p);
         void advanceFilm(SurfacePatch& p, const Hit& next, float length, float width);
         void turn(SurfacePatch& p, const Bend& bend, float width);
         void flow(const Scene& scene, SurfacePatch& p, float dt);
@@ -388,6 +415,8 @@ namespace Liquid
         Counters mCounters;
         std::vector<Source> mSources;
         std::vector<Drop> mDrops;
+        std::vector<Drop> mBeads;
+        std::vector<Release> mReleases;
         std::vector<Link> mLinks;
         std::vector<Crown> mCrowns;
         std::vector<Spray> mFine, mMist;

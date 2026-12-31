@@ -1,4 +1,5 @@
 #include "simulation.hpp"
+#include "splash.hpp"
 
 #include <cmath>
 
@@ -126,7 +127,17 @@ namespace Liquid
                 continue;
             const auto joint = bend(scene, p, direction, reach, outside ? FlowStop::Edge : FlowStop::Obstacle, h);
             if (!joint)
+            {
+                if (level && outside && openEdge(scene, p, direction, reach, 0))
+                {
+                    p.stop = FlowStop::Edge;
+                    p.mobile = 0;
+                    p.velocity = p.displacement = {};
+                    ++mCounters.edges;
+                    return;
+                }
                 continue;
+            }
             const Vec delta = joint->face.point - p.point;
             const float distance = delta.length();
             if (distance > reach || joint->face.normal.z() < -.12f)
@@ -149,6 +160,162 @@ namespace Liquid
             mWettings.push_back(p.foldedSpot());
             return;
         }
+    }
+
+    bool Simulation::openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width)
+    {
+        const auto& m = *p.material;
+        const Hit& face = p.head;
+        if (m.gravity <= 0 || p.mobile < .5f || face.normal.z() < -.12f || direction.z() > .2f
+            || !scene.active(face.point + direction * reach))
+            return false;
+
+        // A missing face can be a thin ledge or a mesh with an open side.
+        // Narrow the last supported interval, never seeking the floor below.
+        const Vec lift = face.normal * (.002f * meter);
+        Hit lip = face;
+        float lo = 0, hi = reach;
+        for (unsigned i = 0; i < 9 && hi - lo > .0008f * meter; ++i)
+        {
+            const float distance = (lo + hi) * .5f;
+            const Vec mid = face.point + direction * distance;
+            const Hit h = supportRay(scene, mid + lift, mid - lift);
+            if (h.surface == face.surface && h.receiver == face.receiver && h.normal * face.normal > .995f)
+            {
+                lo = distance;
+                lip = h;
+            }
+            else if (h.surface == Surface::None || fixed(h))
+                hi = distance;
+            else
+                return false;
+        }
+        if (hi == reach || !scene.active(lip.point))
+            return false;
+
+        Vec outward = face.normal.z() > .7f ? direction : face.normal;
+        outward.z() = 0;
+        if (outward.normalize() < .1f)
+            return false;
+        const float span = (lip.point - face.point).length();
+        if (span >= p.reach - p.distance)
+            return false;
+        if (width > 0 && span > .025f)
+            advanceFilm(p, lip, span, width);
+
+        auto& outlet = p.outlet;
+        outlet.lip = lip;
+        outlet.outward = outward;
+        feed(p, p.mobile);
+        // Wait for either the expanding footprint or the last strip to arrive.
+        outlet.start += width > 0 ? std::min(.2f, span / std::max(p.velocity.length(), 1.f))
+                                  : (.135f + .49f * m.viscosity) * span / p.size;
+        return true;
+    }
+
+    void Simulation::feed(SurfacePatch& p, float available)
+    {
+        auto& o = p.outlet;
+        const auto& m = *p.material;
+        if (o.pending == 0)
+            o.start = mTime;
+        // Bound both the tail after a jet stops and the share pulled off the
+        // surface. A refill adds only its own contribution to the reservoir.
+        const float cap = std::min(64.f, 9.f * milliliters(m.maxRadius));
+        o.pending = std::min({ cap, float(p.volume), o.pending + available * (.38f - .21f * m.adhesion) });
+    }
+
+    void Simulation::drain(const Scene& scene, SurfacePatch& p)
+    {
+        auto& o = p.outlet;
+        const auto& m = *p.material;
+        const float min = std::max(.06f, milliliters(m.minRadius));
+        if (!options.collision || mTime - p.lastWet() >= std::min(6.f, m.dryTime) || o.pending < min
+            || !scene.active(o.lip.point))
+        {
+            o.pending = o.portion = 0;
+            return;
+        }
+        if (mTime < o.start)
+            return;
+        if (mBeads.size() + mReleases.size() >= Limits::beads || mBeads.size() + mDrops.size() >= Limits::drops)
+        {
+            ++mCounters.beadLimit;
+            o.pending = o.portion = 0;
+            return;
+        }
+        const auto seed = mix(p.seed ^ (0xa6335d31u + o.serial));
+        const bool starting = o.portion <= 0;
+        if (starting)
+        {
+            Random rng{ seed };
+            const float mm
+                = (7.f + 3.2f * m.tension + 2.4f * m.adhesion + 2.f * m.viscosity) * rng.between(.85f, 1.15f);
+            o.portion = std::min(o.pending, milliliters(std::clamp(mm, m.minRadius, m.maxRadius)));
+            const float gravity = std::clamp(std::sqrt(m.gravity), .35f, 2.f);
+            o.interval = (.095f + .38f * m.viscosity + .08f * m.tension + .05f * m.adhesion) * rng.between(.78f, 1.19f)
+                / gravity;
+        }
+
+        const float t = std::clamp(float(mTime - o.start) / o.interval, 0.f, 1.f);
+        const float fullSize = radius(o.portion);
+        if (starting || t >= 1)
+        {
+            // Reserve a free path for the hanging tip. A shelf, moving
+            // object or door may have closed the opening during growth.
+            const Vec up(0, 0, 1);
+            const Vec start = o.lip.point + (o.lip.normal + up) * (.002f * meter);
+            const Vec above = o.lip.point + o.outward * (1.1f * fullSize) + up * (.002f * meter);
+            const Vec below = above - up * (3.4f * fullSize + .002f * meter);
+            if (!scene.active(below) || supportRay(scene, start, above).surface != Surface::None
+                || supportRay(scene, above, below).surface != Surface::None)
+            {
+                o.pending = o.portion = 0;
+                return;
+            }
+        }
+
+        // Grow from a pinned, nearly round cap. The final extension is
+        // fast, then the ordinary flight spring rounds out the released bulb.
+        const float size = fullSize * std::cbrt(t);
+        const float stretch = options.deformation ? 1.f + m.deformation * (.28f * t + .94f * t * t * t * t) : 1.f;
+        Vec axis = o.outward * .6f + Vec(0, 0, -1);
+        axis.normalize();
+        Emission e;
+        e.position = o.lip.point + axis * (size * stretch * .92f);
+        e.velocity = o.outward * (meter * (.075f + .045f * (1 - m.adhesion))) + Vec(0, 0, -.13f * meter);
+        e.volume = o.portion;
+        e.material = p.material;
+        e.seed = seed;
+        e.layer = p.layer;
+        if (t < 1)
+        {
+            if (size > .01f)
+            {
+                auto& bead = mBeads.emplace_back(Drop{ p.id, p.emission, e.position, {}, t * e.volume, size, p.material,
+                    seed, Kind::Free, p.layer, false, 1 });
+                bead.axis = axis;
+                bead.stretch = stretch;
+            }
+            return;
+        }
+        auto* drop = add(e, p.emission, Kind::Free, 1);
+        if (!drop)
+        {
+            o.pending = o.portion = 0;
+            return;
+        }
+        drop->axis = axis;
+        drop->stretch = stretch;
+        mReleases.push_back({ o.lip, p.id, drop->id });
+        p.volume -= e.volume;
+        mCounters.deposited -= e.volume;
+        mCounters.dripped += e.volume;
+        ++mCounters.drips;
+        o.pending -= e.volume;
+        o.portion = 0;
+        ++o.serial;
+        o.start += o.interval;
     }
 
     void Simulation::turn(SurfacePatch& p, const Bend& joint, float width)
