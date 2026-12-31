@@ -444,7 +444,14 @@ namespace Liquid
                 if (growing)
                     supply(p);
                 if (growing || (p.stop == FlowStop::Moving && !p.count))
-                    spread(scene, p);
+                {
+                    // A burst can exhaust all support rays in one frame.
+                    // Retry only fresh roots, before the front has moved.
+                    // No queue and no deferred work on established trails.
+                    if (!spread(scene, p) && !p.count && mTime - p.birth < Limits::maxSurfaceDelay)
+                        continue;
+                    p.searched = p.size;
+                }
             }
             if (p.stop == FlowStop::Moving)
                 flow(scene, p, dt);

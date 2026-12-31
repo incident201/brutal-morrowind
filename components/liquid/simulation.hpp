@@ -27,6 +27,7 @@ namespace Liquid
         static constexpr unsigned turns = 4, beads = 32;
         static constexpr unsigned deposits = drops + bursts;
         static constexpr unsigned changes = 2 * deposits + patches * (segments + 1);
+        static constexpr double maxSurfaceDelay = .14;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
         static constexpr unsigned projectionScratchBytes = 24 * 1024;
@@ -426,7 +427,8 @@ namespace Liquid
         };
         std::optional<Bend> bend(
             const Scene& scene, const Hit& source, const Vec& direction, float reach, FlowStop reason, Hit candidate);
-        void spread(const Scene& scene, SurfacePatch& p);
+        // False only when the probe budget prevents a decision.
+        bool spread(const Scene& scene, SurfacePatch& p);
         bool openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width);
         void feed(SurfacePatch& p, float available);
         void drain(const Scene& scene, SurfacePatch& p);

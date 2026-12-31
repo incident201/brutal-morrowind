@@ -97,17 +97,16 @@ namespace Liquid
         return { other, point, birth, 0, false, refresh, normal };
     }
 
-    void Simulation::spread(const Scene& scene, SurfacePatch& p)
+    bool Simulation::spread(const Scene& scene, SurfacePatch& p)
     {
         // A pool on a level plank can reach the edge without a tangential
         // impulse. Probe only once and on substantial growth. Slopes already
         // have a downhill path.
-        p.searched = p.size;
         const auto& m = *p.material;
         const bool level = p.normal.z() > .975f;
         if (!options.collision || m.gravity <= 0 || p.volume < 6 || p.mobile < .25f
             || (level && p.surface == Surface::Terrain) || (!level && std::abs(p.normal.z()) > .15f))
-            return;
+            return true;
 
         const float reach = std::min(.89f * p.size, .66f * p.reach);
         const Vec u = perpendicular(p.normal);
@@ -121,7 +120,7 @@ namespace Liquid
             const Vec end = p.point + direction * reach;
             const auto h = supportRay(scene, start, end - p.normal * (.0007f * meter));
             if (h.surface == Surface::Budget)
-                return;
+                return false;
             if (h.surface != Surface::None && (!compatible(p, h) || h.normal * p.normal > .985f))
                 continue;
             const bool outside = h.surface == Surface::None || h.normal * direction > 0;
@@ -136,8 +135,12 @@ namespace Liquid
                     p.mobile = 0;
                     p.velocity = p.displacement = {};
                     ++mCounters.edges;
-                    return;
+                    return true;
                 }
+                // Finding the lip can itself run out of probes. This is
+                // inconclusive, unlike a confirmed gap or flat floor.
+                if (mCounters.support >= Limits::supportRays || mCounters.rays >= Limits::rays)
+                    return false;
                 continue;
             }
             const Vec delta = joint->face.point - p.point;
@@ -163,8 +166,9 @@ namespace Liquid
             ++p.turns;
             ++mCounters.wraps;
             mWettings.push_back(p.foldedSpot());
-            return;
+            return true;
         }
+        return true;
     }
 
     bool Simulation::openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width)

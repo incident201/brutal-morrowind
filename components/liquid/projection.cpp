@@ -15,7 +15,6 @@ namespace Liquid
         using Projector = SceneUtil::DecalProjector;
         constexpr float meter = Constants::UnitsPerMeter;
         constexpr float lift = .075f;
-        constexpr double maxWait = .14;
 
         double expiry(const WetSpot& p)
         {
@@ -753,7 +752,7 @@ namespace Liquid
                 const auto& e = r.event;
                 if (e.small != small)
                     continue;
-                if (now - r.queued > maxWait || now >= expiry(e.spot))
+                if (now - r.queued > Limits::maxSurfaceDelay || now >= expiry(e.spot))
                 {
                     ++mStats.stale;
                     r.queued = -1;
