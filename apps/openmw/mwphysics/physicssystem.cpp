@@ -1484,6 +1484,27 @@ namespace MWPhysics
         return 0.f;
     }
 
+    osg::Vec3f PhysicsSystem::getPropPointVelocity(const MWWorld::ConstPtr& ptr, const osg::Vec3f& point) const
+    {
+        const auto* object = getObject(ptr);
+        if (!object || !object->isDynamic())
+            return {};
+        const auto* body = object->getCollisionObject();
+        if (!body)
+            return {};
+        JPH::BodyLockRead lock(mTaskScheduler->world().GetBodyLockInterface(), body->GetID());
+        if (!lock.SucceededAndIsInBroadPhase())
+            return {};
+        return Misc::Convert::toOsg(lock.GetBody().GetPointVelocity(Misc::Convert::toJolt<JPH::RVec3>(point)));
+    }
+
+    float PhysicsSystem::looseItemMass(const MWWorld::Ptr& ptr)
+    {
+        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
+        return Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
+                                        : std::clamp(weight * .5f, .25f, 50.f);
+    }
+
     osg::Vec3f PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin)
     {
@@ -4958,9 +4979,7 @@ namespace MWPhysics
                 ptr, instance, baseNode->getAttitude(), Layers::WORLD, mTaskScheduler.get());
             mObjects.emplace(ptr.mRef, object);
         }
-        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
-                                                    : std::clamp(weight * .5f, .25f, 50.f);
+        const float mass = looseItemMass(ptr);
         std::optional<osg::Vec3f> roomHint;
         const MWWorld::Ptr player = MWMechanics::getPlayer();
         if (!player.isEmpty() && player.isInCell() && ptr.isInCell()
@@ -5173,9 +5192,7 @@ namespace MWPhysics
         if (scenery && (pocketTake || !object->isDynamic()))
             return false;
         const float weight = scenery ? object->getDynamicMass() : std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = scenery ? weight
-            : (Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
-                                        : std::clamp(weight * .5f, .25f, 50.f));
+        const float mass = scenery ? weight : looseItemMass(ptr);
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
         osg::Vec3f initLin, initAng;

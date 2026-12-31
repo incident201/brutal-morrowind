@@ -589,6 +589,7 @@ namespace MWWorld
         void applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt) override;
         float getSceneryMass(const ConstPtr& ptr) const override;
+        PropMotion getPropMotion(const Ptr& ptr, const osg::Vec3f& point, bool queryMass) const override;
         bool canHoldObject(const ConstPtr& ptr) const override;
         std::pair<Ptr, unsigned> findDetachedGrabFragment(const Ptr& player,
             const osg::Vec3f& from, const osg::Vec3f& to) const override;

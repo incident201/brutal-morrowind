@@ -487,6 +487,8 @@ namespace MWPhysics
         osg::Vec3f applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt);
         float getDynamicMass(const MWWorld::ConstPtr& ptr) const;
+        osg::Vec3f getPropPointVelocity(const MWWorld::ConstPtr& ptr, const osg::Vec3f& point) const;
+        static float looseItemMass(const MWWorld::Ptr& ptr);
         // Keep the ticket alive until the item is inserted or the transfer is abandoned.
         std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
             const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale);
