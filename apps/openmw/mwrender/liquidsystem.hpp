@@ -8,7 +8,7 @@
 #include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
 
-#include "liquidactors.hpp"
+#include "liquidtargets.hpp"
 #include "liquiddiagnostics.hpp"
 #include "liquidrenderer.hpp"
 
@@ -40,7 +40,7 @@ namespace MWRender
         Liquid::Experiment mExperiment;
         Liquid::Projection mProjection;
         LiquidRenderer mRenderer;
-        LiquidActors mActors;
+        LiquidTargets mTargets;
         int mKey = 0;
         double mRecentCost = 0;
     };

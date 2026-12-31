@@ -35,17 +35,17 @@ namespace MWRender
         class WorldScene final : public Scene
         {
         public:
-            WorldScene(MWBase::World& world, const MWWorld::Ptr& player, LiquidActors& actors, LiquidCosts& costs)
+            WorldScene(MWBase::World& world, const MWWorld::Ptr& player, LiquidTargets& targets, LiquidCosts& costs)
                 : mWorld(world)
                 , mCasts(*world.getRayCasting())
                 , mPlayer(player)
                 , mCell(*player.getCell())
-                , mActors(actors)
+                , mTargets(targets)
                 , mCosts(costs)
             {
             }
 
-            ~WorldScene() override { mActors.reset(); }
+            ~WorldScene() override { mTargets.reset(); }
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
@@ -72,7 +72,7 @@ namespace MWRender
                     }
                 }
                 const auto start = std::chrono::steady_clock::now();
-                mActors.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, hit, mCosts);
+                mTargets.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, hit, mCosts);
                 mCosts.poseMs
                     += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 return hit;
@@ -96,7 +96,7 @@ namespace MWRender
             const MWPhysics::RayCastingInterface& mCasts;
             const MWWorld::Ptr& mPlayer;
             const MWWorld::CellStore& mCell;
-            LiquidActors& mActors;
+            LiquidTargets& mTargets;
             LiquidCosts& mCosts;
         };
 
@@ -131,7 +131,7 @@ namespace MWRender
     {
         Liquid::BufferUsage bytes;
         mExperiment.measure(bytes);
-        mActors.measure(bytes);
+        mTargets.measure(bytes);
         mProjection.measure(bytes);
         mRenderer.measure(bytes);
         return bytes;
@@ -255,7 +255,7 @@ namespace MWRender
             clear();
             return;
         }
-        const WorldScene scene(world, player, mActors, costs);
+        const WorldScene scene(world, player, mTargets, costs);
         const auto aim = view(camera, nearClip);
         const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
         auto& sim = mExperiment.simulation();

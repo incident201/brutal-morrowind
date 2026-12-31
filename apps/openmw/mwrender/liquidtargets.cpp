@@ -1,4 +1,4 @@
-#include "liquidactors.hpp"
+#include "liquidtargets.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,14 +40,14 @@ namespace MWRender
         };
     }
 
-    LiquidActors::LiquidActors()
+    LiquidTargets::LiquidTargets()
     {
         mParts.reserve(maxParts);
         mFaces.reserve(maxFaces);
         mBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
     }
 
-    void LiquidActors::reset()
+    void LiquidTargets::reset()
     {
         for (unsigned i = 0; i < mTargetCount; ++i)
             mTargets[i].root = nullptr;
@@ -57,7 +57,7 @@ namespace MWRender
         mBlocks.clear();
     }
 
-    void LiquidActors::gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
+    void LiquidTargets::gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
         const osg::BoundingBox& box, LiquidCosts& costs)
     {
         for (unsigned i = 0; i < mRegionCount; ++i)
@@ -99,7 +99,7 @@ namespace MWRender
         }
     }
 
-    void LiquidActors::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs)
+    void LiquidTargets::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs)
     {
         if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
         {
@@ -145,7 +145,7 @@ namespace MWRender
             descend(matrix);
     }
 
-    void LiquidActors::prepare(Part& part, LiquidCosts& costs)
+    void LiquidTargets::prepare(Part& part, LiquidCosts& costs)
     {
         const auto* drawable = part.drawable;
         part.drawable = nullptr;
@@ -187,7 +187,7 @@ namespace MWRender
         costs.poseFaces += part.count;
     }
 
-    void LiquidActors::intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
+    void LiquidTargets::intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
         const Vec& from, const Vec& to, float size, bool ignorePlayer, Hit& hit, LiquidCosts& costs)
     {
         // The scenery sweep already cut the segment off at the first blocker.

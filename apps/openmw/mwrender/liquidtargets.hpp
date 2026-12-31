@@ -1,5 +1,5 @@
-#ifndef OPENMW_MWRENDER_LIQUIDACTORS_H
-#define OPENMW_MWRENDER_LIQUIDACTORS_H
+#ifndef OPENMW_MWRENDER_LIQUIDTARGETS_H
+#define OPENMW_MWRENDER_LIQUIDTARGETS_H
 
 #include <components/liquid/trianglemesh.hpp>
 
@@ -14,10 +14,10 @@ namespace MWRender
 
     // Scratch storage is reused, but the actor roots, drawables, and skinned
     // positions are borrowed only inside a single world update.
-    class LiquidActors
+    class LiquidTargets
     {
     public:
-        LiquidActors();
+        LiquidTargets();
         void reset();
         void measure(Liquid::BufferUsage& bytes) const { bytes.add(false, mParts, mFaces, mBlocks); }
         void intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player, const Liquid::Vec& from,
