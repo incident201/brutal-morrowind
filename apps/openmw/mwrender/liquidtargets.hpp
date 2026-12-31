@@ -8,20 +8,29 @@
 
 #include "../mwphysics/raycasting.hpp"
 
+namespace MWBase
+{
+    class World;
+}
+
 namespace MWRender
 {
     struct LiquidCosts;
 
-    // Scratch storage is reused, but the actor roots, drawables, and skinned
-    // positions are borrowed only inside a single world update.
+    // All nodes and world handles are borrowed inside one update. Only a
+    // bounded copy of near-field posed triangles can survive to the next.
     class LiquidTargets
     {
     public:
         LiquidTargets();
-        void reset();
-        void measure(Liquid::BufferUsage& bytes) const { bytes.add(false, mParts, mFaces, mBlocks); }
+        void finishFrame();
+        void forget();
+        void measure(Liquid::BufferUsage& bytes) const;
+        std::span<const MWWorld::ConstPtr> looseItems(
+            const MWBase::World& world, const osg::BoundingBox& box, LiquidCosts& costs);
         void intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player, const Liquid::Vec& from,
-            const Liquid::Vec& to, float size, bool ignorePlayer, Liquid::Hit& hit, LiquidCosts& costs);
+            const Liquid::Vec& to, float size, bool ignorePlayer, const Liquid::Sweep& sweep, Liquid::SweepHit& hit,
+            LiquidCosts& costs);
 
     private:
         struct Target
@@ -39,16 +48,31 @@ namespace MWRender
             const osg::Drawable* drawable;
             osg::Matrixd matrix;
             osg::BoundingBox bounds;
+            std::uintptr_t key;
             unsigned first = 0, count = 0;
             unsigned firstBlock = 0, blockCount = 0;
+            bool tracked = false;
+        };
+        struct Previous
+        {
+            Liquid::Id owner;
+            std::uintptr_t key;
+            osg::Vec3d origin;
+            unsigned first, count, firstBlock, blockCount;
         };
         static constexpr unsigned maxParts = 512, maxFaces = 24576;
         std::array<osg::BoundingBox, 16> mRegions;
-        std::array<Target, 24> mTargets;
+        std::array<Target, 48> mTargets;
+        std::array<osg::BoundingBox, 8> mItemRegions;
+        std::array<MWWorld::ConstPtr, 24> mItems;
+        unsigned mItemRegionCount = 0, mItemCount = 0;
         unsigned mRegionCount = 0, mTargetCount = 0;
         std::vector<Part> mParts;
         std::vector<Liquid::Triangle> mFaces;
         std::vector<osg::BoundingBox> mBlocks;
+        std::vector<Previous> mHistory;
+        std::vector<Liquid::Triangle> mOldFaces;
+        std::vector<osg::BoundingBox> mOldBlocks;
 
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);

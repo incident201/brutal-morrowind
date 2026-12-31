@@ -8,6 +8,7 @@
 #include <SDL_keyboard.h>
 #include <stdexcept>
 
+#include <components/debug/debuglog.hpp>
 #include <components/esm/util.hpp>
 #include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
@@ -21,6 +22,7 @@
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/datetimemanager.hpp"
+#include "../mwworld/worldmodel.hpp"
 #include "camera.hpp"
 #include "liquidcollector.hpp"
 
@@ -30,6 +32,12 @@ namespace MWRender
     {
         using namespace Liquid;
         constexpr float meter = Constants::UnitsPerMeter;
+
+        MWWorld::Ptr resolve(Id receiver)
+        {
+            const ESM::RefNum id{ std::uint32_t(receiver), std::int32_t(receiver >> 32) };
+            return MWBase::Environment::get().getWorldModel()->getPtr(id);
+        }
 
         // All borrowed world data is scoped to one post-physics update.
         class WorldScene final : public Scene
@@ -45,7 +53,7 @@ namespace MWRender
             {
             }
 
-            ~WorldScene() override { mTargets.reset(); }
+            ~WorldScene() override { mTargets.finishFrame(); }
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
@@ -53,26 +61,43 @@ namespace MWRender
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
             {
+                return sweep(from, to, size, ignorePlayer, {});
+            }
+
+            SweepHit sweep(
+                const Vec& from, const Vec& to, float size, bool ignorePlayer, const Sweep& interval) const override
+            {
                 using namespace MWPhysics::Layers;
-                // SCENERY includes props via WORLD. Standing hulls and individual
-                // ragdoll links only nominate candidates for a posed triangle test.
-                const auto raw
-                    = size > 0 ? mCasts.castSphere(from, to, size, SCENERY) : mCasts.castRay(from, to, SCENERY);
-                Hit hit = liquidSceneryContact(raw, mWorld);
+                // Loose inventory meshes can move independently of their
+                // discrete physics poses. Use just one contact surface for
+                // them, without allowing the test to skip the wall behind.
+                std::span<const MWWorld::ConstPtr> items;
+                if (interval.dt > 0)
+                    items = mTargets.looseItems(mWorld, sweptBox(from, to, size + motionReach(interval.dt)), mCosts);
+                const auto raw = size > 0 ? mCasts.castSphere(from, to, size, SCENERY, 0xff, items)
+                                          : mCasts.castRay(from, to, SCENERY);
+                SweepHit hit{ liquidSceneryContact(raw, mWorld) };
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
                 {
                     const float z = store->getWaterLevel();
                     if (from.z() < z)
-                        return { Surface::Water, from, { 0, 0, 1 } };
+                        return { { Surface::Water, from, { 0, 0, 1 } } };
                     if (to.z() <= z && (!raw.mHit || raw.mHitPos.z() < z))
                     {
                         const float t = from.z() > z ? (from.z() - z) / (from.z() - to.z()) : 0.f;
-                        hit = { Surface::Water, from + (to - from) * t, { 0, 0, 1 } };
+                        hit = { { Surface::Water, from + (to - from) * t, { 0, 0, 1 } } };
                     }
                 }
                 const auto start = std::chrono::steady_clock::now();
-                mTargets.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, hit, mCosts);
+                mTargets.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, interval, hit, mCosts);
+                if (interval.dt > 0 && hit.surface == Surface::Prop && hit.receiver)
+                {
+                    const auto motion = mWorld.getPropMotion(resolve(hit.receiver), hit.point, interval.push);
+                    hit.impulseMass = motion.impulseMass;
+                    if (motion.pointVelocity.length2() > 0)
+                        hit.surfaceVelocity = motion.pointVelocity;
+                }
                 mCosts.poseMs
                     += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 return hit;
@@ -99,6 +124,28 @@ namespace MWRender
             LiquidTargets& mTargets;
             LiquidCosts& mCosts;
         };
+
+        void pushItems(MWBase::World& world, const Simulation& sim, LiquidCosts& costs)
+        {
+            for (const Contact& hit : sim.contacts())
+            {
+                if (hit.impulse.length2() == 0)
+                    continue;
+                const auto item = resolve(hit.receiver);
+                if (item.isEmpty() || world.getPropMotion(item, hit.point, true).impulseMass != hit.impulseMass)
+                    continue;
+                try
+                {
+                    world.applyObjectImpulse(item, hit.impulse, hit.impulseMass, hit.point);
+                    ++costs.impulses;
+                }
+                catch (const std::exception& e)
+                {
+                    ++costs.impulseErrors;
+                    Log(Debug::Warning) << "Liquid impact could not wake prop " << hit.receiver << ": " << e.what();
+                }
+            }
+        }
 
         bool available(int scan)
         {
@@ -139,6 +186,7 @@ namespace MWRender
 
     void LiquidSystem::clear()
     {
+        mTargets.forget();
         mExperiment.clear();
         mDiagnostics.reset();
         mProjection.clear();
@@ -148,6 +196,7 @@ namespace MWRender
 
     void LiquidSystem::removeCell(const MWWorld::CellStore& store)
     {
+        mTargets.forget();
         if (mExperiment.idle() || !store.isExterior())
             return;
         const auto location = store.getCell()->getExteriorCellLocation();
@@ -188,6 +237,7 @@ namespace MWRender
             mDiagnostics.hide();
         if (args == "clear")
         {
+            mTargets.forget();
             mDiagnostics.reset();
             mRecentCost = 0;
         }
@@ -240,6 +290,7 @@ namespace MWRender
             = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
         if (paused || !(dt > 0) || mExperiment.idle())
         {
+            mTargets.forget();
             if (mDiagnostics.tracing() || mExperiment.overlay())
                 mDiagnostics.frame(frame, paused ? 0 : dt, paused,
                     MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTimeScale(),
@@ -255,34 +306,40 @@ namespace MWRender
             clear();
             return;
         }
-        const WorldScene scene(world, player, mTargets, costs);
         const auto aim = view(camera, nearClip);
-        const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
         auto& sim = mExperiment.simulation();
-        const double queries = sim.counters().queryMs;
-        costs.simulation = elapsed(start) - queries;
-        if (!feedback.empty())
-            MWBase::Environment::get().getWindowManager()->printToConsole(
-                feedback, MWBase::WindowManager::sConsoleColor_Info);
-        if (sim.options.render)
         {
-            if (sim.options.decals)
+            const WorldScene scene(world, player, mTargets, costs);
+            const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
+            const double queries = sim.counters().queryMs;
+            costs.simulation = elapsed(start) - queries;
+            if (!feedback.empty())
+                MWBase::Environment::get().getWindowManager()->printToConsole(
+                    feedback, MWBase::WindowManager::sConsoleColor_Info);
+            if (sim.options.render)
             {
-                const auto before = Clock::now();
-                LiquidCollector collector(scene, sim.counters());
-                mProjection.update(sim, collector);
-                costs.probes = collector.probes;
-                costs.jointRays = collector.jointRays;
-                costs.meshLimits = collector.limits;
-                costs.projection = elapsed(before);
+                if (sim.options.decals)
+                {
+                    const auto before = Clock::now();
+                    LiquidCollector collector(scene, sim.counters());
+                    mProjection.update(sim, collector);
+                    costs.probes = collector.probes;
+                    costs.jointRays = collector.jointRays;
+                    costs.meshLimits = collector.limits;
+                    costs.projection = elapsed(before);
+                }
+                mRenderer.publish(sim, mProjection,
+                    { aim.eye, aim.direction, aim.right, viewport.projection, viewport.height, nearClip,
+                        viewport.farClip });
+                costs.projection += mRenderer.stats().wetMs;
             }
-            mRenderer.publish(sim, mProjection,
-                { aim.eye, aim.direction, aim.right, viewport.projection, viewport.height, nearClip,
-                    viewport.farClip });
-            costs.projection += mRenderer.stats().wetMs;
+            else
+                mRenderer.hide();
         }
-        else
-            mRenderer.hide();
+        // No world mutation while borrowing scene nodes, traversing cells
+        // or holding any Jolt read locks. This runs on the world thread.
+        if (sim.options.push && sim.counters().pushes)
+            pushItems(world, sim, costs);
         costs.total = elapsed(start);
         mRecentCost = std::lerp(mRecentCost, std::min(5., costs.total), .1);
         mDiagnostics.frame(frame, dt, false, world.getTimeManager()->getSimulationTimeScale(), aim, mExperiment,

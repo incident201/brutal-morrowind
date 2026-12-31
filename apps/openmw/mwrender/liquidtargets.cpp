@@ -7,12 +7,16 @@
 #include <osg/Switch>
 #include <osg/TriangleFunctor>
 
+#include <components/esm/util.hpp>
 #include <components/misc/constants.hpp>
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 
+#include "../mwbase/world.hpp"
+#include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 #include "liquiddiagnostics.hpp"
 #include "vismask.hpp"
 
@@ -22,6 +26,26 @@ namespace MWRender
     {
         using namespace Liquid;
         constexpr float meter = Constants::UnitsPerMeter;
+
+        Id receiver(const MWWorld::ConstPtr& ptr)
+        {
+            const auto ref = ptr.getCellRef().getRefNum();
+            return (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
+        }
+
+        bool near(const osg::BoundingSphere& sphere, const osg::BoundingBox& box)
+        {
+            if (!sphere.valid())
+                return true;
+            float distance2 = 0;
+            for (int i = 0; i < 3; ++i)
+            {
+                const float c = sphere.center()[i];
+                const float d = c - std::clamp(c, box._min[i], box._max[i]);
+                distance2 += d * d;
+            }
+            return distance2 <= sphere.radius2();
+        }
 
         // Transform directions relative to the part's translation. At the
         // edge of a large world even 1 cm can be less than a float ULP.
@@ -45,16 +69,104 @@ namespace MWRender
         mParts.reserve(maxParts);
         mFaces.reserve(maxFaces);
         mBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
+        mHistory.reserve(maxParts);
+        mOldFaces.reserve(maxFaces);
+        mOldBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
     }
 
-    void LiquidTargets::reset()
+    void LiquidTargets::measure(BufferUsage& bytes) const
     {
-        for (unsigned i = 0; i < mTargetCount; ++i)
-            mTargets[i].root = nullptr;
+        bytes.add(false, mParts, mFaces, mBlocks, mHistory, mOldFaces, mOldBlocks);
+    }
+
+    void LiquidTargets::forget()
+    {
+        mHistory.clear();
+        mOldFaces.clear();
+        mOldBlocks.clear();
+    }
+
+    void LiquidTargets::finishFrame()
+    {
+        forget();
+        for (auto& target : std::span(mTargets).first(mTargetCount))
+        {
+            for (auto& part : std::span(mParts).subspan(target.first, target.count))
+                if (part.tracked)
+                    mHistory.push_back({ target.id, part.key, part.matrix.getTrans(), part.first, part.count,
+                        part.firstBlock, part.blockCount });
+            target.root = nullptr;
+        }
+        if (!mHistory.empty())
+        {
+            mFaces.swap(mOldFaces);
+            mBlocks.swap(mOldBlocks);
+        }
+        for (auto& item : std::span(mItems).first(mItemCount))
+            item = {};
+        mItemCount = mItemRegionCount = 0;
         mRegionCount = mTargetCount = 0;
         mParts.clear();
         mFaces.clear();
         mBlocks.clear();
+    }
+
+    std::span<const MWWorld::ConstPtr> LiquidTargets::looseItems(
+        const MWBase::World& world, const osg::BoundingBox& box, LiquidCosts& costs)
+    {
+        const auto found = [&]() { return std::span(mItems).first(mItemCount); };
+        for (const auto& region : std::span(mItemRegions).first(mItemRegionCount))
+            if (region.contains(box._min) && region.contains(box._max))
+                return found();
+        if (mItemRegionCount == mItemRegions.size())
+        {
+            ++costs.poseLimit;
+            return found();
+        }
+
+        // Most inventory items have no Jolt body until the first impulse.
+        // Restrict the read-only search to cells along the bulk trajectory.
+        // Rays, secondary spray and film probes never perform this search.
+        ++costs.itemQueries;
+        const Vec margin = Vec(1, 1, 1) * (.35f * meter);
+        const osg::BoundingBox region(box._min - margin, box._max + margin);
+        mItemRegions[mItemRegionCount++] = region;
+        constexpr float maxPivot = 2 * meter;
+        const Vec padding(maxPivot, maxPivot, maxPivot);
+        const osg::BoundingBox pivots(region._min - padding, region._max + padding);
+        for (const auto* cell : world.getActiveCells())
+        {
+            if (cell->getCell()->isExterior())
+            {
+                const auto location = cell->getCell()->getExteriorCellLocation();
+                const auto p = ESM::indexToPosition(location);
+                const auto width = ESM::getCellSize(location.mWorldspace);
+                if (p.x() > pivots.xMax() || p.y() > pivots.yMax() || p.x() + width < pivots.xMin()
+                    || p.y() + width < pivots.yMin())
+                    continue;
+            }
+            if (mItemCount == mItems.size() || mTargetCount == mTargets.size())
+                break;
+            cell->forEachConst([&](const MWWorld::ConstPtr& item) {
+                const auto& data = item.getRefData();
+                if (!pivots.contains(data.getPosition().asVec3()) || !data.isEnabled() || !item.getClass().isItem(item))
+                    return true;
+                const auto* node = data.getBaseNode();
+                if (!node || !node->getNodeMask() || !near(node->getBound(), region)
+                    || std::ranges::find(found(), item) != found().end())
+                    return true;
+                if (mItemCount == mItems.size() || mTargetCount == mTargets.size())
+                {
+                    ++costs.poseLimit;
+                    return false;
+                }
+                mItems[mItemCount++] = item;
+                mTargets[mTargetCount++] = { node, receiver(item), Surface::Prop, false };
+                ++costs.itemCandidates;
+                return true;
+            });
+        }
+        return found();
     }
 
     void LiquidTargets::gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
@@ -92,10 +204,8 @@ namespace MWRender
                 ++costs.poseLimit;
                 break;
             }
-            const auto ref = actor.getCellRef().getRefNum();
-            const auto id = (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
             mTargets[mTargetCount++]
-                = { node, id, candidate.ragdoll ? Surface::Ragdoll : Surface::Actor, actor == player };
+                = { node, receiver(actor), candidate.ragdoll ? Surface::Ragdoll : Surface::Actor, actor == player };
         }
     }
 
@@ -107,14 +217,19 @@ namespace MWRender
             return;
         }
         ++costs.poseNodes;
-        if (!(node.getNodeMask() & (Mask_Actor | Mask_Player | Mask_ActorPickOnly | Mask_Object | Mask_Scene)))
+        // Batched rigid objects keep their source mesh under the same
+        // pick-only mask used by the grab and melee intersection visitors.
+        if (!(node.getNodeMask()
+                & (Mask_Actor | Mask_Player | Mask_ActorPickOnly | Mask_Object | Mask_ObjectPickOnly | Mask_Static
+                    | Mask_Scene)))
             return;
         if (const auto* drawable = node.asDrawable())
         {
             const auto& box = drawable->getBoundingBox();
             if (!box.valid())
                 return;
-            mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix) });
+            mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix),
+                reinterpret_cast<std::uintptr_t>(drawable) });
             return;
         }
         const auto* group = node.asGroup();
@@ -188,42 +303,36 @@ namespace MWRender
     }
 
     void LiquidTargets::intersect(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
-        const Vec& from, const Vec& to, float size, bool ignorePlayer, Hit& hit, LiquidCosts& costs)
+        const Vec& from, const Vec& to, float size, bool ignorePlayer, const Sweep& sweep, SweepHit& hit,
+        LiquidCosts& costs)
     {
-        // The scenery sweep already cut the segment off at the first blocker.
         const Vec delta = to - from;
         const float length2 = delta.length2();
-        if (length2 < 1e-8f || hit.surface == Surface::Invalid || hit.surface == Surface::Budget)
+        const bool moving = sweep.dt > 0;
+        if ((size <= 0 && length2 < 1e-8f) || hit.surface == Surface::Invalid || hit.surface == Surface::Budget)
             return;
+        // A scenery hit limits the search, even if a moving target behind
+        // it was closer to the sphere during the previous animation pose.
         float fraction = hit.surface == Surface::None
             ? 1.f
-            : std::clamp(((hit.point + hit.normal * size - from) * delta) / length2, 0.f, 1.f);
+            : std::clamp(((hit.point + hit.normal * size - from) * delta) / std::max(1e-10f, length2), 0.f, 1.f);
         if (fraction <= 0)
             return;
-        const auto box = sweptBox(from, from + delta * fraction, size + .05f);
+        const auto box = sweptBox(from, from + delta * fraction, size + .05f + (moving ? motionReach(sweep.dt) : 0));
         gather(world, player, box, costs);
         bool collided = false;
         for (auto& target : std::span(mTargets).first(mTargetCount))
         {
-            if (target.player && ignorePlayer)
+            if ((target.player && ignorePlayer) || (target.type == Surface::Prop && !moving)
+                || std::ranges::find(sweep.ignored, target.id) != sweep.ignored.end())
                 continue;
             if (!target.prepared)
             {
                 // A post-simulation ragdoll can lie outside an old skeletal
                 // cull bound. Always derive its extent from the posed pieces.
-                if (target.type != Surface::Ragdoll && target.root->isCullingActive())
-                {
-                    const auto& sphere = target.root->getBound();
-                    float distance2 = 0;
-                    for (int i = 0; i < 3; ++i)
-                    {
-                        const float c = sphere.center()[i];
-                        const float d = c - std::clamp(c, box._min[i], box._max[i]);
-                        distance2 += d * d;
-                    }
-                    if (sphere.valid() && distance2 > sphere.radius2())
-                        continue;
-                }
+                if (target.type != Surface::Ragdoll && target.root->isCullingActive()
+                    && !near(target.root->getBound(), box))
+                    continue;
                 target.first = mParts.size();
                 visit(*target.root, osg::Matrixd::identity(), costs);
                 target.count = mParts.size() - target.first;
@@ -253,11 +362,30 @@ namespace MWRender
                 const auto blocks = std::span(mBlocks).subspan(part.firstBlock, part.blockCount);
                 const auto origin = part.matrix.getTrans();
                 const Vec start = osg::Vec3d(from) - origin;
-                const auto contact = intersectMesh(faces, start, start + delta, size, blocks, &costs.poseChecks);
+                auto previous = mHistory.end();
+                if (moving)
+                {
+                    part.tracked = true;
+                    previous = std::ranges::find_if(mHistory, [&](const Previous& p) {
+                        return p.owner == target.id && p.key == part.key && p.count == part.count;
+                    });
+                }
+                std::optional<Intersection> contact;
+                if (previous != mHistory.end())
+                {
+                    const MeshPose old{ std::span(mOldFaces).subspan(previous->first, previous->count),
+                        std::span(mOldBlocks).subspan(previous->firstBlock, previous->blockCount) };
+                    contact = intersectMovingMesh(old, { faces, blocks }, previous->origin - origin, start,
+                        start + delta, size, sweep, &costs.poseChecks);
+                    ++costs.movingParts;
+                }
+                else
+                    contact = intersectMesh(faces, start, start + delta, size, blocks, &costs.poseChecks);
                 if (contact && contact->fraction <= fraction)
                 {
                     fraction = contact->fraction;
-                    hit = { target.type, Vec(origin + osg::Vec3d(contact->point)), contact->normal, target.id };
+                    hit = { { target.type, Vec(origin + osg::Vec3d(contact->point)), contact->normal, target.id },
+                        contact->velocity, 0, moving ? fraction : -1.f };
                     collided = true;
                 }
             }
