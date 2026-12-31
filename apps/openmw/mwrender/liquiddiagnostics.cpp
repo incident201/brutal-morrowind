@@ -60,7 +60,8 @@ namespace MWRender
             "pose_candidates,indices,peak_indices,debug_lines,debug_bytes,debug_limit,trace_limit,active_kb,reserved_"
             "kb,profiles,profile_bytes,lenses,lens_pixels,lens_limit,joint_rays,wraps,beads,drips,dripped_ml,bead_"
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
-            "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml");
+            "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
+            "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -108,12 +109,12 @@ namespace MWRender
         if (!label)
         {
             auto* panel = gui->createWidget<MyGUI::Widget>(
-                "BlackBG", { 16, 44, 535, 104 }, MyGUI::Align::Default, "Notification", panelName);
+                "BlackBG", { 16, 44, 535, 128 }, MyGUI::Align::Default, "Notification", panelName);
             panel->setNeedMouseFocus(false);
             panel->setNeedKeyFocus(false);
             panel->setAlpha(.82f);
             label = panel->createWidget<MyGUI::TextBox>(
-                "SandBrightText", { 10, 4, 516, 96 }, MyGUI::Align::Default, textName);
+                "SandBrightText", { 10, 4, 516, 120 }, MyGUI::Align::Default, textName);
             label->setNeedMouseFocus(false);
             label->setNeedKeyFocus(false);
             label->setTextAlign(MyGUI::Align::Left | MyGUI::Align::Top);
@@ -121,6 +122,7 @@ namespace MWRender
         mShowing = true;
         mLastOverlay = Clock::now();
         const auto& s = experiment.simulation();
+        const auto water = s.inventory();
         const auto& c = s.counters();
         const auto& p = projection.stats();
         const auto limits = c.sphereLimit + c.rayLimit + c.supportLimit + c.dropLimit + c.fineLimit + c.mistLimit
@@ -130,11 +132,12 @@ namespace MWRender
             std::format("Liquid  {}   {:.2f}x    {} sources   {} drops   {} spray\n"
                         "{} pools / {} marks   {} decals   {} batches   {}\n"
                         "CPU {:.3f} ms   Jolt {:.3f} ms   surfaces {:.3f} ms\n"
-                        "{} rays / {} sweeps   queue {}   limits {}   max {:.2f} ms",
+                        "{} rays / {} sweeps   queue {}   limits {}   max {:.2f} ms\n"
+                        "{:.1f} ml in   {:.1f} flying   {:.1f} wet   {:.1f} gone",
                 experiment.name(), scale, s.sources().size(), s.drops().size(), s.fine().size() + s.mist().size(),
                 s.patches().size(), s.marks().size(), projection.decals().size(), r.batches,
                 r.instanced ? "instanced" : "quads", mCosts.total, c.queryMs, mCosts.projection, c.rays, c.spheres,
-                p.queued, limits, mPeakMs));
+                p.queued, limits, mPeakMs, c.emitted, water.airborne, water.surface(), c.dried + c.dispersed));
     }
 
     void LiquidDiagnostics::frame(unsigned frame, float dt, bool paused, float scale, const Liquid::Aim& a,
@@ -180,16 +183,17 @@ namespace MWRender
                 oldest = std::max(oldest, s.time() - patch.wetted);
             }
             const auto& hits = c.hits;
+            const auto water = s.inventory();
             const bool tick = !paused && costs.total > 0;
             row(mFrames, frame, wall, interval, s.time(), dt, paused, scale, e.name(), unsigned(o.quality), e.seed(),
                 flags, a.eye.x(), a.eye.y(), a.eye.z(), a.direction.x(), a.direction.y(), a.direction.z(),
                 s.sources().size(), e.pending(), k[0], k[1], k[2], k[3], generation[1], generation[2], s.fine().size(),
                 s.mist().size(), s.links().size(), s.crowns().size(), c.splits, c.broken, s.patches().size(),
-                s.marks().size(), moving, samples, oldest, c.emitted, s.flying(), c.deposited, c.transferred, c.dried,
-                c.dispersed, c.rejected, tick ? c.spheres : 0, tick ? c.rays : 0, tick ? c.support : 0, costs.probes,
-                tick ? s.contacts().size() : 0, hits[1], hits[2], hits[3], hits[4], hits[5], hits[6], hits[7],
-                c.invalid, c.merged, c.evicted, c.skippedMarks, c.edges, projection.decals().size(), p.queued, p.oldest,
-                tick ? p.areas : 0, tick ? p.cached : 0, tick ? p.collected : 0, tick ? p.projected : 0,
+                s.marks().size(), moving, samples, oldest, c.emitted, water.airborne, c.deposited, c.transferred,
+                c.dried, c.dispersed, c.rejected, tick ? c.spheres : 0, tick ? c.rays : 0, tick ? c.support : 0,
+                costs.probes, tick ? s.contacts().size() : 0, hits[1], hits[2], hits[3], hits[4], hits[5], hits[6],
+                hits[7], c.invalid, c.merged, c.evicted, c.skippedMarks, c.edges, projection.decals().size(), p.queued,
+                p.oldest, tick ? p.areas : 0, tick ? p.cached : 0, tick ? p.collected : 0, tick ? p.projected : 0,
                 projection.vertices().size(), p.skipped, p.stale, r.instanced, r.drops, r.billboards, r.triangles,
                 r.batches, tick ? r.dropBytes : 0, tick ? r.sprayBytes : 0, tick ? r.sheetBytes : 0,
                 tick ? r.wetBytes : 0, mOnMs, costs.simulation, tick ? c.queryMs : 0, tick ? r.geometryMs : 0,
@@ -204,7 +208,9 @@ namespace MWRender
                 r.profiles, tick ? r.profileBytes : 0, r.lenses, r.lensPixels, r.lensLimit, costs.jointRays, c.wraps,
                 s.beads().size(), c.drips, c.dripped, c.beadLimit, tracked, c.dislodged, r.caps, c.cuts, c.passed,
                 c.pushes, c.carried, costs.itemQueries, costs.itemCandidates, costs.movingParts, costs.impulses,
-                costs.impulseErrors, tick ? s.supportMotions().size() : 0, strands, c.tipped);
+                costs.impulseErrors, tick ? s.supportMotions().size() : 0, strands, c.tipped, c.coalesced, water.pools,
+                water.marks, water.pending, water.attached, c.lost(Liquid::Loss::Mist), c.lost(Liquid::Loss::Budget),
+                c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue));
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

@@ -454,6 +454,7 @@ namespace
             }
         }
         EXPECT_EQ(carried, Limits::primaryReserve);
+        EXPECT_EQ(s.counters().coalesced, carried);
         EXPECT_NEAR(s.counters().emitted, s.flying() + s.counters().dispersed, .1);
     }
 

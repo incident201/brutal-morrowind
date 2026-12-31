@@ -184,6 +184,7 @@ namespace Liquid
     {
         const auto& s = mSimulation;
         const auto& c = s.counters();
+        const auto water = s.inventory();
         std::string result = std::format(
             "{} drops, {} spray, {} mist, {} links, {} crowns, {} sources, {} pending\n"
             "{} pools / {} marks, {} merged / {} evicted, {} flow samples\n"
@@ -191,8 +192,8 @@ namespace Liquid
             "{} spheres, {} rays ({} support), {:.3f} ms, {} query limits\n"
             "Contacts (static / terrain / door / prop / actor / ragdoll / water / invalid)",
             s.drops().size(), s.fine().size(), s.mist().size(), s.links().size(), s.crowns().size(), s.sources().size(),
-            pending(), s.patches().size(), s.marks().size(), c.merged, c.evicted, c.flowSamples, c.emitted, s.flying(),
-            c.deposited, c.dried, c.dispersed, c.rejected, c.spheres, c.rays, c.support, c.queryMs,
+            pending(), s.patches().size(), s.marks().size(), c.merged, c.evicted, c.flowSamples, c.emitted,
+            water.airborne, water.surface(), c.dried, c.dispersed, c.rejected, c.spheres, c.rays, c.support, c.queryMs,
             c.sphereLimit + c.rayLimit + c.supportLimit);
         for (std::size_t i = 1; i <= static_cast<unsigned>(Surface::Invalid); ++i)
             result += std::format(" {}", c.hits[i]);
@@ -200,6 +201,13 @@ namespace Liquid
             s.beads().size(), c.drips, c.dripped, c.beadLimit);
         result += std::format(
             "\n{} edge cuts ({:.1f} ml passed), {} pushes ({:.1f} ml carried)", c.cuts, c.passed, c.pushes, c.carried);
+        result += std::format(
+            "\nSurface ml   {:.2f} pools (incl. {:.2f} hanging), {:.2f} marks, {:.2f} pending"
+            "\nLoss ml   {:.2f} mist, {:.2f} limits, {:.2f} removed, {:.2f} residue"
+            "\nBalance error {:.6f} ml, {} coalesced splashes",
+            water.pools, water.attached, water.marks, water.pending, c.lost(Loss::Mist), c.lost(Loss::Budget),
+            c.lost(Loss::Removed), c.lost(Loss::Residue), water.total() + c.dried + c.dispersed - c.emitted,
+            c.coalesced);
         return result;
     }
 

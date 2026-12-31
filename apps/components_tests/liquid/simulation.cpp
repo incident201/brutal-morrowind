@@ -144,7 +144,19 @@ namespace
     void balanced(const Simulation& s)
     {
         const auto& c = s.counters();
-        EXPECT_NEAR(c.emitted, s.flying() + c.dispersed + c.deposited + c.dried, .001 + c.emitted * 1.e-6);
+        const auto water = s.inventory();
+        const double tolerance = 1.e-6 + c.emitted * 1.e-10;
+        EXPECT_LE(water.attached, water.pools + tolerance);
+        EXPECT_NEAR(c.deposited, water.surface(), tolerance);
+        EXPECT_LE(water.total(), c.emitted + tolerance);
+        double losses = 0;
+        for (const auto loss : c.losses)
+        {
+            EXPECT_GE(loss, 0);
+            losses += loss;
+        }
+        EXPECT_NEAR(c.dispersed, losses, tolerance);
+        EXPECT_NEAR(c.emitted, water.total() + losses + c.dried, tolerance);
         EXPECT_LE(c.spheres, Limits::spheres);
         EXPECT_LE(c.rays, Limits::rays);
         EXPECT_LE(s.drops().size(), Limits::drops);
@@ -152,6 +164,54 @@ namespace
         EXPECT_LE(s.fine().size(), Limits::fine);
         EXPECT_LE(s.crowns().size(), Limits::crowns);
         EXPECT_LE(s.links().size(), Limits::links);
+    }
+
+    TEST(Liquid, InventoryCountsLiveOwnersOnceAcrossRefillsPressureAndDrying)
+    {
+        for (auto material : { "water", "oil", "viscous" })
+            for (auto quality : { Quality::Auto, Quality::High, Quality::Low })
+                for (int fps : { 24, 60, 144 })
+                {
+                    SCOPED_TRACE(material);
+                    SCOPED_TRACE(fps);
+                    Simulation s;
+                    s.options.quality = quality;
+                    s.beginFrame();
+                    auto e = shot(Shape::Burst, material);
+                    e.volume = 10000;
+                    s.emit(e);
+                    ASSERT_GT(s.inventory().pending, 0);
+                    balanced(s);
+                    e.shape = Shape::Blob;
+                    e.volume = 683.174f;
+                    e.velocity = { 0, 0, -6 * meter };
+                    s.emit(e);
+                    e.shape = Shape::Stream;
+                    e.volume = 741.3125f;
+                    ASSERT_NE(s.start(e), 0);
+                    for (int i = 0; i < fps * 2; ++i)
+                    {
+                        if (i == fps)
+                            s.stop();
+                        s.advance(Plane{}, 1.f / fps);
+                        balanced(s);
+                        ASSERT_EQ(s.inventory().pending, 0);
+                        s.beginFrame({}, i % 8 ? .8 : .3);
+                    }
+                    ASSERT_GT(s.inventory().pools, 0);
+                    ASSERT_NE(s.counters().merged, 0);
+                    s.unload(.2f * meter, -meter, 40 * meter, meter);
+                    balanced(s);
+                    for (int i = 0; i < 300 && !s.empty(); ++i)
+                    {
+                        s.beginFrame();
+                        s.advance(Plane{}, .15f);
+                        balanced(s);
+                    }
+                    EXPECT_TRUE(s.empty());
+                    EXPECT_EQ(s.inventory().total(), 0);
+                    EXPECT_GT(s.counters().dried, 0);
+                }
     }
 
     TEST(Liquid, StraightSprayKeepsItsRayBudgetAcrossLongFrames)

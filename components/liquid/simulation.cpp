@@ -125,6 +125,23 @@ namespace Liquid
         return volume;
     }
 
+    Inventory Simulation::inventory() const
+    {
+        // Only requested by diagnostics. Count actual owners rather than
+        // rebuilding the result from event totals or projected geometry.
+        Inventory result;
+        result.airborne = flying();
+        for (const auto& p : mPatches)
+            result.pools += p.volume;
+        for (const auto& p : mMarks)
+            result.marks += p.volume;
+        for (const auto& d : mDeposits)
+            result.pending += d.contact.volume;
+        for (const auto& d : mBeads)
+            result.attached += d.volume;
+        return result;
+    }
+
     const Drop* Simulation::find(Id id) const
     {
         // IDs are monotonic and compaction is stable. A recycled slot cannot revive an old link.
@@ -595,7 +612,7 @@ namespace Liquid
                 link(d.id, *child, false);
         }
         else
-            mCounters.dispersed += tail.volume;
+            mCounters.disperse(tail.volume, Loss::Budget);
     }
 
     bool Simulation::partition(const Scene& scene, Drop& d, Contact& c, const Vec& centre, float elapsed)
@@ -734,7 +751,11 @@ namespace Liquid
                     ? SweepHit{}
                     : query(scene, from, to, size, d.ignorePlayer && d.age < .15f, sweep);
                 if (h.surface == Surface::Budget)
+                {
+                    mCounters.disperse(d.volume, Loss::Budget);
+                    d.volume = 0;
                     return false;
+                }
                 if (h.surface != Surface::None)
                 {
                     ++mCounters.hits[static_cast<unsigned>(h.surface)];
@@ -817,7 +838,8 @@ namespace Liquid
                     continue;
                 if (!move(scene, d, dt))
                 {
-                    mCounters.dispersed += d.volume;
+                    if (d.volume > 0)
+                        mCounters.disperse(d.volume, Loss::Removed);
                     d.volume = 0;
                 }
             }

@@ -432,9 +432,34 @@ namespace Liquid
         bool folded() const { return foldNormal.length2() > .5f; }
     };
 
+    // Independent inventory of live owners. A hanging tip still belongs
+    // to its pool. A pending deposit belongs to neither a drop nor a pool.
+    struct Inventory
+    {
+        double airborne = 0, pools = 0, marks = 0, pending = 0, attached = 0;
+        double surface() const { return pools + marks + pending; }
+        double total() const { return airborne + surface(); }
+    };
+
+    enum class Loss
+    {
+        Mist,
+        Budget,
+        Removed,
+        Residue,
+        Count
+    };
+
     struct Counters : QueryBudget
     {
         double emitted = 0, dispersed = 0, rejected = 0, deposited = 0, dried = 0, transferred = 0;
+        std::array<double, static_cast<unsigned>(Loss::Count)> losses{};
+        void disperse(double volume, Loss reason)
+        {
+            dispersed += volume;
+            losses[static_cast<unsigned>(reason)] += volume;
+        }
+        double lost(Loss reason) const { return losses[static_cast<unsigned>(reason)]; }
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
         unsigned dropLimit = 0, fineLimit = 0, mistLimit = 0;
         unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
@@ -480,6 +505,7 @@ namespace Liquid
         const Drop* find(Id id) const;
         const Counters& counters() const { return mCounters; }
         double flying() const;
+        Inventory inventory() const;
         void measure(BufferUsage& bytes) const;
         Options options;
 

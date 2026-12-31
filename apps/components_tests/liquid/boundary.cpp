@@ -91,7 +91,11 @@ namespace
         ASSERT_LE(c.rays, Limits::rays);
         ASSERT_LE(s.drops().size(), Limits::drops);
         ASSERT_LE(s.wettings().size(), Limits::changes);
-        ASSERT_NEAR(s.flying() + c.deposited + c.dried + c.dispersed, c.emitted, .001 + c.emitted * 1.e-6);
+        const auto water = s.inventory();
+        ASSERT_LE(water.attached, water.pools + .00001);
+        ASSERT_LE(water.total(), c.emitted + .00001);
+        ASSERT_NEAR(water.surface(), c.deposited, .00001);
+        ASSERT_NEAR(water.total() + c.dried + c.dispersed, c.emitted, .00001);
     }
 
     TEST(LiquidBoundary, InsideCornerRotatesTheFlowOntoTheFloorAndResumesOnItsOwnReceiver)

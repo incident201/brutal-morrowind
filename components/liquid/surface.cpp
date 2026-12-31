@@ -142,14 +142,14 @@ namespace Liquid
         const auto& c = d.contact;
         const auto& m = *d.material;
         const float size = sizeFor(c.volume, m, d.small);
-        const auto discard = [&](double amount) {
+        const auto discard = [&](double amount, Loss reason = Loss::Budget) {
             mCounters.deposited -= amount;
-            mCounters.dispersed += amount;
+            mCounters.disperse(amount, reason);
         };
         const auto pose = c.surface == Surface::Prop ? scene.supportPose(c) : std::nullopt;
         if (c.surface == Surface::Prop && !pose)
         {
-            discard(c.volume);
+            discard(c.volume, Loss::Removed);
             return;
         }
         // Thin out only low-volume secondary marks under sustained load.
@@ -514,7 +514,7 @@ namespace Liquid
                 }
             }
             mCounters.deposited -= p.volume;
-            mCounters.dispersed += p.volume;
+            mCounters.disperse(p.volume, Loss::Removed);
             ++mCounters.dislodged;
             ++mRetired;
             return true;
@@ -580,14 +580,14 @@ namespace Liquid
         const auto remove = [&](double volume) {
             ++mRetired;
             mCounters.deposited -= volume;
-            mCounters.dispersed += volume;
+            mCounters.disperse(volume, Loss::Removed);
             return true;
         };
         std::erase_if(mSources, [&](const Source& s) { return inside(s.emission.position); });
         std::erase_if(mDrops, [&](const Drop& d) {
             if (!inside(d.position))
                 return false;
-            mCounters.dispersed += d.volume;
+            mCounters.disperse(d.volume, Loss::Removed);
             return true;
         });
         std::erase_if(mLinks, [&](const Link& l) { return !find(l.first) || !find(l.second); });

@@ -100,7 +100,8 @@ namespace Liquid
                 break;
             remaining = drop.remaining;
         }
-        mCounters.dispersed += remaining;
+        if (remaining > 0)
+            mCounters.disperse(remaining, Loss::Budget);
     }
 
     void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density, float rim)
@@ -483,6 +484,7 @@ namespace Liquid
         // Approximately 55/30/15 at a strong, normal impact with the reference
         // material. An unavailable child stays in the local deposit.
         float remaining = c.volume;
+        const auto limitBefore = mCounters.dropLimit;
         const bool canSplit = options.secondary && parent.generation < Limits::generations;
         const bool runoff = c.transient && canSplit && c.volume >= 5;
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
@@ -496,7 +498,7 @@ namespace Liquid
             const Portion mist(remaining, sprayVolume * .33f);
             float available = sprayVolume - mist.taken;
             remaining = mist.remaining;
-            mCounters.dispersed += mist.taken;
+            mCounters.disperse(mist.taken, Loss::Mist);
             // On a short fall, the fast thin rim sends a few finer drops
             // clear of the incoming body. Subdivide the same mass, leaving
             // jets, secondary landings and high-speed throws unchanged.
@@ -556,7 +558,10 @@ namespace Liquid
                 return;
             }
             ++mCounters.depositLimit;
+            mCounters.disperse(remaining, Loss::Budget);
+            return;
         }
-        mCounters.dispersed += remaining;
+        if (remaining > 0)
+            mCounters.disperse(remaining, mCounters.dropLimit > limitBefore ? Loss::Budget : Loss::Residue);
     }
 }
