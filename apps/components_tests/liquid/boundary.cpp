@@ -168,4 +168,122 @@ namespace
                 EXPECT_GE(p.end().z(), -.001f);
         }
     }
+
+    TEST(LiquidBoundary, ALevelFootprintCanFeedBothFacesOfAStepWithoutSpray)
+    {
+        for (const int hz : { 30, 60, 120 })
+        {
+            Course scene;
+            scene.face(-1, 0, 0, 0);
+            scene.face(0, 0, 0, -.2f);
+            scene.face(0, -.2f, 1, -.2f);
+            Simulation s;
+            s.options.secondary = s.options.render = s.options.decals = false;
+            s.emit(scene.spill(-.085f, 0));
+            bool vertical = false, horizontal = false;
+            for (int i = 0; i < 2 * hz; ++i)
+            {
+                tick(s, scene, 1.f / hz);
+                for (const auto& w : s.wettings())
+                {
+                    if (!w.index)
+                        continue;
+                    if (w.spot.normal.x() > .99f)
+                    {
+                        vertical = true;
+                        EXPECT_NEAR(w.from.x(), 0, .01f);
+                        EXPECT_NEAR(w.spot.point.x(), 0, .01f);
+                        EXPECT_LE(w.spot.point.z(), w.from.z());
+                    }
+                    if (w.spot.normal.z() > .99f && w.spot.point.z() < -.19f * meter)
+                    {
+                        horizontal = true;
+                        EXPECT_TRUE(vertical);
+                        EXPECT_GE(w.from.x(), -.01f);
+                        EXPECT_NEAR(w.from.z(), -.2f * meter, .01f);
+                    }
+                }
+                s.beginFrame();
+            }
+            EXPECT_TRUE(vertical);
+            EXPECT_TRUE(horizontal);
+        }
+    }
+
+    TEST(LiquidBoundary, AFlatPoolMustActuallyReachTheLedge)
+    {
+        for (const float distance : { .105f, .4f })
+        {
+            Course scene;
+            scene.face(-1, 0, 0, 0);
+            scene.face(0, 0, 0, -1);
+            Simulation s;
+            s.options.secondary = false;
+            s.emit(scene.spill(-distance, 0));
+            for (int i = 0; i < 100; ++i)
+            {
+                tick(s, scene, .02f);
+                s.beginFrame();
+            }
+            ASSERT_FALSE(s.patches().empty());
+            const auto& p = s.patches().front();
+            if (distance < .2f)
+                EXPECT_LT(p.end().z(), -.2f * meter);
+            else
+                EXPECT_EQ(p.end(), p.point);
+        }
+    }
+
+    TEST(LiquidBoundary, FoldUsesTheSameCoordinatesOnEitherSideOfTheCrease)
+    {
+        Course scene;
+        scene.origin = { 47400, -406610, 217 };
+        scene.face(-1, 0, 0, 0);
+        scene.face(0, 0, 0, -.2f);
+        Simulation s;
+        s.options.secondary = false;
+        Projection projection;
+        auto e = scene.spill(-.085f, 0);
+        e.seed = 407;
+        s.emit(e);
+        tick(s, scene, .02f, &projection);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_DOUBLE_EQ(s.counters().deposited, 500);
+        auto verify = [&]() {
+            const auto decals = projection.decals();
+            ASSERT_GE(decals.size(), 2u);
+            const auto& a = decals[0];
+            const auto& b = decals[1];
+            ASSERT_TRUE(a.pool() && b.pool());
+            EXPECT_EQ(a.wetting.spot.id, b.wetting.spot.id);
+            EXPECT_EQ(a.radius(), b.radius());
+            EXPECT_EQ(a.phase(), b.phase());
+            EXPECT_GT(b.normal.x(), .99f);
+            EXPECT_NEAR(b.centre.z(), scene.origin.z() + .085f * meter, .02f);
+            for (float dy : { -4.f, 0.f, 4.f })
+            {
+                const auto point = scene.origin + Vec(0, dy, 0);
+                const auto uv = [&](const Decal& d) {
+                    const auto v = point - d.centre;
+                    return osg::Vec2f(v * d.axis, v * (d.normal ^ d.axis));
+                };
+                EXPECT_NEAR((uv(a) - uv(b)).length(), 0, .02f);
+            }
+            for (const auto& v : projection.vertices().subspan(b.first, b.count))
+            {
+                EXPECT_NEAR(v.position.x(), scene.origin.x() + .075f, .01f);
+                EXPECT_LE(v.position.z(), scene.origin.z() + .01f);
+                EXPECT_NEAR(v.uv.x(), (v.position - b.centre) * b.axis, .02f);
+            }
+        };
+        verify();
+        s.beginFrame();
+        s.emit(e);
+        tick(s, scene, .02f, &projection);
+        verify();
+        s.beginFrame();
+        projection.resume(s);
+        tick(s, scene, .02f, &projection);
+        verify();
+    }
 }

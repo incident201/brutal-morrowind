@@ -23,7 +23,7 @@ namespace Liquid
 
         bool same(const Wetting& a, const Wetting& b)
         {
-            return a.spot.id == b.spot.id && a.index == b.index;
+            return a.spot.id == b.spot.id && a.index == b.index && a.folded() == b.folded();
         }
 
         double squaredDistance(const Area::Triangle& tri, const osg::Vec3d& centre)
@@ -75,8 +75,8 @@ namespace Liquid
 
     bool FlowProfile::build(const SurfacePatch& patch, const Decal& root)
     {
-        if (!root.pool() || root.drainage < .65f || !patch.count || root.radius() <= 0
-            || patch.id != root.wetting.spot.id)
+        if (!root.pool() || patch.fold.surface != Surface::None || root.drainage < .65f || !patch.count
+            || root.radius() <= 0 || patch.id != root.wetting.spot.id)
             return false;
         const Vec side = root.normal ^ root.axis;
         const float radius = root.radius();
@@ -182,7 +182,7 @@ namespace Liquid
     {
         mPending.reserve(Limits::projections);
         mDecals.reserve(Limits::decals);
-        mPools.reserve(Limits::patches);
+        mPools.reserve(2 * Limits::patches);
         mVertices.reserve(Limits::decalVertices);
         mIndices.reserve(maxIndices);
         for (auto& region : mAreas)
@@ -237,8 +237,11 @@ namespace Liquid
             queue({ p, p.point, p.birth, 0, false });
         for (const auto& p : sim.patches())
         {
-            Vec from = p.point;
-            double start = p.birth;
+            const bool folded = p.fold.surface != Surface::None;
+            if (folded)
+                queue(p.foldedSpot());
+            Vec from = folded ? p.fold.point : p.point;
+            double start = p.arrival;
             for (unsigned i = 0; i < p.count; ++i)
             {
                 if (mPending.size() == Limits::projections)
@@ -517,15 +520,16 @@ namespace Liquid
             mPositions.insert(mPositions.end(), t.begin(), t.end());
             mTriangles.push_back({ k, k + 1, k + 2 });
         }
-        const Vec side = perpendicular(spot.normal);
+        const Vec original = e.folded() ? e.foldNormal : spot.normal;
+        const Vec side = perpendicular(original);
         const float rotation = float(spot.seed % 1024) * .006135923f;
         Vec tangent
-            = e.index ? spot.point - e.from : side * std::cos(rotation) + (spot.normal ^ side) * std::sin(rotation);
+            = e.index ? spot.point - e.from : side * std::cos(rotation) + (original ^ side) * std::sin(rotation);
         float drainage = 0;
         if (!e.index && !e.small)
         {
             const auto& m = *spot.material;
-            Vec down = spot.normal * spot.normal.z() - Vec(0, 0, 1);
+            Vec down = original * original.z() - Vec(0, 0, 1);
             const float grade = down.normalize();
             // Small slopes still show the radial impact pattern. On a
             // wall the thinner film below the hit feeds the main rivulet.
@@ -535,13 +539,34 @@ namespace Liquid
             if (drainage > 0)
                 tangent = down;
         }
+        // The second projection is anchored inside the neighbouring face.
+        // Its virtual origin lies across the hinge, so both sides evaluate
+        // the very same footprint, with matching growth, age and UVs.
+        std::array<osg::Plane, 3> cuts;
+        auto planes = area.barriers.active();
+        Vec shift;
+        if (e.folded())
+        {
+            if (std::ranges::none_of(mPools,
+                    [&](unsigned i) { return mDecals[i].wetting.spot.id == spot.id && !mDecals[i].wetting.folded(); }))
+            {
+                ++mStats.skipped;
+                return;
+            }
+            tangent = transport(tangent, original, spot.normal);
+            shift = transport(e.from - spot.point, original, spot.normal) + (spot.point - centre);
+            std::ranges::copy(planes, cuts.begin());
+            const auto inside = (e.from - spot.point) * spot.normal >= 0 ? original : -original;
+            cuts[planes.size()] = osg::Plane(osg::Vec3d(inside), osg::Vec3d(spot.point));
+            planes = std::span(cuts).first(planes.size() + 1);
+        }
         const float extent = scale + halfLength;
         // Recycle the same arena for each stamp. Its capacity covers a
         // 32-face patch including both extra boundary planes. Larger STL
         // nodes can fall back to the default resource.
         std::pmr::monotonic_buffer_resource scratch(mScratch.data(), mScratch.size());
         const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
-            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, area.barriers.active(), &scratch);
+            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, planes, &scratch);
         const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
         mSamples[mSampleCount++] = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
             unsigned(mTriangles.size()), unsigned(clip.vertices.size()), float(offset),
@@ -551,6 +576,9 @@ namespace Liquid
             ++mStats.skipped;
             return;
         }
+        Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
+        axis.normalize();
+        const osg::Vec2f offsetUV(shift * axis, shift * (Vec(clip.normal) ^ axis));
         const unsigned first = mVertices.size(), firstIndex = mIndices.size();
         if (clip.vertices.size() > Limits::verticesPerStamp || firstIndex + clip.vertices.size() > maxIndices)
         {
@@ -575,7 +603,7 @@ namespace Liquid
             if (reverse)
                 n = -n;
             const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * .075;
-            const osg::Vec2f uv{ (2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale };
+            const auto uv = osg::Vec2f((2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale) - offsetUV;
             const auto existing = std::find_if(mVertices.begin() + first, mVertices.end(), [&](const DecalVertex& d) {
                 return (d.uv - uv).length2() < 1.e-8f && (d.position - p).length2() < 1.e-6f
                     && d.normal * Vec(n) > .82f * d.normal.length();
@@ -605,12 +633,10 @@ namespace Liquid
             mVertices[j].normal.normalize();
             mBounds.expandBy(mVertices[j].position);
         }
-        Vec axis = tangent - Vec(clip.normal) * float(clip.normal * osg::Vec3d(tangent));
-        axis.normalize();
         const unsigned index = mDecals.size();
         Decal decal{ e, scale, halfLength, first, unsigned(mVertices.size()) - first, firstIndex,
-            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075), Vec(clip.normal), axis, axis,
-            axis };
+            unsigned(mIndices.size()) - firstIndex, Vec(clip.point + clip.normal * .075) + shift, Vec(clip.normal),
+            axis, axis, axis };
         decal.drainage = drainage;
         decal.neighbours = reached;
         decal.barriers = area.barriers;
@@ -667,8 +693,14 @@ namespace Liquid
                 }
                 if (work == Limits::projectPerFrame)
                     continue;
-                const Vec centre = (e.spot.point + e.from) * .5f;
-                const float halfLength = (e.spot.point - e.from).length() * .5f;
+                Vec centre = (e.spot.point + e.from) * .5f;
+                const float halfLength = e.index ? (e.spot.point - e.from).length() * .5f : 0;
+                if (e.folded())
+                {
+                    Vec direction = transport(e.spot.point - e.from, e.foldNormal, e.spot.normal);
+                    direction.normalize();
+                    centre = e.spot.point + direction * (.004f * meter);
+                }
                 // Reserve growth for roots. A long-running stream can keep
                 // using one projection even when it started as a tiny parcel.
                 const float scale = !e.index && !small ? .56f * meter : e.spot.size * 1.55f;

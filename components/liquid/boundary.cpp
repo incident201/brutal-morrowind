@@ -15,13 +15,12 @@ namespace Liquid
             return hit.surface == Surface::Static || hit.surface == Surface::Terrain;
         }
 
-        // Minimal rotation taking the old normal onto the new one. The
-        // component parallel to the crease is unchanged, even on an oblique hit.
-        Vec transport(const Vec& v, const Vec& a, const Vec& b)
-        {
-            const Vec inPlane = v - a * (v * a);
-            return inPlane - (a + b) * ((inPlane * b) / (1 + a * b));
-        }
+    }
+
+    Vec transport(const Vec& v, const Vec& a, const Vec& b)
+    {
+        const Vec inPlane = v - a * (v * a);
+        return inPlane - (a + b) * ((inPlane * b) / (1 + a * b));
     }
 
     Hit Simulation::supportRay(const Scene& scene, const Vec& from, const Vec& to)
@@ -86,6 +85,70 @@ namespace Liquid
             return {};
         candidate.point = edge;
         return Bend{ candidate, outside };
+    }
+
+    Wetting SurfacePatch::foldedSpot(bool refresh) const
+    {
+        WetSpot other = *this;
+        static_cast<Hit&>(other) = fold;
+        return { other, point, birth, 0, false, refresh, normal };
+    }
+
+    void Simulation::spread(const Scene& scene, SurfacePatch& p)
+    {
+        // A pool on a level plank can reach the edge without a tangential
+        // impulse. Probe only once and on substantial growth. Slopes already
+        // have a downhill path.
+        p.searched = p.size;
+        const auto& m = *p.material;
+        const bool level = p.normal.z() > .975f;
+        if (!options.collision || m.gravity <= 0 || p.volume < 6 || (level && p.surface == Surface::Terrain)
+            || (!level && std::abs(p.normal.z()) > .15f))
+            return;
+
+        const float reach = std::min(.89f * p.size, .66f * p.reach);
+        const Vec u = perpendicular(p.normal);
+        const Vec v = p.normal ^ u;
+        const Vec start = p.point + p.normal * (.012f * meter);
+        for (const Vec& direction : { u, -u, v, -v })
+        {
+            // Look sideways on a wall. The ordinary flow handles its foot.
+            if (!level && std::abs(direction.z()) > .5f)
+                continue;
+            const Vec end = p.point + direction * reach;
+            const auto h = supportRay(scene, start, end - p.normal * (.0007f * meter));
+            if (h.surface == Surface::Budget)
+                return;
+            if (h.surface != Surface::None && (!fixed(h) || h.normal * p.normal > .985f))
+                continue;
+            const bool outside = h.surface == Surface::None || h.normal * direction > 0;
+            if (level && !outside)
+                continue;
+            const auto joint = bend(scene, p, direction, reach, outside ? FlowStop::Edge : FlowStop::Obstacle, h);
+            if (!joint)
+                continue;
+            const Vec delta = joint->face.point - p.point;
+            const float distance = delta.length();
+            if (distance > reach || joint->face.normal.z() < -.12f)
+                continue;
+            // Match the footprint growth interval. The part inside the
+            // pool has no independent strip or second volume of liquid.
+            const float progress = std::clamp(distance / p.size, 0.f, 1.f);
+            p.arrival = p.birth + (.135f + .49f * m.viscosity) * progress;
+            p.fold = joint->face;
+            p.head = p.fold;
+            p.distance = distance;
+            const float moved = p.mobile * (distance / p.reach);
+            mCounters.transferred += moved;
+            p.mobile -= moved;
+            const Vec impulse = direction * (m.flowSpeed * meter * .54f);
+            p.velocity = transport(impulse + p.velocity * .35f, p.normal, p.fold.normal);
+            p.displacement = {};
+            ++p.turns;
+            ++mCounters.wraps;
+            mWettings.push_back(p.foldedSpot());
+            return;
+        }
     }
 
     void Simulation::turn(SurfacePatch& p, const Bend& joint, float width)

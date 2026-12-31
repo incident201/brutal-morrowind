@@ -25,7 +25,7 @@ namespace Liquid
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
         static constexpr unsigned turns = 4;
         static constexpr unsigned deposits = drops + bursts;
-        static constexpr unsigned changes = deposits + patches * segments;
+        static constexpr unsigned changes = 2 * deposits + patches * (segments + 1);
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
         static constexpr unsigned projectionScratchBytes = 24 * 1024;
@@ -54,6 +54,9 @@ namespace Liquid
     // World positions, velocities and accelerations use engine units. Volumes are in ml.
     float radius(float volume);
     Vec perpendicular(const Vec& unit);
+    // Transport a tangent vector across a verified crease. The component
+    // parallel to the hinge is unchanged. The two normals must not be opposite.
+    Vec transport(const Vec& v, const Vec& a, const Vec& b);
     std::uint32_t mix(std::uint32_t seed);
 
     enum class Surface : std::uint8_t
@@ -257,11 +260,16 @@ namespace Liquid
         Limit
     };
 
+    struct Wetting;
     struct SurfacePatch : WetSpot
     {
         // The root never changes receivers. The travelling front can turn
         // at a common edge, with one strip on each actual supporting face.
         Hit head;
+        Hit fold;
+        double arrival = 0;
+        float searched = 0;
+        Wetting foldedSpot(bool refresh = false) const;
         Vec velocity, displacement;
         float mobile = 0, distance = 0, reach = 0;
         unsigned count = 0, turns = 0;
@@ -282,6 +290,8 @@ namespace Liquid
         unsigned index;
         bool small;
         bool refresh = false;
+        Vec foldNormal{};
+        bool folded() const { return foldNormal.length2() > .5f; }
     };
 
     struct Counters : QueryBudget
@@ -368,6 +378,7 @@ namespace Liquid
         };
         std::optional<Bend> bend(
             const Scene& scene, const Hit& source, const Vec& direction, float reach, FlowStop reason, Hit candidate);
+        void spread(const Scene& scene, SurfacePatch& p);
         void advanceFilm(SurfacePatch& p, const Hit& next, float length, float width);
         void turn(SurfacePatch& p, const Bend& bend, float width);
         void flow(const Scene& scene, SurfacePatch& p, float dt);

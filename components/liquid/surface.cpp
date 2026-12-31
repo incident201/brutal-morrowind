@@ -49,6 +49,7 @@ namespace Liquid
         void startFlow(SurfacePatch& p, const Contact& hit)
         {
             p.head = p;
+            p.arrival = p.birth;
             const auto& m = *p.material;
             const float share = .46f * (1.f - .55f * m.adhesion);
             p.mobile = float(p.volume) * share;
@@ -162,7 +163,9 @@ namespace Liquid
         for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
             if (merge(*it, false))
             {
-                if (!d.small && !it->count && it->stop == FlowStop::Rest)
+                if (it->fold.surface != Surface::None)
+                    mWettings.push_back(it->foldedSpot(true));
+                if (!d.small && !it->turns && !it->count && it->stop == FlowStop::Rest)
                     startFlow(*it, c);
                 return;
             }
@@ -222,7 +225,7 @@ namespace Liquid
         p.mobile -= moved;
         p.distance += length;
         mCounters.transferred += moved;
-        const double last = p.count ? p.trail[p.count - 1].wetted : p.birth;
+        const double last = p.count ? p.trail[p.count - 1].wetted : p.arrival;
         p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
         p.head = next;
         WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
@@ -255,7 +258,9 @@ namespace Liquid
         downhill.normalize();
         const Vec target = grade > .021f ? downhill * (speed * std::min(1.f, std::sqrt(grade * m.gravity))) : Vec{};
         const float damping = 5.f + 8.f * m.viscosity;
-        const float h = std::min(dt, age);
+        const float h = std::min(dt, float(mTime - p.arrival));
+        if (h <= 0)
+            return;
         const float t = -std::expm1(-h * damping);
         const Vec prev = tangent(p.velocity, n);
         p.displacement += target * h + (prev - target) * (t / damping);
@@ -368,8 +373,12 @@ namespace Liquid
                     deposit(scene, d);
         mDeposits.clear();
         for (auto& p : mPatches)
+        {
+            if (p.stop == FlowStop::Moving && !p.count && !p.turns && p.size > p.searched * 1.3f)
+                spread(scene, p);
             if (p.stop == FlowStop::Moving)
                 flow(scene, p, dt);
+        }
     }
 
     void Simulation::unload(float minX, float minY, float maxX, float maxY)
