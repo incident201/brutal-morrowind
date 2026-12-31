@@ -166,32 +166,46 @@ namespace MWPhysics
             && shape->GetSubType() == JPH::EShapeSubType::StaticCompound
             && horizTravel > 2.f * currentSteps)
         {
-            struct NearbyProps final : JPH::ObjectLayerFilter
+            const auto localSize = shape->GetLocalBounds().GetSize();
+            if (localSize.GetZ() <= std::max(localSize.GetX(), localSize.GetY()) * 1.15f)
             {
-                bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == ObjectLayers::PROP; }
-            };
-            const float specDist = world.GetPhysicsSettings().mSpeculativeContactDistance;
-            auto swept = body.GetWorldSpaceBounds();
-            auto end = swept;
-            end.Translate(displacement);
-            swept.Encapsulate(end);
-            swept.ExpandBy(JPH::Vec3::sReplicate(specDist + 1.f));
-            JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
-            world.GetBroadPhaseQuery().CollideAABox(
-                swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), NearbyProps());
-            const auto& noLock = world.GetBodyLockInterfaceNoLock();
-            for (const JPH::BodyID& targetId : targets.mHits)
-            {
-                if (targetId == body.GetID())
-                    continue;
-                const JPH::Body* target = noLock.TryGetBody(targetId);
-                if (!target || !target->IsDynamic())
-                    continue;
-                const float relHoriz = std::hypot((bodyVel.GetX() - target->GetLinearVelocity().GetX()) * dt,
-                    (bodyVel.GetY() - target->GetLinearVelocity().GetY()) * dt);
-                const float safeStep = std::max(1.5f, 1.5f * target->GetShape()->GetInnerRadius());
-                if (relHoriz > safeStep * currentSteps)
+                struct NearbyProps final : JPH::ObjectLayerFilter
                 {
+                    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == ObjectLayers::PROP; }
+                };
+                const float specDist = world.GetPhysicsSettings().mSpeculativeContactDistance;
+                const auto bodyBounds = body.GetWorldSpaceBounds();
+                auto swept = bodyBounds;
+                auto end = swept;
+                end.Translate(displacement);
+                swept.Encapsulate(end);
+                swept.ExpandBy(JPH::Vec3::sReplicate(specDist + 1.f));
+                JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> targets;
+                world.GetBroadPhaseQuery().CollideAABox(
+                    swept, targets, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), NearbyProps());
+                const auto& noLock = world.GetBodyLockInterfaceNoLock();
+                for (const JPH::BodyID& targetId : targets.mHits)
+                {
+                    if (targetId == body.GetID())
+                        continue;
+                    const JPH::Body* target = noLock.TryGetBody(targetId);
+                    if (!target || !target->IsDynamic())
+                        continue;
+                    const auto targetVel = target->GetLinearVelocity();
+                    const float relHoriz = std::hypot((bodyVel.GetX() - targetVel.GetX()) * dt,
+                        (bodyVel.GetY() - targetVel.GetY()) * dt);
+                    const float safeStep = std::max(1.5f, 1.5f * target->GetShape()->GetInnerRadius());
+                    if (relHoriz <= safeStep * currentSteps)
+                        continue;
+                    const auto targetBounds = target->GetWorldSpaceBounds();
+                    const auto relDisp = (bodyVel - targetVel) * dt;
+                    auto relSwept = bodyBounds;
+                    auto relEnd = bodyBounds;
+                    relEnd.Translate(relDisp);
+                    relSwept.Encapsulate(relEnd);
+                    relSwept.ExpandBy(JPH::Vec3::sReplicate(specDist + 1.f));
+                    if (!relSwept.Overlaps(targetBounds))
+                        continue;
                     currentSteps = std::min(stepCap, static_cast<int>(std::ceil(relHoriz / safeStep)));
                     if (currentSteps >= stepCap)
                         break;
@@ -547,13 +561,14 @@ namespace MWPhysics
                 = authoredWallOffset(mWorld, *body, contactOrigin) + authoredFloorOffset(mWorld, *body);
         }
         auto* body = object->getCollisionObject();
-        const JPH::Vec3 appliedOffset = mDynamicTransforms.at(body).wallOffset;
+        const JPH::RVec3 beforePos = body->GetPosition();
         placeWakingProp(*body, mDynamicTransforms.at(body));
+        const JPH::Vec3 appliedOffset = JPH::Vec3(body->GetPosition() - beforePos);
         wakePropsAbove(*body);
         if (const auto* tip = object->getSackTip())
             wakePropsAbove(*tip);
         object->applyDynamicImpulse(impulse, mass, contactOrigin);
-        if (owner && body && body->IsDynamic() && body->IsInBroadPhase())
+        if (body && body->IsDynamic() && body->IsInBroadPhase())
         {
             auto* tip = object->getSackTip();
             std::erase_if(mFlyingObjects, [body, tip](const auto& flight) {
@@ -561,16 +576,19 @@ namespace MWPhysics
                     || std::find(flight.parts.begin(), flight.parts.end(), body) != flight.parts.end()
                     || (tip && std::find(flight.parts.begin(), flight.parts.end(), tip) != flight.parts.end());
             });
-            float speedSq = body->GetLinearVelocity().LengthSq();
-            if (tip && tip->IsDynamic())
-                speedSq = std::max(speedSq, tip->GetLinearVelocity().LengthSq());
-            if (speedSq >= FallingImpact::KickedMinimumSpeed * FallingImpact::KickedMinimumSpeed)
+            if (owner)
             {
-                const float actualMass = object->getDynamicMass() > 0.f ? object->getDynamicMass() : mass;
-                FlyingObjectState flight{ body, owner, 0.f, actualMass, false, false, SpearFlightParams{}, { body } };
+                float speedSq = body->GetLinearVelocity().LengthSq();
                 if (tip && tip->IsDynamic())
-                    flight.parts.push_back(tip);
-                mFlyingObjects.push_back(std::move(flight));
+                    speedSq = std::max(speedSq, tip->GetLinearVelocity().LengthSq());
+                if (speedSq >= FallingImpact::KickedMinimumSpeed * FallingImpact::KickedMinimumSpeed)
+                {
+                    const float actualMass = object->getDynamicMass() > 0.f ? object->getDynamicMass() : mass;
+                    FlyingObjectState flight{ body, owner, 0.f, actualMass, false, false, SpearFlightParams{}, { body } };
+                    if (tip && tip->IsDynamic())
+                        flight.parts.push_back(tip);
+                    mFlyingObjects.push_back(std::move(flight));
+                }
             }
         }
         const auto& item = object->getPtr();

@@ -1,5 +1,6 @@
 #include "mtphysics.hpp"
 
+#include "actor.hpp"
 #include "dynamics.hpp"
 #include "joltfilters.hpp"
 #include "joltlisteners.hpp"
@@ -561,7 +562,13 @@ namespace MWPhysics
             const auto* target = reverse ? contact.a : contact.b;
             const auto normal = reverse ? contact.normal : -contact.normal;
             const auto targetLayer = Layers::group(target->GetObjectLayer());
-            const bool isActorTarget = targetLayer == Layers::ACTOR || targetLayer == Layers::RAGDOLL;
+            const bool isSeveredHandTarget = target->GetObjectLayer() == ObjectLayers::RAGDOLL
+                && [&] {
+                    const auto* actor = dynamic_cast<const Actor*>(getUserPointer(target));
+                    return actor && actor->detachedHandFragment(target) != 0;
+                }();
+            const bool isActorTarget = (targetLayer == Layers::ACTOR || targetLayer == Layers::RAGDOLL)
+                && !isSeveredHandTarget;
             const bool isWorldTarget = targetLayer == Layers::WORLD || targetLayer == Layers::HEIGHTMAP
                 || targetLayer == Layers::DOOR || targetLayer == Layers::PROP
                 || targetLayer == Layers::CAMERA_ONLY;

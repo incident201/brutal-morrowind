@@ -1250,6 +1250,9 @@ namespace MWPhysics
                 handleJump(ptr);
         }
 
+        if (!mHeldObject.isEmpty() && !mTaskScheduler->hasHeldObject())
+            resetHeldTracking();
+
         for (const auto& [id, projectile] : mProjectiles)
         {
             simulations.emplace_back(ProjectileSimulation{
@@ -2846,8 +2849,11 @@ namespace MWPhysics
         }
         if (!mSeveredHandOwners.empty())
         {
+            const bool holding = hasHeldObject();
+            const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+            const unsigned heldFragment = holding ? mHeldFragment : 0u;
             const auto& world = mTaskScheduler->world();
-            forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+            forEachDynamicSeveredHand(mSeveredHandOwners, heldObject, heldFragment,
                 [&](const MWWorld::Ptr&, Actor& owner, unsigned side, unsigned, JPH::Body* body) {
                     osg::Vec3f point;
                     const float distance = findBodyKickHit(world, *body,
@@ -2915,8 +2921,11 @@ namespace MWPhysics
             castSettings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
             castSettings.mReturnDeepestPoint = true;
             const JPH::RShapeCast shapeCast(&sphere, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(jFrom), disp);
+            const bool holding = hasHeldObject();
+            const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+            const unsigned heldFragment = holding ? mHeldFragment : 0u;
             const auto& world = mTaskScheduler->world();
-            forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+            forEachDynamicSeveredHand(mSeveredHandOwners, heldObject, heldFragment,
                 [&](const MWWorld::Ptr& ownerPtr, Actor&, unsigned side, unsigned, JPH::Body* body) {
                     osg::Vec3f point;
                     const float frac = sweepBodyKickBoot(
@@ -3087,6 +3096,10 @@ namespace MWPhysics
         float bestFraction = 2.f;
         std::optional<std::size_t> bestHitPart;
 
+        const bool holding = hasHeldObject();
+        const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+        const unsigned heldFragment = holding ? mHeldFragment : 0u;
+
         for (std::size_t i = 0; i < rays.size(); ++i)
         {
             const auto ray = traceSurface(mTaskScheduler->world(), origin, origin + rays[i] * reach,
@@ -3104,7 +3117,7 @@ namespace MWPhysics
                     const auto handPtr = hitActor->getPtr();
                     if (handPtr.isInCell() && handPtr.getRefData().isEnabled()
                         && handPtr.getCell()->getCell()->getWorldSpace() == attackerSpace
-                        && !(handPtr == mHeldObject && mHeldFragment == handFrag))
+                        && !(handPtr == heldObject && heldFragment == handFrag))
                     {
                         hasBest = true;
                         bestPtr = handPtr;
@@ -3133,8 +3146,8 @@ namespace MWPhysics
                 const auto& stats = ragPtr.getClass().getCreatureStats(ragPtr);
                 if (!stats.isDead() || stats.mBrutalGroundFinisherVictim)
                     continue;
-                if (ragPtr == mHeldObject && mHeldFragment != 0
-                    && ragdoll->detachedFragment(hitObj) == mHeldFragment)
+                if (ragPtr == heldObject && heldFragment != 0
+                    && ragdoll->detachedFragment(hitObj) == heldFragment)
                     continue;
                 hasBest = true;
                 bestPtr = ragPtr;
@@ -3172,6 +3185,10 @@ namespace MWPhysics
         if (bestRagdoll && (!stats.isDead() || stats.mBrutalGroundFinisherVictim))
             bestRagdoll = nullptr;
 
+        const bool holding = hasHeldObject();
+        const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+        const unsigned heldFragment = holding ? mHeldFragment : 0u;
+
         Actor* handActor = getActor(target);
         JPH::Body* handBody = nullptr;
         if (knownPart && isSeveredHandPart(*knownPart))
@@ -3193,15 +3210,15 @@ namespace MWPhysics
                 {
                     if (const unsigned handFrag = handActor->detachedHandFragment(segHit.body))
                     {
-                        if (!(target == mHeldObject && mHeldFragment == handFrag))
+                        if (!(target == heldObject && heldFragment == handFrag))
                             handBody = handActor->getDetachedHandBody(handFrag);
                     }
                 }
             }
             if (!handBody && !bestRagdoll)
             {
-                float bestHandDist2 = std::numeric_limits<float>::infinity();
-                handBody = findNearestSeveredHand(*handActor, target, mHeldObject, mHeldFragment, contactPoint, bestHandDist2);
+                float bestHandDist2 = 24.f * 24.f;
+                handBody = findNearestSeveredHand(*handActor, target, heldObject, heldFragment, contactPoint, bestHandDist2);
             }
         }
         if (!handBody && !bestRagdoll)
@@ -3215,8 +3232,8 @@ namespace MWPhysics
                 return false;
             float bestDist2 = std::numeric_limits<float>::infinity();
             if (knownPart && *knownPart < bodies.size() && bodies[*knownPart]
-                && !(target == mHeldObject && mHeldFragment != 0
-                    && bestRagdoll->detachedFragment(bodies[*knownPart]) == mHeldFragment))
+                && !(target == heldObject && heldFragment != 0
+                    && bestRagdoll->detachedFragment(bodies[*knownPart]) == heldFragment))
             {
                 bestPart = *knownPart;
                 bestDist2 = 0.f;
@@ -3234,8 +3251,8 @@ namespace MWPhysics
                 {
                     const auto found = std::find(bodies.begin(), bodies.end(), segHit.body);
                     if (found != bodies.end()
-                        && !(target == mHeldObject && mHeldFragment != 0
-                            && bestRagdoll->detachedFragment(*found) == mHeldFragment))
+                        && !(target == heldObject && heldFragment != 0
+                            && bestRagdoll->detachedFragment(*found) == heldFragment))
                     {
                         bestPart = static_cast<std::size_t>(std::distance(bodies.begin(), found));
                         bestDist2 = 0.f;
@@ -3250,7 +3267,7 @@ namespace MWPhysics
                     const JPH::Body* body = bodies[i];
                     if (!body)
                         continue;
-                    if (target == mHeldObject && mHeldFragment != 0 && bestRagdoll->detachedFragment(body) == mHeldFragment)
+                    if (target == heldObject && heldFragment != 0 && bestRagdoll->detachedFragment(body) == heldFragment)
                         continue;
                     const JPH::Vec3 diff = JPH::Vec3(body->GetCenterOfMassPosition() - jphPt);
                     const float d2 = diff.LengthSq();
@@ -3262,7 +3279,7 @@ namespace MWPhysics
                 }
                 if (handActor && handActor->hasDetachedHands())
                     if (JPH::Body* closer = findNearestSeveredHand(
-                            *handActor, target, mHeldObject, mHeldFragment, contactPoint, bestDist2))
+                            *handActor, target, heldObject, heldFragment, contactPoint, bestDist2))
                         handBody = closer;
             }
             if (!std::isfinite(bestDist2))
@@ -3409,12 +3426,15 @@ namespace MWPhysics
         const auto& stats = target.getClass().getCreatureStats(target);
         if (ragdoll && (!stats.isDead() || stats.mBrutalGroundFinisherVictim))
             ragdoll = nullptr;
+        const bool holding = hasHeldObject();
+        const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+        const unsigned heldFragment = holding ? mHeldFragment : 0u;
         Actor* handActor = getActor(target);
         JPH::Body* hitHand = nullptr;
         if (handActor && handActor->hasDetachedHands())
         {
-            float bestDist2 = ragdoll ? 20.f * 20.f : std::numeric_limits<float>::infinity();
-            hitHand = findNearestSeveredHand(*handActor, target, mHeldObject, mHeldFragment, hitPosition, bestDist2);
+            float bestDist2 = 20.f * 20.f;
+            hitHand = findNearestSeveredHand(*handActor, target, heldObject, heldFragment, hitPosition, bestDist2);
         }
         if (!hitHand && !ragdoll)
             return false;
@@ -3424,8 +3444,8 @@ namespace MWPhysics
         if (speed < 1.f)
             return false;
 
-        const unsigned heldMask = (target == mHeldObject && mHeldFragment != 0)
-            ? heldFragmentBitMask(mHeldFragment) : 0u;
+        const unsigned heldMask = (target == heldObject && heldFragment != 0)
+            ? heldFragmentBitMask(heldFragment) : 0u;
 
         float weight = 0.2f;
         if (!projectile.isEmpty())
@@ -7578,7 +7598,10 @@ namespace MWPhysics
     void PhysicsSystem::appendSeveredHandBounds(
         const osg::BoundingBoxf& queryBox, std::vector<osg::BoundingBoxf>& out) const
     {
-        forEachDynamicSeveredHand(mSeveredHandOwners, mHeldObject, mHeldFragment,
+        const bool holding = hasHeldObject();
+        const MWWorld::Ptr heldObject = holding ? mHeldObject : MWWorld::Ptr();
+        const unsigned heldFragment = holding ? mHeldFragment : 0u;
+        forEachDynamicSeveredHand(mSeveredHandOwners, heldObject, heldFragment,
             [&](const MWWorld::Ptr&, Actor&, unsigned, unsigned, JPH::Body* body) {
                 const JPH::AABox bounds = body->GetWorldSpaceBounds();
                 osg::BoundingBoxf box(
@@ -7649,6 +7672,9 @@ namespace MWPhysics
                 else if (const auto foundRag = mRagdolls.find(itemPtr.mRef);
                     foundRag != mRagdolls.end() && foundRag->second->detachedFragment(entry.item))
                     hit.item = foundRag->second->getPtr();
+                else if (const auto foundAct = mActors.find(itemPtr.mRef);
+                    foundAct != mActors.end() && foundAct->second->detachedHandFragment(entry.item) != 0)
+                    hit.item = foundAct->second->getPtr();
             }
             if (const auto ownerPtr = resolveBody(entry.owner); !ownerPtr.isEmpty())
                 if (const auto found = mActors.find(ownerPtr.mRef);
@@ -7819,8 +7845,23 @@ namespace MWPhysics
             const float fatigueDamage = hit.spearWeapon
                 ? (hit.sharpWeapon ? 24.f : 42.f) * (hit.adrenaline ? 1.4f : 1.f)
                 : FallingImpact::objectHitFatigueDamage(hit.mass, speed, false, hit.adrenaline);
-            hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
-                objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
+            if (hit.adrenaline)
+            {
+                const bool previousPowered = std::exchange(stats.mBrutalKillFromPowered, true);
+                struct RestorePowered
+                {
+                    bool& value;
+                    bool previous;
+                    ~RestorePowered() { value = previous; }
+                } restore{ stats.mBrutalKillFromPowered, previousPowered };
+                hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
+                    objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
+            }
+            else
+            {
+                hit.victim.getClass().onHit(hit.victim, { { "health", damage }, { "fatigue", fatigueDamage } },
+                    objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
+            }
             if (hit.attacker == MWMechanics::getPlayer())
                 MWBase::Environment::get().getWindowManager()->setEnemy(hit.victim);
             result.damage = damage;

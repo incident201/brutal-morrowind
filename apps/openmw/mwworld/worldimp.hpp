@@ -234,6 +234,7 @@ namespace MWWorld
             osg::Quat weaponRot;
             osg::Matrixd surfaceLastTransform;
             bool hasSurfaceTransform = false;
+            bool surfaceWasDynamic = false;
         };
         std::vector<StuckSurfaceWeapon> mStuckSurfaceWeapons;
         bool isPinAttachment(const Ptr& item) const;

@@ -1089,9 +1089,10 @@ namespace MWWorld
                     const auto lift = mPhysics->sceneryCargoLift(*proposed, c.item);
                     if (!lift)
                     {
-                        // An embedded arrow/bolt (e.g. from a loaded save or untracked hit) must
-                        // never lock a crate or stacked crates below it permanently in place.
-                        if (MWMechanics::isMissileItem(c.item))
+                        // An embedded arrow/bolt or static weapon (e.g. from a loaded save or untracked hit)
+                        // must never lock a crate or stacked crates below it permanently in place.
+                        if (MWMechanics::isMissileItem(c.item)
+                            || (c.item.getType() == ESM::Weapon::sRecordId && !mPhysics->isDynamicObject(c.item)))
                             continue;
                         return false;
                     }

@@ -337,10 +337,15 @@ namespace
         for (int i = 0; i < 60; ++i)
             world.Update(1.f / 120.f, 2, &tempAlloc, &jobs);
 
-        const float r1Horiz = std::hypot(float(bi.GetPosition(r1).GetX()) - (-11.f), float(bi.GetPosition(r1).GetY()) - 0.5f);
-        const float r2Horiz = std::hypot(float(bi.GetPosition(r2).GetX()) - 14.f, float(bi.GetPosition(r2).GetY()) - (-4.f));
+        const JPH::RVec3 r1End = bi.GetPosition(r1);
+        const JPH::RVec3 r2End = bi.GetPosition(r2);
+        const float r1Horiz = std::hypot(float(r1End.GetX()) - (-11.f), float(r1End.GetY()) - 0.5f);
+        const float r2Horiz = std::hypot(float(r2End.GetX()) - 14.f, float(r2End.GetY()) - (-4.f));
         EXPECT_GT(r1Horiz, 5.f);
         EXPECT_GT(r2Horiz, 5.f);
+        // Rings must actually be carried forward along +Y with the kicked platter, not merely nudged.
+        EXPECT_GT(float(r1End.GetY()), 20.f);
+        EXPECT_GT(float(r2End.GetY()), 20.f);
     }
 
     TEST(ItemHull, ElongatedOctagonalPlatterHasWatertightSideWallsWithNoMidEdgeGaps)
@@ -393,7 +398,7 @@ namespace
     {
         for (int yawDeg = -180; yawDeg < 180; yawDeg += 30)
         {
-            for (int pitchDeg : { -75, -40, -15, 0, 15, 40, 75 })
+            for (int pitchDeg : { -90, -89, -75, -40, -15, 0, 15, 40, 75, 89, 90 })
             {
                 const float yaw = float(yawDeg) * (3.14159265f / 180.f);
                 const float pitch = float(pitchDeg) * (3.14159265f / 180.f);
@@ -406,6 +411,8 @@ namespace
                 const osg::Matrixf mat(right.x(), right.y(), right.z(), 0.f, dir.x(), dir.y(), dir.z(), 0.f,
                     up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
                 const osg::Vec3f angles = Misc::toEulerAnglesZYX(mat.getRotate());
+                ASSERT_TRUE(std::isfinite(angles.x()) && std::isfinite(angles.y()) && std::isfinite(angles.z()))
+                    << "Non-finite Euler angle at yaw=" << yawDeg << " pitch=" << pitchDeg;
                 const float rot[3] = { angles.x(), angles.y(), angles.z() };
                 const osg::Vec3f reconstructed = Misc::Convert::makeOsgQuat(rot) * osg::Vec3f(0.f, 1.f, 0.f);
                 EXPECT_GT(reconstructed * dir, 0.9999f)

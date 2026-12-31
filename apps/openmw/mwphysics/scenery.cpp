@@ -841,9 +841,24 @@ namespace MWPhysics
                 }
                 for (const auto& n : neighbors)
                 {
+                    const auto* other = n.body;
+                    // A static weapon/arrow embedded in the crate (including
+                    // into its top or side) must not violently depenetrate it
+                    // on the first physics step before updateWallPins() runs.
+                    if (!other->IsDynamic() && n.deepSide)
+                    {
+                        if (const auto* holder = mTaskScheduler->getUserPointer(other))
+                        {
+                            const auto np = holder->getPtr();
+                            if (!np.isEmpty() && np.getType() == ESM::Weapon::sRecordId)
+                            {
+                                mTaskScheduler->excludeInitialOverlap(*part, *other);
+                                continue;
+                            }
+                        }
+                    }
                     if (!n.deepSide || n.supportsBelow)
                         continue;
-                    const auto* other = n.body;
                     // Never exclude a body stacked above or below this prop
                     // (e.g. a table, shelf, crate or chest resting on it).
                     const auto otherBounds = other->GetWorldSpaceBounds();

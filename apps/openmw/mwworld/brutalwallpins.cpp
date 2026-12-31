@@ -720,9 +720,10 @@ namespace MWWorld
                     const Ptr movedItem = safeItem.ptrOrEmpty();
                     if (!movedItem.isEmpty() && movedItem.isInCell() && !movedItem.mRef->isDeleted())
                     {
-                        mPhysics->stickDynamicObject(movedItem, origin, stuckRot);
+                        const bool stuck = mPhysics->stickDynamicObject(movedItem, origin, stuckRot);
                         const bool loadDoor = door && struck.getCellRef().getTeleport();
-                        const bool trackSurface = !struck.isEmpty() && struck.isInCell() && !struck.mRef->isDeleted()
+                        const bool trackSurface = stuck && !struck.isEmpty() && struck.isInCell()
+                            && !struck.mRef->isDeleted()
                             && ((door && !loadDoor) || hit.targetDynamic || mPhysics->isDynamicObject(struck)
                                 || mPhysics->canHoldObject(struck));
                         if (trackSurface)
@@ -1595,8 +1596,10 @@ namespace MWWorld
             }
             if (const auto curTm = mPhysics->getObjectTransform(surfPtr))
             {
-                if (mPhysics->isDynamicObject(surfPtr))
+                const bool surfDynamic = mPhysics->isDynamicObject(surfPtr);
+                if (surfDynamic && !rec.surfaceWasDynamic)
                     mPhysics->excludeObjectCollision(weapon, surfPtr);
+                rec.surfaceWasDynamic = surfDynamic;
                 if (rec.hasSurfaceTransform)
                 {
                     const osg::Vec3d oldTrans = rec.surfaceLastTransform.getTrans();
@@ -1754,6 +1757,7 @@ namespace MWWorld
         rec.surface = SafePtr(surface);
         rec.weaponOrigin = origin;
         rec.weaponRot = rot;
+        rec.surfaceWasDynamic = mPhysics->isDynamicObject(surface);
         if (const auto tm = mPhysics->getObjectTransform(surface))
         {
             rec.surfaceLastTransform = *tm;
