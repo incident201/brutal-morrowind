@@ -738,8 +738,17 @@ local function resolved(e,ranged)
     self:sendEvent('BrutalAdrenalineSpent',{attackId=e.attackId,token=e.token,source=ranged and 'projectile' or nil})
 end
 local function projectileFinisher(e)
-    if e.phase=='launched' then
+    if e.phase=='launched' or e.phase=='daggerHit' then
         resolved(e,true)
+    elseif e.phase=='daggerDefended' then
+        if not settings.get('adrenalineEnabled') or not settings.get('finisherEnabled') then clearReservation();return end
+        if not e.attackId or e.attackId==0 or seen[e.attackId] then return end
+        seen[e.attackId]=true;seenOrder[#seenOrder+1]=e.attackId
+        if #seenOrder>128 then seen[table.remove(seenOrder,1)]=nil end
+        deduct(C.CAPACITY*0.5)
+        S.decayElapsed,S.outOfCombatElapsed=0,0
+        clearReservation()
+        syncArrestEffect(visible())
     elseif (e.phase=='daggerApproach' or e.phase=='objectApproach'
         or (e.phase=='approach' and settings.get('dynamicProps')))
         and settings.get('finisherEnabled') then

@@ -55,6 +55,7 @@
 
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/inventorystore.hpp"
 
 #include "actorutil.hpp"
@@ -80,6 +81,9 @@ namespace MWMechanics
         const std::string sBackstabIdle = "brutal_backstab_idle";
         const std::string sBackstabCancel = "brutal_backstab_cancel";
         const std::string sBackstabVictim = "brutal_backstabbed";
+        const std::string sDaggerThrowIn = "brutal_dagger_throw_in";
+        const std::string sDaggerThrowIdle = "brutal_dagger_throw_idle";
+        const std::string sDaggerThrowCancel = "brutal_dagger_throw_cancel";
         const std::string sDieImpaled = "brutal_die_impaled";
         const std::string sDieDaggersFront = "brutal_die_daggers_front";
 
@@ -292,7 +296,7 @@ namespace MWMechanics
             return destination;
         }
 
-        osg::Matrixf makeFlyingDaggerMatrix(const osg::Vec3f& pos, const osg::Vec3f& dir, float rollAngle, bool backward)
+        osg::Matrixf makeFlyingDaggerMatrix(const osg::Vec3f& pos, const osg::Vec3f& dir, float tumbleAngle, bool backward)
         {
             osg::Vec3f forward = backward ? -dir : dir;
             if (forward.normalize() < 1e-4f)
@@ -305,7 +309,8 @@ namespace MWMechanics
                 forward.x(), forward.y(), forward.z(), 0.f,
                 up.x(), up.y(), up.z(), 0.f,
                 0.f, 0.f, 0.f, 1.f);
-            return osg::Matrixf::rotate(rollAngle, osg::Y_AXIS) * basis * osg::Matrixf::translate(pos);
+            // Tumble end-over-end around lateral X so the spinning dagger arrives point-first.
+            return osg::Matrixf::rotate(tumbleAngle, osg::X_AXIS) * basis * osg::Matrixf::translate(pos);
         }
     }
 
@@ -1216,6 +1221,507 @@ namespace MWMechanics
         return false;
     }
 
+    bool CharacterController::canEnterDaggerThrowStance() const
+    {
+        const auto& settings = Settings::game();
+        if (mPtr != getPlayer() || !settings.mBrutalEnabled || !brutalDmFirstPerson() || !mAnimation
+            || (mPtr.getClass().isNpc() && mPtr.getClass().getNpcStats(mPtr).isWerewolf())
+            || mWeapon.isEmpty() || mWeapon.getType() != ESM::Weapon::sRecordId
+            || mWeaponTypeId != ESM::WeaponType::ShortBladeOneHand || !hasBrutalOffhandDagger())
+            return false;
+        if (!mAnimation->hasAnimation(CharacterBrutal::sDaggerThrow)
+            || !mAnimation->hasAnimation(sDaggerThrowIn)
+            || !mAnimation->hasAnimation(sDaggerThrowIdle)
+            || !mAnimation->hasAnimation(sDaggerThrowCancel))
+            return false;
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+        if (!world->isFirstPerson() || !world->isOnGround(mPtr) || world->isSwimming(mPtr) || world->isFlying(mPtr)
+            || stats.isDead() || stats.isParalyzed() || stats.getKnockedDown() || stats.getHitRecovery()
+            || stats.inPairedAnimation() || stats.mBrutalCarryingObject || stats.mBrutalBlockRequested
+            || stats.mBrutalSlidePhase || stats.mBrutalSlideAttack || mGroundFinisher
+            || mBackstab.mPhase != BrutalBackstabPhase::None
+            || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
+            || isScriptedAnimPlaying() || stats.wasTeleported()
+            || stats.getDrawState() != DrawState::Weapon
+            || isBrutalPlayerKicking() || isBrutalComboActive() || isBrutalShieldBlocking())
+            return false;
+        if (stats.mPowerStrike.token.empty() || stats.mPowerStrike.weapon.ptrOrEmpty() != mWeapon)
+            return false;
+        const auto& inventory = mPtr.getClass().getInventoryStore(mPtr);
+        const auto right = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+        return right != inventory.end() && *right == mWeapon && left != inventory.end();
+    }
+
+    MWWorld::Ptr CharacterController::findDaggerThrowTarget(bool maintain, const MWWorld::Ptr& preferred) const
+    {
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto [eyeOrigin, aimDir] = getMeleeAim(mPtr);
+        const osg::Vec3f playerPos = mPtr.getRefData().getPosition().asVec3();
+        // Dark Messiah viable throw window with entry/exit hysteresis so slight motion does not flicker.
+        const float minDist = maintain ? 92.f : 110.f;
+        const float maxDist = maintain ? 960.f : 850.f;
+        const float maxDeltaZ = maintain ? 270.f : 240.f;
+        const float lateralScale = maintain ? 1.45f : 1.15f;
+        const float lateralPad = maintain ? 12.f : 6.f;
+        const float minAlignCos = maintain ? .968f : .985f;
+
+        MWPhysics::RayCastingResult directHit;
+        const std::array<MWWorld::Ptr, 1> ignorePlayer{ mPtr };
+        const bool hasDirectHit = world->castRenderingRay(
+            directHit, eyeOrigin, eyeOrigin + aimDir * (maxDist + 24.f), true, false, false, ignorePlayer, true, true);
+
+        std::vector<MWWorld::Ptr> actors;
+        MWBase::Environment::get().getMechanicsManager()->getActorsInRange(playerPos, maxDist + 24.f, actors);
+
+        MWWorld::Ptr best;
+        float bestScore = -1e9f;
+
+        for (const auto& actor : actors)
+        {
+            if (actor.isEmpty() || !actor.isInCell() || !actor.getRefData().isEnabled()
+                || !actor.getClass().isNpc() || actor == mPtr)
+                continue;
+            const auto& vStats = actor.getClass().getCreatureStats(actor);
+            const auto& vNpcStats = actor.getClass().getNpcStats(actor);
+            if (vStats.isDead() || vStats.getHealth().getCurrent() <= 0.f || vNpcStats.isWerewolf()
+                || vStats.getKnockedDown() || vStats.inPairedAnimation()
+                || !vStats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
+                || vStats.mBrutalBackstabVictim || vStats.mBrutalGroundFinisherVictim
+                || vStats.mBrutalAdrenalineFinisherVictim || vStats.mWristWound.active())
+                continue;
+            const auto* vAnim = world->getAnimation(actor);
+            if (!vAnim || !vAnim->hasAnimation(sDieDaggersFront) || !world->isOnGround(actor)
+                || world->isSwimming(actor) || world->isFlying(actor) || world->isNpcGroundedRagdoll(actor))
+                continue;
+
+            const osg::Vec3f vPos = actor.getRefData().getPosition().asVec3();
+            const osg::Vec3f delta = vPos - playerPos;
+            if (std::abs(delta.z()) > maxDeltaZ)
+                continue;
+            const float dist = std::hypot(delta.x(), delta.y());
+            if (dist < minDist || dist > maxDist)
+                continue;
+
+            const osg::Vec3f extent = world->getHalfExtents(actor);
+            const float feetZ = vPos.z();
+            float topZ = feetZ + extent.z() * 2.f;
+            if (const auto head = vAnim->getBoneWorldMatrix("Bip01 Head"))
+                topZ = std::max(topZ, static_cast<float>(head->getTrans().z()) + 12.f);
+            const float height = std::max(topZ - feetZ, 40.f);
+
+            const bool exactMeshHit = hasDirectHit && directHit.mHitObject == actor;
+            osg::Vec3f samplePoint;
+            float alignCos = 1.f;
+            if (exactMeshHit)
+            {
+                samplePoint = directHit.mHitPos;
+            }
+            else
+            {
+                const float aimHoriz2 = aimDir.x() * aimDir.x() + aimDir.y() * aimDir.y();
+                if (aimHoriz2 < 1e-4f)
+                    continue;
+                const float tProj = ((vPos.x() - eyeOrigin.x()) * aimDir.x()
+                    + (vPos.y() - eyeOrigin.y()) * aimDir.y()) / aimHoriz2;
+                if (tProj <= 0.f || tProj > maxDist + 24.f)
+                    continue;
+                samplePoint = eyeOrigin + aimDir * tProj;
+                const float lateral = std::hypot(samplePoint.x() - vPos.x(), samplePoint.y() - vPos.y());
+                if (lateral > extent.x() * lateralScale + lateralPad)
+                    continue;
+                osg::Vec3f toSample = samplePoint - eyeOrigin;
+                if (toSample.normalize() < 1e-3f)
+                    continue;
+                alignCos = aimDir * toSample;
+                if (alignCos < minAlignCos)
+                    continue;
+            }
+
+            const float zFrac = (samplePoint.z() - feetZ) / height;
+            if (zFrac < .15f || zFrac > 1.12f)
+                continue;
+
+            osg::Vec3f neckPos = vPos + osg::Vec3f(0.f, 0.f, height * .78f);
+            if (const auto neck = vAnim->getBoneWorldMatrix("Bip01 Neck"))
+                neckPos = neck->getTrans();
+            if (world->getRayCasting()->castRay(eyeOrigin, neckPos, { mPtr, actor }, {},
+                    CharacterBrutal::sFinisherGround | MWPhysics::Layers::ACTOR).mHit)
+                continue;
+
+            const float score = (exactMeshHit ? 10.f : 0.f)
+                + (actor == preferred ? 1.5f : 0.f)
+                + alignCos * 4.f - dist * .002f;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = actor;
+            }
+        }
+        return best;
+    }
+
+    void CharacterController::cancelDaggerThrowStance(bool playCancelAnim, bool resumeChargedHold)
+    {
+        if (mDaggerThrowStance.mPhase == BrutalDaggerThrowPhase::None)
+            return;
+        if (playCancelAnim && mAnimation && mDaggerThrowStance.mPhase != BrutalDaggerThrowPhase::Canceling
+            && mAnimation->hasAnimation(sDaggerThrowCancel))
+        {
+            MWRender::Animation::AnimPriority priority(Priority_Weapon);
+            priority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
+            MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+            mAnimation->disable(sDaggerThrowIn);
+            mAnimation->disable(sDaggerThrowIdle);
+            playBlendedAnimation(sDaggerThrowCancel, priority, MWRender::BlendMask_All, true, 1.f,
+                "start", "stop", 0.f, 0);
+            mDaggerThrowStance.mPhase = BrutalDaggerThrowPhase::Canceling;
+            mDaggerThrowStance.mTarget = {};
+            mDaggerThrowStance.mLossGrace = 0.f;
+            mDaggerThrowStance.mThrowQueued = false;
+            return;
+        }
+        if (mAnimation)
+        {
+            mAnimation->disable(sDaggerThrowIn);
+            mAnimation->disable(sDaggerThrowIdle);
+            mAnimation->disable(sDaggerThrowCancel);
+        }
+        mDaggerThrowStance = {};
+        if (resumeChargedHold && getAttackingOrSpell() && !mCurrentWeapon.empty())
+            startBrutalChargedHold();
+    }
+
+    bool CharacterController::updateDaggerThrowStance(float duration)
+    {
+        if (mPtr != getPlayer())
+            return false;
+
+        const auto world = MWBase::Environment::get().getWorld();
+        MWRender::Animation::AnimPriority stancePriority(Priority_Weapon);
+        stancePriority[MWRender::BoneGroup_LowerBody] = Priority_WeaponLowerBody;
+
+        if (mDaggerThrowStance.mPhase != BrutalDaggerThrowPhase::None)
+        {
+            const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
+            // Jumping immediately supersedes throw stance with the airborne falling attack when available.
+            if (!world->isOnGround(mPtr))
+            {
+                const bool holding = getAttackingOrSpell();
+                const bool canFallAttack = Settings::game().mDarkMessiahComboAttacks
+                    && mAnimation->hasAnimation("brutal_fallattack") && !mBrutalComboRelease;
+                cancelDaggerThrowStance(false, holding && !canFallAttack);
+                if (holding && canFallAttack)
+                {
+                    mUpperBodyState = UpperBodyState::AttackWindUp;
+                    mBrutalChargedHold = true;
+                }
+                else if (!holding)
+                {
+                    mUpperBodyState = UpperBodyState::WeaponEquipped;
+                    mBrutalChargedHold = false;
+                }
+                return false;
+            }
+            if (!canEnterDaggerThrowStance() || mDaggerThrowStance.mWeapon.ptrOrEmpty() != mWeapon)
+            {
+                const bool canResumeHold = getAttackingOrSpell() && !stats.mBrutalBlockRequested
+                    && !stats.isDead() && !stats.isParalyzed() && !stats.getKnockedDown() && !stats.getHitRecovery()
+                    && !isScriptedAnimPlaying() && stats.getDrawState() == DrawState::Weapon
+                    && mDaggerThrowStance.mWeapon.ptrOrEmpty() == mWeapon;
+                cancelDaggerThrowStance(false, canResumeHold);
+                if (!canResumeHold)
+                {
+                    mUpperBodyState = UpperBodyState::WeaponEquipped;
+                    mBrutalChargedHold = false;
+                }
+                return false;
+            }
+            const auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+            const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+            if (left == inv.end() || mDaggerThrowStance.mOffhandWeapon.ptrOrEmpty() != *left)
+            {
+                cancelDaggerThrowStance(false, false);
+                mUpperBodyState = UpperBodyState::WeaponEquipped;
+                mBrutalChargedHold = false;
+                return false;
+            }
+
+            if (mDaggerThrowStance.mPhase == BrutalDaggerThrowPhase::Canceling)
+            {
+                if (!getAttackingOrSpell())
+                {
+                    cancelDaggerThrowStance(false, false);
+                    startBrutalChargedHold();
+                    return false;
+                }
+                if (!mAnimation->isPlaying(sDaggerThrowCancel))
+                {
+                    cancelDaggerThrowStance(false, true);
+                    return true;
+                }
+                return true;
+            }
+
+            const MWWorld::Ptr preferred = mDaggerThrowStance.mTarget.ptrOrEmpty();
+            const MWWorld::Ptr target = findDaggerThrowTarget(true, preferred);
+            auto validLaunchTarget = [&]() -> MWWorld::Ptr {
+                if (!target.isEmpty())
+                    return target;
+                if (preferred.isEmpty() || !preferred.isInCell() || !preferred.getRefData().isEnabled()
+                    || !preferred.getClass().isNpc() || preferred.getClass().getCreatureStats(preferred).isDead())
+                    return MWWorld::Ptr();
+                if (mPtr.getCell() != preferred.getCell()
+                    && !(mPtr.getCell() && preferred.getCell() && mPtr.getCell()->isExterior()
+                        && preferred.getCell()->isExterior()
+                        && mPtr.getCell()->getCell()->getWorldSpace() == preferred.getCell()->getCell()->getWorldSpace()))
+                    return MWWorld::Ptr();
+                const osg::Vec3f delta = preferred.getRefData().getPosition().asVec3()
+                    - mPtr.getRefData().getPosition().asVec3();
+                const float dist = std::hypot(delta.x(), delta.y());
+                if (dist < 92.f || dist > 960.f || std::abs(delta.z()) > 270.f)
+                    return MWWorld::Ptr();
+                const auto [eyeOrigin, aimDir] = getMeleeAim(mPtr);
+                osg::Vec3f neckPos = preferred.getRefData().getPosition().asVec3() + osg::Vec3f(0.f, 0.f, 96.f);
+                if (const auto* vAnim = world->getAnimation(preferred))
+                    if (const auto neck = vAnim->getBoneWorldMatrix("Bip01 Neck"))
+                        neckPos = neck->getTrans();
+                osg::Vec3f toNeck = neckPos - eyeOrigin;
+                if (toNeck.normalize() < 1e-3f || (toNeck * aimDir) < .92f)
+                    return MWWorld::Ptr();
+                if (world->getRayCasting()->castRay(eyeOrigin, neckPos, { mPtr, preferred }, {},
+                        CharacterBrutal::sFinisherGround | MWPhysics::Layers::ACTOR).mHit)
+                    return MWWorld::Ptr();
+                return preferred;
+            };
+
+            if (mDaggerThrowStance.mPhase == BrutalDaggerThrowPhase::Entering)
+            {
+                if (!getAttackingOrSpell() && !mDaggerThrowStance.mThrowQueued)
+                {
+                    if (!validLaunchTarget().isEmpty())
+                        mDaggerThrowStance.mThrowQueued = true;
+                    else
+                    {
+                        cancelDaggerThrowStance(false, false);
+                        startBrutalChargedHold();
+                        return false;
+                    }
+                }
+                if (!mDaggerThrowStance.mThrowQueued)
+                {
+                    if (!target.isEmpty())
+                    {
+                        mDaggerThrowStance.mTarget = MWWorld::SafePtr(target);
+                        mDaggerThrowStance.mLossGrace = 0.f;
+                    }
+                    else
+                    {
+                        mDaggerThrowStance.mLossGrace += std::max(duration, 0.f);
+                        if (mDaggerThrowStance.mLossGrace >= .16f)
+                        {
+                            cancelDaggerThrowStance(true, false);
+                            return true;
+                        }
+                    }
+                }
+                const bool playingIn = mAnimation->isPlaying(sDaggerThrowIn);
+                const float inTime = playingIn ? mAnimation->getCurrentTime(sDaggerThrowIn) : 1.f;
+                // Wait until the hand has flipped and caught the blade point (~0.36s) before firing a queued throw.
+                if (!playingIn || (mDaggerThrowStance.mThrowQueued && inTime >= .36f))
+                {
+                    if (mDaggerThrowStance.mThrowQueued)
+                    {
+                        const MWWorld::Ptr launchTarget = validLaunchTarget();
+                        cancelDaggerThrowStance(false, false);
+                        if (!launchTarget.isEmpty() && startAdrenalineDaggerThrow(launchTarget))
+                            return true;
+                        startBrutalChargedHold();
+                        return false;
+                    }
+                    mDaggerThrowStance.mPhase = BrutalDaggerThrowPhase::Ready;
+                    MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+                    mAnimation->disable(sDaggerThrowIn);
+                    playBlendedAnimation(sDaggerThrowIdle, stancePriority, MWRender::BlendMask_All, false, 1.f,
+                        "loop start", "loop stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
+                }
+                return true;
+            }
+
+            // Phase::Ready
+            if (!getAttackingOrSpell())
+            {
+                const MWWorld::Ptr launchTarget = validLaunchTarget();
+                cancelDaggerThrowStance(false, false);
+                if (!launchTarget.isEmpty() && startAdrenalineDaggerThrow(launchTarget))
+                    return true;
+                startBrutalChargedHold();
+                return false;
+            }
+            if (!target.isEmpty())
+            {
+                mDaggerThrowStance.mTarget = MWWorld::SafePtr(target);
+                mDaggerThrowStance.mLossGrace = 0.f;
+            }
+            else
+            {
+                mDaggerThrowStance.mLossGrace += std::max(duration, 0.f);
+                if (mDaggerThrowStance.mLossGrace >= .16f)
+                {
+                    cancelDaggerThrowStance(true, false);
+                    return true;
+                }
+            }
+            if (!mAnimation->isPlaying(sDaggerThrowIdle))
+            {
+                playBlendedAnimation(sDaggerThrowIdle, stancePriority, MWRender::BlendMask_All, false, 1.f,
+                    "loop start", "loop stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
+            }
+            return true;
+        }
+
+        // Phase::None — enter throw stance when holding an adrenaline-charged dual-dagger attack aimed at an enemy.
+        const bool holdingCharged = getAttackingOrSpell()
+            && ((mUpperBodyState == UpperBodyState::AttackWindUp && mBrutalChargedHold)
+                || mBrutalFast == BrutalFast::TransitionHold);
+        if (!holdingCharged || !canEnterDaggerThrowStance())
+            return false;
+        if (canPlayBackstab(false) && !findBackstabTarget(false).isEmpty())
+            return false;
+        const MWWorld::Ptr target = findDaggerThrowTarget(false);
+        if (target.isEmpty())
+            return false;
+
+        auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const auto left = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+        if (left == inv.end())
+            return false;
+
+        if (mBrutalFast == BrutalFast::TransitionHold)
+        {
+            mBrutalFast = BrutalFast::None;
+            mBrutalFastIndex = 0;
+            mBrutalFastQueued = 0;
+            resetBrutalFastContinuation();
+        }
+        mUpperBodyState = UpperBodyState::AttackWindUp;
+        mBrutalChargedHold = true;
+        mDaggerThrowStance = {};
+        mDaggerThrowStance.mPhase = BrutalDaggerThrowPhase::Entering;
+        mDaggerThrowStance.mTarget = MWWorld::SafePtr(target);
+        mDaggerThrowStance.mWeapon = MWWorld::SafePtr(mWeapon);
+        mDaggerThrowStance.mOffhandWeapon = MWWorld::SafePtr(*left);
+        {
+            MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+            mAnimation->disable(mCurrentWeapon);
+            playBlendedAnimation(sDaggerThrowIn, stancePriority, MWRender::BlendMask_All, true, 1.f,
+                "start", "stop", 0.f, 0);
+        }
+        if (Settings::game().mBrutalCombatSounds)
+            MWBase::Environment::get().getSoundManager()->playSound3D(
+                mPtr, ESM::RefId::stringRefId("Brutal Dagger Throw Ready"), 1.f, 1.f);
+        return true;
+    }
+
+    bool CharacterController::startAdrenalineDaggerThrow(const MWWorld::Ptr& victim)
+    {
+        if (victim.isEmpty() || !victim.isInCell() || !victim.getRefData().isEnabled() || !victim.getClass().isNpc()
+            || !canEnterDaggerThrowStance())
+            return false;
+        if (mPtr.getCell() != victim.getCell()
+            && !(mPtr.getCell() && victim.getCell() && mPtr.getCell()->isExterior() && victim.getCell()->isExterior()
+                && mPtr.getCell()->getCell()->getWorldSpace() == victim.getCell()->getCell()->getWorldSpace()))
+            return false;
+
+        const auto world = MWBase::Environment::get().getWorld();
+        auto* victimAnim = world->getAnimation(victim);
+        auto& victimStats = victim.getClass().getCreatureStats(victim);
+        if (!victimAnim || victimStats.isDead() || victimStats.getHealth().getCurrent() <= 0.f)
+            return false;
+
+        const auto& playerPos = mPtr.getRefData().getPosition();
+        const auto& victimPos = victim.getRefData().getPosition();
+        osg::Vec3f forward = victimPos.asVec3() - playerPos.asVec3();
+        forward.z() = 0.f;
+        const float distance = forward.normalize();
+        if (distance < .01f)
+            return false;
+
+        auto& inv = mPtr.getClass().getInventoryStore(mPtr);
+        const auto rightSlot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+        const auto leftSlot = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+        if (rightSlot == inv.end() || leftSlot == inv.end())
+            return false;
+        MWWorld::Ptr rightWeapon = *rightSlot;
+        MWWorld::Ptr leftWeapon = *leftSlot;
+
+        const auto& wData = rightWeapon.get<ESM::Weapon>()->mBase->mData;
+        float baseDmg = static_cast<float>(std::max({ wData.mChop[1], wData.mSlash[1], wData.mThrust[1] }));
+        MWMechanics::adjustWeaponDamage(baseDmg, rightWeapon, mPtr);
+        MWMechanics::resistNormalWeapon(victim, mPtr, rightWeapon, baseDmg);
+        MWMechanics::applyWerewolfDamageMult(victim, rightWeapon, baseDmg);
+
+        auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
+        const float victimHp = victimStats.getHealth().getCurrent();
+        const float totalDamage = std::max(std::max(30.f, baseDmg) * 6.f + 160.f, victimHp + 5.f);
+        const bool resisted = isBrutalAdrenalineExecutionResisted(victim, mPtr);
+        const uint64_t attackId = MWMechanics::nextCombatAttackId();
+
+        // Keep adrenaline armed and do NOT trigger NPC response/crime/combat until impact.
+        mAdrenalineFinisher = {};
+        mAdrenalineFinisher.mKind = BrutalAdrenalineFinisherKind::DaggerThrow;
+        mAdrenalineFinisher.mVictim = MWWorld::SafePtr(victim);
+        mAdrenalineFinisher.mWeapon = MWWorld::SafePtr(rightWeapon);
+        mAdrenalineFinisher.mOffhandWeapon = MWWorld::SafePtr(leftWeapon);
+        mAdrenalineFinisher.mPlayerOrigin = playerPos.asVec3();
+        mAdrenalineFinisher.mVictimOrigin = victimPos.asVec3();
+        mAdrenalineFinisher.mVictimGoal = victimPos.asVec3();
+        mAdrenalineFinisher.mPlayerYaw = playerPos.rot[2];
+        mAdrenalineFinisher.mPlayerPitch = playerPos.rot[0];
+        mAdrenalineFinisher.mVictimYaw = victimPos.rot[2];
+        mAdrenalineFinisher.mPairYaw = std::atan2(forward.x(), forward.y());
+        mAdrenalineFinisher.mTotalDamage = totalDamage;
+        mAdrenalineFinisher.mLethal = !resisted;
+        mAdrenalineFinisher.mToken = playerStats.mPowerStrike.token;
+        mAdrenalineFinisher.mDaggerAttackId = attackId;
+
+        if (const auto neck = victimAnim->getBoneWorldMatrix("Bip01 Neck"))
+        {
+            const osg::Vec3f toward = osg::Vec3f(neck->getTrans()) - getMeleeAim(mPtr).first;
+            mAdrenalineFinisher.mTargetPitch = std::clamp(
+                -std::atan2(toward.z(), std::hypot(toward.x(), toward.y())), -.45f, .45f);
+        }
+
+        playerStats.mBrutalAdrenalineFinisherKind = static_cast<int>(BrutalAdrenalineFinisherKind::DaggerThrow);
+        playerStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(victim);
+        playerStats.mBrutalAdrenalineFinisherEyeLift = 0.f;
+
+        mSmoothedSpeed = osg::Vec2f();
+        world->queueMovement(mPtr, {});
+        world->clearActorExternalVelocity(mPtr);
+
+        mReadyToHit = false;
+        mBrutalChargedHold = false;
+        mBrutalGuardCharge = false;
+        mBrutalFast = BrutalFast::None;
+        resetBrutalFastContinuation();
+        mUpperBodyState = UpperBodyState::WeaponEquipped;
+        setAttackingOrSpell(false);
+        world->breakInvisibility(mPtr);
+
+        {
+            MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
+            mAnimation->disable(mCurrentWeapon);
+            playBlendedAnimation(CharacterBrutal::sDaggerThrow, Priority_Knockdown, MWRender::BlendMask_All,
+                true, 1.f, "start", "stop", 0.f, 0);
+        }
+        Log(Debug::Info) << "Brutal adrenaline dagger throw (" << (resisted ? "resisted" : "lethal")
+                         << "): initiating on " << victim.getCellRef().getRefId()
+                         << " (dmg=" << totalDamage << ", hp=" << victimHp << ")";
+        return true;
+    }
+
     bool CharacterController::canPlayAdrenalineFinisher(bool executing) const
     {
         const auto& settings = Settings::game();
@@ -1266,6 +1772,9 @@ namespace MWMechanics
     {
         outKind = BrutalAdrenalineFinisherKind::None;
         const bool dualDaggers = mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand && hasBrutalOffhandDagger();
+        // Dual daggers now enter throw stance explicitly during charged hold when aimed in viable range.
+        if (dualDaggers && mAnimation->hasAnimation(sDaggerThrowIn))
+            return MWWorld::Ptr();
         const bool oneHandBlade = mWeaponTypeId == ESM::WeaponType::LongBladeOneHand
             || (mWeaponTypeId == ESM::WeaponType::ShortBladeOneHand && !hasBrutalOffhandDagger());
         if (!dualDaggers && !oneHandBlade)
@@ -1436,6 +1945,8 @@ namespace MWMechanics
             return false;
 
         const auto world = MWBase::Environment::get().getWorld();
+        if (kind == BrutalAdrenalineFinisherKind::DaggerThrow)
+            return startAdrenalineDaggerThrow(victim);
         auto* victimAnim = world->getAnimation(victim);
         if (!victimAnim)
             return false;
@@ -1621,6 +2132,8 @@ namespace MWMechanics
     {
         if (mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::None)
             return;
+        if (mAdrenalineFinisher.mKind == BrutalAdrenalineFinisherKind::DaggerThrow)
+            endBrutalAdrenalineClash(mPtr, "cancelled");
         if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             playerNpc->clearBrutalThrownDagger();
         const MWWorld::Ptr victim = mAdrenalineFinisher.mVictim.ptrOrEmpty();
@@ -1833,15 +2346,30 @@ namespace MWMechanics
         if (dist < 1e-3f)
             dir = aimDir;
 
-        if (!mAdrenalineFinisher.mLethal)
-            tryCounterBrutalAdrenalineRanged(mPtr, victim, startPos, dir);
-
+        const bool willTryCounter = !mAdrenalineFinisher.mLethal
+            && shouldCounterBrutalAdrenalineDaggerThrow(mPtr, victim);
         mAdrenalineFinisher.mDaggerFlying = true;
         mAdrenalineFinisher.mDaggerStart = startPos;
+        mAdrenalineFinisher.mDaggerPrevPos = startPos;
         mAdrenalineFinisher.mDaggerTarget = targetPos;
         mAdrenalineFinisher.mDaggerDir = dir;
         mAdrenalineFinisher.mDaggerElapsed = 0.f;
-        mAdrenalineFinisher.mDaggerDuration = std::clamp(dist / 1450.f, .045f, .24f);
+        mAdrenalineFinisher.mDaggerCounterPending = willTryCounter;
+        mAdrenalineFinisher.mDaggerCounterChecked = !willTryCounter;
+        mAdrenalineFinisher.mDaggerDodged = false;
+        mAdrenalineFinisher.mDaggerShieldGuarded = false;
+        mAdrenalineFinisher.mDaggerReleasedAtSim = world->getTimeManager()->getSimulationTime();
+        if (willTryCounter)
+        {
+            // Enter 0.10x clash slow-motion at release and defer the strong NPC's shield raise or
+            // real dodge animation until slow-mo dt is actually stepping (matching melee clash).
+            beginBrutalAdrenalineClash(mPtr, victim);
+            mAdrenalineFinisher.mDaggerDuration = std::clamp(dist / 1000.f, .18f, .32f);
+        }
+        else
+        {
+            mAdrenalineFinisher.mDaggerDuration = std::clamp(dist / 1450.f, .06f, .28f);
+        }
 
         const MWWorld::Ptr weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
         if (!weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
@@ -1862,6 +2390,7 @@ namespace MWMechanics
         if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::DaggerThrow || mAdrenalineFinisher.mDaggerHit)
             return;
         mAdrenalineFinisher.mDaggerFlying = false;
+        mAdrenalineFinisher.mDaggerCounterPending = false;
 
         if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
             playerNpc->clearBrutalThrownDagger();
@@ -1870,6 +2399,7 @@ namespace MWMechanics
         if (victim.isEmpty() || !victim.getClass().isNpc() || !sameFinisherSpace(mPtr, victim)
             || !victim.getRefData().isEnabled())
         {
+            endBrutalAdrenalineClash(mPtr, "aborted");
             if (!victim.isEmpty() && mAdrenalineFinisher.mLethal && !mAdrenalineFinisher.mReleased)
                 releaseAdrenalineFinisherVictim(victim);
             mAdrenalineFinisher.mDaggerHit = true;
@@ -1880,31 +2410,85 @@ namespace MWMechanics
         mAdrenalineFinisher.mReleased = true;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
+        {
+            endBrutalAdrenalineClash(mPtr, "dead");
             return;
+        }
 
         const auto world = MWBase::Environment::get().getWorld();
         const auto sndMgr = MWBase::Environment::get().getSoundManager();
+        const auto lua = MWBase::Environment::get().getLuaManager();
+        auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
         auto* victimAnim = world->getAnimation(victim);
 
         osg::Vec3f flight = mAdrenalineFinisher.mDaggerDir;
         if (flight.normalize() < 1e-4f)
             flight = osg::Vec3f(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
 
+        // Snapshot token & attackId before projectileHit() can synchronously break & unequip the dagger
+        // (which triggers cancelAdrenalineFinisher() and zeroes mAdrenalineFinisher).
+        const uint64_t attackId = mAdrenalineFinisher.mDaggerAttackId;
+        const std::string token = mAdrenalineFinisher.mToken;
+        auto commitAdrenalineToken = [&] {
+            if (!token.empty())
+                playerStats.mLastConsumedPowerStrikeToken = token;
+            playerStats.mPowerStrike = {};
+        };
+
         if (!mAdrenalineFinisher.mLethal)
         {
-            // Keep the release ray fixed so a sidestep really clears it.
-            // Reuse projectile shield contact, impact and resisted damage.
             const auto weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
             if (weapon.isEmpty() || !sameFinisherSpace(mPtr, victim) || !victim.getRefData().isEnabled())
+            {
+                endBrutalAdrenalineClash(mPtr, "aborted");
                 return;
+            }
             const auto target = mAdrenalineFinisher.mDaggerTarget;
             const auto path = std::pair{ mAdrenalineFinisher.mDaggerStart, target };
-            const auto contact = victimAnim ? victimAnim->findProjectileContact(target, flight) : std::nullopt;
-            projectileHit(mPtr, victim, weapon, weapon, target, 1.f, 1.f, &path, mAdrenalineFinisher.mDaggerAttackId,
-                true, contact ? &*contact : nullptr, false, 1.f, true, true);
+            auto contact = victimAnim ? victimAnim->findProjectileContact(target, flight) : std::nullopt;
+            if (mAdrenalineFinisher.mDaggerDodged && !contact)
+            {
+                // Clean animated slow-motion dodge cleared the trajectory: spend 50% (matching held guard),
+                // keep the visual tumbling past the defender until it hits geometry, and notify combat at arrival.
+                endBrutalAdrenalineClash(mPtr, "dodged");
+                commitAdrenalineToken();
+                lua->projectileFinisher(mPtr, victim, attackId, "daggerDefended", token);
+                MWBase::Environment::get().getWindowManager()->setEnemy(victim);
+                if (!victimStats.getAiSequence().isInCombat(mPtr))
+                    MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
+                mAdrenalineFinisher.mDaggerMissTail = true;
+                mAdrenalineFinisher.mDaggerMissTailElapsed = 0.f;
+                mAdrenalineFinisher.mDaggerPrevPos = target;
+                return;
+            }
+            if (!mAdrenalineFinisher.mDaggerDodged && !contact)
+                contact = MWRender::ProjectileContact{ target - flight * 3.5f, -flight, ESM::PRT_Head };
+
+            const auto outcome = projectileHit(mPtr, victim, weapon, weapon, target, 1.f, 1.f, &path,
+                attackId, true, contact ? &*contact : nullptr, false, 1.f, true, true);
+            const bool blocked = outcome == ProjectileOutcome::Shield
+                || outcome == ProjectileOutcome::MetalShield || outcome == ProjectileOutcome::Parried;
+            const char* clashReason = blocked ? "blocked"
+                : outcome == ProjectileOutcome::Body ? "hit" : "missed";
+            endBrutalAdrenalineClash(mPtr, clashReason);
+            if (blocked)
+            {
+                commitAdrenalineToken();
+                lua->projectileFinisher(mPtr, victim, attackId, "daggerDefended", token);
+                if (!victimStats.getAiSequence().isInCombat(mPtr))
+                    MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
+            }
+            else if (outcome == ProjectileOutcome::Body)
+            {
+                commitAdrenalineToken();
+                lua->projectileFinisher(mPtr, victim, attackId, "daggerHit", token);
+                if (!victimStats.getAiSequence().isInCombat(mPtr))
+                    MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
+            }
             return;
         }
 
+        endBrutalAdrenalineClash(mPtr, "lethal");
         osg::Vec3f neckPos = mAdrenalineFinisher.mDaggerTarget;
         if (victimAnim)
         {
@@ -1937,6 +2521,11 @@ namespace MWMechanics
 
         osg::Vec3f outward = -flight;
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Neck", outward);
+        commitAdrenalineToken();
+        lua->meleeResolved(mPtr, victim, weapon, mAdrenalineFinisher.mDaggerAttackId, mAdrenalineFinisher.mToken,
+            true, true, false, mAdrenalineFinisher.mTotalDamage, 1.f, contact);
+        MWBase::Environment::get().getWindowManager()->setEnemy(victim);
+
         const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
         const bool redBlood = bloodType == 0;
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
@@ -1945,8 +2534,15 @@ namespace MWMechanics
         {
             if (auto* victimNpc = dynamic_cast<MWRender::NpcAnimation*>(victimAnim))
                 if (victimNpc->addBloodDecal(contact, outward, "stab", true, -1))
-                    MWBase::Environment::get().getLuaManager()->storeNpcBloodDecals(victim, victimNpc->getBloodDecalData());
+                    lua->storeNpcBloodDecals(victim, victimNpc->getBloodDecalData());
         }
+
+        // Freeze movement and orient victim toward the strike at impact (never before impact).
+        world->queueMovement(victim, {});
+        world->clearActorExternalVelocity(victim);
+        const osg::Vec3f toAttacker = mPtr.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();
+        if (std::hypot(toAttacker.x(), toAttacker.y()) > 1e-3f)
+            world->rotateObject(victim, osg::Vec3f(0.f, 0.f, std::atan2(toAttacker.x(), toAttacker.y())));
 
         // Drop the victim's weapon & shield so they clutch their bleeding throat.
         const osg::Vec3f dropVel = flight * 55.f + osg::Vec3f(0.f, 0.f, 40.f);
@@ -1959,6 +2555,8 @@ namespace MWMechanics
             victimAnim->enableHeadAnimation(false);
         }
 
+        victimStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(mPtr);
+        victimStats.mBrutalSuppressDeathCry = true;
         // Commit the victim's death to the reaction clip before applying on-strike
         // magic. Both the initial spell and subsequent damage ticks can be lethal.
         victimStats.mBrutalAdrenalineFinisherVictimLethal = true;
@@ -1971,7 +2569,9 @@ namespace MWMechanics
         const osg::Vec3f flatDir(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
         if (victimStats.isDead())
         {
-            ++mPtr.getClass().getCreatureStats(mPtr).mBrutalAdrenalineFinisherKills;
+            if (!victimStats.getAiSequence().isInCombat(mPtr))
+                MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
+            ++playerStats.mBrutalAdrenalineFinisherKills;
             victimStats.mBrutalAdrenalineFinisherVictim = false;
             victimStats.mBrutalAdrenalineFinisherVictimKind = 0;
             victimStats.mBrutalAdrenalineFinisherVictimDamage = 0.f;
@@ -1991,6 +2591,10 @@ namespace MWMechanics
             mAdrenalineFinisher.mDealtDamage += chunk;
             victim.getClass().onHit(
                 victim, { { "health", chunk } }, weaponId, mPtr, true, MWMechanics::DamageSourceType::Melee);
+        }
+        else if (!victimStats.getAiSequence().isInCombat(mPtr))
+        {
+            MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
         }
 
         // Hand off lethal finish to the victim's independent throat-clutch animation.
@@ -2120,10 +2724,19 @@ namespace MWMechanics
                 && mPtr.isInCell() && !playerStats.wasTeleported()
                 && !world->isSwimming(mPtr) && !world->isFlying(mPtr);
         };
+        const auto canResolveEarlyDaggerImpact = [&] {
+            if (!mAdrenalineFinisher.mDaggerFlying || mAdrenalineFinisher.mDaggerHit || !playerValidForDaggerImpact())
+                return false;
+            const MWWorld::Ptr target = mAdrenalineFinisher.mVictim.ptrOrEmpty();
+            if (target.isEmpty())
+                return false;
+            return !world->getRayCasting()->castRay(mAdrenalineFinisher.mDaggerPrevPos,
+                mAdrenalineFinisher.mDaggerTarget, { mPtr, target }, {}, CharacterBrutal::sFinisherGround).mHit;
+        };
         if (!canPlayAdrenalineFinisher(true) || mAdrenalineFinisher.mWeapon.ptrOrEmpty() != mWeapon
             || !mAnimation->isPlaying(clip))
         {
-            if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit && playerValidForDaggerImpact())
+            if (canResolveEarlyDaggerImpact())
                 onAdrenalineDaggerThrowImpact();
             cancelAdrenalineFinisher();
             mBrutalComboRelease = true;
@@ -2135,7 +2748,7 @@ namespace MWMechanics
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (left == inventory.end() || mAdrenalineFinisher.mOffhandWeapon.ptrOrEmpty() != *left)
             {
-                if (mAdrenalineFinisher.mDaggerFlying && !mAdrenalineFinisher.mDaggerHit && playerValidForDaggerImpact())
+                if (canResolveEarlyDaggerImpact())
                     onAdrenalineDaggerThrowImpact();
                 cancelAdrenalineFinisher();
                 return false;
@@ -2228,23 +2841,26 @@ namespace MWMechanics
                     return false;
                 }
             }
-            if (!mAdrenalineFinisher.mDaggerHit && mAdrenalineFinisher.mLethal)
-            {
-                const osg::Vec3f victimPos = victim.getRefData().getPosition().asVec3();
-                const osg::Vec3f next = mAdrenalineFinisher.mVictimOrigin
-                    + (mAdrenalineFinisher.mVictimGoal - mAdrenalineFinisher.mVictimOrigin) * aligned;
-                if (aligned > 0.f && (next - victimPos).length2() > .04f
-                    && backstabPathClear(*world, victimPos, next, world->getHalfExtents(victim), CharacterBrutal::sFinisherGround))
-                    victim = world->moveObject(victim, next, true, false);
-                const float victimGoalYaw = mAdrenalineFinisher.mPairYaw + osg::PIf;
-                const float vYaw = mAdrenalineFinisher.mVictimYaw
-                    + std::remainder(victimGoalYaw - mAdrenalineFinisher.mVictimYaw, 2.f * osg::PIf) * aligned;
-                if (std::abs(std::remainder(vYaw - victim.getRefData().getPosition().rot[2], 2.f * osg::PIf)) > .001f)
-                    world->rotateObject(victim, osg::Vec3f(0.f, 0.f, vYaw));
-            }
 
-            if (time <= throwTime + .12f)
+            // Track the victim smoothly with the player's view during windup so the throw aims cleanly
+            // without freezing or rotating the victim before impact.
+            if (time <= throwTime + .12f && !victim.isEmpty())
             {
+                const osg::Vec3f vPos = victim.getRefData().getPosition().asVec3();
+                osg::Vec3f liveFwd = vPos - position.asVec3();
+                liveFwd.z() = 0.f;
+                if (liveFwd.normalize() > 1e-3f)
+                    mAdrenalineFinisher.mPairYaw = std::atan2(liveFwd.x(), liveFwd.y());
+                if (const auto* vAnim = world->getAnimation(victim))
+                {
+                    if (const auto neck = vAnim->getBoneWorldMatrix("Bip01 Neck"))
+                    {
+                        const osg::Vec3f toward = osg::Vec3f(neck->getTrans()) - getMeleeAim(mPtr).first;
+                        const float horiz = std::hypot(toward.x(), toward.y());
+                        if (horiz > 8.f)
+                            mAdrenalineFinisher.mTargetPitch = std::clamp(-std::atan2(toward.z(), horiz), -.45f, .45f);
+                    }
+                }
                 const float pYaw = mAdrenalineFinisher.mPlayerYaw
                     + std::remainder(mAdrenalineFinisher.mPairYaw - mAdrenalineFinisher.mPlayerYaw, 2.f * osg::PIf) * aligned;
                 const float pPitch = mAdrenalineFinisher.mPlayerPitch * (1.f - aligned)
@@ -2258,18 +2874,49 @@ namespace MWMechanics
             {
                 const float previous = mAdrenalineFinisher.mDaggerElapsed;
                 mAdrenalineFinisher.mDaggerElapsed += std::max(duration, 0.f);
+
+                // Deferred slow-motion counter: only trigger the strong NPC's shield raise or real
+                // dodge animation once slow-motion timescale (< 0.5x) and slow dt (<= 8ms) are active.
+                if (mAdrenalineFinisher.mDaggerCounterPending && !victim.isEmpty())
+                {
+                    const float curScale = world->getTimeManager()->getSimulationTimeScale();
+                    const double nowSim = world->getTimeManager()->getSimulationTime();
+                    const float elapsedSinceRelease
+                        = static_cast<float>(std::max(0.0, nowSim - mAdrenalineFinisher.mDaggerReleasedAtSim));
+                    const bool slowMoStepping = curScale < 0.5f && duration <= 0.008f;
+                    if (slowMoStepping || elapsedSinceRelease >= 0.055f)
+                    {
+                        mAdrenalineFinisher.mDaggerCounterPending = false;
+                        mAdrenalineFinisher.mDaggerCounterChecked = true;
+                        const auto counter = tryCounterBrutalAdrenalineDaggerThrow(
+                            mPtr, victim, mAdrenalineFinisher.mDaggerPrevPos, mAdrenalineFinisher.mDaggerDir);
+                        if (counter == BrutalRangedCounter::Dodge)
+                            mAdrenalineFinisher.mDaggerDodged = true;
+                        else if (counter == BrutalRangedCounter::ShieldGuard)
+                            mAdrenalineFinisher.mDaggerShieldGuarded = true;
+                    }
+                }
+
                 if (mAdrenalineFinisher.mLethal && !victim.isEmpty())
                 {
-                    // Spend the slow-motion window on the final approach and the
-                    // impact, even on a long throw. Resisted throws can still miss.
+                    // Spend the slow-motion window on the final approach and the impact.
                     const float cue = std::max(0.f, mAdrenalineFinisher.mDaggerDuration - .08f);
                     if (previous <= cue && mAdrenalineFinisher.mDaggerElapsed > cue)
                         MWBase::Environment::get().getLuaManager()->projectileFinisher(
                             mPtr, victim, mAdrenalineFinisher.mDaggerAttackId, "daggerApproach");
+                }
+                if (!mAdrenalineFinisher.mDaggerDodged && !victim.isEmpty())
+                {
+                    // Track the live neck/torso until an active dodge breaks homing.
                     if (const auto* victimAnim = world->getAnimation(victim))
+                    {
                         if (const auto neck = victimAnim->getBoneWorldMatrix("Bip01 Neck"))
                             mAdrenalineFinisher.mDaggerTarget = neck->getTrans() - osg::Vec3f(0.f, 0.f, 2.f);
+                        else if (const auto spine2 = victimAnim->getBoneWorldMatrix("Bip01 Spine2"))
+                            mAdrenalineFinisher.mDaggerTarget = spine2->getTrans() + osg::Vec3f(0.f, 0.f, 6.f);
+                    }
                 }
+
                 const float frac = mAdrenalineFinisher.mDaggerDuration > 1e-4f
                     ? std::clamp(mAdrenalineFinisher.mDaggerElapsed / mAdrenalineFinisher.mDaggerDuration, 0.f, 1.f)
                     : 1.f;
@@ -2278,6 +2925,27 @@ namespace MWMechanics
                     mAdrenalineFinisher.mDaggerDir = dir;
                 const osg::Vec3f curPos = mAdrenalineFinisher.mDaggerStart
                     + (mAdrenalineFinisher.mDaggerTarget - mAdrenalineFinisher.mDaggerStart) * frac;
+
+                // Stop cleanly on solid world geometry without spending adrenaline or alerting the victim.
+                if ((curPos - mAdrenalineFinisher.mDaggerPrevPos).length2() > 1e-4f)
+                {
+                    const auto wall = world->getRayCasting()->castRay(
+                        mAdrenalineFinisher.mDaggerPrevPos, curPos, { mPtr, victim }, {}, CharacterBrutal::sFinisherGround);
+                    if (wall.mHit)
+                    {
+                        mAdrenalineFinisher.mDaggerFlying = false;
+                        mAdrenalineFinisher.mDaggerHit = true;
+                        mAdrenalineFinisher.mReleased = true;
+                        endBrutalAdrenalineClash(mPtr, "obstructed");
+                        if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                            playerNpc->clearBrutalThrownDagger();
+                        if (Settings::game().mBrutalCombatSounds)
+                            MWBase::Environment::get().getSoundManager()->playSound3D(
+                                wall.mHitPos, ESM::RefId::stringRefId("Brutal Arrow Stone"), 1.f, 1.f);
+                        return true;
+                    }
+                }
+                mAdrenalineFinisher.mDaggerPrevPos = curPos;
 
                 if (frac >= 1.f)
                     onAdrenalineDaggerThrowImpact();
@@ -2291,10 +2959,47 @@ namespace MWMechanics
                         {
                             const auto model = Misc::ResourceHelpers::correctMeshPath(record->mModel.getNormalized());
                             const bool backward = MWRender::projectileModelFacesBackward(model);
+                            const float spins = std::max(1.f, std::round(mAdrenalineFinisher.mDaggerDuration * 8.f));
+                            const float tumbleAngle = frac * spins * 2.f * osg::PIf;
                             if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
                                 playerNpc->setBrutalThrownDagger(model,
-                                    makeFlyingDaggerMatrix(curPos, mAdrenalineFinisher.mDaggerDir,
-                                        mAdrenalineFinisher.mDaggerElapsed * 18.f, backward));
+                                    makeFlyingDaggerMatrix(curPos, mAdrenalineFinisher.mDaggerDir, tumbleAngle, backward));
+                        }
+                    }
+                }
+            }
+            else if (mAdrenalineFinisher.mDaggerMissTail)
+            {
+                const float dt = std::max(duration, 0.f);
+                mAdrenalineFinisher.mDaggerMissTailElapsed += dt;
+                const osg::Vec3f nextPos = mAdrenalineFinisher.mDaggerPrevPos
+                    + mAdrenalineFinisher.mDaggerDir * (1450.f * dt);
+                const auto wall = world->getRayCasting()->castRay(
+                    mAdrenalineFinisher.mDaggerPrevPos, nextPos, { mPtr, victim }, {}, CharacterBrutal::sFinisherGround);
+                if (wall.mHit || mAdrenalineFinisher.mDaggerMissTailElapsed >= 0.35f)
+                {
+                    mAdrenalineFinisher.mDaggerMissTail = false;
+                    if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                        playerNpc->clearBrutalThrownDagger();
+                    if (wall.mHit && Settings::game().mBrutalCombatSounds)
+                        MWBase::Environment::get().getSoundManager()->playSound3D(
+                            wall.mHitPos, ESM::RefId::stringRefId("Brutal Arrow Stone"), 1.f, 1.f);
+                }
+                else
+                {
+                    mAdrenalineFinisher.mDaggerPrevPos = nextPos;
+                    const MWWorld::Ptr weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
+                    if (!weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
+                    {
+                        const auto* record = weapon.get<ESM::Weapon>()->mBase;
+                        if (record && !record->mModel.empty())
+                        {
+                            const auto model = Misc::ResourceHelpers::correctMeshPath(record->mModel.getNormalized());
+                            const bool backward = MWRender::projectileModelFacesBackward(model);
+                            const float tumbleAngle = mAdrenalineFinisher.mDaggerMissTailElapsed * 16.f * osg::PIf;
+                            if (auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation))
+                                playerNpc->setBrutalThrownDagger(model,
+                                    makeFlyingDaggerMatrix(nextPos, mAdrenalineFinisher.mDaggerDir, tumbleAngle, backward));
                         }
                     }
                 }

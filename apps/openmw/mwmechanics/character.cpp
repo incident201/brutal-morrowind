@@ -430,6 +430,7 @@ namespace MWMechanics
         cancelBrutalWeaponWipe();
         cancelGroundFinisher();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher();
         clearStateAnimation(mCurrentWeapon);
         mUpperBodyState = UpperBodyState::None;
@@ -1322,6 +1323,7 @@ namespace MWMechanics
             return;
         }
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher(false);
         cancelGroundFinisher();
         cancelBrutalCombo();
@@ -2133,6 +2135,8 @@ namespace MWMechanics
         if (updateAdrenalineFinisher(MWBase::Environment::get().getFrameDuration()))
             return false;
         if (updateBackstab())
+            return false;
+        if (updateDaggerThrowStance(MWBase::Environment::get().getFrameDuration()))
             return false;
         // Count the continuation allowance in simulation time; pauses cannot
         // consume it. Guard, scripted actions and a changed set discard it.
@@ -3378,6 +3382,8 @@ namespace MWMechanics
             {
                 if (mBackstab.mPhase != BrutalBackstabPhase::None)
                     cancelBackstab(false);
+                if (mDaggerThrowStance.mPhase != BrutalDaggerThrowPhase::None)
+                    cancelDaggerThrowStance(false, false);
                 if (mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None)
                     cancelAdrenalineFinisher();
             }
@@ -4600,6 +4606,7 @@ namespace MWMechanics
             st.mBrutalStrikeCommitted = !st.isDead()
                 && (weaponStrike || mBrutalCombo != BrutalCombo::None || mGroundFinisher.has_value()
                     || mBackstab.mPhase != BrutalBackstabPhase::None
+                    || mDaggerThrowStance.mPhase != BrutalDaggerThrowPhase::None
                     || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
                     || st.mBrutalSlideAttack);
             const bool meleeWeapon = mWeaponTypeId != ESM::WeaponType::Spell && !mWeapon.isEmpty()
@@ -4954,6 +4961,7 @@ namespace MWMechanics
         // item and combo option stayed the same. No action may outlive them.
         cancelGroundFinisher();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher();
         cancelBrutalCombo();
         cancelBrutalNpcAction();
@@ -5016,6 +5024,7 @@ namespace MWMechanics
         {
             cancelBrutalCombo();
             cancelBackstab(false);
+            cancelDaggerThrowStance(false, false);
             cancelAdrenalineFinisher();
             cancelGroundFinisher();
             cancelBrutalNpcAction();
@@ -5144,6 +5153,7 @@ namespace MWMechanics
         cancelBrutalNpcAction();
         cancelBrutalCombo();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher();
         cancelGroundFinisher();
         cancelBrutalSlide();

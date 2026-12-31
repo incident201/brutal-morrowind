@@ -288,6 +288,23 @@ namespace MWMechanics
             bool mReleased = false;
         };
         BrutalBackstab mBackstab;
+        enum class BrutalDaggerThrowPhase
+        {
+            None,
+            Entering,
+            Ready,
+            Canceling
+        };
+        struct BrutalDaggerThrowStance
+        {
+            BrutalDaggerThrowPhase mPhase = BrutalDaggerThrowPhase::None;
+            MWWorld::SafePtr mTarget;
+            MWWorld::SafePtr mWeapon;
+            MWWorld::SafePtr mOffhandWeapon;
+            float mLossGrace = 0.f;
+            bool mThrowQueued = false;
+        };
+        BrutalDaggerThrowStance mDaggerThrowStance;
         enum class BrutalAdrenalineFinisherKind
         {
             None,
@@ -315,10 +332,19 @@ namespace MWMechanics
             bool mImpaled = false;
             bool mKickStarted = false;
             bool mReleased = false;
+            std::string mToken;
             std::uint64_t mDaggerAttackId = 0;
             bool mDaggerFlying = false;
             bool mDaggerHit = false;
+            bool mDaggerCounterPending = false;
+            bool mDaggerCounterChecked = false;
+            bool mDaggerDodged = false;
+            bool mDaggerShieldGuarded = false;
+            bool mDaggerMissTail = false;
+            float mDaggerMissTailElapsed = 0.f;
+            double mDaggerReleasedAtSim = 0.0;
             osg::Vec3f mDaggerStart;
+            osg::Vec3f mDaggerPrevPos;
             osg::Vec3f mDaggerTarget;
             osg::Vec3f mDaggerDir;
             float mDaggerElapsed = 0.f;
@@ -626,6 +652,11 @@ namespace MWMechanics
         void onBackstabRelease();
         bool updateBackstabVictim(float duration);
         void releaseBackstabVictim(const MWWorld::Ptr& victim);
+        bool canEnterDaggerThrowStance() const;
+        MWWorld::Ptr findDaggerThrowTarget(bool maintain, const MWWorld::Ptr& preferred = MWWorld::Ptr()) const;
+        bool updateDaggerThrowStance(float duration);
+        void cancelDaggerThrowStance(bool playCancelAnim = false, bool resumeChargedHold = false);
+        bool startAdrenalineDaggerThrow(const MWWorld::Ptr& victim);
         bool canPlayAdrenalineFinisher(bool executing = false) const;
         MWWorld::Ptr findAdrenalineFinisherTarget(
             BrutalAdrenalineFinisherKind& outKind, osg::Vec3f& outGoal) const;

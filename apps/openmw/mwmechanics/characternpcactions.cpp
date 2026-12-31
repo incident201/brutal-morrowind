@@ -363,6 +363,7 @@ namespace MWMechanics
         const bool hadBrutalMotion = stats.mBrutalSlidePhase != 0 || stats.mBrutalSliding || stats.mBrutalRushing;
         cancelGroundFinisher();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher();
         cancelBrutalSlide();
         cancelBrutalCombo();
@@ -560,6 +561,7 @@ namespace MWMechanics
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         cancelGroundFinisher();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         cancelAdrenalineFinisher();
         cancelBrutalCombo();
         cancelBrutalWeaponWipe();
@@ -2320,6 +2322,7 @@ namespace MWMechanics
         const bool hasActiveWeaponAnim = !mCurrentWeapon.empty() && mAnimation->getInfo(mCurrentWeapon);
         const bool hasAttackState = mGroundFinisher || mBrutalCombo != BrutalCombo::None
             || mBackstab.mPhase != BrutalBackstabPhase::None
+            || mDaggerThrowStance.mPhase != BrutalDaggerThrowPhase::None
             || mAdrenalineFinisher.mKind != BrutalAdrenalineFinisherKind::None
             || mActiveStroke.mActive || mBrutalFast != BrutalFast::None || mPendingSwordMiss.has_value()
             || mBrutalChargedHold || mBrutalGuardCharge || mBrutalGuardPress || mBrutalNeutralAttack
@@ -2329,6 +2332,7 @@ namespace MWMechanics
             return;
         cancelGroundFinisher();
         cancelBackstab(false);
+        cancelDaggerThrowStance(false, false);
         if (!mAdrenalineFinisher.mImpaled)
             cancelAdrenalineFinisher();
         cancelBrutalCombo();

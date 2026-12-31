@@ -2480,6 +2480,106 @@ namespace MWMechanics
         MWBase::Environment::get().getLuaManager()->adrenalineInterrupted(player, defender, penalty);
     }
 
+    bool shouldCounterBrutalAdrenalineDaggerThrow(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim)
+    {
+        const float chance = getBrutalAdrenalineCounterChance(victim, attacker);
+        if (chance <= 0.f)
+            return false;
+        auto world = MWBase::Environment::get().getWorld();
+        if (chance < 1.f && Misc::Rng::rollProbability(world->getPrng()) >= chance)
+            return false;
+        const auto& victimStats = victim.getClass().getCreatureStats(victim);
+        const bool wasInCombat = victimStats.getAiSequence().isInCombat();
+        if (victimStats.getDrawState() != DrawState::Weapon)
+            return false;
+        return isPlayerDetectedForCounter(attacker, victim) && usesNpcMelee(victim)
+            && (!wasInCombat || !externalAiSuppressed(victim))
+            && Settings::game().mDarkMessiahNpcCombat
+            && !(victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
+            && !world->isSwimming(victim) && !world->isFlying(victim) && world->isOnGround(victim);
+    }
+
+    BrutalRangedCounter tryCounterBrutalAdrenalineDaggerThrow(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
+        const osg::Vec3f& /*projectilePos*/, const osg::Vec3f& projectileDir)
+    {
+        auto world = MWBase::Environment::get().getWorld();
+        const auto& victimStats = victim.getClass().getCreatureStats(victim);
+        const bool wasInCombat = victimStats.getAiSequence().isInCombat();
+        if (victimStats.getDrawState() != DrawState::Weapon
+            || victimStats.isDead() || victimStats.isParalyzed() || victimStats.getKnockedDown()
+            || !isPlayerDetectedForCounter(attacker, victim) || !usesNpcMelee(victim)
+            || (wasInCombat && externalAiSuppressed(victim))
+            || !Settings::game().mDarkMessiahNpcCombat
+            || (victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
+            || world->isSwimming(victim) || world->isFlying(victim) || !world->isOnGround(victim))
+        {
+            return BrutalRangedCounter::None;
+        }
+
+        auto mech = MWBase::Environment::get().getMechanicsManager();
+        osg::Vec3f toShooter(-projectileDir.x(), -projectileDir.y(), 0.f);
+        if (toShooter.normalize() < 1e-4f)
+        {
+            toShooter = attacker.getRefData().getPosition().asVec3() - victim.getRefData().getPosition().asVec3();
+            toShooter.z() = 0.f;
+            if (toShooter.normalize() < 1e-4f)
+                toShooter.set(0.f, 1.f, 0.f);
+        }
+        const float faceYaw = std::atan2(toShooter.x(), toShooter.y());
+
+        bool carriesShield = false;
+        bool twoHanded = false;
+        inspectVictimHands(victim, carriesShield, twoHanded);
+
+        if (carriesShield && mech->tryRaiseBrutalNpcGuard(victim, 1.35, true, true))
+        {
+            world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+            return BrutalRangedCounter::ShieldGuard;
+        }
+
+        // Shieldless armed fighter: only attempt a genuine animated dodge (no un-animated sideways slide).
+        const osg::Vec3f base = victim.getRefData().getPosition().asVec3();
+        const osg::Vec3f half = world->getHalfExtents(victim, true);
+        const float radius = std::clamp(half.x(), 14.f, 22.f);
+        const float halfHeight = std::max(36.f, half.z());
+        const auto* rays = world->getRayCasting();
+        const int wallMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR
+            | MWPhysics::Layers::DYNAMIC_WORLD | MWPhysics::Layers::ACTOR;
+        const int floorMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP | MWPhysics::Layers::DOOR;
+        const std::array<MWWorld::ConstPtr, 1> ignore{ victim };
+
+        const auto sideClear = [&](const osg::Vec3f& side) {
+            const osg::Vec3f from = base + osg::Vec3f(0.f, 0.f, halfHeight);
+            const osg::Vec3f to = from + side * 88.f;
+            if (rays->castSphere(from, to, radius, wallMask, 0xff, ignore).mHit)
+                return false;
+            const auto floor = rays->castRay(to, to - osg::Vec3f(0.f, 0.f, halfHeight + 96.f), floorMask);
+            return floor.mHit && floor.mHitNormal.z() >= 0.55f;
+        };
+
+        const osg::Vec3f leftDir(-toShooter.y(), toShooter.x(), 0.f);
+        const osg::Vec3f rightDir(toShooter.y(), -toShooter.x(), 0.f);
+        const bool leftOk = sideClear(leftDir);
+        const bool rightOk = sideClear(rightDir);
+        if (!leftOk && !rightOk)
+            return BrutalRangedCounter::None;
+
+        const bool pickLeft = leftOk && (!rightOk || Misc::Rng::rollProbability(world->getPrng()) < 0.5f);
+        const BrutalNpcAction primary = pickLeft ? BrutalNpcAction::DodgeLeft : BrutalNpcAction::DodgeRight;
+        const BrutalNpcAction secondary = pickLeft ? BrutalNpcAction::DodgeRight : BrutalNpcAction::DodgeLeft;
+        if (mech->tryStartBrutalNpcCounterAction(victim, attacker, primary))
+        {
+            world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+            return BrutalRangedCounter::Dodge;
+        }
+        if ((pickLeft ? rightOk : leftOk) && mech->tryStartBrutalNpcCounterAction(victim, attacker, secondary))
+        {
+            world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+            return BrutalRangedCounter::Dodge;
+        }
+        return BrutalRangedCounter::None;
+    }
+
     bool tryCounterBrutalAdrenalineRanged(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim,
         const osg::Vec3f& /*projectilePos*/, const osg::Vec3f& projectileDir)
     {

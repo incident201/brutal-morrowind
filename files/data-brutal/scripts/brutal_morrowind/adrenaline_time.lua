@@ -96,7 +96,14 @@ local CLASH_TAIL = {
     blocked     = {hold = 0.45, ramp = 0.45},
     interrupted = {hold = 0.35, ramp = 0.45},
     hit_resolve = {hold = 0.35, ramp = 0.45},
+    hit         = {hold = 0.18, ramp = 0.32},
+    dodged      = {hold = 0.18, ramp = 0.35},
     miss        = {hold = 0.20, ramp = 0.40},
+    missed      = {hold = 0.05, ramp = 0.20},
+    obstructed  = {hold = 0.00, ramp = 0.18},
+    aborted     = {hold = 0.00, ramp = 0.18},
+    dead        = {hold = 0.00, ramp = 0.18},
+    lethal      = {hold = 0.00, ramp = 0.18},
     clinch      = {hold = 0.18, ramp = 0.30},
 }
 local function endClash(data)
