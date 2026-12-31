@@ -81,14 +81,15 @@ void main()
     vec3 up = cross(axis, side);
     float s = abs(liquidAxis.w);
     float phase = optics.w;
-    float amount = clamp(abs(s - 1.0), 0.0, 1.0);
+    // Corrugations die away as the last of the impacting volume flattens.
+    float amount = clamp(abs(s - 1.0), 0.0, 1.0) * smoothstep(0.10, 0.52, s);
     vec3 distorted = n;
     vec3 surface = n;
     // Two shears of the cross-section leave every slice's area intact.
     // Transform its normal by each inverse transpose in the same order.
     // Only the larger volumes can resolve these lobes.
     shapeUv.x = smoothstep(0.65, 2.45, liquidOffset.w);
-    shapeUv.y = liquidAxis.w > 0.0 ? liquidOffset.w * inversesqrt(s) : 0.0;
+    shapeUv.y = liquidAxis.w > 0.0 ? liquidOffset.w * min(s, inversesqrt(s)) : 0.0;
     float strength = amount * shapeUv.x;
     if (strength > 0.0)
     {

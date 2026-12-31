@@ -31,7 +31,7 @@ namespace MWRender
     struct LiquidRenderStats
     {
         bool instanced = false;
-        unsigned drops = 0, billboards = 0, triangles = 0, batches = 0;
+        unsigned drops = 0, caps = 0, billboards = 0, triangles = 0, batches = 0;
         unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0, wetBytes = 0;
         unsigned profiles = 0, profileBytes = 0;
         unsigned lenses = 0, lensLimit = 0;

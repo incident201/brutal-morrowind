@@ -568,12 +568,30 @@ namespace MWRender
             drops.begin();
             const auto all = sim.drops();
             const auto beads = sim.beads();
-            // Pendant volumes remain part of the film until they detach.
-            // Sort and shade them in the existing drop batch.
-            const auto sample
-                = [&](unsigned i) -> const Drop& { return i < all.size() ? all[i] : beads[i - all.size()]; };
+            // Pendant and collapsing volumes are visual samples of the
+            // deposit. Both use the same instances and screen budget as
+            // flying drops, with priority given to the ballistic ones.
+            const auto firstCap = all.size() + beads.size();
+            std::array<std::optional<ImpactCap>, Limits::crowns> caps;
+            unsigned capCount = 0;
+            if (drops.instanced && sim.options.surface)
+                for (const Crown& crown : sim.crowns())
+                {
+                    if (firstCap + capCount >= Limits::drops)
+                        break;
+                    if (auto cap = crown.cap(sim.time()))
+                        caps[capCount++] = std::move(cap);
+                }
+            const auto sample = [&](unsigned i) -> const Drop& {
+                if (i < all.size())
+                    return all[i];
+                return i < firstCap ? beads[i - all.size()] : caps[i - firstCap]->drop;
+            };
+            const auto coverage = [&](unsigned i) {
+                return i < firstCap ? std::min(1.f, 2.f - connections[i]) : caps[i - firstCap]->coverage;
+            };
             float largest = 0;
-            const auto count = std::min<std::size_t>(all.size() + beads.size(), Limits::drops);
+            const auto count = std::min<std::size_t>(firstCap + capCount, Limits::drops);
             for (unsigned i = 0; i < count; ++i)
             {
                 const auto& d = sample(i);
@@ -595,7 +613,9 @@ namespace MWRender
                     const float radius = view.pixels(d.size, it->depth);
                     const float width = radius / std::sqrt(d.stretch);
                     const float length = radius * d.stretch;
-                    const float alpha = d.material->opacity * std::min(1.f, 2.f - connections[it->index]);
+                    const float alpha = d.material->opacity * coverage(it->index);
+                    if (it->index >= firstCap && length <= 10.f)
+                        continue;
                     transmit[it->index] = lenses.claim(width, std::max(width, length), alpha);
                 }
             }
@@ -604,7 +624,8 @@ namespace MWRender
                 const auto& d = sample(entry.index);
                 const auto& m = *d.material;
                 const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(view, entry.depth, d.size)
-                    * std::min(1.f, 2.f - connections[entry.index]);
+                    * coverage(entry.index);
+                stats.caps += entry.index >= firstCap;
                 const bool stream = d.kind == Kind::Stream && sim.options.surface;
                 const float scale = stream ? std::clamp(.59f + d.age, .59f, 1.f) : 1.f;
                 const float size = d.size * scale;
