@@ -101,9 +101,10 @@ namespace Liquid
             return h.surface != Surface::None && h.surface < Surface::Water;
         }
 
-        bool staticSurface(const Hit& h)
+        bool supportingSurface(const Scene& scene, const Hit& h)
         {
-            return h.surface == Surface::Static || h.surface == Surface::Terrain;
+            return h.surface == Surface::Static || h.surface == Surface::Terrain
+                || (h.surface == Surface::Prop && h.receiver && scene.supportPose(h.receiver));
         }
 
         std::string_view toggleName(bool on)
@@ -469,7 +470,7 @@ namespace Liquid
             }
             else
             {
-                if (!staticSurface(hit) || hit.normal.z() < .25f)
+                if (!supportingSurface(scene, hit) || hit.normal.z() < .25f)
                     return "Aim at a supporting floor or slope";
                 const Vec from = hit.point + hit.normal * (size + .1f);
                 e.position = hit.point + Vec(0, 0, r.distance * meter);

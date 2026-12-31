@@ -23,6 +23,8 @@ namespace
         std::vector<Face> faces;
         Vec origin;
         bool twoSided = false;
+        std::optional<SupportPose> pose;
+        std::optional<SupportPose> supportPose(Id) const override { return pose; }
         bool active(const Vec&) const override { return true; }
         void face(float x, float z, float endX, float endZ, Id id = 1, Surface type = Surface::Static)
         {
@@ -556,6 +558,89 @@ namespace
                 {
                     EXPECT_GE(shared, 2u);
                 }
+            }
+        }
+    }
+
+    TEST(LiquidBoundary, TrackedSupportMovesOrDisappearsWhileADropIsHanging)
+    {
+        for (const int change : { 0, 1, 2, 3 })
+        {
+            Course scene;
+            scene.face(-1, 0, 0, 0, 7, Surface::Prop);
+            scene.pose.emplace();
+            Simulation s;
+            s.options.secondary = false;
+            Projection projection;
+            s.emit(scene.spill(-.04f, 0));
+            for (int i = 0; i < 30 && s.beads().empty(); ++i)
+            {
+                tick(s, scene, .01f, &projection);
+                s.beginFrame();
+            }
+            ASSERT_EQ(s.patches().size(), 1u);
+            ASSERT_EQ(s.beads().size(), 1u);
+            ASSERT_EQ(projection.decals().size(), 1u);
+            const auto prior = s.patches().front().id;
+            if (change == 0)
+                scene.pose->position.x() += .25f;
+            else if (change == 1)
+                scene.pose->rotation = { 0, 0, .6, .8 };
+            else if (change == 2)
+                scene.pose->scale.z() *= .9f;
+            else
+                scene.pose.reset();
+            tick(s, scene, .02f, &projection);
+            EXPECT_FALSE(s.retained(prior, false));
+            EXPECT_TRUE(s.beads().empty());
+            EXPECT_TRUE(s.patches().empty());
+            EXPECT_TRUE(projection.decals().empty());
+            EXPECT_TRUE(projection.vertices().empty());
+            EXPECT_DOUBLE_EQ(s.counters().dispersed, 500);
+            s.beginFrame();
+            // The next contact may use the same receiver and a nearby
+            // position. Recollect the mesh, including after a turn in place.
+            s.emit(scene.spill(-.04f, 0));
+            tick(s, scene, .02f, &projection);
+            EXPECT_EQ(projection.decals().size(), change == 3 ? 0u : 1u);
+            EXPECT_EQ(projection.stats().cached, 0u);
+        }
+    }
+
+    TEST(LiquidBoundary, WrapsOnlyInsideTheSameTrackedObject)
+    {
+        for (const auto side : { 7u, 8u })
+        {
+            Course scene;
+            scene.pose.emplace();
+            scene.face(-1, 0, 0, 0, 7, Surface::Prop);
+            scene.face(0, 0, 0, -.8f, side, Surface::Prop);
+            Simulation s;
+            s.options.secondary = false;
+            Projection projection;
+            s.emit(scene.spill(-.085f, 0));
+            for (int i = 0; i < 80; ++i)
+            {
+                tick(s, scene, .02f, &projection);
+                s.beginFrame();
+            }
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& p = s.patches().front();
+            ASSERT_FALSE(projection.decals().empty());
+            if (side == 7)
+            {
+                EXPECT_GT(p.turns, 0u);
+                EXPECT_LT(p.end().z(), -.12f * meter);
+                EXPECT_GT(projection.decals().size(), 2u);
+            }
+            else
+            {
+                EXPECT_EQ(p.turns, 0u);
+                EXPECT_EQ(p.end(), p.point);
+            }
+            for (const auto& d : projection.decals())
+            {
+                EXPECT_EQ(d.wetting.spot.receiver, 7);
             }
         }
     }

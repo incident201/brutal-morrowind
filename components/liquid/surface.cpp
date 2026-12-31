@@ -126,6 +126,12 @@ namespace Liquid
             mCounters.deposited -= amount;
             mCounters.dispersed += amount;
         };
+        const auto pose = c.surface == Surface::Prop ? scene.supportPose(c.receiver) : std::nullopt;
+        if (c.surface == Surface::Prop && !pose)
+        {
+            discard(c.volume);
+            return;
+        }
         // Thin out only low-volume secondary marks under sustained load.
         // Decisions are local to the hit, independent of the projection queue.
         const float pressure = float(mMarks.size()) / Limits::marks;
@@ -222,6 +228,8 @@ namespace Liquid
         }
         auto& p = mPatches.emplace_back();
         static_cast<WetSpot&>(p) = spot;
+        if (pose)
+            p.pose = *pose;
         mWettings.push_back({ spot, spot.point, spot.birth, 0, false });
         startFlow(p, c);
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
@@ -364,6 +372,18 @@ namespace Liquid
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
         mWettings.clear();
+        // Check before merging, releasing a pendant or publishing the frame.
+        // A moved support retires the complete trail, even when a fresh
+        // impact lands near the old world position in this same update.
+        std::erase_if(mPatches, [&](const SurfacePatch& p) {
+            if (p.surface != Surface::Prop || scene.supportPose(p.receiver) == p.pose)
+                return false;
+            mCounters.deposited -= p.volume;
+            mCounters.dispersed += p.volume;
+            ++mCounters.dislodged;
+            ++mRetired;
+            return true;
+        });
         if (mTime >= mNextDry)
         {
             mNextDry = std::numeric_limits<double>::infinity();

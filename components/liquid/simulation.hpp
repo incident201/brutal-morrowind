@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -87,6 +88,15 @@ namespace Liquid
         bool claim(float size);
     };
 
+    // A movable rigid support can carry world-space film while its
+    // transform is unchanged. No object handles survive a scene query.
+    struct SupportPose
+    {
+        Vec position, scale{ 1, 1, 1 };
+        std::array<double, 4> rotation{ 0, 0, 0, 1 };
+        bool operator==(const SupportPose&) const = default;
+    };
+
     // Called only during the simulation update, on the world thread.
     // Each ray or sphere cast is charged by the simulation before dispatch.
     struct Scene
@@ -94,6 +104,7 @@ namespace Liquid
         virtual ~Scene() = default;
         virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer) const = 0;
         virtual bool active(const Vec& point) const = 0;
+        virtual std::optional<SupportPose> supportPose(Id) const { return {}; }
     };
 
     enum class Layer : std::uint8_t
@@ -285,6 +296,7 @@ namespace Liquid
         // at a common edge, with one strip on each actual supporting face.
         Hit head;
         Hit fold;
+        SupportPose pose;
         Outlet outlet;
         double arrival = 0;
         float searched = 0;
@@ -323,7 +335,7 @@ namespace Liquid
         unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
-        unsigned flowSamples = 0, edges = 0, wraps = 0;
+        unsigned flowSamples = 0, edges = 0, wraps = 0, dislodged = 0;
         unsigned drips = 0, beadLimit = 0;
         double dripped = 0;
         unsigned traceLimit = 0;

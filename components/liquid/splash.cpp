@@ -190,13 +190,15 @@ namespace Liquid
                 available -= part.volume;
             }
         }
-        if (remaining > 0 && fixed)
+        const bool small = parent.kind == Kind::Free || (parent.kind != Kind::Stream && remaining < 3.f);
+        // A prop must be trackable before it can own a patch. Do not retain
+        // a per-frame transform dependency for individual flecks of spray.
+        if (remaining > 0 && (fixed || (!small && c.surface == Surface::Prop && c.receiver)))
         {
             if (mDeposits.size() < Limits::deposits)
             {
                 Contact deposit = c;
                 deposit.volume = remaining;
-                const bool small = parent.kind == Kind::Free || (parent.kind != Kind::Stream && remaining < 3.f);
                 mDeposits.push_back({ deposit, parent.material, parent.layer, parent.seed, small });
                 mCounters.deposited += remaining;
                 return;

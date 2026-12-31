@@ -269,6 +269,12 @@ namespace Liquid
             return;
         const bool changed = sim.retired() != mRetired;
         mRetired = sim.retired();
+        // A rigid prop may return at a different transform with the same
+        // receiver id. Keep the much larger static working set warm.
+        if (changed)
+            for (auto& area : mAreas)
+                if (area.hit.surface == Surface::Prop)
+                    area.used = -1;
         mNextExpiry = std::numeric_limits<double>::infinity();
         auto expired = [&](const Wetting& e) {
             return expiry(e.spot) <= sim.time() || (changed && !sim.retained(e.spot.id, e.small));
@@ -529,7 +535,7 @@ namespace Liquid
         // topology. A large paged mesh can never enter this operation directly.
         mPositions.clear();
         mTriangles.clear();
-        const auto skin = spot.surface == Surface::Static ? facing(area.primary(), centre, spot.normal) : std::nullopt;
+        const auto skin = spot.surface != Surface::Terrain ? facing(area.primary(), centre, spot.normal) : std::nullopt;
         const auto contact = skin.value_or(osg::Vec3d(centre));
         std::array<unsigned, Limits::projectTriangles> owners;
         unsigned part = 0;

@@ -11,11 +11,13 @@ namespace Liquid
     {
         constexpr float meter = Constants::UnitsPerMeter;
 
-        bool fixed(const Hit& hit)
+        bool compatible(const Hit& source, const Hit& hit)
         {
+            // A tracked patch must not outlive any face supporting it.
+            if (source.surface == Surface::Prop)
+                return hit.surface == Surface::Prop && hit.receiver == source.receiver;
             return hit.surface == Surface::Static || hit.surface == Surface::Terrain;
         }
-
     }
 
     Vec transport(const Vec& v, const Vec& a, const Vec& b)
@@ -45,15 +47,15 @@ namespace Liquid
         {
             // A missed foot probe does not tell us whether this is a drop
             // or a bend. Look back into the side just below the old plane.
-            if (candidate.surface != Surface::None && !fixed(candidate))
+            if (candidate.surface != Surface::None && !compatible(source, candidate))
                 return {};
-            if (!fixed(candidate) || candidate.normal * direction < .15f)
+            if (!compatible(source, candidate) || candidate.normal * direction < .15f)
             {
                 const Vec under = p - n * (.005f * meter);
                 candidate = supportRay(scene, under + direction * reach, under - direction * (.003f * meter));
             }
         }
-        if (!fixed(candidate))
+        if (!compatible(source, candidate))
             return {};
         const Vec& m = candidate.normal;
         const float cosine = n * m;
@@ -120,7 +122,7 @@ namespace Liquid
             const auto h = supportRay(scene, start, end - p.normal * (.0007f * meter));
             if (h.surface == Surface::Budget)
                 return;
-            if (h.surface != Surface::None && (!fixed(h) || h.normal * p.normal > .985f))
+            if (h.surface != Surface::None && (!compatible(p, h) || h.normal * p.normal > .985f))
                 continue;
             const bool outside = h.surface == Surface::None || h.normal * direction > 0;
             if (level && !outside)
@@ -185,7 +187,7 @@ namespace Liquid
                 lo = distance;
                 lip = h;
             }
-            else if (h.surface == Surface::None || fixed(h))
+            else if (h.surface == Surface::None || compatible(face, h))
                 hi = distance;
             else
                 return false;
