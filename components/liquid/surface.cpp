@@ -255,7 +255,7 @@ namespace Liquid
         {
             p.pose = *pose;
             p.localOrigin = pose->rotation.inverse() * (p.point - pose->position);
-            p.localUp = pose->rotation.inverse() * Vec(0, 0, 1);
+            p.canTip = p.normal.z() > .85f;
         }
         // A fixed receiver only needs a local frame once, on creation.
         // A missing transform still permits flow on the world geometry.
@@ -432,6 +432,48 @@ namespace Liquid
         }
     }
 
+    void Simulation::tip(SurfacePatch& p, const Vec& velocity)
+    {
+        const auto& m = *p.material;
+        if (!p.canTip || m.gravity <= 0 || m.flowSpeed <= 0 || p.normal.z() > .92f)
+            return;
+        // A pool on a level lid may already be at rest when the owner
+        // tilts it. Let the usual downhill probes find the new path.
+        if (p.stop == FlowStop::Rest && p.distance < p.reach)
+        {
+            supply(p);
+            p.stop = FlowStop::Moving;
+        }
+        if (p.normal.z() > .22f)
+            return;
+        p.canTip = false;
+        // When the lid stands on end, the still-mobile bulk separates
+        // once. Retain a wet film and debit only successful launches.
+        const float amount = std::min(float(p.volume), 3000.f) * p.wetness(mTime) * (.8f - .5f * m.adhesion);
+        if (!options.secondary || amount < 5)
+            return;
+        const auto seed = mix(p.seed ^ 0x7d35c5adu);
+        Drop parent{ 0, p.emission, p.point, velocity, amount, radius(amount), p.material, seed, Kind::Drip, p.layer,
+            false };
+        const Vec downhill = tangent(Vec(0, 0, -1), p.normal);
+        const Vec slide = downhill * (meter * std::min(2.f, 2.5f * m.flowSpeed) * std::sqrt(m.gravity));
+        Contact c{ p, p.emission, slide, amount, mTime, 0 };
+        c.surfaceVelocity = limited(velocity, meter * 8.f);
+        c.transient = true;
+        float remaining = amount;
+        shed(c, parent, detail(p.point, parent.size), remaining);
+        const float released = amount - remaining;
+        if (released <= 0)
+            return;
+        p.volume -= released;
+        p.mobile = std::min(p.mobile, float(p.volume));
+        p.outlet.pending = std::min(p.outlet.pending, float(p.volume));
+        p.outlet.portion = std::min(p.outlet.portion, p.outlet.pending);
+        mCounters.deposited -= released;
+        mCounters.tipped += released;
+        mWettings.push_back({ p, p.point, p.birth, 0, false, true });
+    }
+
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
         mWettings.clear();
@@ -442,9 +484,9 @@ namespace Liquid
             const auto pose = scene.supportPose(p);
             if (pose == p.pose)
                 return false;
-            // Track continuous rigid motion. A removed, resized, teleported
-            // or overturned support cannot carry the old footprint.
-            if (pose && pose->scale == p.pose.scale && (pose->rotation * p.localUp).z() > .90f
+            // Track continuous rigid motion. A removed, resized or
+            // teleported support cannot carry the old footprint.
+            if (pose && pose->scale == p.pose.scale
                 && (pose->position - p.pose.position).length() < meter * std::min(.45f, .02f + 18 * dt))
             {
                 const auto rotation = p.pose.rotation.inverse() * pose->rotation;
@@ -456,7 +498,9 @@ namespace Liquid
                         mSupportMotions.push_back({ p.receiver, p.pose.position, pose->position, rotation });
                         it = mSupportMotions.end() - 1;
                     }
+                    const Vec old = p.point;
                     carryFilm(p, *pose, *it);
+                    tip(p, (p.point - old) / dt);
                     return false;
                 }
             }

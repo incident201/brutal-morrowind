@@ -955,4 +955,51 @@ namespace
         EXPECT_EQ(s.counters().dislodged, 1);
     }
 
+    TEST(LiquidBoundary, TippingAReceiverRestartsFlowAndShedsThePoolOnlyOnce)
+    {
+        Course scene;
+        scene.face(-.5f, 0, .5f, 0, 7, Surface::Prop);
+        scene.pose.emplace();
+        Simulation s;
+        s.options.secondary = false;
+        Projection projection;
+        s.beginFrame();
+        auto e = scene.spill(0, 0);
+        e.velocity = {};
+        s.emit(e);
+        tick(s, scene, .02f, &projection);
+        ASSERT_EQ(s.patches().size(), 1u);
+        s.options.secondary = true;
+        for (int i = 1; i <= 16; ++i)
+        {
+            s.beginFrame();
+            const auto theta = i * .1;
+            auto& pose = *scene.pose;
+            pose.rotation.makeRotate(theta, Vec(0, 1, 0));
+            auto& f = scene.faces.front();
+            f.direction = pose.rotation * Vec(1, 0, 0);
+            f.a = f.direction * (-.5f * meter);
+            f.normal = pose.rotation * Vec(0, 0, 1);
+            tick(s, scene, .01f, &projection);
+            ASSERT_EQ(s.patches().size(), 1u);
+            EXPECT_EQ(s.counters().dislodged, 0);
+            if (i == 9)
+                EXPECT_EQ(s.patches().front().stop, FlowStop::Moving);
+        }
+        EXPECT_GT(s.flying(), 150);
+        EXPECT_GT(s.counters().deposited, 100);
+        EXPECT_LT(s.counters().dispersed, .01);
+        const auto count = s.drops().size();
+        EXPECT_GT(count, 0);
+        for (const auto& d : s.drops())
+        {
+            EXPECT_LT(d.velocity.z(), 0);
+            EXPECT_EQ(d.kind, Kind::Drip);
+        }
+        s.beginFrame();
+        tick(s, scene, .01f, &projection);
+        EXPECT_EQ(s.drops().size(), count);
+        EXPECT_FALSE(projection.vertices().empty());
+    }
+
 }

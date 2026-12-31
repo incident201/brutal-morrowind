@@ -414,7 +414,7 @@ namespace Liquid
                 if (same(d.wetting, e))
                 {
                     if (e.spot.wetted - d.wetting.spot.wetted > std::min(.06f, e.spot.material->layerLife * .25f)
-                        || e.spot.size > d.wetting.spot.size * 1.08f)
+                        || e.spot.size > d.wetting.spot.size * 1.08f || e.spot.volume < .9 * d.wetting.spot.volume)
                     {
                         const float previous = d.radius();
                         d.wetting = e;

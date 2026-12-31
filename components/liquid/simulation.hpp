@@ -28,7 +28,9 @@ namespace Liquid
         static constexpr unsigned turns = 4, beads = 32;
         static constexpr unsigned displaced = 4;
         static constexpr unsigned deposits = drops + bursts;
-        static constexpr unsigned changes = 2 * deposits + patches * (segments + 1);
+        // A patch may both shed volume on a tilt and reach a fold before
+        // its per-frame flow samples are appended.
+        static constexpr unsigned changes = 2 * deposits + patches * (segments + 2);
         static constexpr double maxSurfaceDelay = .14;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
@@ -398,7 +400,8 @@ namespace Liquid
         Hit fold;
         Crease crease;
         SupportPose pose;
-        Vec localOrigin, localUp;
+        Vec localOrigin;
+        bool canTip = false;
         Outlet outlet;
         double arrival = 0;
         float searched = 0;
@@ -441,7 +444,7 @@ namespace Liquid
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
         unsigned flowSamples = 0, edges = 0, wraps = 0, dislodged = 0;
         unsigned drips = 0, beadLimit = 0;
-        double dripped = 0;
+        double dripped = 0, tipped = 0;
         unsigned cuts = 0;
         double passed = 0;
         unsigned pushes = 0;
@@ -537,6 +540,7 @@ namespace Liquid
         bool spread(const Scene& scene, SurfacePatch& p);
         bool openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width);
         void feed(SurfacePatch& p, float available);
+        void tip(SurfacePatch& p, const Vec& velocity);
         void drain(const Scene& scene, SurfacePatch& p);
         void advanceFilm(SurfacePatch& p, const Hit& next, float length, float width);
         void turn(SurfacePatch& p, const Bend& bend, float width);
