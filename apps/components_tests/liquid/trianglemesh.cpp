@@ -109,4 +109,56 @@ namespace
                 }
             }
     }
+    TEST(LiquidMesh, SolidSphereHasAContactEvenAtZeroTravel)
+    {
+        Vec v(39.3f, 5, 0);
+        const auto h = intersectMesh(geometry, v, v, 1);
+        ASSERT_TRUE(h);
+        EXPECT_FLOAT_EQ(h->point.x(), front);
+        EXPECT_LT(h->normal.x(), -.99f);
+        EXPECT_FALSE(intersectMesh(geometry, { 39.3f, 0, 0 }, { 39.3f, 0, 0 }, 1));
+    }
+    TEST(LiquidMesh, MovingSleeveCrossesStationarySphereBetweenSnapshots)
+    {
+        const Sweep frame{ .02f, 0, 1 };
+        const MeshPose pose{ geometry };
+        const Vec point(30, 5, 0);
+        ASSERT_FALSE(intersectMesh(geometry, point, point, 1));
+        auto h = intersectMovingMesh(pose, pose, { -18, 0, 0 }, point, point, 1, frame);
+        ASSERT_TRUE(h);
+        EXPECT_NEAR(h->fraction, 7.f / 18, .001);
+        EXPECT_NEAR(h->point.x(), 29, .001);
+        EXPECT_NEAR(h->normal.x(), 1, .001);
+        EXPECT_NEAR(h->velocity.x(), 900, .01);
+        EXPECT_FALSE(intersectMovingMesh(pose, pose, { -18, 0, 0 }, { 30, 0, 0 }, { 30, 0, 0 }, 1, frame));
+        // A ray in an individual pose and the capsule across the gap are
+        // both wrong for these two cases.
+        EXPECT_FALSE(intersectMovingMesh(pose, pose, { -18, 0, 0 }, point, point, 1, { .02f, 0, .3f }));
+        h = intersectMovingMesh(pose, pose, { -18, 0, 0 }, point, point, 1, { .02f, .3f, .6f });
+        ASSERT_TRUE(h);
+        EXPECT_NEAR(h->fraction, (7.f / 18 - .3f) / .3f, .001);
+    }
+
+    TEST(LiquidMesh, SkinUsesVelocityAtTheContactAndRejectsTeleports)
+    {
+        Triangle first{ { -10, -10, -10 }, { -10, 10, -10 }, { -10, 0, 10 } };
+        Triangle second{ { 10, -10, -10 }, { 10, 10, -10 }, { 0, 0, 10 } };
+        std::vector<osg::BoundingBox> blocks1, blocks2;
+        appendBlockBounds({ &first, 1 }, blocks1);
+        appendBlockBounds({ &second, 1 }, blocks2);
+        MeshPose a{ { &first, 1 }, blocks1 }, b{ { &second, 1 }, blocks2 };
+        unsigned checks = 0;
+        auto h = intersectMovingMesh(a, b, {}, {}, {}, 1, { .02f }, &checks);
+        ASSERT_TRUE(h);
+        EXPECT_EQ(checks, 1);
+        EXPECT_GT(h->velocity.x(), 745);
+        EXPECT_LT(h->velocity.x(), 770);
+        EXPECT_NEAR(h->point.length(), 1, .005);
+        EXPECT_GT(h->normal.x(), .93f);
+        EXPECT_FALSE(intersectMovingMesh(a, b, { -120, 0, 0 }, { -60, 0, 0 }, { -60, 0, 0 }, 1, { .02f }));
+        // At the end of the teleport the body can still overlap.
+        EXPECT_TRUE(intersectMovingMesh(a, b, { -120, 0, 0 }, { 5, 0, 0 }, { 5, 0, 0 }, 1, { .02f }));
+        EXPECT_FALSE(intersectMovingMesh(a, b, {}, { 0, 20, 0 }, { 0, 20, 0 }, 1, { .02f }, &checks));
+        EXPECT_EQ(checks, 1);
+    }
 }

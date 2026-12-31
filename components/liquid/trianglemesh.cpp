@@ -1,8 +1,10 @@
 #include "trianglemesh.hpp"
 
+#include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 
 #include <Jolt/Geometry/AABox.h>
+#include <Jolt/Geometry/ClosestPoint.h>
 #include <Jolt/Geometry/RayTriangle.h>
 #include <Jolt/Physics/Collision/CastSphereVsTriangles.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -126,5 +128,100 @@ namespace Liquid
         const auto& hit = collector.mHit;
         const Vec normal = toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()));
         return Intersection{ toOsg(hit.mContactPointOn2), normal, hit.mFraction };
+    }
+
+    float motionReach(float dt)
+    {
+        // Leave a little room for pose quantisation at a distant world
+        // origin. Do not sweep a teleport or a model swap through the room.
+        return std::min(2 * Constants::UnitsPerMeter, 1 + 32 * Constants::UnitsPerMeter * dt);
+    }
+
+    std::optional<Intersection> intersectMovingMesh(MeshPose old, MeshPose current, const Vec& oldOrigin,
+        const Vec& from, const Vec& to, float size, const Sweep& s, unsigned* checks)
+    {
+        if (size <= 0 || !(s.dt > 0) || old.faces.size() != current.faces.size())
+            return intersectMesh(current.faces, from, to, size, current.blocks, checks);
+
+        // Advance the sphere towards the triangle using a separating plane
+        // at the closest point. Any convex combination of the three vertex
+        // velocities closes the gap no faster than its fastest vertex.
+        const float reach = motionReach(s.dt);
+        const auto bounds = sweptBox(from, to, size);
+        const Vec delta = to - from;
+        const float span = s.last - s.first;
+        std::optional<Intersection> best;
+        const auto test = [&](const Triangle& start, const Triangle& end) {
+            Vec u = end.a - (start.a + oldOrigin);
+            Vec v = end.b - (start.b + oldOrigin);
+            Vec w = end.c - (start.c + oldOrigin);
+            if (std::max({ u.length2(), v.length2(), w.length2() }) > reach * reach)
+                u = v = w = {};
+            const Vec a = end.a - u * (1 - s.first) - from;
+            const Vec b = end.b - v * (1 - s.first) - from;
+            const Vec c = end.c - w * (1 - s.first) - from;
+            const Vec da = u * span - delta, db = v * span - delta, dc = w * span - delta;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (std::min({ a[i], b[i], c[i], a[i] + da[i], b[i] + db[i], c[i] + dc[i] }) > size
+                    || std::max({ a[i], b[i], c[i], a[i] + da[i], b[i] + db[i], c[i] + dc[i] }) < -size)
+                    return;
+            }
+
+            float t = 0;
+            const float limit = best ? best->fraction : 1;
+            for (unsigned i = 0; i < 12 && t <= limit; ++i)
+            {
+                const auto x = toJolt<JPH::Vec3>(a + da * t);
+                const auto y = toJolt<JPH::Vec3>(b + db * t);
+                const auto z = toJolt<JPH::Vec3>(c + dc * t);
+                JPH::uint32 feature;
+                const auto q = JPH::ClosestPoint::GetClosestPointOnTriangle(x, y, z, feature);
+                Vec n = -toOsg(q);
+                const float distance = n.normalize();
+                if (distance <= size + .001f)
+                {
+                    float p, r, k;
+                    if (!JPH::ClosestPoint::GetBaryCentricCoordinates(x - q, y - q, z - q, p, r, k))
+                        return;
+                    const Vec shift = u * p + v * r + w * k;
+                    const Vec relative = shift * span - delta;
+                    if (distance < 1e-6f)
+                    {
+                        n = toOsg((y - x).Cross(z - x));
+                        if (n.normalize() < 1e-6f)
+                            return;
+                        if (n * relative < 0)
+                            n = -n;
+                    }
+                    if (t == 0 && n * relative < -1e-5f)
+                        return;
+                    best = Intersection{ from + delta * t + toOsg(q), n, t, shift / s.dt };
+                    return;
+                }
+                const float closing = std::max({ n * da, n * db, n * dc });
+                if (closing <= 0)
+                    return;
+                t += (distance - size) / closing;
+            }
+        };
+        for (std::size_t base = 0; base < current.faces.size(); base += trianglesPerBlock)
+        {
+            const std::size_t i = base / trianglesPerBlock;
+            if (i < old.blocks.size() && i < current.blocks.size())
+            {
+                auto bound = current.blocks[i];
+                bound.expandBy(old.blocks[i]._min + oldOrigin);
+                bound.expandBy(old.blocks[i]._max + oldOrigin);
+                if (!bounds.intersects(bound))
+                    continue;
+            }
+            const auto count = std::min<std::size_t>(current.faces.size() - base, trianglesPerBlock);
+            if (checks)
+                *checks += count;
+            for (std::size_t j = base; j < base + count; ++j)
+                test(old.faces[j], current.faces[j]);
+        }
+        return best;
     }
 }

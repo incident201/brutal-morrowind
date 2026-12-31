@@ -20,6 +20,13 @@ namespace Liquid
     {
         Vec point, normal;
         float fraction;
+        Vec velocity{};
+    };
+
+    struct MeshPose
+    {
+        std::span<const Triangle> faces;
+        std::span<const osg::BoundingBox> blocks{};
     };
 
     osg::BoundingBox sweptBox(const Vec& from, const Vec& to, float size);
@@ -29,5 +36,10 @@ namespace Liquid
     void appendBlockBounds(std::span<const Triangle> faces, std::vector<osg::BoundingBox>& blocks);
     std::optional<Intersection> intersectMesh(std::span<const Triangle> faces, const Vec& from, const Vec& to,
         float size, std::span<const osg::BoundingBox> blocks = {}, unsigned* checks = nullptr);
+    // Both meshes have the same topology, in axes relative to their own
+    // origins. Coordinates, including the result, use the current origin.
+    float motionReach(float dt);
+    std::optional<Intersection> intersectMovingMesh(MeshPose old, MeshPose current, const Vec& oldOrigin,
+        const Vec& from, const Vec& to, float size, const Sweep& sweep, unsigned* checks = nullptr);
 }
 #endif
