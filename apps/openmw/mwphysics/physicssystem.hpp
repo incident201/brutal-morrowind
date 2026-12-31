@@ -597,6 +597,8 @@ namespace MWPhysics
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff,
             std::span<const MWWorld::ConstPtr> ignore = {}) const override;
+        RayCastingResult castEllipsoid(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& axis,
+            float radial, float axial, int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const override;
 
         /// Cast a sphere and return the earliest hit that is not a walkable floor/terrain surface,
         /// so low kicks grazing the floor never occlude crates, props, or walls behind the graze.

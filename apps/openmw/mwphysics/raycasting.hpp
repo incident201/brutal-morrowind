@@ -22,6 +22,7 @@ namespace MWPhysics
         MWWorld::Ptr mHitObject;
         int mHitPart = -1; // Render contact only: ESM::PartReferenceType, otherwise unknown.
         int mCollisionGroup = 0; // Collision layer bits, if available.
+        float mFraction = -1.f; // Cast centre's travel fraction, when available.
     };
 
     class RayCastingInterface
@@ -53,6 +54,10 @@ namespace MWPhysics
 
         virtual RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff, std::span<const MWWorld::ConstPtr> ignore = {}) const = 0;
+
+        // A query-only spheroid. The two transverse radii are equal.
+        virtual RayCastingResult castEllipsoid(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& axis,
+            float radial, float axial, int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const = 0;
 
         /// Sweep the actual movement hull between two foot positions.
         virtual bool isActorPathClear(const MWWorld::Ptr& actor, const osg::Vec3f& from,
