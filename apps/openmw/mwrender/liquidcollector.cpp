@@ -216,8 +216,7 @@ namespace MWRender
         const auto* node = ptr.getRefData().getBaseNode();
         if (!node || env.getWorldScene()->isPagedRef(ptr))
             return {};
-        const auto& q = node->getAttitude();
-        return SupportPose{ node->getPosition(), node->getScale(), { q.x(), q.y(), q.z(), q.w() } };
+        return SupportPose{ node->getPosition(), node->getScale(), node->getAttitude() };
     }
 
     void LiquidCollector::collect(Area& area)

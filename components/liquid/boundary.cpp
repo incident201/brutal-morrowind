@@ -109,9 +109,23 @@ namespace Liquid
             return true;
 
         const float reach = std::min(.89f * p.size, .66f * p.reach);
-        const Vec u = perpendicular(p.normal);
+        // Keep the four probes aligned with the receiver. World axes
+        // undersample a rotated ledge and put the outlet off-centre.
+        // On walls use the horizontal tangent regardless of the model.
+        Vec u;
+        if (level)
+        {
+            Vec along = p.pose.rotation * Vec(0, 1, 0);
+            if (std::abs(along * p.normal) > .7f)
+                along = p.pose.rotation * Vec(1, 0, 0);
+            u = p.normal ^ along;
+            u.normalize();
+        }
+        else
+            u = perpendicular(p.normal);
         const Vec v = p.normal ^ u;
         const Vec start = p.point + p.normal * (.012f * meter);
+        std::optional<Vec> open;
         for (const Vec& direction : { u, -u, v, -v })
         {
             // Look sideways on a wall. The ordinary flow handles its foot.
@@ -129,16 +143,11 @@ namespace Liquid
             const auto joint = bend(scene, p, direction, reach, outside ? FlowStop::Edge : FlowStop::Obstacle, h);
             if (!joint)
             {
-                if (level && outside && openEdge(scene, p, direction, reach, 0))
-                {
-                    p.stop = FlowStop::Edge;
-                    p.mobile = 0;
-                    p.velocity = p.displacement = {};
-                    ++mCounters.edges;
-                    return true;
-                }
-                // Finding the lip can itself run out of probes. This is
-                // inconclusive, unlike a confirmed gap or flat floor.
+                // A grazing ray can miss a board's side even when it runs
+                // the entire width. Prefer a confirmed bend on either axis
+                // to detaching a bead in the first unsupported direction.
+                if (level && outside && !open)
+                    open = direction;
                 if (mCounters.support >= Limits::supportRays || mCounters.rays >= Limits::rays)
                     return false;
                 continue;
@@ -167,6 +176,15 @@ namespace Liquid
             ++mCounters.wraps;
             mWettings.push_back(p.foldedSpot());
             return true;
+        }
+        if (open)
+        {
+            if (!openEdge(scene, p, *open, reach, 0))
+                return mCounters.support < Limits::supportRays && mCounters.rays < Limits::rays;
+            p.stop = FlowStop::Edge;
+            p.mobile = 0;
+            p.velocity = p.displacement = {};
+            ++mCounters.edges;
         }
         return true;
     }

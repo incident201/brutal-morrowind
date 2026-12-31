@@ -11,6 +11,7 @@
 #include <span>
 #include <vector>
 
+#include <osg/Quat>
 #include <osg/Vec3d>
 
 namespace Liquid
@@ -94,7 +95,7 @@ namespace Liquid
     struct SupportPose
     {
         Vec position, scale{ 1, 1, 1 };
-        std::array<double, 4> rotation{ 0, 0, 0, 1 };
+        osg::Quat rotation;
         bool operator==(const SupportPose&) const = default;
     };
 

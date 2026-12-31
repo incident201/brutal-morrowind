@@ -809,4 +809,75 @@ namespace
             }
         }
     }
+    TEST(LiquidBoundary, ALevelFootprintFollowsTheReceiverWhenTurnedAroundTheHit)
+    {
+        for (const auto surface : { Surface::Static, Surface::Prop })
+        {
+            for (const bool wall : { false, true })
+            {
+                for (const double yaw : { 0., .39, .7853981634, 1.14, 2.67 })
+                {
+                    SCOPED_TRACE(yaw);
+                    SCOPED_TRACE(wall);
+                    SCOPED_TRACE(static_cast<int>(surface));
+                    Course scene;
+                    scene.pose.emplace().rotation = { 0, 0, std::sin(yaw / 2), std::cos(yaw / 2) };
+                    scene.face(-1, 0, 0, 0, 7, surface);
+                    if (wall)
+                        scene.face(0, 0, 0, -1, 7, surface);
+
+                    auto e = scene.spill(-12.f / meter, 0);
+                    e.volume = 350;
+                    const auto rotate
+                        = [yaw](const Vec& p) { return Vec(std::cos(yaw) * p.x(), std::sin(yaw) * p.x(), p.z()); };
+                    for (auto& f : scene.faces)
+                    {
+                        f.a = rotate(f.a);
+                        f.normal = rotate(f.normal);
+                        f.direction = rotate(f.direction);
+                    }
+                    e.target.point = e.position = rotate(e.position);
+
+                    Simulation sim;
+                    sim.options.secondary = false;
+                    sim.emit(e);
+                    tick(sim, scene, .01f);
+                    ASSERT_EQ(sim.patches().size(), 1u);
+                    const auto& p = sim.patches().front();
+                    const auto& edge = wall ? p.fold : p.outlet.lip;
+                    EXPECT_EQ(edge.receiver, 7u);
+                    EXPECT_LT(edge.point.length(), .001f * meter);
+                    EXPECT_LE(sim.counters().support, wall ? 6u : 15u);
+                    if (wall)
+                        EXPECT_EQ(p.turns, 1u);
+                    else
+                        EXPECT_GT(p.outlet.pending, 0);
+                }
+            }
+        }
+    }
+
+    TEST(LiquidBoundary, GrazingTheEndOfAnUnevenBoardDoesNotBypassTheThicknessOfTheBoard)
+    {
+        Course scene;
+        // A shelf edge slopes three degrees inwards along its length.
+        // The first pair of probes nearly skims it. The next pair sees
+        // a proper side face, as on the lower shelf of a wooden bookcase.
+        scene.pose.emplace().rotation.makeRotate(1.515, Vec(0, 0, 1));
+        scene.twoSided = true;
+        scene.face(-1, 0, 0, 0, 7, Surface::Prop);
+        scene.face(0, 0, 0, -.055f, 7, Surface::Prop);
+        Simulation sim;
+        sim.options.secondary = false;
+        sim.emit(scene.spill(-.003f, 0));
+        tick(sim, scene, .01f);
+        ASSERT_EQ(sim.patches().size(), 1u);
+        const auto& p = sim.patches().front();
+        ASSERT_EQ(p.turns, 1u);
+        EXPECT_LT(p.fold.point.length(), .001f * meter);
+        EXPECT_GT(p.fold.normal.x(), .99f);
+        EXPECT_EQ(p.outlet.pending, 0);
+        EXPECT_LE(sim.counters().support, 8u);
+    }
+
 }

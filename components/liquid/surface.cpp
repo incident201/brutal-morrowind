@@ -253,6 +253,10 @@ namespace Liquid
         static_cast<WetSpot&>(p) = spot;
         if (pose)
             p.pose = *pose;
+        // A fixed receiver only needs a local frame once, on creation.
+        // A missing transform still permits flow on the world geometry.
+        else if (p.surface == Surface::Static && p.receiver && p.normal.z() > .975f)
+            p.pose = scene.supportPose(p.receiver).value_or(SupportPose{});
         mWettings.push_back({ spot, spot.point, spot.birth, 0, false });
         startFlow(p, c);
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
