@@ -44,6 +44,21 @@ namespace Liquid
                 + c.normal * (speed * rng.between(.045f + .055f * rim, .28f + .395f * rim));
         }
 
+        constexpr unsigned maxStrands = 6;
+
+        void depart(Drop& d, const Drop& parent, const Contact& c)
+        {
+            d.age = parent.age;
+            if (c.transient && c.receiver)
+            {
+                // Clear only the source of the splash. A nearby wall or a
+                // second object must still stop outgoing liquid immediately.
+                d.displaced[0] = c.receiver;
+                d.displacedCount = 1;
+                d.clearUntil = d.age + .055f;
+            }
+        }
+
         float intensity(const Contact& c, const Material& m)
         {
             const float speed = c.velocity.length() / meter;
@@ -324,6 +339,57 @@ namespace Liquid
         return Overhang{ exit, footprint + out * ((edge - footprint) * out) };
     }
 
+    void Simulation::shed(const Contact& c, const Drop& parent, float detail, float& remaining)
+    {
+        // A surface moving out from under the liquid cannot retain its
+        // entire deposit. Resolve the excess into a few coherent strands.
+        // They are secondary, so they can wet the next surface without
+        // applying another impulse or recursively producing more strands.
+        const auto& m = *parent.material;
+        float volume = remaining * (1 - .24f * m.adhesion);
+        const unsigned count
+            = std::clamp(unsigned(std::lround((1 + 1.65f * std::cbrt(volume / 250)) * detail)), 1u, maxStrands);
+        const float approach = std::max(0.f, -c.normal * c.velocity);
+        const Vec tangent = c.velocity + c.normal * approach;
+        const Vec side = perpendicular(c.normal), up = c.normal ^ side;
+        const float speed = std::clamp(approach, .45f * meter, 14.f * meter) * (1 - .5f * m.viscosity);
+        Random rng{ mix(parent.seed ^ 0x5ca8ce75u) };
+        const float phase = rng.unit() * circle;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const float amount = i + 1 == count ? volume : volume * rng.between(.65f, 1.4f) / (count - i);
+            volume -= amount;
+            const float angle = phase + (i + rng.between(-.29f, .29f)) * (circle / count);
+            const Vec outward = radial(side, up, angle);
+            const Vec sideways = outward * rng.between(.19f, .51f) + c.normal * rng.between(.055f, .22f);
+            const Vec slide = tangent * rng.between(.53f, .86f);
+            const float tail = amount > 12 ? rng.between(.20f, .42f) : 0;
+            Id head = 0;
+            for (float part : { 1 - tail, tail })
+            {
+                if (part == 0)
+                    break;
+                Emission e;
+                e.position = c.point + (c.normal * .43f + outward * (head ? .07f : .23f)) * parent.size;
+                e.velocity = c.surfaceVelocity + slide + sideways * (speed * (head ? .52f : 1.f));
+                e.material = parent.material;
+                e.layer = parent.layer;
+                e.seed = mix(rng.state + (head ? 1 : 0));
+                e.volume = amount * part;
+                auto* d = add(e, c.emission, Kind::Drip, parent.generation + 1);
+                if (!d)
+                    return;
+                remaining -= e.volume;
+                depart(*d, parent, c);
+                if (options.deformation)
+                    d->stretch = 1 + (head ? 1.36f : .79f) * m.deformation;
+                if (head && options.surface)
+                    link(head, *d, false);
+                head = d->id;
+            }
+        }
+    }
+
     void Simulation::impact(const Contact& contact, const Drop& parent, const Overhang* edge)
     {
         const auto& m = *parent.material;
@@ -386,11 +452,17 @@ namespace Liquid
         // Approximately 55/30/15 at a strong, normal impact with the reference
         // material. An unavailable child stays in the local deposit.
         float remaining = c.volume;
+        const bool runoff = c.transient && options.secondary && c.volume >= 5;
         if (options.secondary && parent.generation < Limits::generations && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : energy * (1.f - .5f * m.adhesion) * .67f;
-            const float mist = c.volume * share * .33f;
-            float available = c.volume * share - mist;
+            const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0);
+            const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
+            // Mist accompanies fine spray. It cannot consume litres when
+            // the maximum number and size of fine drops have been reached.
+            const float sprayVolume = runoff ? std::min(c.volume * share, limit * max * 1.5f) : c.volume * share;
+            const float mist = sprayVolume * .33f;
+            float available = sprayVolume - mist;
             remaining -= mist;
             mCounters.dispersed += mist;
             // On a short fall, the fast thin rim sends a few finer drops
@@ -401,14 +473,13 @@ namespace Liquid
                     * std::clamp((4.8f - approach / meter) / 2.45f, 0.f, 1.f)
                 : 0.f;
             spray(c, parent, energy, density, rim);
-            const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.
             const float sizeFactor = std::min(1.f, std::sqrt(c.volume / 52.f));
             const unsigned target = std::clamp(
                 int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f) * sizeFactor * (1 + 1.6f * rim))),
-                0, int(Limits::children));
+                0, int(limit));
             Random rng{ mix(parent.seed ^ 0x9ca5e3u) };
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
             for (unsigned i = 0; i < target && available >= min; ++i)
@@ -425,21 +496,14 @@ namespace Liquid
                 auto* d = add(part, c.emission, Kind::Free, parent.generation + 1);
                 if (!d)
                     break;
-                d->age = parent.age;
-                if (c.transient && c.receiver)
-                {
-                    // Outgoing spray already inherited the receiver's
-                    // velocity. Give it a moment to clear the un-interpolated
-                    // physics hull. Nearby walls and other props still hit.
-                    d->displaced[0] = c.receiver;
-                    d->displacedCount = 1;
-                    d->clearUntil = d->age + .055f;
-                }
+                depart(*d, parent, c);
                 d->stretch = 1.f + .67f * m.deformation;
                 remaining -= part.volume;
                 available -= part.volume;
             }
         }
+        if (runoff && remaining >= 1)
+            shed(c, parent, density, remaining);
         // A series of drops from a lip feeds a new pool like a slow stream,
         // even when an individual parcel would only make a tiny spray mark.
         const bool feed = parent.kind == Kind::Stream || parent.kind == Kind::Drip;

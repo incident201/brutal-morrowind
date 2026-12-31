@@ -491,6 +491,7 @@ namespace Liquid
             const Scene& scene, const Vec& from, const Vec& to, float radius, bool ignorePlayer, const Sweep& sweep);
         bool partition(const Scene& scene, Drop& drop, Contact& contact, const Vec& centre, float elapsed);
         void impact(const Contact& contact, const Drop& parent, const Overhang* edge = nullptr);
+        void shed(const Contact& contact, const Drop& parent, float detail, float& remaining);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);

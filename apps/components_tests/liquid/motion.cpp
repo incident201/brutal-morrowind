@@ -216,4 +216,71 @@ namespace
         s.advance(scene, .056f);
         EXPECT_TRUE(s.crowns().empty());
     }
+    TEST(LiquidMotion, SlowContactsShedFiniteVolumeWithoutInventingAnotherPrimary)
+    {
+        for (auto type : { Surface::Actor, Surface::Ragdoll, Surface::Prop })
+        {
+            MovingPlanes scene;
+            scene.receiver = type;
+            scene.mass = 25;
+            scene.speed = -1.6f * meter;
+            Simulation s;
+            s.options.push = true;
+            s.beginFrame();
+            s.emit(parcel(1000, 0));
+            s.advance(scene, .16f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            EXPECT_GT(s.flying(), 450);
+            EXPECT_LE(s.drops().size(), Limits::children);
+            EXPECT_TRUE(s.patches().empty());
+            for (const auto& d : s.drops())
+            {
+                EXPECT_GT(d.generation, 0);
+                EXPECT_NE(d.kind, Kind::Blob);
+                EXPECT_LT(d.velocity.x(), 0);
+            }
+            EXPECT_NEAR(s.flying() + s.counters().dispersed, 1000, .005);
+        }
+    }
+
+    TEST(LiquidMotion, BucketOfWaterStrikingAHeavyObjectMustReachTheGround)
+    {
+        struct Table : MovingPlanes
+        {
+            SweepHit sweep(const Vec& a, const Vec& b, float r, bool ignore, const Sweep& s) const override
+            {
+                if (b.z() <= -meter || !s.dt)
+                    return { cast(a, b, r, ignore) };
+                return MovingPlanes::sweep(a, b, r, ignore, s);
+            }
+
+            Hit cast(const Vec& a, const Vec& b, float, bool) const override
+            {
+                if (b.z() <= -meter && a.z() > -meter)
+                    return { Surface::Terrain, a + (b - a) * ((a.z() + meter) / (a.z() - b.z())), { 0, 0, 1 }, 0 };
+                return {};
+            }
+        } scene;
+        scene.mass = 25;
+        Simulation s;
+        s.options.push = true;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        auto e = parcel(8000, 12);
+        e.material = std::make_shared<Material>();
+        s.emit(e);
+        s.advance(scene, .025f);
+        EXPECT_GT(s.flying(), 6000);
+        ASSERT_EQ(s.contacts().size(), 1);
+        EXPECT_LE(s.drops().size(), Limits::children + 1);
+        for (int i = 0; i < 100; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .02f);
+        }
+        EXPECT_GT(s.counters().deposited, 4000);
+        EXPECT_EQ(s.counters().pushes, 1);
+        EXPECT_NEAR(s.flying() + s.counters().dispersed + s.counters().deposited, 8000, .02);
+    }
+
 }
