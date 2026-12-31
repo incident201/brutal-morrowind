@@ -179,11 +179,39 @@ vec3 pool(vec2 uv, float phase, float flow)
     return sheet;
 }
 
-float coverAlpha(vec4 other, float flow, inout float rim)
+// At the hinge keep exactly the footprint on the upper face. Below
+// it gravity draws the sheet into a thinner, slightly asymmetric fan.
+// The same mask is used to uncover the simulated path leaving the fan.
+float overLip(inout vec3 area, float phase)
+{
+    float fall = max(0.0, course.y);
+    float side = course.z;
+    float pulled = -course.x * fall * (1.0 - 0.46 * drainage.w);
+    float bend = smoothstep(0.0, 0.13, pulled);
+    float pin = 1.0 + 0.17 * sin(7.4 * side + phase) + 0.10 * cos(15.6 * side - phase);
+    float t = pulled * pin;
+    float width = 0.092 + 0.085 * drainage.w + 1.10 / (1.0 + t * (16.0 + 113.0 * t));
+    float centre = bend * (0.024 * sin(6.7 * fall + phase) + 0.014 * cos(13.0 * fall - phase));
+    float d = abs(side - centre) / width;
+    float mobile = 1.0 - smoothstep(0.36, 1.12, d);
+    float stain = 0.085 * (1.0 - smoothstep(0.6, 1.05, area.x));
+    area.z *= mix(1.0, stain + (0.84 + 0.07 * drainage.w) * mobile, bend);
+    // Let the measured rivulet take over the free end. Its leading tip
+    // interpolates at the speed actually reached by the film.
+    float front = min(course.w, 0.36);
+    area.z *= 1.0 - smoothstep(0.55 * front + 0.015, front + 0.078, fall);
+    area.x = mix(area.x, max(area.x, d), bend);
+    return bend;
+}
+
+float coverAlpha(vec4 other, float flow, bool lip, inout float rim)
 {
     if (other.z == 0.0)
         return 0.0;
-    vec3 sampleFilm = pool(other.xy, abs(other.z) - 1.0, flow);
+    float phase = abs(other.z) - 1.0;
+    vec3 sampleFilm = pool(other.xy, phase, flow);
+    if (lip)
+        overLip(sampleFilm, phase);
     rim *= mix(1.0, smoothstep(0.89, 1.08, sampleFilm.x), min(1.0, other.w * 5.0));
     return other.z < 0.0 ? 0.0 : other.w * sampleFilm.z;
 }
@@ -282,6 +310,8 @@ void main()
         uv.y += runoff.z * channelOffset(path);
     }
     vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x);
+    if (course.x < 0.0 && !trail)
+        slope = overLip(area, phase);
     float channel = 0.0;
     if (course.x > 0.0 && !trail)
         channel = joinChannel(area, fresh, glow);
@@ -295,10 +325,10 @@ void main()
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
     if (!trail)
         rim *= (1.0 - smoothstep(1.0, 1.06, d)) * (1.0 - 0.69 * drainage.x * (1.0 - drainage.w));
-    float covered = coverAlpha(coverA, drainage.y, rim);
+    float covered = coverAlpha(coverA, drainage.y, trail && course.x < 0.0, rim);
     if (course.x > 0.0 && trail)
         covered = 0.0;
-    covered = max(covered, coverAlpha(coverB, drainage.z, rim));
+    covered = max(covered, coverAlpha(coverB, drainage.z, false, rim));
     // With source-over blending, contribute only the missing opacity.
     // Coincident wet footprints produce max(a,b) instead of a+b-a*b.
     float density = opacity * coverage;

@@ -147,6 +147,16 @@ void main()
     float head = liquidChannel.y - liquidChannel.z * max(0.0, liquidChannel.w - liquidTime);
     course = vec4(liquidChannel.x, max(0.0, head), liquidTime - liquidOffset.z,
         liquidAxis.w > 0.0 ? liquidCoverA.x : shapeUv.x);
+    if (liquidChannel.x < 0.0)
+    {
+        float start = liquidAxis.w > 0.0 ? liquidFilm.x : liquidOffset.z;
+        // A negative row selects the analytic fall over a lip. Use the
+        // same moving radius for the sheet and its cover on the rivulet.
+        vec2 uv = liquidAxis.w > 0.0 ? liquidCoverA.xy : shapeUv;
+        vec2 along = liquidChannel.yz;
+        course = vec4(-0.36 - 0.64 * drain(1.0, start), dot(uv, along) - liquidChannel.w,
+            dot(uv, vec2(-along.y, along.x)) / extent(start), -liquidChannel.x - 1.0);
+    }
     if (liquidAxis.w > 0.0)
     {
         vec3 previous = filmState(max(0.0, liquidTime - liquidOffset.z), layer);

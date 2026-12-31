@@ -672,6 +672,31 @@ namespace MWRender
                     continue;
                 auto& field = (*channel)[d.first];
                 field = {};
+                // A pool wrapping down a lip uses the same channel as a
+                // sampled wall flow. Give both the sheet and its emerging
+                // trail a common downhill basis and distance to the hinge.
+                const auto& e = d.wetting;
+                if (e.folded() && e.foldNormal.z() > .975f && d.normal.z() < .9f)
+                {
+                    Vec down = d.normal * (d.normal * e.foldNormal) - e.foldNormal;
+                    down.normalize();
+                    // Bound the hanging fan by the last supported sample on
+                    // this face. It must not reach the next tread in advance.
+                    const auto patches = sim.patches();
+                    const auto it = std::ranges::find(patches, e.spot.id, &SurfacePatch::id);
+                    float front = 0;
+                    if (it != patches.end())
+                        for (unsigned i = it->foldStart; i < it->count; ++i)
+                        {
+                            const auto& t = it->trail[i];
+                            if (t.normal * e.spot.normal < .965f)
+                                break;
+                            front = std::max(front, (t.point - e.spot.point) * down);
+                        }
+                    field.set(-1 - front / d.radius(), down * d.axis, down * (d.normal ^ d.axis),
+                        std::max(0.f, (e.spot.point - d.centre) * down / d.radius()));
+                    continue;
+                }
                 if (!d.drainage || profiles >= Limits::patches)
                     continue;
                 const auto patches = sim.patches();
