@@ -11,7 +11,7 @@ namespace
     // Finite faces in a vertical section, extruded across Y.
     // Test against each face separately, just as a tread can have a plank
     // above it and a wall or an empty space below the lip.
-    struct Course final : Scene, Collector
+    struct Course : Scene, Collector
     {
         struct Face
         {
@@ -495,4 +495,69 @@ namespace
         EXPECT_GT(second, 6u);
         EXPECT_LT(s.counters().dripped, s.counters().emitted * .3);
     }
+
+    TEST(LiquidBoundary, InsideCornerMeetsAtTheRenderedFacesWhenCollisionSkinIsThicker)
+    {
+        struct Panels : Course
+        {
+            bool shortFace = false;
+
+            Panels()
+            {
+                origin = { 47400, -406610, 280 };
+                faces.push_back({ origin, { 0, 1, 0 }, { 1, 0, 0 }, meter, 1, Surface::Static });
+                faces.push_back({ origin, { 1, 0, 0 }, { 0, 1, 0 }, meter, 2, Surface::Static });
+            }
+
+            void collect(Area& area) override
+            {
+                // Both collision skins are half a unit in front of the visible
+                // wood, like two pieces of in_c_wall_plain in Narsis.
+                const bool first = area.hit.receiver == 1;
+                const auto& f = faces[first ? 0 : 1];
+                const auto& g = faces[first ? 1 : 0];
+                const Vec offset = origin - f.normal * .5f;
+                const Vec a = offset - f.direction * (shortFace ? .1f : .8f);
+                const Vec b = offset + f.direction * meter;
+                const Vec v(0, 0, meter);
+                area.add({ a - v, b - v, b + v }, true);
+                area.add({ a - v, b + v, a + v }, true);
+                area.barriers.add(area.hit, { g.type, origin, g.normal, g.id });
+            }
+        };
+        for (const bool shortFace : { false, true })
+        {
+            Panels scene;
+            scene.shortFace = shortFace;
+            Simulation sim;
+            sim.options.secondary = false;
+            Projection projection;
+            auto e = scene.spill(0, 0);
+            e.target.point.y() += .08f * meter;
+            e.position = e.target.point;
+            sim.emit(e);
+            tick(sim, scene, .02f, &projection);
+            ASSERT_EQ(projection.decals().size(), 2u);
+            for (const auto& d : projection.decals())
+            {
+                const Vec adjacent = scene.faces[d.wetting.spot.receiver == 1 ? 1 : 0].normal;
+                unsigned shared = 0;
+                for (const auto& vertex : projection.vertices().subspan(d.first, d.count))
+                {
+                    const float position = (vertex.position - scene.origin) * adjacent;
+                    if (shortFace)
+                    {
+                        EXPECT_GE(position, -.125f);
+                    }
+                    if (std::abs(position + .5f - .075f) < .02f)
+                        ++shared;
+                }
+                if (!shortFace)
+                {
+                    EXPECT_GE(shared, 2u);
+                }
+            }
+        }
+    }
+
 }

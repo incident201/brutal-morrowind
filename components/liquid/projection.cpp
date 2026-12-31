@@ -481,6 +481,42 @@ namespace Liquid
         return oldest;
     }
 
+    void Projection::join(const Decal& a, const Decal& b)
+    {
+        // Only slide common boundary vertices, preserving the unwrapped UVs.
+        // The depth bias moves the crease even when the meshes match exactly.
+        const float cosine = a.normal * b.normal;
+        if (std::abs(cosine) >= .96f)
+            return;
+        const Vec adjust = (b.normal - a.normal * cosine) / (1 - cosine * cosine);
+        const Vec bias = (a.normal + b.normal) * (lift / (1 + cosine));
+        const auto covered = [&](const Decal& face, const Vec& point) {
+            const auto& hit = face.wetting.spot;
+            return std::ranges::any_of(mAreas, [&](const Area& region) {
+                return region.used >= 0 && region.hit.surface == hit.surface && region.hit.receiver == hit.receiver
+                    && region.hit.normal * hit.normal > .98f && region.covers(point, .045f);
+            });
+        };
+        for (auto& vertex : std::span(mVertices).subspan(a.first, a.count))
+        {
+            const float gap = (vertex.position - b.centre) * b.normal;
+            const Vec joint = vertex.position - adjust * gap;
+            if (std::abs(gap - lift * (cosine - 1)) >= .04f)
+            {
+                // The physics partition can stand slightly proud of the
+                // rendered wall. Only extend a cut made at that partition,
+                // and only if both real skins reach the visible intersection.
+                const Vec foot = vertex.position - a.normal * lift;
+                if (std::abs((foot - b.wetting.spot.point) * b.wetting.spot.normal) > .04f
+                    || (joint - vertex.position).length2() > 1.f || !covered(a, joint - bias)
+                    || !covered(b, joint - bias))
+                    continue;
+            }
+            vertex.position = joint;
+            mBounds.expandBy(vertex.position);
+        }
+    }
+
     void Projection::project(const Area& area, const Wetting& e, const Vec& centre, float scale, float halfLength)
     {
         const auto& spot = e.spot;
@@ -665,28 +701,9 @@ namespace Liquid
                 }
         if (parent)
         {
-            // Lifting each side along its own normal leaves a slit at a
-            // convex edge. Slide only the common boundary vertices to the
-            // intersection of the lifted planes. Preserve the original UVs.
-            const float cosine = parent->normal * decal.normal;
-            if (std::abs(cosine) < .96f)
-            {
-                const auto join = [&](const Decal& a, const Decal& b) {
-                    const Vec adjust = (b.normal - a.normal * cosine) / (1 - cosine * cosine);
-                    for (auto& vertex : std::span(mVertices).subspan(a.first, a.count))
-                    {
-                        const float gap = (vertex.position - b.centre) * b.normal;
-                        if (std::abs(gap - lift * (cosine - 1)) < .04f)
-                        {
-                            vertex.position -= adjust * gap;
-                            mBounds.expandBy(vertex.position);
-                        }
-                    }
-                };
-                join(*parent, decal);
-                join(decal, *parent);
-                parent->revision = mRevision;
-            }
+            join(*parent, decal);
+            join(decal, *parent);
+            parent->revision = mRevision;
         }
         mDecals.push_back(std::move(decal));
         link(index);

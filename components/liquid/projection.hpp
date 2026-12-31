@@ -229,6 +229,7 @@ namespace Liquid
 
         void enqueue(const Wetting& event, double now);
         void link(unsigned index);
+        void join(const Decal& side, const Decal& other);
         void retire(const Simulation& sim);
         Area* region(const Hit& hit, float size, double now, Collector& collector);
         void project(const Area& area, const Wetting& event, const Vec& centre, float scale, float halfLength);
