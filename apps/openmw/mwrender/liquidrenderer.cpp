@@ -910,7 +910,7 @@ namespace MWRender
                 // A pool stores its shape phase. A trail uses this channel
                 // for its initial width, negative at an interior join.
                 const float shape = e.index ? (decal.continued ? -decal.startWidth : decal.startWidth) : phase;
-                const osg::Vec4f ages(m.dryTime, m.layerLife, m.layerIntensity, shape);
+                const osg::Vec4f ages(spot.effectiveDryTime(), m.layerLife, m.layerIntensity, shape);
                 const float extent = e.index ? decal.halfLength / size : -size / meter;
                 // Mean depth in world units. The optical model handles the
                 // advancing front and the draining portion in the shader.
@@ -993,11 +993,12 @@ namespace MWRender
                 for (const auto& p : sim.patches())
                 {
                     const auto* m = p.material.get();
+                    const float dryTime = p.effectiveDryTime();
                     const auto color = [&](double wetted) {
                         const float age = std::max(0.f, float(sim.time() - wetted));
                         const float fresh = std::max(0.f, 1.f - age / m->layerLife);
                         return osg::Vec4f(1, .49f, .08f, 1) * fresh
-                            + osg::Vec4f(.08f, .75f, 1.f, std::max(.22f, 1 - age / m->dryTime)) * (1 - fresh);
+                            + osg::Vec4f(.08f, .75f, 1.f, std::max(.22f, 1 - age / dryTime)) * (1 - fresh);
                     };
                     const Vec u = perpendicular(p.normal), v = p.normal ^ u;
                     const Vec origin = p.point + p.normal * .32f;

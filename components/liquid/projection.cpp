@@ -17,9 +17,16 @@ namespace Liquid
         constexpr float lift = .075f;
         constexpr double minAlignment = .72;
 
-        double expiry(const WetSpot& p)
+        double expiry(const WetSpot& p, std::optional<Layer> override = std::nullopt)
         {
-            return p.wetted + std::max(p.material->dryTime, p.material->layerLife);
+            const Layer layer = override.value_or(p.layer);
+            const float dry = p.effectiveDryTime();
+            return p.wetted + (layer != Layer::None ? std::max(dry, p.material->layerLife) : dry);
+        }
+
+        double earliestExpiry(const WetSpot& p)
+        {
+            return p.wetted + p.effectiveDryTime();
         }
 
         bool same(const Wetting& a, const Wetting& b)
@@ -233,7 +240,7 @@ namespace Liquid
         clear();
         mMovedAt = sim.time();
         const auto queue = [&](const Wetting& e) {
-            if (expiry(e.spot) > sim.time())
+            if (expiry(e.spot, sim.options.layerOverride) > sim.time())
                 enqueue(e, sim.time());
         };
         for (const auto& p : sim.patches())
@@ -260,6 +267,7 @@ namespace Liquid
                     const auto& t = f.trail[i];
                     WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
                         p.seed, start, t.wetted, 0, t.size };
+                    sample.dryTime = p.effectiveDryTime();
                     queue({ sample, from, start, i + 1, false, false, {}, k });
                     from = t.point;
                     start = t.wetted;
@@ -288,7 +296,8 @@ namespace Liquid
                     area.used = -1;
         mNextExpiry = std::numeric_limits<double>::infinity();
         auto expired = [&](const Wetting& e) {
-            return expiry(e.spot) <= sim.time() || (changed && !sim.retained(e.spot.id, e.small));
+            return expiry(e.spot, sim.options.layerOverride) <= sim.time()
+                || (changed && !sim.retained(e.spot.id, e.small));
         };
         std::erase_if(mPending, [&](const Request& r) { return expired(r.event); });
         // Compact all dead ranges in a single forward pass. No vertex updates
@@ -304,7 +313,7 @@ namespace Liquid
                 continue;
             }
             destination = count;
-            mNextExpiry = std::min(mNextExpiry, expiry(decal.wetting.spot));
+            mNextExpiry = std::min(mNextExpiry, expiry(decal.wetting.spot, sim.options.layerOverride));
             if (decal.first != out)
             {
                 std::move(mVertices.begin() + decal.first, mVertices.begin() + decal.first + decal.count,
@@ -364,7 +373,8 @@ namespace Liquid
             const float distance2 = offset.length2();
             const float reach = (a.majorRadius() + b.majorRadius()) * 1.22f + a.halfLength + b.halfLength;
             if (distance2 > reach * reach || a.normal * b.normal < .965f || !a.barriers.contains(b.centre)
-                || !b.barriers.contains(a.centre) || (x.material != y.material && *x.material != *y.material))
+                || !b.barriers.contains(a.centre) || (x.material != y.material && *x.material != *y.material)
+                || std::abs(x.effectiveDryTime() - y.effectiveDryTime()) > .05f)
                 return;
             // Separate parallel faces, while allowing a change of slope
             // across a land triangle boundary.
@@ -418,7 +428,8 @@ namespace Liquid
             for (auto& d : mDecals)
                 if (same(d.wetting, e))
                 {
-                    const bool mixed = e.spot.material != d.wetting.spot.material;
+                    const bool mixed = e.spot.material != d.wetting.spot.material
+                        || std::abs(e.spot.effectiveDryTime() - d.wetting.spot.effectiveDryTime()) > .01f;
                     if (mixed
                         || e.spot.wetted - d.wetting.spot.wetted > std::min(.06f, e.spot.material->layerLife * .25f)
                         || e.spot.size > d.wetting.spot.size * 1.08f || e.spot.volume < d.wetting.spot.volume)
@@ -426,6 +437,7 @@ namespace Liquid
                         const float previous = d.radius();
                         d.wetting = e;
                         d.revision = ++mRevision;
+                        mNextExpiry = std::min(mNextExpiry, earliestExpiry(e.spot));
                         const unsigned index = &d - mDecals.data();
                         if (mixed)
                         {
@@ -783,7 +795,7 @@ namespace Liquid
         if (mDecals.back().pool())
             mPools.push_back(index);
         ++mStats.projected;
-        mNextExpiry = std::min(mNextExpiry, expiry(spot));
+        mNextExpiry = std::min(mNextExpiry, earliestExpiry(spot));
         mStats.peakDecals = std::max(mStats.peakDecals, unsigned(mDecals.size()));
         mStats.peakVertices = std::max(mStats.peakVertices, unsigned(mVertices.size()));
         mStats.peakIndices = std::max(mStats.peakIndices, unsigned(mIndices.size()));
@@ -864,7 +876,7 @@ namespace Liquid
                 const auto& e = r.event;
                 if (e.small != small)
                     continue;
-                if (now - r.queued > Limits::maxSurfaceDelay || now >= expiry(e.spot))
+                if (now - r.queued > Limits::maxSurfaceDelay || now >= expiry(e.spot, sim.options.layerOverride))
                 {
                     ++mStats.stale;
                     r.queued = -1;

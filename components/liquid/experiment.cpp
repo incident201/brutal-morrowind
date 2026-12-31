@@ -51,6 +51,8 @@ namespace Liquid
             { "stress", "<1..100> [ml=250]" },
             { "bind", "<free key|off>" },
             { "profile", "water|viscous|oil|slime|opaque|luminous" },
+            { "dry", "auto | <seconds 0.1..600> (per-emission override)" },
+            { "evap", "auto | <rate 0.05..20> (evaporation speed multiplier)" },
             { "show", "" },
             { "seed", "auto|0..4294967295" },
             { "quality", "auto|low|medium|high" },
@@ -173,6 +175,8 @@ namespace Liquid
         for (const auto& sw : switches)
             out += std::format("\n{} {}", sw.name, toggleName(o.*sw.flag));
         out += mForm.aspect ? std::format("\nform {} {}", mForm.aspect, axisNames[mForm.axis]) : "\nform auto";
+        out += mDryTime > 0 ? std::format("\ndry {} s", mDryTime) : "\ndry auto";
+        out += mEvaporationRate != 1.f ? std::format("\nevap {} x", mEvaporationRate) : "\nevap auto";
         for (const auto& s : mSimulation.sources())
             out += std::format("\nsource {} {} {}", s.id, s.emission.shape == Shape::Rain ? "rain" : "stream",
                 s.enabled ? "active" : "blocked");
@@ -269,6 +273,30 @@ namespace Liquid
                 in.end();
             }
             mForm = form;
+            return std::string(args);
+        }
+        if (key == "dry")
+        {
+            if (in.text == "auto")
+            {
+                in.take();
+                mDryTime = 0.f;
+            }
+            else
+                mDryTime = in.number(Material::minDryTime, Material::maxDryTime, "dry");
+            in.end();
+            return std::string(args);
+        }
+        if (key == "evap")
+        {
+            if (in.text == "auto")
+            {
+                in.take();
+                mEvaporationRate = 1.f;
+            }
+            else
+                mEvaporationRate = in.number(Material::minEvaporationRate, Material::maxEvaporationRate, "evap");
+            in.end();
             return std::string(args);
         }
         if (key == "profile")
@@ -409,6 +437,8 @@ namespace Liquid
             if (e.shape == Shape::Blob)
                 recipe.form = mForm;
             e.material = mMaterial;
+            e.dryTime = mDryTime;
+            e.evaporationRate = mEvaporationRate;
             e.seed = mSeed ? *mSeed : mix(++mSequence);
             e.layer = options.layerOverride.value_or(Layer::None);
         }

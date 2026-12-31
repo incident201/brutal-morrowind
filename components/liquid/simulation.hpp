@@ -268,6 +268,9 @@ namespace Liquid
         float rate = 1.f; // rain drops/s
         Hit target{}; // Burst with no target is an airborne release
         std::optional<BlobForm> form{}; // Blob only. Otherwise inferred from launch speed.
+        float dryTime = 0.f; // 0 uses material->dryTime; > 0 sets drying duration in seconds
+        float evaporationRate = 1.f; // > 0 speed multiplier (2 dries twice as fast, 0.5 twice as slow)
+        float resolvedDryTime() const;
     };
 
     struct Source
@@ -337,7 +340,9 @@ namespace Liquid
         unsigned displacedCount = 0;
         float clearUntil = 0; // secondary only, age in seconds
         float deferred = 0; // unchecked flight time, primary only
+        float dryTime = 0; // effective drying duration inherited from emission
 
+        float effectiveDryTime() const { return dryTime > 0 ? dryTime : material->dryTime; }
         bool largeDrip() const { return kind == Kind::Drip && volume >= 20; }
         Spheroid spheroid() const;
     };
@@ -411,6 +416,8 @@ namespace Liquid
         // Extra reach along the long axis in world units. The short
         // radius contracts so that the nominal wet area stays pi*r^2.
         Vec extension{};
+        float dryTime = 0; // effective drying duration inherited from depositing drop
+        float effectiveDryTime() const { return dryTime > 0 ? dryTime : material->dryTime; }
         float majorRadius() const;
         float radiusAlong(const Vec& unitDirection) const;
         float wetness(double now) const;
@@ -664,6 +671,7 @@ namespace Liquid
             Layer layer;
             std::uint32_t seed;
             bool small;
+            float dryTime = 0;
         };
         void deposit(const Scene& scene, const Deposit& d);
         bool coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size);

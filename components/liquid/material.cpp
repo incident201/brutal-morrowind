@@ -26,7 +26,7 @@ namespace Liquid
             { "gloss", "", &Material::gloss, 0, 1 },
             { "emission", "", &Material::emission, 0, 1 },
             { "wetness", "", &Material::wetness, 0, 1 },
-            { "dryTime", "s", &Material::dryTime, .1f, 120 },
+            { "dryTime", "s", &Material::dryTime, Material::minDryTime, Material::maxDryTime },
             { "flowSpeed", "m/s", &Material::flowSpeed, 0, 2 },
             { "flowLength", "m", &Material::flowLength, 0, 3 },
             { "layerLife", "s", &Material::layerLife, .05f, 60 },

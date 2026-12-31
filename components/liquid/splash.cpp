@@ -406,6 +406,7 @@ namespace Liquid
                 e.material = parent.material;
                 e.layer = parent.layer;
                 e.seed = mix(rng.state + (head ? 1 : 0));
+                e.dryTime = parent.effectiveDryTime();
                 const Portion strand(remaining, amount * part);
                 if (!strand.taken)
                     break;
@@ -540,6 +541,7 @@ namespace Liquid
                 part.material = parent.material;
                 part.layer = parent.layer;
                 part.seed = mix(parent.seed + i + 37);
+                part.dryTime = parent.effectiveDryTime();
                 auto* d = add(part, c.emission, Kind::Free, parent.generation + 1);
                 if (!d)
                     break;
@@ -565,7 +567,8 @@ namespace Liquid
             {
                 Contact deposit = c;
                 deposit.volume = remaining;
-                mDeposits.push_back({ deposit, parent.material, parent.layer, parent.seed, small });
+                mDeposits.push_back(
+                    { deposit, parent.material, parent.layer, parent.seed, small, parent.effectiveDryTime() });
                 mCounters.deposited += remaining;
                 return;
             }

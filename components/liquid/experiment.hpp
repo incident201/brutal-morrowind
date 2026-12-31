@@ -81,6 +81,8 @@ namespace Liquid
         std::shared_ptr<const Material> mMaterial = std::make_shared<Material>();
         std::string mName = "water";
         FormSetting mForm;
+        float mDryTime = 0.f;
+        float mEvaporationRate = 1.f;
         std::optional<Recipe> mLast;
         std::optional<std::uint32_t> mSeed;
         std::uint32_t mSequence, mLastSeed = 0;

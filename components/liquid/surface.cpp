@@ -33,10 +33,25 @@ namespace Liquid
                 radius(float(volume)) * (small ? 2.85f : 5.4f) * (.93f + .28f * m.adhesion));
         }
 
-        double expires(const Material& m, double last)
+        double expires(const WetSpot& p, double last, std::optional<Layer> override)
         {
-            // Even invisible samples retain a stable clock for an optional layer.
-            return last + std::max(m.dryTime, m.layerLife);
+            const Layer layer = override.value_or(p.layer);
+            const float dry = p.effectiveDryTime();
+            return last + (layer != Layer::None ? std::max(dry, p.material->layerLife) : dry);
+        }
+
+        double earliestExpiry(const WetSpot& p, double last)
+        {
+            return last + p.effectiveDryTime();
+        }
+
+        float blendDryTime(float currentDry, double currentVolume, float incomingDry, double incomingVolume)
+        {
+            const double total = currentVolume + incomingVolume;
+            if (!(total > 0))
+                return std::clamp(incomingDry, Material::minDryTime, Material::maxDryTime);
+            return std::clamp(float((currentDry * currentVolume + incomingDry * incomingVolume) / total),
+                Material::minDryTime, Material::maxDryTime);
         }
 
         void stopFlow(FlowPath& p, FlowStop reason)
@@ -87,7 +102,7 @@ namespace Liquid
 
     float WetSpot::wetness(double now) const
     {
-        return std::clamp(1 - float(now - wetted) / material->dryTime, 0.f, 1.f);
+        return std::clamp(1 - float(now - wetted) / effectiveDryTime(), 0.f, 1.f);
     }
 
     double SurfacePatch::lastWet() const
@@ -182,14 +197,19 @@ namespace Liquid
 
     void Simulation::mixIn(SurfacePatch& p, const Deposit& d)
     {
-        if (p.material == d.material || *p.material == *d.material)
-            return;
-        const float fraction = float(d.contact.volume / (p.volume + d.contact.volume));
-        if (!p.mixture)
-            p.mixture = std::make_shared<Material>();
-        *p.mixture = p.material->blend(*d.material, fraction);
-        p.material = p.mixture;
-        mNextDry = std::min(mNextDry, expires(*p.material, std::max(p.wetted, d.contact.time)));
+        const float incomingDry = d.dryTime > 0 ? d.dryTime : d.material->dryTime;
+        const float blendedDry = blendDryTime(p.effectiveDryTime(), p.volume, incomingDry, d.contact.volume);
+        if (p.material != d.material && *p.material != *d.material)
+        {
+            const float fraction = float(d.contact.volume / (p.volume + d.contact.volume));
+            if (!p.mixture)
+                p.mixture = std::make_shared<Material>();
+            *p.mixture = p.material->blend(*d.material, fraction);
+            p.mixture->dryTime = blendedDry;
+            p.material = p.mixture;
+        }
+        p.dryTime = blendedDry;
+        mNextDry = std::min(mNextDry, earliestExpiry(p, std::max(p.wetted, d.contact.time)));
     }
 
     bool Simulation::coalesce(const Scene& scene, SurfacePatch& p, const Deposit& d, float size)
@@ -313,8 +333,14 @@ namespace Liquid
             const bool refresh = !d.small || mark || c.volume >= .05 * p.volume;
             if (refresh)
                 p.wetted = std::max(p.wetted, c.time);
+            const float incomingDry = d.dryTime > 0 ? d.dryTime : m.dryTime;
             if (different)
                 mixIn(*pool, d);
+            else if (std::abs(p.effectiveDryTime() - incomingDry) > 1e-4f)
+            {
+                p.dryTime = blendDryTime(p.effectiveDryTime(), p.volume, incomingDry, c.volume);
+                mNextDry = std::min(mNextDry, earliestExpiry(p, p.wetted));
+            }
             p.volume += c.volume;
             p.size = sizeFor(p.volume, *p.material, mark);
             if (mark)
@@ -357,7 +383,8 @@ namespace Liquid
         }
 
         WetSpot spot{ c, reserveId(), c.emission, d.material, d.layer, d.seed, c.time, c.time, c.volume, size };
-        mNextDry = std::min(mNextDry, expires(m, c.time));
+        spot.dryTime = d.dryTime > 0 ? d.dryTime : m.dryTime;
+        mNextDry = std::min(mNextDry, earliestExpiry(spot, c.time));
         if (d.small)
         {
             if (mMarks.size() == Limits::marks)
@@ -420,6 +447,7 @@ namespace Liquid
         p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
         p.head = next;
         WetSpot spot{ next, pool.id, pool.emission, pool.material, pool.layer, pool.seed, last, mTime, moved, width };
+        spot.dryTime = pool.effectiveDryTime();
         mWettings.push_back({ spot, from, last, p.count, false, false, {}, p.branch });
         ++mCounters.flowSamples;
     }
@@ -429,7 +457,8 @@ namespace Liquid
         const auto& m = *pool.material;
         const float age = std::max(0.f, float(mTime - p.arrival));
         const float remaining = p.reach - p.distance;
-        if (!options.collision || age >= std::min(maxFlowSeconds, m.dryTime) || p.mobile <= .01f || remaining < .05f)
+        if (!options.collision || age >= std::min(maxFlowSeconds, pool.effectiveDryTime()) || p.mobile <= .01f
+            || remaining < .05f)
         {
             stopFlow(p, FlowStop::Spent);
             return;
@@ -621,6 +650,7 @@ namespace Liquid
         const auto seed = mix(p.seed ^ 0x7d35c5adu);
         Drop parent{ 0, p.emission, p.point, velocity, amount, radius(amount), p.material, seed, Kind::Drip, p.layer,
             false };
+        parent.dryTime = p.effectiveDryTime();
         const Vec downhill = tangent(Vec(0, 0, -1), p.normal);
         const Vec slide = downhill * (meter * std::min(2.f, 2.5f * m.flowSpeed) * std::sqrt(m.gravity));
         Contact c{ p, p.emission, slide, amount, mTime, 0 };
@@ -677,7 +707,7 @@ namespace Liquid
         {
             mNextDry = std::numeric_limits<double>::infinity();
             const auto dry = [&](const WetSpot& p, double last) {
-                const double when = expires(*p.material, last);
+                const double when = expires(p, last, options.layerOverride);
                 if (when > mTime)
                 {
                     mNextDry = std::min(mNextDry, when);

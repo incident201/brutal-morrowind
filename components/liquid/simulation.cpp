@@ -266,6 +266,10 @@ namespace Liquid
                     && e.form->aspect <= BlobForm::maxAspect && e.form->axis.length2() > 1e-10f
                     && std::isfinite(e.form->axis.length2())))
                 return false;
+            if (!std::isfinite(e.dryTime) || e.dryTime < 0 || (e.dryTime > 0 && (e.dryTime < Material::minDryTime || e.dryTime > Material::maxDryTime))
+                || !std::isfinite(e.evaporationRate) || e.evaporationRate < Material::minEvaporationRate
+                || e.evaporationRate > Material::maxEvaporationRate)
+                return false;
             return e.material && e.material->valid() && finite(e.position) && finite(e.velocity) && e.volume >= .1f
                 && e.volume <= 10000 && e.angle >= 0 && e.angle <= 180
                 && e.velocity.length2() < std::pow(100.f * Constants::UnitsPerMeter, 2);
@@ -336,6 +340,13 @@ namespace Liquid
         }
     }
 
+    float Emission::resolvedDryTime() const
+    {
+        const float base = dryTime > 0 ? dryTime : (material ? material->dryTime : Material().dryTime);
+        const float speed = evaporationRate > 0 ? evaporationRate : 1.f;
+        return std::clamp(base / speed, Material::minDryTime, Material::maxDryTime);
+    }
+
     Drop* Simulation::add(const Emission& e, Id emission, Kind kind, unsigned generation, bool replacesParent)
     {
         const auto max = replacesParent ? Limits::drops + Limits::primaryReserve
@@ -348,6 +359,7 @@ namespace Liquid
         }
         auto& d = mDrops.emplace_back(Drop{ reserveId(), emission, e.position, e.velocity, e.volume, radius(e.volume),
             e.material, e.seed, kind, e.layer, e.ignorePlayer, generation });
+        d.dryTime = e.resolvedDryTime();
         if (kind == Kind::Blob && e.form && options.deformation && e.material->deformation > 0)
         {
             d.axis = e.form->axis;
@@ -390,8 +402,9 @@ namespace Liquid
                 mCounters.rejected += e.volume;
                 return 0;
             }
-            const Drop parent{ 0, id, e.position, e.velocity, e.volume, radius(e.volume), e.material, e.seed,
-                Kind::Blob, e.layer, false };
+            Drop parent{ 0, id, e.position, e.velocity, e.volume, radius(e.volume), e.material, e.seed, Kind::Blob,
+                e.layer, false };
+            parent.dryTime = e.resolvedDryTime();
             const Contact c{ target, id, e.velocity, e.volume, mTime, 0 };
             if (target.surface != Surface::None)
             {

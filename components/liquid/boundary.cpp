@@ -372,7 +372,7 @@ namespace Liquid
         auto& o = path.outlet;
         const auto& m = *p.material;
         const float min = std::max(.06f, milliliters(m.minRadius));
-        if (!options.collision || mTime - p.lastWet() >= std::min(6.f, m.dryTime) || o.pending < min
+        if (!options.collision || mTime - p.lastWet() >= std::min(6.f, p.effectiveDryTime()) || o.pending < min
             || !scene.active(o.lip.point))
         {
             o.pending = o.portion = 0;
@@ -430,6 +430,7 @@ namespace Liquid
         e.material = p.material;
         e.seed = seed;
         e.layer = p.layer;
+        e.dryTime = p.effectiveDryTime();
         if (t < 1)
         {
             if (size > .01f)

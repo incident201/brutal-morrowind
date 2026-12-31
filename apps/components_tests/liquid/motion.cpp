@@ -803,4 +803,79 @@ namespace
         EXPECT_LT(b.skin->meshes, a.skin->meshes / 2);
         EXPECT_EQ(a.skin->samples, b.skin->samples);
     }
+
+    TEST(LiquidMotion, CoatingDripsAndSplitPiecesInheritPerBlobEvaporation)
+    {
+        struct SplitTarget : WetTarget
+        {
+            std::shared_ptr<Skin> separated = std::make_shared<Skin>();
+            std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float) const override
+            {
+                return hit.region ? separated : skin;
+            }
+        } fastTarget, slowTarget;
+        Simulation sFast, sSlow;
+        auto water = std::make_shared<Material>();
+        auto fast = parcel(2000, 12);
+        fast.material = water;
+        fast.dryTime = 1.4f;
+        auto slow = parcel(2000, 12);
+        slow.material = water;
+        slow.evaporationRate = .25f; // 12s / 0.25 = 48s
+        sFast.options.secondary = false;
+        sSlow.options.secondary = false;
+        ASSERT_TRUE(sFast.emit(fast));
+        ASSERT_TRUE(sSlow.emit(slow));
+
+        bool sawFastDrip = false, sawSlowDrip = false;
+        for (int frame = 0; frame < 45; ++frame)
+        {
+            sFast.beginFrame();
+            sSlow.beginFrame();
+            sFast.advance(fastTarget, .02f);
+            sSlow.advance(slowTarget, .02f);
+            for (const auto& r : sFast.releases())
+                if (const auto* d = sFast.find(r.drop))
+                {
+                    EXPECT_NEAR(d->effectiveDryTime(), 1.4f, 1e-4f);
+                    sawFastDrip = true;
+                }
+            for (const auto& r : sSlow.releases())
+                if (const auto* d = sSlow.find(r.drop))
+                {
+                    EXPECT_NEAR(d->effectiveDryTime(), 48.f, 1e-4f);
+                    sawSlowDrip = true;
+                }
+        }
+        ASSERT_EQ(sFast.coatings().size(), 1u);
+        ASSERT_EQ(sSlow.coatings().size(), 1u);
+        EXPECT_NEAR(sFast.coatings().front().effectiveDryTime(), 1.4f, 1e-4f);
+        EXPECT_NEAR(sSlow.coatings().front().effectiveDryTime(), 48.f, 1e-4f);
+        EXPECT_TRUE(sawFastDrip && sawSlowDrip);
+
+        // Split the slow coating and verify the detached piece inherits the same 48s dryTime.
+        const auto prior = sSlow.coatings().front();
+        ++slowTarget.skin->revision;
+        slowTarget.separated->region = 8;
+        slowTarget.separated->offset.y() = .18f * meter;
+        slowTarget.skin->piece = { 8, prior.point + slowTarget.separated->offset, .32f };
+        sSlow.beginFrame();
+        sSlow.advance(slowTarget, .02f);
+        ASSERT_EQ(sSlow.coatings().size(), 2u);
+        EXPECT_NEAR(sSlow.coatings()[0].effectiveDryTime(), 48.f, 1e-4f);
+        EXPECT_NEAR(sSlow.coatings()[1].effectiveDryTime(), 48.f, 1e-4f);
+
+        // Advance past fast dryTime (total ~1.8s): fast coating dries cleanly while slow coatings remain wet.
+        for (int frame = 0; frame < 50; ++frame)
+        {
+            sFast.beginFrame();
+            sSlow.beginFrame();
+            sFast.advance(fastTarget, .02f);
+            sSlow.advance(slowTarget, .02f);
+        }
+        EXPECT_TRUE(sFast.coatings().empty());
+        EXPECT_GT(sFast.counters().dried, 0.);
+        EXPECT_EQ(sSlow.coatings().size(), 2u);
+        EXPECT_GT(sSlow.coatings()[0].moisture(sSlow.time()), .5f);
+    }
 }

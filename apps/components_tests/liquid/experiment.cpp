@@ -329,4 +329,26 @@ namespace
         }
         EXPECT_EQ(hits, n);
     }
+
+    TEST(LiquidCommands, PerEmissionDryAndEvapCommandsApplyWithoutMutatingProfile)
+    {
+        Experiment x;
+        Room room;
+        x.execute("profile water", straight);
+        x.execute("dry 3.5", straight);
+        x.execute("evap 2", straight);
+        EXPECT_NE(x.execute("show", straight).find("dry 3.5 s"), std::string::npos);
+        EXPECT_NE(x.execute("show", straight).find("evap 2 x"), std::string::npos);
+        x.execute("spawn 250 1.5", straight);
+        x.execute("dry auto", straight);
+        x.execute("evap auto", straight);
+        x.execute("spawn 250 1.5", straight);
+        EXPECT_TRUE(x.update(room, straight, .01f, 0).empty());
+        ASSERT_EQ(x.simulation().drops().size(), 2u);
+        EXPECT_EQ(x.simulation().drops()[0].material, x.simulation().drops()[1].material);
+        EXPECT_NEAR(x.simulation().drops()[0].effectiveDryTime(), 1.75f, 1e-4f);
+        EXPECT_NEAR(x.simulation().drops()[1].effectiveDryTime(), 12.f, 1e-4f);
+        EXPECT_THROW(x.execute("dry 0", straight), std::invalid_argument);
+        EXPECT_THROW(x.execute("evap 0", straight), std::invalid_argument);
+    }
 }

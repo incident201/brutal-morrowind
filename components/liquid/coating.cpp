@@ -28,7 +28,7 @@ namespace Liquid
 
     float Coating::moisture(double time) const
     {
-        const float t = std::clamp(float(time - wetted) / material->dryTime, 0.f, 1.f);
+        const float t = std::clamp(float(time - wetted) / effectiveDryTime(), 0.f, 1.f);
         const float fill = std::min(1.f, float(volume) / capacity());
         return material->wetness * std::sqrt(fill) * (1 - t * t * (3 - 2 * t));
     }
@@ -85,6 +85,7 @@ namespace Liquid
             film = &mCoatings.emplace_back();
             static_cast<WetSpot&>(*film)
                 = { c, reserveId(), c.emission, d.material, d.layer, d.seed, c.time, c.time, 0, width };
+            film->dryTime = d.effectiveDryTime();
             film->pose = *pose;
             film->point = pose->centre;
             film->binding = std::move(binding);
@@ -94,6 +95,12 @@ namespace Liquid
         const Portion deposit(remaining, std::min(space, remaining * (.13f + .33f * d.material->adhesion)));
         if (deposit.taken > 0)
         {
+            const double prior = film->volume;
+            const float incomingDry = d.effectiveDryTime();
+            if (prior > 0 && std::abs(film->effectiveDryTime() - incomingDry) > 1e-4f)
+                film->dryTime = std::clamp(
+                    float((film->effectiveDryTime() * prior + incomingDry * deposit.taken) / (prior + deposit.taken)),
+                    Material::minDryTime, Material::maxDryTime);
             remaining = deposit.remaining;
             film->volume += deposit.taken;
             film->draining += deposit.taken * (.52f - .32f * d.material->adhesion);
@@ -108,7 +115,10 @@ namespace Liquid
         std::array<Id, Limits::filmBindings> splits;
         unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
-            const bool dry = mTime + dt >= film.wetted + film.material->dryTime;
+            const Layer layer = options.layerOverride.value_or(film.layer);
+            const float life = layer != Layer::None ? std::max(film.effectiveDryTime(), film.material->layerLife)
+                                                    : film.effectiveDryTime();
+            const bool dry = mTime + dt >= film.wetted + life;
             const float margin = std::min(.55f, .04f + 12.f * dt) * meter;
             const bool mesh
                 = options.decals && options.render && scene.visibleFilm(film.point, film.size * 2.4f + margin);
@@ -211,7 +221,7 @@ namespace Liquid
     {
         const auto& m = *film.material;
         if (!options.collision || m.gravity <= 0 || film.draining < .08f || mTime < film.start
-            || mTime - film.wetted > std::min(4.5f, .65f * m.dryTime))
+            || mTime - film.wetted > std::min(4.5f, .65f * film.effectiveDryTime()))
             return;
         const auto seed = mix(film.seed + 11 * film.serial);
         const auto index = (mix(film.seed) + film.serial) % Limits::outlets;
@@ -261,6 +271,7 @@ namespace Liquid
         Emission e{ point, film.velocities[index] + (tip.normal * .11f + down * .20f) * meter, film.portion,
             film.material, seed };
         e.layer = film.layer;
+        e.dryTime = film.effectiveDryTime();
         film.start = mTime;
         if (auto* drop = add(e, film.emission, Kind::Drip, 1))
         {

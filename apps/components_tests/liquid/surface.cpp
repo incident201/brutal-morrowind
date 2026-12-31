@@ -294,4 +294,69 @@ namespace
         ASSERT_EQ(s.patches().size(), 3);
         EXPECT_DOUBLE_EQ(s.patches()[0].volume, 1001);
     }
+
+    TEST(LiquidSurfaces, PerBlobEvaporationInheritedByPoolsMarksAndBlendedOnMerge)
+    {
+        Slope floor;
+        floor.normal.set(0, 0, 1);
+        Simulation s;
+        s.options.quality = Quality::High;
+        auto water = std::make_shared<Material>(*profile("water"));
+
+        // Invalid evaporation parameters are rejected.
+        auto bad = floor.burst(0, "water");
+        bad.material = water;
+        bad.dryTime = -1.f;
+        EXPECT_EQ(s.emit(bad), 0u);
+        bad.dryTime = 0.f;
+        bad.evaporationRate = 0.f;
+        EXPECT_EQ(s.emit(bad), 0u);
+        bad.evaporationRate = 25.f;
+        EXPECT_EQ(s.emit(bad), 0u);
+
+        // Two water bursts sharing the exact same Material with different evaporation speeds.
+        auto fast = floor.burst(0, "water");
+        fast.material = water;
+        fast.dryTime = 1.2f;
+        fast.volume = 200.f;
+        auto slow = floor.burst(2.f * meter, "water");
+        slow.material = water;
+        slow.evaporationRate = .4f; // 12s / 0.4 = 30s
+        slow.volume = 200.f;
+        const Id fastId = s.emit(fast);
+        const Id slowId = s.emit(slow);
+        ASSERT_TRUE(fastId && slowId);
+        update(s, floor, 30, .02f); // t = 0.6s
+        ASSERT_EQ(s.patches().size(), 2u);
+        EXPECT_EQ(s.patches()[0].material, water);
+        EXPECT_EQ(s.patches()[1].material, water);
+        EXPECT_NEAR(s.patches()[0].effectiveDryTime(), 1.2f, 1e-4f);
+        EXPECT_NEAR(s.patches()[1].effectiveDryTime(), 30.f, 1e-4f);
+        // Any secondary marks also inherit their parent emission's drying time.
+        for (const auto& mark : s.marks())
+            EXPECT_NEAR(mark.effectiveDryTime(), mark.emission == fastId ? 1.2f : 30.f, 1e-4f);
+
+        // Advance past fast dryTime (t = 1.8s): fast pool and fast marks dry out while slow remains wet.
+        update(s, floor, 60, .02f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_EQ(s.patches().front().emission, slowId);
+        EXPECT_GT(s.patches().front().wetness(s.time()), .9f);
+        EXPECT_GT(s.counters().dried, 0.);
+        for (const auto& mark : s.marks())
+            EXPECT_EQ(mark.emission, slowId);
+
+        // Merging a fast water parcel into the slow water pool blends dryTime by volume without cloning Material.
+        const double beforeVol = s.patches().front().volume;
+        const float beforeDry = s.patches().front().effectiveDryTime();
+        auto topup = floor.burst(2.f * meter, "water");
+        topup.material = water;
+        topup.dryTime = 2.f;
+        topup.volume = float(beforeVol);
+        s.options.secondary = false;
+        ASSERT_TRUE(s.emit(topup));
+        update(s, floor, 1, .02f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        EXPECT_EQ(s.patches().front().material, water);
+        EXPECT_NEAR(s.patches().front().effectiveDryTime(), (beforeDry + 2.f) * .5f, .05f);
+    }
 }

@@ -13,6 +13,8 @@ namespace Liquid
     // this once, and shares the immutable description with all of its descendants.
     struct Material
     {
+        static constexpr float minDryTime = .1f, maxDryTime = 600.f;
+        static constexpr float minEvaporationRate = .05f, maxEvaporationRate = 20.f;
         float gravity = 1.f;
         float drag = .12f; // 1/s
         float spread = 35.f; // full cone, degrees
