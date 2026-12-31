@@ -4,11 +4,12 @@
 #include <functional>
 #include <limits>
 
+#include <osg/LOD>
 #include <osg/NodeVisitor>
+#include <osg/Sequence>
 #include <osg/Switch>
 #include <osg/TriangleIndexFunctor>
 #include <osg/observer_ptr>
-#include <typeinfo>
 
 #include <components/sceneutil/batchmaterial.hpp>
 #include <components/sceneutil/decalprojector.hpp>
@@ -402,7 +403,8 @@ namespace MWRender
                     if (!group)
                         return false;
                     const auto* sw = parentNode->asSwitch();
-                    if (!sw && !parentNode->asTransform() && typeid(*parentNode) != typeid(osg::Group))
+                    if (!sw && (dynamic_cast<const osg::LOD*>(parentNode)
+                            || dynamic_cast<const osg::Sequence*>(parentNode)))
                         return false;
                     unsigned idx = part.childHints[i - 1];
                     if (idx >= group->getNumChildren() || group->getChild(idx) != child)
