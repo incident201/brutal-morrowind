@@ -548,6 +548,13 @@ void main()
         // the light even when the meniscus itself is sub-pixel.
         float glancing = 1.0 - smoothstep(0.0, 0.32 + aa, abs(uv.y / reach - 0.54));
         sheen += glancing * (0.13 + glimmer * 0.55) * (1.0 - 0.48 * pooling);
+        // The middle of a narrow clear stream is rounded even when the
+        // height derivatives disappear into a single pixel. Reflect a
+        // wider patch of sky on the side turning towards the viewer.
+        float flank = 0.4 * dot(V, B) + 0.34 * wave;
+        float curved = 1.0 - smoothstep(0.04, 0.61 + aa, abs(uv.y / reach - flank));
+        float clear = (1.0 - runoff.w) * (1.0 - min(1.0, glow + optics.y));
+        sheen += grade * clear * (0.14 + (0.35 + 0.48 * glimmer) * curved);
     }
     if (slope > 0.0)
     {
