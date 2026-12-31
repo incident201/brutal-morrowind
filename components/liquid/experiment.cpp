@@ -104,7 +104,7 @@ namespace Liquid
         bool supportingSurface(const Scene& scene, const Hit& h)
         {
             return h.surface == Surface::Static || h.surface == Surface::Terrain
-                || (h.surface == Surface::Prop && h.receiver && scene.supportPose(h.receiver));
+                || (h.surface == Surface::Prop && h.receiver && scene.supportPose(h));
         }
 
         std::string_view toggleName(bool on)

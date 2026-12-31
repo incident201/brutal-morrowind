@@ -49,7 +49,7 @@ namespace MWRender
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
 
-            std::optional<SupportPose> supportPose(Id receiver) const override { return liquidSupportPose(receiver); }
+            std::optional<SupportPose> supportPose(const Hit& hit) const override { return liquidSupportPose(hit); }
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override
             {

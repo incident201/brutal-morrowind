@@ -106,7 +106,7 @@ namespace Liquid
         virtual ~Scene() = default;
         virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer) const = 0;
         virtual bool active(const Vec& point) const = 0;
-        virtual std::optional<SupportPose> supportPose(Id) const { return {}; }
+        virtual std::optional<SupportPose> supportPose(const Hit&) const { return {}; }
     };
 
     enum class Layer : std::uint8_t

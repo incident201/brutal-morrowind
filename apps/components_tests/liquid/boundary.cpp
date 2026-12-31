@@ -24,7 +24,7 @@ namespace
         Vec origin;
         bool twoSided = false;
         std::optional<SupportPose> pose;
-        std::optional<SupportPose> supportPose(Id) const override { return pose; }
+        std::optional<SupportPose> supportPose(const Hit&) const override { return pose; }
         bool active(const Vec&) const override { return true; }
         void face(float x, float z, float endX, float endZ, Id id = 1, Surface type = Surface::Static)
         {

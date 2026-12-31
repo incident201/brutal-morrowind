@@ -16,7 +16,7 @@ namespace MWPhysics
 namespace MWRender
 {
     Liquid::Hit liquidSceneryContact(const MWPhysics::RayCastingResult& raw, const MWBase::World& world);
-    std::optional<Liquid::SupportPose> liquidSupportPose(Liquid::Id receiver);
+    std::optional<Liquid::SupportPose> liquidSupportPose(const Liquid::Hit& hit);
 
     // Constructed only during publication. Neither the simulation nor its
     // projections retain a Ptr, a scene node or a collision shape.

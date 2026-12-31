@@ -136,28 +136,35 @@ namespace MWRender
             }
         };
 
+        // A paged static has a shared sentinel in place of its scene node.
+        // Use the same ObjectPaging transform for local rim probes and for
+        // collecting the triangles that will receive the film.
+        SupportPose pagedPose(const MWWorld::Ptr& ptr)
+        {
+            const auto& ref = ptr.getCellRef();
+            const auto& pos = ref.getPosition();
+            const auto& r = pos.rot;
+            const float scale = ref.getScale();
+            const osg::Quat attitude
+                = osg::Quat(r[2], Vec(0, 0, -1)) * osg::Quat(r[1], Vec(0, -1, 0)) * osg::Quat(r[0], Vec(-1, 0, 0));
+            return { pos.asVec3(), Vec(scale, scale, scale), attitude };
+        }
+
         // Keep one traversal budget for the primary mesh and any neighbours.
         void gatherReceiver(LocalMesh& gather, const MWWorld::Ptr& ptr)
         {
             const auto& env = MWBase::Environment::get();
             if (env.getWorldScene()->isPagedRef(ptr))
             {
-                // Paged instances only have a sentinel as their base node.
-                // Match ObjectPaging's instance transform on the cached model.
                 const auto mesh = ptr.getClass().getCorrectedModel(ptr);
                 const auto* scenes = env.getResourceSystem()->getSceneManager();
                 if (const auto model = scenes->findTemplate(mesh))
                 {
-                    const auto& ref = ptr.getCellRef();
-                    const auto& pos = ref.getPosition();
-                    const auto& r = pos.rot;
-                    const float scale = ref.getScale();
-                    const osg::Quat attitude = osg::Quat(r[2], Vec(0, 0, -1)) * osg::Quat(r[1], Vec(0, -1, 0))
-                        * osg::Quat(r[0], Vec(-1, 0, 0));
+                    const auto pose = pagedPose(ptr);
                     osg::Matrixd matrix;
-                    matrix.preMultTranslate(pos.asVec3());
-                    matrix.preMultRotate(attitude);
-                    matrix.preMultScale(Vec(scale, scale, scale));
+                    matrix.preMultTranslate(pose.position);
+                    matrix.preMultRotate(pose.rotation);
+                    matrix.preMultScale(pose.scale);
                     gather.visit(*model, matrix);
                 }
             }
@@ -201,10 +208,10 @@ namespace MWRender
         return hit;
     }
 
-    std::optional<Liquid::SupportPose> liquidSupportPose(Liquid::Id receiver)
+    std::optional<Liquid::SupportPose> liquidSupportPose(const Liquid::Hit& hit)
     {
         const auto& env = MWBase::Environment::get();
-        const ESM::RefNum id{ std::uint32_t(receiver), std::int32_t(receiver >> 32) };
+        const ESM::RefNum id{ std::uint32_t(hit.receiver), std::int32_t(hit.receiver >> 32) };
         const auto ptr = env.getWorldModel()->getPtr(id);
         if (ptr.isEmpty() || !ptr.isInCell() || ptr.getBase()->isDeleted() || !ptr.getRefData().isEnabled())
             return {};
@@ -214,8 +221,14 @@ namespace MWRender
         if (type != ESM::REC_STAT && type != ESM::REC_STAT4 && type != ESM::REC_CONT && type != ESM::REC_CONT4)
             return {};
         const auto* node = ptr.getRefData().getBaseNode();
-        if (!node || env.getWorldScene()->isPagedRef(ptr))
+        if (!node)
             return {};
+        if (env.getWorldScene()->isPagedRef(ptr))
+        {
+            if (hit.surface == Surface::Static)
+                return pagedPose(ptr);
+            return {};
+        }
         return SupportPose{ node->getPosition(), node->getScale(), node->getAttitude() };
     }
 

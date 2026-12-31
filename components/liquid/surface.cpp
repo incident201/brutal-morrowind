@@ -146,7 +146,7 @@ namespace Liquid
             mCounters.deposited -= amount;
             mCounters.dispersed += amount;
         };
-        const auto pose = c.surface == Surface::Prop ? scene.supportPose(c.receiver) : std::nullopt;
+        const auto pose = c.surface == Surface::Prop ? scene.supportPose(c) : std::nullopt;
         if (c.surface == Surface::Prop && !pose)
         {
             discard(c.volume);
@@ -256,7 +256,7 @@ namespace Liquid
         // A fixed receiver only needs a local frame once, on creation.
         // A missing transform still permits flow on the world geometry.
         else if (p.surface == Surface::Static && p.receiver && p.normal.z() > .975f)
-            p.pose = scene.supportPose(p.receiver).value_or(SupportPose{});
+            p.pose = scene.supportPose(p).value_or(SupportPose{});
         mWettings.push_back({ spot, spot.point, spot.birth, 0, false });
         startFlow(p, c);
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
@@ -402,7 +402,7 @@ namespace Liquid
         // A moved support retires the complete trail, even when a fresh
         // impact lands near the old world position in this same update.
         std::erase_if(mPatches, [&](const SurfacePatch& p) {
-            if (p.surface != Surface::Prop || scene.supportPose(p.receiver) == p.pose)
+            if (p.surface != Surface::Prop || scene.supportPose(p) == p.pose)
                 return false;
             mCounters.deposited -= p.volume;
             mCounters.dispersed += p.volume;
