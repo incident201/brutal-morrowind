@@ -144,6 +144,8 @@ namespace MWMechanics
             // 50-90% of the guard crossfade in a single visible snap frame!
             const auto world = MWBase::Environment::get().getWorld();
             stats.mBrutalAdrenalineClashCountered = true;
+            auto& victimStats = victim.getClass().getCreatureStats(victim);
+            victimStats.mBrutalExternalControlLock = std::max(victimStats.mBrutalExternalControlLock, 2);
             mPendingAdrenalineCounter = PendingAdrenalineCounter{
                 MWWorld::SafePtr(victim),
                 stats.mBrutalAdrenalineClashId,

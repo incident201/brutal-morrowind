@@ -2519,7 +2519,7 @@ namespace MWMechanics
                             || stats.inPairedAnimation() || stats.mBrutalGroundFinisherVictim
                             || stats.mBrutalAdrenalineFinisherVictim)
                             externalControlLock = 3;
-                        else if (stats.getKnockedDown() || stats.mBrutalFullBodyRecovery)
+                        else if (stats.getKnockedDown() || stats.mBrutalFullBodyRecovery || stats.mBrutalGuardBreakRecoil)
                             externalControlLock = std::max(externalControlLock, 2);
                         else if (stats.mBrutalNpcGuardRequested
                             && !(luaControls && luaControls->mBrutalExternalAiSuppress))
@@ -3031,9 +3031,12 @@ namespace MWMechanics
         const MWWorld::Ptr& npc, const MWWorld::Ptr& target, BrutalNpcAction action, float targetContact) const
     {
         const auto iter = mIndex.find(npc.mRef);
-        return iter != mIndex.end()
-            && iter->second->getCharacterController().startBrutalNpcAction(
-                action, target, BrutalNpcCombat::Intent::AdrenalineCounter, nullptr, false, targetContact);
+        if (iter == mIndex.end()
+            || !iter->second->getCharacterController().startBrutalNpcAction(
+                action, target, BrutalNpcCombat::Intent::AdrenalineCounter, nullptr, false, targetContact))
+            return false;
+        npc.getClass().getCreatureStats(npc).mBrutalExternalControlLock = 3;
+        return true;
     }
 
     bool Actors::tryRaiseBrutalNpcGuard(

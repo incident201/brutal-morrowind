@@ -1038,6 +1038,7 @@ namespace MWMechanics
             const bool npcBlocker = blocker != getPlayer() && usesAdaptiveGuard(blocker);
             const double brokenDuration = npcBlocker ? 1.2 : 1.0;
             stats.mBrutalNpcGuardRequested = false;
+            stats.mBrutalAdrenalineClashGuard = false;
             stats.mBrutalGuardUntil = 0.0;
             stats.mBrutalGuardBrokenUntil = std::max(stats.mBrutalGuardBrokenUntil, now + brokenDuration);
             stats.mBrutalGuardCooldownUntil = std::max(stats.mBrutalGuardCooldownUntil, now + brokenDuration);
@@ -1046,6 +1047,7 @@ namespace MWMechanics
             if (npcBlocker)
             {
                 stats.mBrutalGuardBreakRecoil = true;
+                stats.mBrutalExternalControlLock = std::max(stats.mBrutalExternalControlLock, 2);
                 BrutalStamina::delayNpcRecovery(stats.mBrutalStamina, now, BrutalStamina::NpcGuardBreakRecoveryDelay);
             }
         }
@@ -2004,6 +2006,15 @@ namespace MWMechanics
             return controls && (controls->mBrutalExternalAiBlockNative || controls->mBrutalExternalAiSuppress);
         }
 
+        // Reactive melee adrenaline counters only stay dormant during genuine non-fighting
+        // external AI routines (Mercy RETREAT/MERCY/STAND_GROUND/HIDE/casts, Take Cover hide/flee,
+        // Fair Care heal) — never during Mercy's 0.35s post-action breather in active FIGHT.
+        bool externalAiMeleeCounterSuppressed(const MWWorld::Ptr& actor)
+        {
+            const auto* controls = MWBase::Environment::get().getLuaManager()->getActorControls(actor);
+            return controls && controls->mBrutalExternalAiSuppress;
+        }
+
         bool actorAiDisabled(const MWWorld::Ptr& actor)
         {
             if (!MWBase::Environment::get().getMechanicsManager()->isAIActive())
@@ -2200,7 +2211,8 @@ namespace MWMechanics
             const bool detected = isPlayerDetectedForCounter(attacker, victim);
             const auto* victimAnim = world->getAnimation(victim);
             const bool specialBoss = victimAnim && victimAnim->usesCreatureSpecials();
-            return detected && (usesNpcMelee(victim) || specialBoss) && (!wasInCombat || !externalAiSuppressed(victim))
+            return detected && (usesNpcMelee(victim) || specialBoss)
+                && (!wasInCombat || !externalAiMeleeCounterSuppressed(victim))
                 && Settings::game().mDarkMessiahNpcCombat
                 && !(victim.getClass().isNpc() && victim.getClass().getNpcStats(victim).isWerewolf())
                 && !world->isSwimming(victim) && !world->isFlying(victim) && world->isOnGround(victim);

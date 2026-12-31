@@ -3298,6 +3298,8 @@ namespace MWMechanics
             updateBrutalNpcGuard(0.f);
             if (!stats.mBrutalBlockRaised)
                 stats.mBrutalAdrenalineClashGuard = false;
+            else
+                stats.mBrutalExternalControlLock = std::max(stats.mBrutalExternalControlLock, missile ? 1 : 2);
             return stats.mBrutalBlockRaised;
         }
         stats.mBrutalNpcGuardRequested = true;

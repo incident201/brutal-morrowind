@@ -3660,7 +3660,7 @@ namespace MWMechanics
             actualAttack);
         if (!wasCountering && mDmCounter.active())
             stopCombatMove();
-        if (mDmCounter.ready())
+        if (mDmCounter.ready() && !stats.mBrutalAdrenalineClashGuard)
         {
             stats.mBrutalNpcGuardRequested = false;
             stats.mBrutalGuardUntil = 0.;
@@ -3736,7 +3736,7 @@ namespace MWMechanics
                 && aimsMeleeAt(target, actor);
             // Let the arm absorb the contact before a bash, kick or riposte
             // replaces the guard. Guard breaks and forced exits still win.
-            const bool canGuardCounter = !mDmMissileGuard && guardAvailable
+            const bool canGuardCounter = !stats.mBrutalAdrenalineClashGuard && !mDmMissileGuard && guardAvailable
                 && now - policy.mLastGuardContact >= BrutalNpcCombat::GuardImpactPeak
                 && stats.mBrutalBlockRaised && emergency;
             bool startedGuardCounter = false;
@@ -3923,7 +3923,7 @@ namespace MWMechanics
                             && now - stats.mBrutalBlockRaisedAt >= 0.30);
                     const bool dropKickGuard = mDmKickGuard
                         && (!isTargetKicking(target) && now - stats.mBrutalBlockRaisedAt >= 0.32);
-                    const bool dropFastGuard = !mDmChargeGuard && !mDmKickGuard
+                    const bool dropFastGuard = !stats.mBrutalAdrenalineClashGuard && !mDmChargeGuard && !mDmKickGuard
                         && (now - stats.mBrutalLastFastPressureAt > 1.2 && !incomingAttack);
                     if (mDmMissileGuard || !guardAvailable || now >= stats.mBrutalGuardUntil
                         || dropChargeGuard || dropKickGuard || dropFastGuard)

@@ -694,6 +694,7 @@ namespace MWMechanics
         attackerStats.mBrutalParry = false;
         attackerStats.setAttackingOrSpell(false);
         attackerStats.mBrutalGrabVelocity = {};
+        attackerStats.mBrutalExternalControlLock = 3;
 
         world->rotateObject(npc, { 0.f, 0.f, yaw });
 
