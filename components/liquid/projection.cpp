@@ -244,7 +244,7 @@ namespace Liquid
                 if (mPending.size() == Limits::projections)
                     return;
                 const auto& t = p.trail[i];
-                WetSpot sample{ { p.surface, t.point, t.normal, p.receiver }, p.id, p.emission, p.material, p.layer,
+                WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
                     p.seed, start, t.wetted, 0, t.size };
                 queue({ sample, from, start, i + 1, false });
                 from = t.point;
@@ -620,11 +620,13 @@ namespace Liquid
                 if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
                 {
                     Vec join = it->axis + axis;
-                    if (join.normalize() > 1.f)
+                    const bool crease = it->normal * decal.normal < .965f;
+                    if (crease || join.normalize() > 1.f)
                     {
                         it->continued = true;
                         it->revision = mRevision;
-                        it->endPlane = decal.startPlane = join;
+                        if (!crease)
+                            it->endPlane = decal.startPlane = join;
                         decal.startWidth = it->radius() / decal.radius();
                     }
                     break;

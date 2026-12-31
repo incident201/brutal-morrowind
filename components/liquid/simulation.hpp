@@ -23,6 +23,7 @@ namespace Liquid
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
+        static constexpr unsigned turns = 4;
         static constexpr unsigned deposits = drops + bursts;
         static constexpr unsigned changes = deposits + patches * segments;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
@@ -242,6 +243,8 @@ namespace Liquid
         Vec point, normal, velocity;
         double wetted;
         float size;
+        Surface surface = Surface::None;
+        Id receiver = 0;
     };
 
     enum class FlowStop : std::uint8_t
@@ -256,13 +259,16 @@ namespace Liquid
 
     struct SurfacePatch : WetSpot
     {
+        // The root never changes receivers. The travelling front can turn
+        // at a common edge, with one strip on each actual supporting face.
+        Hit head;
         Vec velocity, displacement;
         float mobile = 0, distance = 0, reach = 0;
-        unsigned count = 0;
+        unsigned count = 0, turns = 0;
         FlowStop stop = FlowStop::Rest;
         std::array<FlowSample, Limits::samples> trail;
-        const Vec& end() const { return count ? trail[count - 1].point : point; }
-        const Vec& endNormal() const { return count ? trail[count - 1].normal : normal; }
+        const Vec& end() const { return head.point; }
+        const Vec& endNormal() const { return head.normal; }
         double lastWet() const { return count ? std::max(wetted, trail[count - 1].wetted) : wetted; }
     };
 
@@ -288,7 +294,7 @@ namespace Liquid
         unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
-        unsigned flowSamples = 0, edges = 0;
+        unsigned flowSamples = 0, edges = 0, wraps = 0;
         unsigned traceLimit = 0;
         double queryMs = 0;
     };
@@ -353,7 +359,17 @@ namespace Liquid
             bool small;
         };
         void deposit(const Scene& scene, const Deposit& d);
+        Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
         FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0);
+        struct Bend
+        {
+            Hit face;
+            bool outside;
+        };
+        std::optional<Bend> bend(
+            const Scene& scene, const Hit& source, const Vec& direction, float reach, FlowStop reason, Hit candidate);
+        void advanceFilm(SurfacePatch& p, const Hit& next, float length, float width);
+        void turn(SurfacePatch& p, const Bend& bend, float width);
         void flow(const Scene& scene, SurfacePatch& p, float dt);
         void updateSurfaces(const Scene& scene, float dt);
 

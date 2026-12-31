@@ -48,6 +48,7 @@ namespace Liquid
 
         void startFlow(SurfacePatch& p, const Contact& hit)
         {
+            p.head = p;
             const auto& m = *p.material;
             const float share = .46f * (1.f - .55f * m.adhesion);
             p.mobile = float(p.volume) * share;
@@ -92,13 +93,14 @@ namespace Liquid
             direction.normalize();
             front = target + direction * tip + surface.normal * (.003f * meter);
         }
-        ++mCounters.support;
-        if (cast(scene, surface.point + lift, front, 0, true).surface != Surface::None)
-            return FlowStop::Obstacle;
+        result = supportRay(scene, surface.point + lift, front);
+        if (result.surface != Surface::None)
+            return result.surface == Surface::Budget ? FlowStop::Limit : FlowStop::Obstacle;
         for (const Vec& p : { (surface.point + target) * .5f, target })
         {
-            ++mCounters.support;
-            result = cast(scene, p + lift, p - lift, 0, true);
+            result = supportRay(scene, p + lift, p - lift);
+            if (result.surface == Surface::Budget)
+                return FlowStop::Limit;
             if (result.surface != surface.surface || result.receiver != surface.receiver
                 || result.normal * surface.normal < .93f || !scene.active(result.point)
                 || (result.point - p).length2() > (.018f * meter) * (.018f * meter))
@@ -213,6 +215,21 @@ namespace Liquid
         mCounters.peakPatches = std::max(mCounters.peakPatches, unsigned(mPatches.size()));
     }
 
+    void Simulation::advanceFilm(SurfacePatch& p, const Hit& next, float length, float width)
+    {
+        const Vec from = p.end();
+        const float moved = p.mobile * std::min(1.f, length / (p.reach - p.distance));
+        p.mobile -= moved;
+        p.distance += length;
+        mCounters.transferred += moved;
+        const double last = p.count ? p.trail[p.count - 1].wetted : p.birth;
+        p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
+        p.head = next;
+        WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
+        mWettings.push_back({ spot, from, last, p.count, false });
+        ++mCounters.flowSamples;
+    }
+
     void Simulation::flow(const Scene& scene, SurfacePatch& p, float dt)
     {
         const auto& m = *p.material;
@@ -282,25 +299,33 @@ namespace Liquid
             const float drained = full * std::lerp(.18f, 1.f, left * left * (3.f - 2.f * left));
             const float spread = std::lerp(flat, drained, std::min(1.f, 2.f * grade * grade * m.gravity));
             const float width = p.count ? std::max(spread, .7f * p.trail[p.count - 1].size) : spread;
-            auto reason
-                = supported(scene, { p.surface, from, p.endNormal(), p.receiver }, from + movement, next, width);
+            const auto reason = supported(scene, p.head, from + movement, next, width);
             if (reason != FlowStop::Moving)
             {
                 if (reason != FlowStop::Limit)
+                {
+                    if (p.turns < Limits::turns)
+                    {
+                        const auto joint = bend(scene, p.head, movement / step, step + width, reason, next);
+                        if (joint)
+                        {
+                            const float distance = (joint->face.point - from).length();
+                            if (distance > available && !atRest && distance < p.reach - p.distance)
+                                return;
+                            if (distance <= available + .05f && distance < p.reach - p.distance)
+                            {
+                                turn(p, *joint, width);
+                                return;
+                            }
+                        }
+                    }
                     ++mCounters.edges;
+                }
                 stopFlow(p, reason);
                 return;
             }
-            const float moved = p.mobile * std::min(1.f, step / (p.reach - p.distance));
-            p.mobile -= moved;
-            p.distance += step;
             p.displacement = tangent(p.displacement - movement, next.normal);
-            mCounters.transferred += moved;
-            const double last = p.count ? p.trail[p.count - 1].wetted : p.birth;
-            p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width };
-            WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
-            mWettings.push_back({ spot, from, last, p.count, false });
-            ++mCounters.flowSamples;
+            advanceFilm(p, next, step, width);
             if (p.reach - p.distance < .05f || p.mobile <= .01f)
             {
                 stopFlow(p, FlowStop::Spent);
