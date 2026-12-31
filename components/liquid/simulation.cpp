@@ -70,7 +70,7 @@ namespace Liquid
         mCrowns.reserve(Limits::crowns);
         mFine.reserve(Limits::fine);
         mMist.reserve(Limits::mist);
-        mContacts.reserve(Limits::drops + Limits::bursts);
+        mContacts.reserve(Limits::drops + Limits::bursts + Limits::spheres);
         mDeposits.reserve(Limits::deposits);
         mPatches.reserve(Limits::patches);
         mMarks.reserve(Limits::marks);
@@ -568,7 +568,7 @@ namespace Liquid
         // would spend twice the ray budget on the first frame over 33 ms.
         const bool straight = d.material->gravity == 0;
         const unsigned steps = straight ? 1u : std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
-        const float step = span / steps;
+        const float interval = span / steps;
         // Narrow streams and secondary droplets may fall back to swept rays;
         // the primary blob never advances over an unchecked segment.
         const bool major = d.kind == Kind::Blob;
@@ -580,8 +580,12 @@ namespace Liquid
             else
                 ++mCounters.traceLimit;
         };
-        for (unsigned i = 0; i < steps; ++i)
+        float elapsed = 0;
+        float shapeStart = 0;
+        for (unsigned i = 0; i < steps;)
         {
+            const float end = (i + 1) * interval;
+            const float step = end - elapsed;
             const Vec from(d.position);
             const Vec velocity(d.velocity);
             integrate(d, step);
@@ -615,13 +619,58 @@ namespace Liquid
                     const double x = d.material->drag * step;
                     const float t
                         = straight && x > 1e-5 && f < 1.f ? static_cast<float>(-std::log1p(f * std::expm1(-x)) / x) : f;
-                    const Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
-                        mTime + delay + (i + t) * step, d.generation };
-                    mContacts.push_back(c);
+                    elapsed += step * t;
+                    Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
+                        mTime + delay + elapsed, d.generation };
                     trace(from, h.point, h.normal);
+                    d.age += step * t;
+                    if (major && h.surface != Surface::Water)
+                    {
+                        const auto axis = d.axis;
+                        const auto stretch = d.stretch;
+                        d.velocity = c.velocity;
+                        if (options.deformation)
+                            deform(d, elapsed - shapeStart);
+                        if (auto part = divide(scene, d, from + delta * f, c))
+                        {
+                            if (c.volume > 0)
+                            {
+                                mContacts.push_back(c);
+                                d.volume = c.volume;
+                                d.size = radius(c.volume);
+                                impact(c, d);
+                            }
+                            else
+                                --mCounters.hits[static_cast<unsigned>(h.surface)];
+                            // Reuse the primary, including its age, launch
+                            // identity and velocity. Sweep the unused time in
+                            // this chord too, even over closely spaced steps.
+                            d.position = part->exit;
+                            d.volume = c.passing;
+                            d.size = radius(c.passing);
+                            ++d.cuts;
+                            ++mCounters.cuts;
+                            mCounters.passed += c.passing;
+                            if (options.deformation && d.material->deformation > 0)
+                            {
+                                d.axis = part->outward;
+                                d.stretch = std::clamp(.5f * part->width / d.size, .55f, 1.f);
+                                d.stretchRate = 0;
+                                d.alignIn = Spring(*d.material).roundTime();
+                            }
+                            shapeStart = elapsed;
+                            if (elapsed >= end)
+                                ++i;
+                            continue;
+                        }
+                        // Keep the last published silhouette on an intact
+                        // landing. Only the cut used the interpolated strain.
+                        d.axis = axis;
+                        d.stretch = stretch;
+                    }
+                    mContacts.push_back(c);
                     if (h.surface != Surface::Water)
                     {
-                        d.age += step * t;
                         impact(c, d);
                         d.volume = 0;
                     }
@@ -630,13 +679,15 @@ namespace Liquid
             }
             trace(from, to);
             d.age += step;
+            elapsed = end;
+            ++i;
             if (!scene.active(to))
                 return false;
         }
         if (d.age >= d.material->lifetime)
             return false;
         if (options.deformation)
-            deform(d, span);
+            deform(d, std::max(0.f, span - shapeStart));
         else
         {
             d.stretch = 1;

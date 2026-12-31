@@ -151,6 +151,146 @@ namespace Liquid
         return ImpactCap{ body, fade * fade * (3 - 2 * fade) };
     }
 
+    std::optional<Simulation::Overhang> Simulation::divide(
+        const Scene& scene, const Drop& d, const Vec& centre, Contact& c)
+    {
+        // Only a bulk landing can leave a second bulk volume. Bursts,
+        // spray, jets and collisions with animated surfaces cost no probes.
+        if (d.volume < 30 || d.cuts >= Limits::turns || (c.surface != Surface::Static && c.surface != Surface::Prop)
+            || c.normal.z() < .04f || c.velocity.z() >= -.5f * c.velocity.length())
+            return {};
+
+        const float r = d.size;
+        const auto same = [&](const Hit& h) { return h.surface == c.surface && h.receiver == c.receiver; };
+        // Over the void a sphere touches the edge first. Its separation
+        // normal points to the centre, not along the supporting face.
+        Hit top = c;
+        Vec out(c.normal.x(), c.normal.y(), 0);
+        // A small tilt can run along the shelf. Its horizontal component
+        // does not reliably point inwards at the lip. Use the ring below
+        // to locate the edge in that case, just as on a level surface.
+        if (c.normal.z() < .997f)
+        {
+            out.normalize();
+            const Vec p = c.point - out * (.16f * r);
+            const Vec z(0, 0, .22f * r);
+            top = supportRay(scene, p + z, p - z);
+            if (!same(top) || top.normal.z() < .94f || std::abs((top.point - c.point) * top.normal) > .05f * r)
+                return {};
+        }
+        const Vec n = top.normal;
+        const float approach = -c.velocity * n;
+        if (approach < .4f * c.velocity.length())
+            return {};
+        const Vec along = c.velocity / approach;
+        const Vec footprint = centre + along * ((centre - top.point) * n);
+        const Vec lift = n * (.085f * r);
+        const auto probe = [&](const Vec& p) { return supportRay(scene, p + lift, p - lift); };
+
+        // Map a cut in the receiving plane back to the unit ball. The
+        // support vector includes both axial strain and oblique incidence.
+        const auto extent = [&](const Vec& u) {
+            const Vec plane = u + n * (u * along);
+            const float s = d.stretch;
+            Vec v = plane / s + d.axis * ((s * s - 1.f / s) * (d.axis * plane));
+            v *= r / std::sqrt(plane * v);
+            return v + along * (v * n);
+        };
+        Vec edge = c.point;
+        out = c.normal - n * (c.normal * n);
+        if (out.normalize() < .015f)
+        {
+            // A full landing ends here after four short rays. Neighbouring
+            // coplanar receivers count as support, even with a different ID.
+            Vec u = perpendicular(n);
+            const Vec v = n ^ u;
+            Vec open;
+            out.set(0, 0, 0);
+            for (const Vec& dir : { u, -u, v, -v })
+            {
+                const Vec q = footprint + extent(dir) * .97f;
+                const auto h = probe(q);
+                if (h.surface == Surface::Budget || h.surface == Surface::Invalid)
+                    return {};
+                if (h.surface == Surface::None)
+                {
+                    open = q;
+                    out += dir;
+                }
+            }
+            if (out.normalize() < .5f)
+                return {};
+            Vec reach = open - top.point;
+            const float span = reach.normalize();
+            if (const auto joint = bend(scene, top, reach, span, FlowStop::Edge, {}))
+            {
+                edge = joint->face.point;
+                const Vec side = joint->face.normal;
+                out = side - n * (n * side);
+                out.normalize();
+            }
+            else
+            {
+                // A thin shelf may have no side triangles. Locate its two
+                // ends across the footprint to recover an arbitrarily yawed lip.
+                const Vec side = n ^ out;
+                const float length = 1.7f * (extent(out) * out);
+                const auto end = [&](float offset, Vec& p) {
+                    const Vec origin = footprint + side * offset;
+                    float a = -length, b = length;
+                    if (!same(probe(origin + out * a)) || probe(origin + out * b).surface != Surface::None)
+                        return false;
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        const float mid = (a + b) * .5f;
+                        const auto h = probe(origin + out * mid);
+                        if (same(h))
+                            a = mid;
+                        else if (h.surface == Surface::None)
+                            b = mid;
+                        else
+                            return false;
+                    }
+                    p = origin + out * ((a + b) * .5f);
+                    return true;
+                };
+                Vec left, right;
+                if (!end(-.36f * r, left) || !end(.36f * r, right))
+                    return {};
+                edge = (left + right) * .5f;
+                out = (right - left) ^ n;
+                out.normalize();
+            }
+        }
+        const Vec reach = extent(out);
+        const float width = reach * out;
+        const float x = std::clamp(((edge - footprint) * out) / width, -1.f, 1.f);
+        // Integral of 3/4 (1-x^2), not the area of a circular segment.
+        const float fraction = .25f * (1 + x) * (1 + x) * (2 - x);
+        const float through = d.volume - d.volume * fraction;
+        if (fraction > .98f || through < 4)
+            return {};
+        // First moment of each half. The supported centroid must actually
+        // lie on this shelf. A slit or a second obstruction must never let
+        // the surviving sphere teleport to the other side.
+        const float moment = .1875f * (1 - x * x) * (1 - x * x);
+        const auto hit = probe(footprint - reach * (.75f * (1 - x) * (1 - x) / (2 - x)));
+        if (fraction > 0 && (!same(hit) || hit.normal * n < .98f))
+            return {};
+        const float size = radius(through);
+        const Vec shift = reach * (moment / (1 - fraction));
+        const Vec exit = centre + shift + out * std::max(0.f, (edge - centre - shift) * out + size + .0015f * meter);
+        if (!scene.active(exit) || probe(exit - n * ((exit - top.point) * n)).surface != Surface::None
+            || mCounters.spheres + 1 >= Limits::spheres
+            || cast(scene, centre, exit, size, d.ignorePlayer && d.age < .15f).surface != Surface::None)
+            return {};
+        if (fraction > 0)
+            static_cast<Hit&>(c) = hit;
+        c.volume = d.volume * fraction;
+        c.passing = through;
+        return Overhang{ exit, out, (1 - x) * width };
+    }
+
     void Simulation::impact(const Contact& c, const Drop& parent)
     {
         const auto& m = *parent.material;

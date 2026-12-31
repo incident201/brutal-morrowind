@@ -23,6 +23,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     liquid/experiment.cpp
     liquid/boundary.cpp
+    liquid/impact.cpp
     liquid/projection.cpp
     liquid/simulation.cpp
     liquid/surface.cpp

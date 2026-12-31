@@ -189,6 +189,9 @@ namespace Liquid
         float volume;
         double time;
         unsigned generation;
+        // Only volume struck this face. The remainder is already included
+        // in flying(), with the same emission and ballistic velocity.
+        float passing = 0;
     };
 
     struct Trace
@@ -222,6 +225,7 @@ namespace Liquid
         unsigned splits = 0;
         Vec axis{ 0, 0, 1 };
         float alignIn = 0;
+        unsigned cuts = 0;
     };
 
     struct Link
@@ -377,6 +381,8 @@ namespace Liquid
         unsigned flowSamples = 0, edges = 0, wraps = 0, dislodged = 0;
         unsigned drips = 0, beadLimit = 0;
         double dripped = 0;
+        unsigned cuts = 0;
+        double passed = 0;
         unsigned traceLimit = 0;
         double queryMs = 0;
     };
@@ -430,6 +436,12 @@ namespace Liquid
         void link(Id first, const Drop& second, bool stream);
         void advanceLinks(const Scene& scene);
         void split(Drop& d);
+        struct Overhang
+        {
+            Vec exit, outward;
+            float width;
+        };
+        std::optional<Overhang> divide(const Scene& scene, const Drop& d, const Vec& centre, Contact& contact);
         void impact(const Contact& contact, const Drop& parent);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
