@@ -432,6 +432,20 @@ namespace Liquid
         }
     }
 
+    void Simulation::withdraw(SurfacePatch& p, double amount)
+    {
+        p.volume -= amount;
+        mCounters.deposited -= amount;
+        p.mobile = std::min(p.mobile, float(p.volume));
+        p.outlet.pending = std::min(p.outlet.pending, float(p.volume));
+        p.outlet.portion = std::min(p.outlet.portion, p.outlet.pending);
+        // Pin the wetted outline and its original drying clock. Both parts
+        // of a folded footprint now sample the thinner film.
+        mWettings.push_back({ p, p.point, p.birth, 0, false, true });
+        if (p.fold.surface != Surface::None)
+            mWettings.push_back(p.foldedSpot(true));
+    }
+
     void Simulation::tip(SurfacePatch& p, const Vec& velocity)
     {
         const auto& m = *p.material;
@@ -465,13 +479,8 @@ namespace Liquid
         const float released = amount - remaining;
         if (released <= 0)
             return;
-        p.volume -= released;
-        p.mobile = std::min(p.mobile, float(p.volume));
-        p.outlet.pending = std::min(p.outlet.pending, float(p.volume));
-        p.outlet.portion = std::min(p.outlet.portion, p.outlet.pending);
-        mCounters.deposited -= released;
+        withdraw(p, released);
         mCounters.tipped += released;
-        mWettings.push_back({ p, p.point, p.birth, 0, false, true });
     }
 
     void Simulation::updateSurfaces(const Scene& scene, float dt)

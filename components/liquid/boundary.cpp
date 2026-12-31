@@ -335,12 +335,11 @@ namespace Liquid
         drop->axis = axis;
         drop->stretch = stretch;
         mReleases.push_back({ o.lip, p.id, drop->id });
-        p.volume -= e.volume;
-        mCounters.deposited -= e.volume;
-        mCounters.dripped += e.volume;
-        ++mCounters.drips;
         o.pending -= e.volume;
         o.portion = 0;
+        withdraw(p, e.volume);
+        mCounters.dripped += e.volume;
+        ++mCounters.drips;
         ++o.serial;
         o.start += o.interval;
     }

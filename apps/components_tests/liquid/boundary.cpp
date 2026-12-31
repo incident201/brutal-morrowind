@@ -1002,4 +1002,35 @@ namespace
         EXPECT_FALSE(projection.vertices().empty());
     }
 
+    TEST(LiquidBoundary, ReleasedDropsAlsoLeaveTheOpticalDepthOfTheSourceFilm)
+    {
+        Course scene;
+        scene.face(-1, 0, 0, 0);
+        scene.face(-1, -.4f, 1, -.4f, 2);
+        Simulation s;
+        s.options.secondary = false;
+        Projection projection;
+        const auto e = scene.spill(-.065f, 0);
+        s.beginFrame();
+        s.emit(e);
+        unsigned departures = 0;
+        for (int i = 0; i < 240; ++i)
+        {
+            tick(s, scene, .02f, &projection);
+            if (!s.releases().empty())
+            {
+                ++departures;
+                const auto& p = s.patches().front();
+                const auto find = std::ranges::find_if(projection.decals(),
+                    [&](const auto& d) { return d.pool() && d.wetting.spot.id == p.id && !d.wetting.folded(); });
+                ASSERT_NE(find, projection.decals().end());
+                EXPECT_EQ(find->wetting.spot.wetted, p.birth);
+                ASSERT_NEAR(find->wetting.spot.volume, p.volume, 1.e-5);
+                EXPECT_NEAR(find->wetting.spot.volume + s.counters().dripped, e.volume, .001);
+            }
+            s.beginFrame();
+        }
+        EXPECT_GT(departures, 2u);
+    }
+
 }
