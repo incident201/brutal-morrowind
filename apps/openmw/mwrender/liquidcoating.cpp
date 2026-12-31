@@ -108,7 +108,7 @@ namespace MWRender
             std::uintptr_t branch;
             unsigned region;
             osg::observer_ptr<const osg::StateAttribute> material;
-            unsigned first = 0, count = 0;
+            unsigned first = 0, count = 0, samples = 0, required = 0;
             bool seen = false;
         };
 
@@ -224,7 +224,9 @@ namespace MWRender
             bool mBinding = true, mCentred = false;
             std::vector<Face> mFaces;
             std::vector<FilmVertex> mVertices;
-            std::vector<std::uint16_t> mIndices, mSlots;
+            // Indices are local to a part. A hidden part can disappear
+            // without invalidating the rest of the footprint.
+            std::vector<std::uint16_t> mIndices, mCorners, mLocalIndices;
             osg::observer_ptr<const SceneUtil::Skeleton> mRestSkeleton;
             unsigned mRestPose = 0, mRestStructure = 0;
             std::vector<osg::Matrixd> mRestTransforms;
@@ -396,67 +398,97 @@ namespace MWRender
                         mParts[mCount++] = { &drawable, source, branch, region, surfaceMaterial(getNodePath()) };
                     return;
                 }
+                if (positions->size() < part->required)
+                    return;
                 const bool smooth = normals && normals->size() == positions->size();
-                constexpr auto unused = std::numeric_limits<std::uint16_t>::max();
-                mSlots.assign(positions->size(), unused);
-                for (unsigned i = part->first; i < part->first + part->count; ++i)
+                const auto base = mVertices.size();
+                const auto first = part->first * 3;
+                for (auto corner : std::span(mCorners).subspan(first, part->samples))
                 {
-                    const auto& f = mFaces[i];
-                    if (std::ranges::max(f.index) >= positions->size())
-                        continue;
-                    // Textile seams and mirrored parts keep their own normals.
-                    // Interior vertices are transformed and uploaded only once.
-                    for (int j = 0; j < 3; ++j)
+                    const auto& f = mFaces[corner / 3];
+                    const unsigned k = f.index[corner % 3];
+                    Vec n;
+                    if (smooth)
+                        n = osg::Matrixd::transform3x3((*normals)[k], matrix);
+                    if (n.normalize() < 1.e-5f)
                     {
-                        const unsigned k = f.index[j];
-                        auto& slot = mSlots[k];
+                        n = osg::Matrixd::transform3x3(((*positions)[f.index[1]] - (*positions)[f.index[0]])
+                                ^ ((*positions)[f.index[2]] - (*positions)[f.index[0]]),
+                            matrix);
+                        if (n.normalize() < 1.e-5f)
+                            n = mHit.normal;
+                    }
+                    mVertices.push_back({ osg::Vec3d((*positions)[k]) * matrix, n, f.uvw[corner % 3] });
+                }
+                const auto offset = mIndices.size();
+                mIndices.resize(offset + 3 * part->count);
+                std::transform(mLocalIndices.begin() + first, mLocalIndices.begin() + first + 3 * part->count,
+                    mIndices.begin() + offset, [base](unsigned i) { return std::uint16_t(base + i); });
+
+                // Only four barycentric points need interpolation, regardless
+                // of the number of triangles in the footprint.
+                const auto locate = [&](const Anchor& anchor) {
+                    const auto* indices = mLocalIndices.data() + 3 * anchor.triangle;
+                    const auto& a = mVertices[base + indices[0]];
+                    const auto& b = mVertices[base + indices[1]];
+                    const auto& c = mVertices[base + indices[2]];
+                    const auto& w = anchor.weights;
+                    const auto p = a.position + (b.position - a.position) * w.y() + (c.position - a.position) * w.z();
+                    Vec n = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
+                    if (n.normalize() < .5f)
+                        n = a.normal;
+                    return Hit{ mHit.surface, p, n, mHit.receiver };
+                };
+                const auto partIndex = static_cast<unsigned>(part - mParts.data());
+                const auto& centre = mFaces[mCentre.triangle];
+                if (centre.part == partIndex)
+                {
+                    const auto hit = locate(mCentre);
+                    mCentred = true;
+                    mPose.centre = hit.point;
+                    mSurfaceNormal = hit.normal;
+                    if (mCapture)
+                        captureBone(*mActor.get(), rig, centre, matrix);
+                }
+                for (unsigned j = 0; j < mTips.size(); ++j)
+                    if (mFaces[mTips[j].triangle].part == partIndex)
+                        mPose.tips[j] = locate(mTips[j]);
+            }
+
+            void indexFootprint()
+            {
+                static_assert(3 * Limits::filmFaces < std::numeric_limits<std::uint16_t>::max());
+                // Source vertex order and seams only change on a rebind.
+                // Keep one representative corner for each transformed vertex.
+                auto& slots = mIndices;
+                mLocalIndices.resize(mFaces.size() * 3);
+                mCorners.resize(mFaces.size() * 3);
+                unsigned vertices = 0;
+                for (auto& part : std::span(mParts).first(mCount))
+                {
+                    if (!part.count)
+                        continue;
+                    const auto faces = std::span(mFaces).subspan(part.first, part.count);
+                    for (const auto& f : faces)
+                        part.required = std::max(part.required, 1 + std::ranges::max(f.index));
+                    constexpr auto unused = std::numeric_limits<std::uint16_t>::max();
+                    slots.assign(part.required, unused);
+                    const unsigned first = 3 * part.first;
+                    for (unsigned i = first; i < first + 3 * part.count; ++i)
+                    {
+                        auto& slot = slots[mFaces[i / 3].index[i % 3]];
                         if (slot == unused)
                         {
-                            slot = static_cast<std::uint16_t>(mVertices.size());
-                            Vec n;
-                            if (smooth)
-                                n = osg::Matrixd::transform3x3((*normals)[k], matrix);
-                            if (n.normalize() < 1.e-5f)
-                            {
-                                n = osg::Matrixd::transform3x3(((*positions)[f.index[1]] - (*positions)[f.index[0]])
-                                        ^ ((*positions)[f.index[2]] - (*positions)[f.index[0]]),
-                                    matrix);
-                                if (n.normalize() < 1.e-5f)
-                                    n = mHit.normal;
-                            }
-                            mVertices.push_back({ osg::Vec3d((*positions)[k]) * matrix, n, f.uvw[j] });
+                            mCorners[first + part.samples] = static_cast<std::uint16_t>(i);
+                            slot = static_cast<std::uint16_t>(part.samples++);
                         }
-                        mIndices.push_back(slot);
+                        mLocalIndices[i] = slot;
                     }
-                    const auto& a = mVertices[mSlots[f.index[0]]];
-                    const auto& b = mVertices[mSlots[f.index[1]]];
-                    const auto& c = mVertices[mSlots[f.index[2]]];
-                    const auto point = [&](const Vec& w) {
-                        return a.position + (b.position - a.position) * w.y() + (c.position - a.position) * w.z();
-                    };
-                    if (mCentre.triangle == i)
-                    {
-                        mCentred = true;
-                        mPose.centre = point(mCentre.weights);
-                        const auto& w = mCentre.weights;
-                        mSurfaceNormal = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
-                        if (mSurfaceNormal.normalize() < .5f)
-                            mSurfaceNormal = mHit.normal;
-                        if (mCapture)
-                            captureBone(*mActor.get(), rig, f, matrix);
-                    }
-                    for (unsigned j = 0; j < mTips.size(); ++j)
-                    {
-                        const auto& anchor = mTips[j];
-                        if (anchor.triangle != i)
-                            continue;
-                        const auto& w = anchor.weights;
-                        Vec n = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
-                        if (n.normalize() < .5f)
-                            n = a.normal;
-                        mPose.tips[j] = { mHit.surface, point(w), n, mHit.receiver };
-                    }
+                    vertices += part.samples;
                 }
+                mVertices.reserve(vertices);
+                slots.clear();
+                mIndices.reserve(mLocalIndices.size());
             }
 
             void orient(const Vec& normal)
@@ -573,8 +605,7 @@ namespace MWRender
                     for (auto& tip : mTips)
                         if (tip.distance > 1.15f)
                             tip = mCentre;
-                    mVertices.reserve(mFaces.size());
-                    mIndices.reserve(mFaces.size() * 3);
+                    indexFootprint();
                     mBinding = false;
                 }
                 const auto wetParts = std::span(mParts).first(mCount);
@@ -627,7 +658,7 @@ namespace MWRender
                 bytes.reserved += sizeof(*this);
                 bytes.active += sizeof(*this);
                 bytes.add(true, mFaces, mVertices, mIndices);
-                bytes.add(false, mSlots, mRestTransforms);
+                bytes.add(true, mCorners, mLocalIndices, mRestTransforms);
             }
         };
     }
