@@ -83,7 +83,9 @@ namespace MWRender
                     return;
                 }
                 --nodes;
-                if (!(node.getNodeMask() & (Mask_Object | Mask_Static)))
+                // Once awake, a rigid prop may move into the renderer's
+                // instance batch. Its original triangles remain pickable.
+                if (!(node.getNodeMask() & (Mask_Object | Mask_ObjectPickOnly | Mask_Static)))
                     return;
                 facing.inherit(node.getStateSet());
                 if (auto* drawable = node.asDrawable())
