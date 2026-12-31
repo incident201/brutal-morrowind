@@ -39,6 +39,7 @@
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/containerstore.hpp"
 #include "../mwworld/customdata.hpp"
+#include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/failedaction.hpp"
 #include "../mwworld/inventorystore.hpp"
@@ -456,6 +457,15 @@ namespace MWClass
 
         if (!object.empty())
             stats.setLastHitObject(object);
+
+        if (!silentBackstabHit && !attacker.isEmpty() && attacker == MWMechanics::getPlayer())
+        {
+            osg::Vec3f fromPlayer = attacker.getRefData().getPosition().asVec3() - ptr.getRefData().getPosition().asVec3();
+            if (fromPlayer.normalize() > 1e-3f)
+                stats.mBrutalLastHitFromPlayerDir = fromPlayer;
+            stats.mBrutalLastHitFromPlayerAt
+                = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+        }
 
         bool hasDamage = false;
         bool hasHealthDamage = false;

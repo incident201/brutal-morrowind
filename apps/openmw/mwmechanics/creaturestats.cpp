@@ -661,6 +661,12 @@ namespace MWMechanics
         mBrutalBackstabPhase = 0;
         mBrutalBackstabVictim = mBrutalSilentBackstab = mBrutalSuppressDeathCry = false;
         mBrutalLastSawPlayerAt = -1e9;
+        mBrutalLastKnownPlayerPos = {};
+        mBrutalHasLastKnownPlayerPos = false;
+        mBrutalLastHitFromPlayerDir = {};
+        mBrutalLastHitFromPlayerAt = -1e9;
+        mBrutalLastHitPlayerAt = -1e9;
+        mBrutalBlindCombatActive = false;
         mBrutalGroundFinisherVictim = false;
         mBrutalRushing = false;
         mBrutalRushJumpSpeedCap = -1.f;

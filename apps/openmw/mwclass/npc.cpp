@@ -659,6 +659,21 @@ namespace MWClass
         if (!object.empty())
             stats.setLastHitObject(object);
 
+        if (!attacker.isEmpty() && attacker.getClass().isActor())
+        {
+            const double hitTime = MWBase::Environment::get().getWorld()->getTimeManager()->getSimulationTime();
+            if (ptr == MWMechanics::getPlayer())
+                attacker.getClass().getCreatureStats(attacker).mBrutalLastHitPlayerAt = hitTime;
+            else if (attacker == MWMechanics::getPlayer() && !silentBackstabHit)
+            {
+                osg::Vec3f fromPlayer
+                    = attacker.getRefData().getPosition().asVec3() - ptr.getRefData().getPosition().asVec3();
+                if (fromPlayer.normalize() > 1e-3f)
+                    stats.mBrutalLastHitFromPlayerDir = fromPlayer;
+                stats.mBrutalLastHitFromPlayerAt = hitTime;
+            }
+        }
+
         if (ptr == MWMechanics::getPlayer() && MWBase::Environment::get().getWorld()->getGodModeState())
             return;
 

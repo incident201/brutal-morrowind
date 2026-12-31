@@ -2445,6 +2445,7 @@ namespace MWLua
             result["silentBackstab"] = stats.mBrutalSilentBackstab;
             result["backstabLastDamage"] = stats.mBrutalBackstabLastDamage;
             result["backstabKills"] = stats.mBrutalBackstabKills;
+            result["blindCombatActive"] = stats.mBrutalBlindCombatActive;
             if (ptr == MWMechanics::getPlayer())
                 result["sneakIconVisible"] = MWBase::Environment::get().getWindowManager()->getSneakVisibility();
             result["adrenalineFinisherKind"] = stats.mBrutalAdrenalineFinisherKind;

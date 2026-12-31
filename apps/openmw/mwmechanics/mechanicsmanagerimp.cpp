@@ -1863,7 +1863,11 @@ namespace MWMechanics
         {
             auto world = MWBase::Environment::get().getWorld();
             if (world->getLOS(ptr, target) && awarenessCheck(target, ptr, true))
+            {
                 stats.mBrutalLastSawPlayerAt = world->getTimeManager()->getSimulationTime();
+                stats.mBrutalLastKnownPlayerPos = target.getRefData().getPosition().asVec3();
+                stats.mBrutalHasLastKnownPlayerPos = true;
+            }
             // if guard starts combat with player, guards pursuing player should do the same
             if (ptr.getClass().isClass(ptr, "Guard"))
             {

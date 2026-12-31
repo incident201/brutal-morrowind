@@ -177,6 +177,26 @@ namespace MWMechanics
         float mBrutalSpreadSide = 0.f;
         float mBrutalSpreadTimer = 0.f;
         bool mBrutalSpreading = false;
+
+        // Ephemeral blind combat & prolonged-undetection state against hidden players (#157).
+        struct BlindCombatState
+        {
+            bool mActive = false;
+            float mUndetectedTimer = 0.f;
+            float mFlurryTimer = 0.f;
+            float mSearchTimer = 0.f;
+            float mSweepPhase = 0.f;
+            float mSwingCooldown = 0.f;
+            float mBumpCooldown = 0.f;
+            float mAimYaw = 0.f;
+            float mAimPitch = 0.f;
+            osg::Vec3f mSearchPos;
+            bool mHasSearchPos = false;
+            bool mReachedSearchPos = false;
+            double mHandledHitFromAt = -1e9;
+            double mHandledLandedAt = -1e9;
+        } mBlind;
+
         void updateDarkMessiah(float duration, const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, bool externalMelee = false);
 
@@ -247,6 +267,11 @@ namespace MWMechanics
             CharacterController& characterController);
 
         void updateLOS(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration, AiCombatStorage& storage);
+        void finishCombatOnTimeout(
+            const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage) const;
+        // Returns -1 when combat timed out, 1 when blind combat owns this frame, 0 otherwise.
+        int updateBlindCombat(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
+            CharacterController& characterController, AiCombatStorage& storage, float duration);
 
         void approachPlayerGrab(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
             CharacterController& characterController, AiCombatStorage& storage, float duration);

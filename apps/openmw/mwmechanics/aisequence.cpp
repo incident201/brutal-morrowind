@@ -396,16 +396,22 @@ namespace MWMechanics
         if (actor == getPlayer() || mPackages.empty())
             return 0;
 
-        for (const auto& entry : mPackages)
+        for (auto it = mPackages.begin(); it != mPackages.end(); ++it)
         {
-            if (entry->getTypeId() == AiPackageTypeId::Combat)
+            if ((*it)->getTypeId() == AiPackageTypeId::Combat)
             {
-                if (auto* combat = dynamic_cast<AiCombat*>(entry.get()))
+                if (auto* combat = dynamic_cast<AiCombat*>(it->get()))
                 {
                     try
                     {
-                        return combat->executeBrutalExternalAI(
+                        const int res = combat->executeBrutalExternalAI(
                             actor, characterController, mAiState, duration, luaControls);
+                        if (res < 0)
+                        {
+                            erase(it);
+                            return 0;
+                        }
+                        return res;
                     }
                     catch (std::exception& e)
                     {

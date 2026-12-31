@@ -423,7 +423,7 @@ namespace MWMechanics
                     stats.setAttackingOrSpell(controls.mUse != AttackType::NoAttack);
                     stats.setAttackType(attackTypeName(controls.mUse));
                 }
-                else
+                else if (externalControlLock < 3 || !stats.mBrutalBlindCombatActive)
                 {
                     stats.setAttackingOrSpell(false);
                 }
@@ -791,6 +791,16 @@ namespace MWMechanics
                 ESM::RefNum allyHitNum = allyStats.getHitAttemptActor();
                 if (allyHitNum.isSet() && actor2.getCellRef().getRefNum() == allyHitNum)
                 {
+                    if (againstPlayer)
+                    {
+                        const auto world = MWBase::Environment::get().getWorld();
+                        const bool actor1Sees = world->getLOS(actor1, actor2)
+                            && mechanicsManager->awarenessCheck(actor2, actor1, true);
+                        const bool allySees = world->getLOS(ally, actor2)
+                            && mechanicsManager->awarenessCheck(actor2, ally, true);
+                        if (!actor1Sees && !allySees)
+                            continue;
+                    }
                     mechanicsManager->startCombat(actor1, actor2, &cachedAllies.getActorsSidingWith(actor2));
                     // Also set the same hit attempt actor. Otherwise, if fighting the player, they may stop combat
                     // if the player gets out of reach, while the ally would continue combat with the player
@@ -2517,7 +2527,7 @@ namespace MWMechanics
                         if (ctrl.isBrutalNpcActionActive() || ctrl.isBrutalBowKicking() || ctrl.isBrutalPickingUp()
                             || ctrl.isApproaching() || stats.mBrutalGrab == CreatureStats::GrabPhase::Approach
                             || stats.inPairedAnimation() || stats.mBrutalGroundFinisherVictim
-                            || stats.mBrutalAdrenalineFinisherVictim)
+                            || stats.mBrutalAdrenalineFinisherVictim || stats.mBrutalBlindCombatActive)
                             externalControlLock = 3;
                         else if (stats.getKnockedDown() || stats.mBrutalFullBodyRecovery || stats.mBrutalGuardBreakRecoil)
                             externalControlLock = std::max(externalControlLock, 2);

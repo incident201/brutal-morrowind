@@ -1225,6 +1225,7 @@ namespace MWMechanics
         // No combat for dead creatures
         if (actorStats.isDead())
         {
+            actorStats.mBrutalBlindCombatActive = false;
             clearDefence();
             return true;
         }
@@ -1235,12 +1236,16 @@ namespace MWMechanics
         if (target.isEmpty() || !target.getCellRef().getCount() || !target.getRefData().isEnabled()
             || target.getClass().getCreatureStats(target).isDead() || !target.getRefData().getBaseNode())
         {
+            actorStats.mBrutalBlindCombatActive = false;
             clearDefence();
             return true;
         }
 
         if (actor == target) // This should never happen.
+        {
+            actorStats.mBrutalBlindCombatActive = false;
             return true;
+        }
 
         if (actorStats.mBrutalAuditGuardHold)
         {
@@ -1330,7 +1335,8 @@ namespace MWMechanics
             stopMovementForBrutalAction(actor);
             // Keep yaw locked during the initial lateral/back dodge escape burst so
             // local X/Y displacement exits the attack cone cleanly; turn into the target afterwards.
-            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne()
+                && !(target == getPlayer() && isTargetMagicallyHidden(target)))
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();
@@ -1358,10 +1364,83 @@ namespace MWMechanics
 
         if (!blockNativeActions && updateBrutalPickup(actor, target, characterController, storage, duration))
         {
+            actorStats.mBrutalBlindCombatActive = false;
             clearDefence();
             storage.mDmTargetGuardTime = 0.f;
             storage.mActionCooldown -= duration;
             return false;
+        }
+
+        // Blind combat against magically hidden players (#7) and prolonged-undetection timeout (#11).
+        if (Settings::game().mBrutalEnabled && target == getPlayer())
+        {
+            updateLOS(actor, target, duration, storage);
+            const auto world = MWBase::Environment::get().getWorld();
+            const auto mech = MWBase::Environment::get().getMechanicsManager();
+            const bool stealthAllowed = !blockNativeActions
+                && !(luaControls && luaControls->mBrutalExternalAiSuppress)
+                && !actorStats.isParalyzed() && !actorStats.getKnockedDown();
+            const bool detected = storage.mLOS && mech->awarenessCheck(target, actor, true);
+            if (detected)
+            {
+                const double simNow = world->getTimeManager()->getSimulationTime();
+                actorStats.mBrutalLastSawPlayerAt = simNow;
+                actorStats.mBrutalLastKnownPlayerPos = target.getRefData().getPosition().asVec3();
+                actorStats.mBrutalHasLastKnownPlayerPos = true;
+                actorStats.mBrutalBlindCombatActive = false;
+                storage.mBlind.mActive = false;
+                storage.mBlind.mUndetectedTimer = 0.f;
+                storage.mBlind.mFlurryTimer = 0.f;
+                storage.mBlind.mSearchTimer = 0.f;
+            }
+            else if (stealthAllowed && !storage.mBrutalFleeing)
+            {
+                if (isTargetMagicallyHidden(target))
+                {
+                    clearDefence();
+                    const int blindRes = updateBlindCombat(actor, target, characterController, storage, duration);
+                    if (blindRes < 0)
+                    {
+                        finishCombatOnTimeout(actor, target, storage);
+                        return true;
+                    }
+                    if (blindRes > 0)
+                        return false;
+                }
+                else
+                {
+                    actorStats.mBrutalBlindCombatActive = false;
+                    storage.mBlind.mActive = false;
+                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
+                    {
+                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                        storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
+                    {
+                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+                        storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    storage.mBlind.mUndetectedTimer += duration;
+                    const float timeoutSec = mech->isSneaking(target) ? 16.0f : 20.0f;
+                    if (storage.mBlind.mUndetectedTimer >= timeoutSec)
+                    {
+                        clearDefence();
+                        finishCombatOnTimeout(actor, target, storage);
+                        return true;
+                    }
+                }
+            }
+            else
+            {
+                actorStats.mBrutalBlindCombatActive = false;
+                storage.mBlind.mActive = false;
+            }
+        }
+        else
+        {
+            actorStats.mBrutalBlindCombatActive = false;
+            storage.mBlind.mActive = false;
         }
 
         if (!storage.isFleeing())
@@ -1600,6 +1679,7 @@ namespace MWMechanics
 
         if (actorStats.isDead())
         {
+            actorStats.mBrutalBlindCombatActive = false;
             clearDefence();
             cancelBrutalPickup(actor, storage);
             return 0;
@@ -1610,6 +1690,7 @@ namespace MWMechanics
             || target.getClass().getCreatureStats(target).isDead() || !target.getRefData().getBaseNode()
             || actor == target || !actor.getClass().isMobile(actor))
         {
+            actorStats.mBrutalBlindCombatActive = false;
             clearDefence();
             cancelBrutalPickup(actor, storage);
             return 0;
@@ -1653,7 +1734,8 @@ namespace MWMechanics
             storage.stopAttack();
             actorStats.setAttackingOrSpell(false);
             stopMovementForBrutalAction(actor);
-            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne())
+            if (!characterController.isBrutalNpcDodgeEscapePhase() && !characterController.isLeapAirborne()
+                && !(target == getPlayer() && isTargetMagicallyHidden(target)))
             {
                 const osg::Vec3f dir = target.getRefData().getPosition().asVec3()
                     - actor.getRefData().getPosition().asVec3();
@@ -1700,10 +1782,88 @@ namespace MWMechanics
 
         // Stay dormant when the external AI is in a non-fighting routine (warning, surrender,
         // retreat, hiding, custom spellcast) or when the actor cannot act.
-        if (luaControls.mBrutalExternalAiSuppress || !usesNpcMelee(actor) || actor == getPlayer()
+        if (luaControls.mBrutalExternalAiSuppress || actor == getPlayer()
             || actorStats.getMovementFlag(CreatureStats::Flag_Sneak) || characterController.isScriptedAnimPlaying()
             || actorStats.isParalyzed() || actorStats.getKnockedDown()
             || characterController.isKnockedDown() || characterController.isKnockedOut())
+        {
+            actorStats.mBrutalBlindCombatActive = false;
+            storage.mBlind.mActive = false;
+            clearDefence();
+            cancelBrutalPickup(actor, storage);
+            return 0;
+        }
+
+        // Keep LOS, blind combat (#7) and prolonged-undetection timeout (#11) active
+        // when an external combat AI (e.g. Mercy: CAO) drives combat via enableAI(false).
+        // Never hijack locomotion on non-AI scripted actors whose AI was disabled without
+        // an external AI manager, and yield whenever Mercy/Take Cover/Fair Care sets blockNative.
+        if (Settings::game().mBrutalEnabled && luaControls.mBrutalExternalAiManaged && target == getPlayer())
+        {
+            updateLOS(actor, target, duration, storage);
+            const auto world = MWBase::Environment::get().getWorld();
+            const auto mech = MWBase::Environment::get().getMechanicsManager();
+            const bool detected = storage.mLOS && mech->awarenessCheck(target, actor, true);
+            if (detected)
+            {
+                const double simNow = world->getTimeManager()->getSimulationTime();
+                actorStats.mBrutalLastSawPlayerAt = simNow;
+                actorStats.mBrutalLastKnownPlayerPos = target.getRefData().getPosition().asVec3();
+                actorStats.mBrutalHasLastKnownPlayerPos = true;
+                actorStats.mBrutalBlindCombatActive = false;
+                storage.mBlind.mActive = false;
+                storage.mBlind.mUndetectedTimer = 0.f;
+                storage.mBlind.mFlurryTimer = 0.f;
+                storage.mBlind.mSearchTimer = 0.f;
+            }
+            else if (!luaControls.mBrutalExternalAiBlockNative)
+            {
+                if (isTargetMagicallyHidden(target))
+                {
+                    clearDefence();
+                    cancelBrutalPickup(actor, storage);
+                    const int blindRes = updateBlindCombat(actor, target, characterController, storage, duration);
+                    if (blindRes < 0)
+                    {
+                        finishCombatOnTimeout(actor, target, storage);
+                        return -1;
+                    }
+                    if (blindRes > 0)
+                        return 3;
+                }
+                else
+                {
+                    actorStats.mBrutalBlindCombatActive = false;
+                    storage.mBlind.mActive = false;
+                    if (actorStats.mBrutalLastHitFromPlayerAt > storage.mBlind.mHandledHitFromAt)
+                    {
+                        storage.mBlind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+                        storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    if (actorStats.mBrutalLastHitPlayerAt > storage.mBlind.mHandledLandedAt)
+                    {
+                        storage.mBlind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+                        storage.mBlind.mUndetectedTimer = 0.f;
+                    }
+                    storage.mBlind.mUndetectedTimer += duration;
+                    const float timeoutSec = mech->isSneaking(target) ? 16.0f : 20.0f;
+                    if (storage.mBlind.mUndetectedTimer >= timeoutSec)
+                    {
+                        clearDefence();
+                        cancelBrutalPickup(actor, storage);
+                        finishCombatOnTimeout(actor, target, storage);
+                        return -1;
+                    }
+                }
+            }
+        }
+        else
+        {
+            actorStats.mBrutalBlindCombatActive = false;
+            storage.mBlind.mActive = false;
+        }
+
+        if (!usesNpcMelee(actor))
         {
             clearDefence();
             cancelBrutalPickup(actor, storage);
@@ -2954,11 +3114,235 @@ namespace MWMechanics
             storage.mUpdateLOSTimer = losUpdateDuration;
             if (target == getPlayer() && storage.mLOS
                 && MWBase::Environment::get().getMechanicsManager()->awarenessCheck(target, actor, true))
-                actor.getClass().getCreatureStats(actor).mBrutalLastSawPlayerAt
-                    = world->getTimeManager()->getSimulationTime();
+            {
+                auto& stats = actor.getClass().getCreatureStats(actor);
+                stats.mBrutalLastSawPlayerAt = world->getTimeManager()->getSimulationTime();
+                stats.mBrutalLastKnownPlayerPos = target.getRefData().getPosition().asVec3();
+                stats.mBrutalHasLastKnownPlayerPos = true;
+            }
         }
         else
             storage.mUpdateLOSTimer -= duration;
+    }
+
+    void MWMechanics::AiCombat::finishCombatOnTimeout(
+        const MWWorld::Ptr& actor, const MWWorld::Ptr& target, AiCombatStorage& storage) const
+    {
+        auto& actorStats = actor.getClass().getCreatureStats(actor);
+        auto& targetStats = target.getClass().getCreatureStats(target);
+        if (actorStats.getHitAttemptActor() == target.getCellRef().getRefNum())
+            actorStats.setHitAttemptActor(ESM::RefNum());
+        if (targetStats.getHitAttemptActor() == actor.getCellRef().getRefNum())
+            targetStats.setHitAttemptActor(ESM::RefNum());
+
+        storage.stopAttack();
+        storage.stopFleeing();
+        storage.mBlind = {};
+        actorStats.mBrutalBlindCombatActive = false;
+        actorStats.mBrutalAdrenalineArrestCombat = false;
+        actorStats.setAttackingOrSpell(false);
+        actorStats.setMovementFlag(CreatureStats::Flag_Run, false);
+        actorStats.setDrawState(DrawState::Nothing);
+        stopMovementForBrutalAction(actor);
+    }
+
+    int MWMechanics::AiCombat::updateBlindCombat(const MWWorld::Ptr& actor, const MWWorld::Ptr& target,
+        CharacterController& characterController, AiCombatStorage& storage, float duration)
+    {
+        auto& actorStats = actor.getClass().getCreatureStats(actor);
+        const auto world = MWBase::Environment::get().getWorld();
+        auto& prng = world->getPrng();
+        const double simNow = world->getTimeManager()->getSimulationTime();
+        const osg::Vec3f actorPos = actor.getRefData().getPosition().asVec3();
+        const osg::Vec3f targetPos = target.getRefData().getPosition().asVec3();
+
+        if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
+        {
+            storage.mCurrentAction = prepareNextAction(actor, target, WeaponPreference::Default);
+            if (!storage.mCurrentAction || storage.mCurrentAction->isFleeing())
+            {
+                // Preserve real low-HP / high-Flee cowardice rather than overriding it.
+                actorStats.mBrutalBlindCombatActive = false;
+                storage.mBlind.mActive = false;
+                return 0;
+            }
+            storage.mActionCooldown = storage.mCurrentAction->getActionCooldown();
+        }
+        if (storage.isFleeing())
+            storage.stopFleeing();
+
+        bool isRanged = false;
+        storage.mCurrentAction->getCombatRange(isRanged);
+        const bool isSpell = !storage.mCurrentAction->getSpell().empty();
+        if (isSpell)
+            actorStats.setDrawState(DrawState::Spell);
+        else if (actorStats.getDrawState() != DrawState::Weapon)
+            actorStats.setDrawState(DrawState::Weapon);
+
+        auto& blind = storage.mBlind;
+        if (!blind.mActive)
+        {
+            blind.mActive = true;
+            blind.mSearchTimer = 0.f;
+            blind.mFlurryTimer = 0.f;
+            blind.mSweepPhase = 0.f;
+            blind.mSwingCooldown = 0.25f;
+            blind.mBumpCooldown = 0.f;
+            blind.mReachedSearchPos = false;
+            if (actorStats.mBrutalHasLastKnownPlayerPos)
+            {
+                blind.mSearchPos = actorStats.mBrutalLastKnownPlayerPos;
+                blind.mHasSearchPos = true;
+                osg::Vec3f toLast = blind.mSearchPos - actorPos;
+                blind.mAimYaw = toLast.length2() > 1e-2f ? getZAngleToDir(toLast) : actor.getRefData().getPosition().rot[2];
+                blind.mAimPitch = toLast.length2() > 1e-2f ? getXAngleToDir(toLast) : 0.f;
+            }
+            else
+            {
+                const float yaw = actor.getRefData().getPosition().rot[2];
+                blind.mAimYaw = yaw;
+                blind.mAimPitch = 0.f;
+                blind.mHasSearchPos = false;
+                blind.mReachedSearchPos = true;
+            }
+        }
+        actorStats.mBrutalBlindCombatActive = true;
+
+        blind.mUndetectedTimer += duration;
+        blind.mSwingCooldown = std::max(0.f, blind.mSwingCooldown - duration);
+        blind.mBumpCooldown = std::max(0.f, blind.mBumpCooldown - duration);
+
+        // Cue 1: Actor took a non-backstab hit from the hidden player -> turn roughly toward hit and strike back.
+        if (actorStats.mBrutalLastHitFromPlayerAt > blind.mHandledHitFromAt)
+        {
+            blind.mHandledHitFromAt = actorStats.mBrutalLastHitFromPlayerAt;
+            blind.mUndetectedTimer = 0.f;
+            osg::Vec3f dir = actorStats.mBrutalLastHitFromPlayerDir;
+            if (dir.length2() <= 1e-4f)
+            {
+                const float yaw = actor.getRefData().getPosition().rot[2];
+                dir = osg::Vec3f(std::sin(yaw), std::cos(yaw), 0.f);
+            }
+            const float jitterYaw = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.30f; // +-17 deg
+            const float jitterPitch = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.06f;
+            blind.mAimYaw = getZAngleToDir(dir) + jitterYaw;
+            blind.mAimPitch = std::clamp(getXAngleToDir(dir) + jitterPitch, -0.65f, 0.65f);
+            blind.mFlurryTimer = isRanged ? 2.6f : 2.3f;
+            blind.mSwingCooldown = std::min(blind.mSwingCooldown, 0.14f);
+            const osg::Vec3f estHoriz(std::sin(blind.mAimYaw), std::cos(blind.mAimYaw), 0.f);
+            blind.mSearchPos = actorPos + estHoriz * (isRanged ? 180.f : 110.f);
+            blind.mHasSearchPos = true;
+            blind.mReachedSearchPos = false;
+            blind.mSearchTimer = 0.f;
+        }
+
+        // Cue 2: A blind swing or shot connected with the player -> keep pressing in that direction!
+        if (actorStats.mBrutalLastHitPlayerAt > blind.mHandledLandedAt)
+        {
+            blind.mHandledLandedAt = actorStats.mBrutalLastHitPlayerAt;
+            blind.mUndetectedTimer = 0.f;
+            blind.mFlurryTimer = std::max(blind.mFlurryTimer, 1.9f);
+        }
+
+        // Cue 3: Physical bump against the hidden player -> turn and slash instead of ObstacleCheck::Evade.
+        // Require actual body contact (<= 5u between bounding hulls) so approaching at normal
+        // backstab range (~56u center-to-center, ~11u hull gap) does not trigger a false bump turn.
+        const float gapToPlayer = getDistanceToBounds(actor, target);
+        if (blind.mBumpCooldown <= 0.f && gapToPlayer <= 5.f && std::abs(targetPos.z() - actorPos.z()) <= 64.f)
+        {
+            blind.mBumpCooldown = 0.95f;
+            blind.mUndetectedTimer = std::max(0.f, blind.mUndetectedTimer - 3.f);
+            osg::Vec3f toBump = targetPos - actorPos;
+            if (toBump.length2() > 1e-4f)
+            {
+                const float jitter = (Misc::Rng::rollClosedProbability(prng) * 2.f - 1.f) * 0.24f; // +-14 deg
+                blind.mAimYaw = getZAngleToDir(toBump) + jitter;
+                blind.mAimPitch = std::clamp(getXAngleToDir(toBump), -0.5f, 0.5f);
+            }
+            blind.mFlurryTimer = std::max(blind.mFlurryTimer, 1.7f);
+            blind.mSwingCooldown = std::min(blind.mSwingCooldown, 0.12f);
+            mObstacleCheck.clear();
+        }
+
+        // Prolonged undetection timeout (#11).
+        if (blind.mUndetectedTimer >= 16.0f)
+            return -1;
+
+        const bool physicallyUnreachable = !isRanged
+            && ((actor.getClass().isPureWaterCreature(actor) && !world->isWading(target))
+                || (actor.getClass().isPureLandCreature(actor) && world->isSwimming(target)));
+
+        // Restore full movement scale when taking over from an external Lua AI (e.g. Mercy: CAO),
+        // which may have left mSpeedFactor = 0 on its last frame before pausing.
+        actor.getClass().getMovementSettings(actor).mSpeedFactor = 1.f;
+
+        // Advance any active windup first (same order as AiCombat::execute -> attack).
+        if (storage.mAttack)
+            storage.updateAttack(actor, characterController);
+
+        if (blind.mFlurryTimer > 0.f && !physicallyUnreachable)
+        {
+            blind.mFlurryTimer = std::max(0.f, blind.mFlurryTimer - duration);
+            blind.mSweepPhase += duration * 3.1f;
+            const bool recentLanded = (simNow - actorStats.mBrutalLastHitPlayerAt) <= 2.0;
+            const float sweepAmp = isRanged ? 0.14f : (recentLanded ? 0.20f : 0.44f);
+            const float desiredYaw = blind.mAimYaw + std::sin(blind.mSweepPhase) * sweepAmp;
+            zTurn(actor, desiredYaw);
+            if (isRanged)
+                smoothTurn(actor, blind.mAimPitch, 0);
+
+            auto& movement = actor.getClass().getMovementSettings(actor);
+            movement.mPosition[0] = 0.f;
+            movement.mPosition[1] = (!isRanged && gapToPlayer > 26.f) ? 0.35f : 0.f;
+            actorStats.setMovementFlag(CreatureStats::Flag_Run, false);
+
+            if (!storage.mAttack && blind.mSwingCooldown <= 0.f && characterController.readyToStartAttack())
+            {
+                if (!isRanged && !isSpell)
+                {
+                    const float roll = Misc::Rng::rollClosedProbability(prng);
+                    characterController.setAIAttackType(roll < 0.65f ? "slash" : (roll < 0.88f ? "chop" : "thrust"));
+                }
+                storage.mAttack = true;
+                storage.mDmChargedHold = 0.f;
+                storage.mStrength = isRanged ? 0.72f : (usesNpcMelee(actor) ? 0.35f : 0.25f);
+                actorStats.setAttackingOrSpell(true);
+                blind.mSwingCooldown = isRanged ? 0.90f : 0.45f;
+            }
+            return 1;
+        }
+
+        // Not in flurry: move cautiously toward last known position, then scan around.
+        if (storage.mAttack)
+        {
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+        }
+
+        if (blind.mHasSearchPos && !blind.mReachedSearchPos && !physicallyUnreachable)
+        {
+            blind.mSearchTimer += duration;
+            const float distToSearch = (blind.mSearchPos - actorPos).length();
+            actorStats.setMovementFlag(CreatureStats::Flag_Run, distToSearch > 240.f);
+            const bool reached = pathTo(
+                actor, blind.mSearchPos, duration, characterController.getSupportedMovementDirections(), 58.f);
+            if (reached || blind.mSearchTimer >= 4.5f)
+            {
+                blind.mReachedSearchPos = true;
+                if (!isRanged && reached)
+                    blind.mFlurryTimer = 0.85f; // One quick exploratory slash through last known spot.
+            }
+        }
+        else
+        {
+            auto& movement = actor.getClass().getMovementSettings(actor);
+            movement.mPosition[0] = 0.f;
+            movement.mPosition[1] = 0.f;
+            actorStats.setMovementFlag(CreatureStats::Flag_Run, false);
+            blind.mSweepPhase += duration * 1.15f;
+            zTurn(actor, blind.mAimYaw + std::sin(blind.mSweepPhase) * 1.15f);
+        }
+        return 1;
     }
 
     void MWMechanics::AiCombat::updateFleeing(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, float duration,
