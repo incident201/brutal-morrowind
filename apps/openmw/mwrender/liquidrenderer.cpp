@@ -465,7 +465,9 @@ namespace MWRender
                     || view.pixels(film.size, view.depth(film.point)) < 2)
                     continue;
                 const auto vertices = film.binding->vertices();
-                if (vertices.empty() || vertices.size() + b.positions->size() > sheetCapacity)
+                const auto indices = film.binding->indices();
+                if (vertices.empty() || vertices.size() + b.positions->size() > sheetCapacity
+                    || indices.size() + b.indices->size() > 6 * sheetCapacity)
                     continue;
                 const auto& m = *film.material;
                 const float phase = (mix(film.seed) >> 8) * (2 * pi / 16777216.f);
@@ -478,8 +480,8 @@ namespace MWRender
                     b.vertex(v.position, v.normal, tint, state, wet);
                     b.offsets->back().set(v.uvw.x(), v.uvw.y(), v.uvw.z(), age);
                 }
-                for (unsigned i = base; i < b.positions->size(); i += 3)
-                    b.triangle(i, i + 1, i + 2);
+                for (auto index : indices)
+                    b.indices->push_back(static_cast<unsigned short>(base + index));
                 stats.skinVertices += vertices.size();
             }
         }

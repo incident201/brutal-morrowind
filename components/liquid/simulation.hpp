@@ -26,7 +26,7 @@ namespace Liquid
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
         static constexpr unsigned turns = 4, beads = 32;
-        static constexpr unsigned films = 8, filmBindings = 2, filmFaces = 512, outlets = 3;
+        static constexpr unsigned films = 8, filmBindings = 2, filmFaces = 1024, outlets = 3;
         static constexpr unsigned displaced = 4;
         static constexpr unsigned deposits = drops + bursts;
         // A tilt or detached bead updates both sides of a folded footprint.
@@ -106,6 +106,7 @@ namespace Liquid
         virtual ~FilmBinding() = default;
         virtual std::optional<FilmPose> sample() = 0;
         virtual std::span<const FilmVertex> vertices() const = 0;
+        virtual std::span<const std::uint16_t> indices() const = 0;
         virtual void measure(BufferUsage&) const {}
     };
 

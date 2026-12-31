@@ -132,6 +132,7 @@ namespace MWRender
             bool mBinding = true, mCentred = false;
             std::vector<Face> mFaces;
             std::vector<FilmVertex> mVertices;
+            std::vector<std::uint16_t> mIndices, mSlots;
             Anchor mCentre;
             std::array<Anchor, Limits::outlets> mTips;
             FilmPose mPose;
@@ -216,25 +217,42 @@ namespace MWRender
                     return;
                 }
                 const bool smooth = normals && normals->size() == positions->size();
+                constexpr auto unused = std::numeric_limits<std::uint16_t>::max();
+                mSlots.assign(positions->size(), unused);
                 for (unsigned i = part->first; i < part->first + part->count; ++i)
                 {
                     const auto& f = mFaces[i];
                     if (std::ranges::max(f.index) >= positions->size())
                         continue;
-                    std::array<Vec, 3> points, directions;
-                    for (int j = 0; j < 3; ++j)
-                        points[j] = osg::Vec3d((*positions)[f.index[j]]) * matrix;
-                    Vec normal = (points[1] - points[0]) ^ (points[2] - points[0]);
-                    if (normal.normalize() <= 1.e-7f)
-                        continue;
+                    // Textile seams and mirrored parts keep their own normals.
+                    // Interior vertices are transformed and uploaded only once.
                     for (int j = 0; j < 3; ++j)
                     {
-                        Vec n = smooth ? Vec(osg::Matrixd::transform3x3((*normals)[f.index[j]], matrix)) : normal;
-                        directions[j] = n.normalize() > 1.e-5f ? n : normal;
-                        mVertices.push_back({ points[j], directions[j], f.uvw[j] });
+                        const unsigned k = f.index[j];
+                        auto& slot = mSlots[k];
+                        if (slot == unused)
+                        {
+                            slot = static_cast<std::uint16_t>(mVertices.size());
+                            Vec n;
+                            if (smooth)
+                                n = osg::Matrixd::transform3x3((*normals)[k], matrix);
+                            if (n.normalize() < 1.e-5f)
+                            {
+                                n = osg::Matrixd::transform3x3(((*positions)[f.index[1]] - (*positions)[f.index[0]])
+                                        ^ ((*positions)[f.index[2]] - (*positions)[f.index[0]]),
+                                    matrix);
+                                if (n.normalize() < 1.e-5f)
+                                    n = mHit.normal;
+                            }
+                            mVertices.push_back({ osg::Vec3d((*positions)[k]) * matrix, n, f.uvw[j] });
+                        }
+                        mIndices.push_back(slot);
                     }
+                    const auto& a = mVertices[mSlots[f.index[0]]];
+                    const auto& b = mVertices[mSlots[f.index[1]]];
+                    const auto& c = mVertices[mSlots[f.index[2]]];
                     const auto point = [&](const Vec& w) {
-                        return points[0] + (points[1] - points[0]) * w.y() + (points[2] - points[0]) * w.z();
+                        return a.position + (b.position - a.position) * w.y() + (c.position - a.position) * w.z();
                     };
                     if (mCentre.triangle == i)
                     {
@@ -247,9 +265,9 @@ namespace MWRender
                         if (anchor.triangle != i)
                             continue;
                         const auto& w = anchor.weights;
-                        Vec n = directions[0] * w.x() + directions[1] * w.y() + directions[2] * w.z();
+                        Vec n = a.normal * w.x() + b.normal * w.y() + c.normal * w.z();
                         if (n.normalize() < .5f)
-                            n = normal;
+                            n = a.normal;
                         mPose.tips[j] = { mHit.surface, point(w), n, mHit.receiver };
                     }
                 }
@@ -303,10 +321,12 @@ namespace MWRender
                     for (auto& tip : mTips)
                         if (tip.distance > 1.15f)
                             tip = mCentre;
-                    mVertices.reserve(mFaces.size() * 3);
+                    mVertices.reserve(mFaces.size());
+                    mIndices.reserve(mFaces.size() * 3);
                     mBinding = false;
                 }
                 mVertices.clear();
+                mIndices.clear();
                 for (auto& part : std::span(mParts).first(mCount))
                     part.seen = false;
                 mCentred = false;
@@ -320,7 +340,12 @@ namespace MWRender
             }
 
             std::span<const FilmVertex> vertices() const override { return mVertices; }
-            void measure(BufferUsage& bytes) const override { bytes.add(true, mFaces, mVertices); }
+            std::span<const std::uint16_t> indices() const override { return mIndices; }
+            void measure(BufferUsage& bytes) const override
+            {
+                bytes.add(true, mFaces, mVertices, mIndices);
+                bytes.add(false, mSlots);
+            }
         };
     }
 

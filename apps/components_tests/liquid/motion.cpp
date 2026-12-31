@@ -520,6 +520,7 @@ namespace
                 return result;
             }
             std::span<const FilmVertex> vertices() const override { return {}; }
+            std::span<const std::uint16_t> indices() const override { return {}; }
         };
         std::shared_ptr<Skin> skin = std::make_shared<Skin>();
         WetTarget()
