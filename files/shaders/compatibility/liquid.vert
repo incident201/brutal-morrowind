@@ -14,6 +14,9 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
+#if @liquidPass == 1
+varying vec3 coatingCoords;
+#endif
 #if @liquidPass == 4
 #include "shadows_vertex.glsl"
 attribute vec4 liquidAgeing;
@@ -135,6 +138,13 @@ void main()
     shapeUv = vec2(liquidOffset.w, liquidAxis.w);
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = modelToView(gl_Vertex).xyz;
+#if @liquidPass == 1
+    coatingCoords = liquidOffset.xyz;
+    // A submillimetre bias along the view ray leaves the actual silhouette
+    // unchanged and works with either direction of the depth buffer.
+    if (liquidMaterial.w < -1.5)
+        viewPos *= 1.0 - min(0.00055, 0.075 / max(1.0, -viewPos.z));
+#endif
 #elif @liquidPass == 4
     viewNormal = gl_NormalMatrix * liquidAxis.xyz;
     viewPos = modelToView(gl_Vertex).xyz;

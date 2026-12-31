@@ -61,7 +61,8 @@ namespace MWRender
             "kb,profiles,profile_bytes,lenses,lens_pixels,lens_limit,joint_rays,wraps,beads,drips,dripped_ml,bead_"
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
             "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
-            "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml");
+            "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml,skins,skin_ml,skin_bindings,"
+            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -210,7 +211,8 @@ namespace MWRender
                 c.pushes, c.carried, costs.itemQueries, costs.itemCandidates, costs.movingParts, costs.impulses,
                 costs.impulseErrors, tick ? s.supportMotions().size() : 0, strands, c.tipped, c.coalesced, water.pools,
                 water.marks, water.pending, water.attached, c.lost(Liquid::Loss::Mist), c.lost(Liquid::Loss::Budget),
-                c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue));
+                c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue), s.coatings().size(), water.skins,
+                tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {
@@ -235,10 +237,12 @@ namespace MWRender
             {
                 const auto& h = release.lip;
                 if (const auto* d = s.find(release.drop))
-                    row(mEvents, frame, s.time(), "drip", d->emission, release.patch, d->id, unsigned(h.surface),
-                        h.receiver, h.point.x(), h.point.y(), h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(),
-                        d->volume, d->velocity.x(), d->velocity.y(), d->velocity.z(), -1, 0, 0, 0, d->size, d->stretch,
-                        0, 0, 0, 0, 0, 0, 0, 0);
+                    row(mEvents, frame, s.time(),
+                        h.surface == Liquid::Surface::Actor || h.surface == Liquid::Surface::Ragdoll ? "skin_drip"
+                                                                                                     : "drip",
+                        d->emission, release.patch, d->id, unsigned(h.surface), h.receiver, h.point.x(), h.point.y(),
+                        h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), d->volume, d->velocity.x(),
+                        d->velocity.y(), d->velocity.z(), -1, 0, 0, 0, d->size, d->stretch, 0, 0, 0, 0, 0, 0, 0, 0);
             }
             for (const auto& sample : projection.samples())
             {

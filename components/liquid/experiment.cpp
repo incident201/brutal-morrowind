@@ -208,6 +208,8 @@ namespace Liquid
             water.pools, water.attached, water.marks, water.pending, c.lost(Loss::Mist), c.lost(Loss::Budget),
             c.lost(Loss::Removed), c.lost(Loss::Residue), water.total() + c.dried + c.dispersed - c.emitted,
             c.coalesced);
+        result += std::format("\n{} moving films, {:.2f} ml retained, {} drops released ({:.2f} ml)",
+            s.coatings().size(), water.skins, c.filmDrips, c.filmDripped);
         return result;
     }
 

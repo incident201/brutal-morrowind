@@ -456,6 +456,34 @@ namespace MWRender
             }
         }
 
+        void coatings(Batch& b, const Simulation& sim, const Visibility& view, LiquidRenderStats& stats)
+        {
+            for (const auto& film : sim.coatings())
+            {
+                const float wet = film.moisture(sim.time());
+                if (wet <= .005f || !view.intersects(film.point, film.size * 2.4f)
+                    || view.pixels(film.size, view.depth(film.point)) < 2)
+                    continue;
+                const auto vertices = film.binding->vertices();
+                if (vertices.empty() || vertices.size() + b.positions->size() > sheetCapacity)
+                    continue;
+                const auto& m = *film.material;
+                const float phase = (mix(film.seed) >> 8) * (2 * pi / 16777216.f);
+                const float age = float(sim.time() - film.birth) / (1 + 1.8f * m.viscosity);
+                const auto state = optics(sim, m, film.layer, float(sim.time() - film.wetted), -2 - phase);
+                const osg::Vec4f tint(m.color, m.opacity);
+                const unsigned base = b.positions->size();
+                for (const auto& v : vertices)
+                {
+                    b.vertex(v.position, v.normal, tint, state, wet);
+                    b.offsets->back().set(v.uvw.x(), v.uvw.y(), v.uvw.z(), age);
+                }
+                for (unsigned i = base; i < b.positions->size(); i += 3)
+                    b.triangle(i, i + 1, i + 2);
+                stats.skinVertices += vertices.size();
+            }
+        }
+
         struct Order
         {
             float depth;
@@ -1037,6 +1065,9 @@ namespace MWRender
                     if (!c.carrierVelocity)
                         crown(sheet, sim, c, view);
             }
+            // Deforming receivers share the remaining transient sheet budget.
+            if (sim.options.decals && !sim.coatings().empty())
+                coatings(sheet, sim, view, stats);
             stats.sheetBytes = sheet.finish(stats);
             drawDebug(sim, renderer, stats);
             stats.geometryMs = elapsed(start);
@@ -1134,7 +1165,7 @@ namespace MWRender
     {
         hide();
         if (sim.drops().empty() && sim.beads().empty() && sim.crowns().empty() && sim.fine().empty()
-            && sim.mist().empty() && projection.decals().empty()
+            && sim.mist().empty() && projection.decals().empty() && sim.coatings().empty()
             && !(sim.options.debug == Debug::Flow && !sim.patches().empty())
             && !(sim.options.debug == Debug::Contacts && !sim.empty() && !sim.traces().empty()))
             return;

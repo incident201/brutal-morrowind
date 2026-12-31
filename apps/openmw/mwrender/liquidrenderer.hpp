@@ -34,6 +34,7 @@ namespace MWRender
         unsigned drops = 0, caps = 0, billboards = 0, triangles = 0, batches = 0;
         unsigned dropBytes = 0, sprayBytes = 0, sheetBytes = 0, wetBytes = 0;
         unsigned profiles = 0, profileBytes = 0;
+        unsigned skinVertices = 0;
         unsigned lenses = 0, lensLimit = 0;
         float lensPixels = 0;
         unsigned debugBytes = 0, debugLines = 0, debugLimit = 0;

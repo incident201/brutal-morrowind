@@ -13,6 +13,9 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
+#if @liquidPass == 1
+varying vec3 coatingCoords;
+#endif
 
 // The same medium is seen on a receiver, at a lip and in flight.
 // In particular, skipping the lens on a tiny drop must not turn its
@@ -278,6 +281,74 @@ float joinChannel(inout vec3 area, inout float fresh, inout float glow)
 }
 #endif
 
+#if @liquidPass == 1
+// Coordinates belong to the triangles in the contact pose. The cloth can
+// fold, turn or leave the view without sliding under a world-space mask.
+vec4 movingFilm(vec3 V)
+{
+    vec2 p = coatingCoords.xy;
+    float age = shapeUv.x;
+    float wet = shapeUv.y;
+    float seed = -2.0 - optics.w;
+    float size = mix(0.25, 1.0, smoothstep(0.0, 0.16, age));
+    float gravity = smoothstep(0.04, 0.92, age);
+    vec2 q = p / size;
+    q.y -= 0.13 * gravity;
+    q.x += 0.037 * sin(7.7 * q.y + seed) + 0.031 * sin(9.2 * q.x + 2.4 * q.y);
+    float streak = q.x * 21.0 + 0.41 * sin(q.y * 7.0 + seed) + 1.52 * sin(7.5 * q.x + 0.9 * q.y);
+    float ribs = 0.5 + 0.5 * sin(streak + seed + 0.35 * sin(q.x * 35.0 - q.y * 2.3));
+    float down = smoothstep(0.0, 0.87, q.y) * gravity;
+    q.y /= 0.79 + down * (0.25 + 0.45 * ribs * ribs);
+    float depth = coatingCoords.z;
+    float distance = length(vec3(q, depth * 1.08));
+    float border = 1.0 - smoothstep(0.62, 1.04, distance);
+    float contact = border * (1.0 - smoothstep(0.28, 0.55, depth));
+    float pixel = max(length(dFdx(p)), length(dFdy(p)));
+    // Warp the sampling lattice and stagger columns. Small pools slide
+    // and collect in the wet channels for the first few seconds.
+    float slide = min(age, 3.8);
+    vec2 grid = vec2(p.x * 7.8 + .35 * sin(4.0 * p.y + p.x * 3.1), p.y * 6.2) + seed;
+    grid.y += 0.87 * sin(floor(grid.x) * 2.47 + seed) + 0.21 * sin(grid.x * 1.71);
+    grid.y -= (0.32 + .26 * sin(floor(grid.x) * 3.77)) * slide;
+    vec2 cell = floor(grid);
+    vec3 hash = fract(vec3(cell.xyx) * vec3(0.1031, 0.11369, 0.13787));
+    hash += dot(hash, hash.yzx + 19.19);
+    vec3 random = fract((hash.xxy + hash.yxx) * hash.zyx);
+    vec2 bulb = fract(grid) - (0.2 + 0.6 * random.xy);
+    float radius = 0.045 + 0.126 * random.z * random.z;
+    bulb /= radius;
+    float bead = (1.0 - smoothstep(0.12, 1.0, dot(bulb, bulb)))
+        * smoothstep(0.28, 0.71, random.z) * (1.0 - smoothstep(0.005, 0.022, pixel));
+    float pulse = 0.5 + 0.5 * cos(8.7 * p.y - slide * 5.2 + 1.7 * sin(7.0 * p.x) + 0.73 * cos(streak));
+    float rivulet = pow(ribs, 7.0) * (0.54 + 0.46 * down) * (0.35 + 0.65 * pulse);
+    float surface = (0.12 * pulse + 0.34 * rivulet + bead * 0.64) * contact;
+    vec2 slope = vec2(dFdx(surface), dFdy(surface)) / max(0.045, pixel * 17.0);
+    if (contact * wet < 0.004)
+        discard;
+    vec3 N = normalize(viewNormal);
+    if (dot(N,V) < 0.0)
+        N = -N;
+    N = normalize(N - vec3(clamp(slope, vec2(-0.74), vec2(0.74)), 0.0));
+    vec3 diffuse, ambient, specular;
+    float gloss = optics.x;
+    doLighting(gl_FragCoord.xy, viewPos, N, 35.0 + 145.0 * gloss, 1.0, diffuse, ambient, specular);
+    vec3 R = reflect(-V,N);
+    float facing = clamp(dot(N, V), 0.0, 1.0);
+    float sky = smoothstep(-0.12, 0.67, (mat3(osg_ViewMatrixInverse) * R).z);
+    float fresnel = 0.028 + 0.76 * pow(1.0 - facing, 4.0);
+    float enamel = smoothstep(0.78, 1.0, tint.a);
+    vec3 film = mix(wetTint(facing) * 0.32, tint.rgb * 0.95, enamel) * (ambient + diffuse * 0.7);
+    vec3 reflection = skyLight(ambient, sky);
+    float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 72.0);
+    float glint = min(1.0, 0.64 * bead + 0.24 * rivulet + 0.23 * length(slope));
+    film += (reflection * (fresnel + 0.07 + 0.35 * sky * sky + glint * (0.22 + 0.63 * sky))
+        + specular + sun.diffuse.rgb * shine * 0.78) * gloss;
+    film += tint.rgb * optics.y + vec3(1.35, 0.39, 0.045) * optics.z;
+    float opacity = contact * wet * tint.a * (0.78 + 0.21 * enamel + 0.51 * glint + 0.27 * fresnel);
+    return applyFogAtPos(vec4(film, min(1.0, opacity)), viewPos, near, far);
+}
+#endif
+
 void main()
 {
     vec3 V = normalize(-viewPos);
@@ -495,6 +566,11 @@ void main()
     color = (scatter * (0.9 + 0.3 * mask.g) + mask.g * (1.0 - haze) * optics.x) * illumination;
 #else
 #if @liquidPass == 1
+    if (optics.w < -1.5)
+    {
+        gl_FragData[0] = movingFilm(V);
+        return;
+    }
     // Closed liquid necks need one interface. The open crown is two sided.
     if (optics.w > 0.5 && !gl_FrontFacing)
         discard;
