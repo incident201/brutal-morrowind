@@ -252,7 +252,11 @@ namespace Liquid
         auto& p = mPatches.emplace_back();
         static_cast<WetSpot&>(p) = spot;
         if (pose)
+        {
             p.pose = *pose;
+            p.localOrigin = pose->rotation.inverse() * (p.point - pose->position);
+            p.localUp = pose->rotation.inverse() * Vec(0, 0, 1);
+        }
         // A fixed receiver only needs a local frame once, on creation.
         // A missing transform still permits flow on the world geometry.
         else if (p.surface == Surface::Static && p.receiver && p.normal.z() > .975f)
@@ -395,15 +399,67 @@ namespace Liquid
         }
     }
 
+    namespace
+    {
+        // Every flow probe on a rigid support is constrained to that same
+        // receiver. Move the entire trail and any live outlet in one step.
+        void carryFilm(SurfacePatch& p, const SupportPose& pose, const SupportMotion& change)
+        {
+            p.pose = pose;
+            p.point = pose.position + pose.rotation * p.localOrigin;
+            p.normal = change.rotation * p.normal;
+            p.velocity = change.rotation * p.velocity;
+            p.displacement = change.rotation * p.displacement;
+            change.carry(p.head);
+            if (p.fold.surface != Surface::None)
+                change.carry(p.fold);
+            if (p.crease.normal.length2() > 0)
+            {
+                p.crease.point = change.point(p.crease.point);
+                p.crease.normal = change.rotation * p.crease.normal;
+            }
+            if (p.outlet.lip.surface != Surface::None)
+            {
+                change.carry(p.outlet.lip);
+                p.outlet.outward = change.rotation * p.outlet.outward;
+            }
+            for (auto& sample : std::span(p.trail).first(p.count))
+            {
+                sample.point = change.point(sample.point);
+                sample.normal = change.rotation * sample.normal;
+                sample.velocity = change.rotation * sample.velocity;
+            }
+        }
+    }
+
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
         mWettings.clear();
         // Check before merging, releasing a pendant or publishing the frame.
-        // A moved support retires the complete trail, even when a fresh
-        // impact lands near the old world position in this same update.
-        std::erase_if(mPatches, [&](const SurfacePatch& p) {
-            if (p.surface != Surface::Prop || scene.supportPose(p) == p.pose)
+        std::erase_if(mPatches, [&](SurfacePatch& p) {
+            if (p.surface != Surface::Prop)
                 return false;
+            const auto pose = scene.supportPose(p);
+            if (pose == p.pose)
+                return false;
+            // Track continuous rigid motion. A removed, resized, teleported
+            // or overturned support cannot carry the old footprint.
+            if (pose && pose->scale == p.pose.scale && (pose->rotation * p.localUp).z() > .90f
+                && (pose->position - p.pose.position).length() < meter * std::min(.45f, .02f + 18 * dt))
+            {
+                const auto rotation = p.pose.rotation.inverse() * pose->rotation;
+                if (std::abs(rotation.w()) > .965)
+                {
+                    auto it = std::ranges::find(mSupportMotions, p.receiver, &SupportMotion::receiver);
+                    if (it == mSupportMotions.end())
+                    {
+                        mSupportMotions.push_back({ p.receiver, p.pose.position, pose->position, rotation });
+                        it = mSupportMotions.end() - 1;
+                    }
+                    carryFilm(p, *pose, *it);
+                    return false;
+                }
+            }
             mCounters.deposited -= p.volume;
             mCounters.dispersed += p.volume;
             ++mCounters.dislodged;

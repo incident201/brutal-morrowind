@@ -214,6 +214,7 @@ namespace Liquid
         mStats = {};
         mSampleCount = 0;
         mNextExpiry = 0;
+        mMovedAt = -1;
         ++mRevision;
     }
 
@@ -230,6 +231,7 @@ namespace Liquid
         // source. Prioritise pools over trails and individual flecks. The
         // usual per-frame projection and queue limits still apply.
         clear();
+        mMovedAt = sim.time();
         const auto queue = [&](const Wetting& e) {
             if (expiry(e.spot) > sim.time())
                 enqueue(e, sim.time());
@@ -531,6 +533,8 @@ namespace Liquid
                     continue;
                 joint += clearance;
             }
+            if (a.pivotOffset)
+                vertex.pivotOffset += joint - vertex.position;
             vertex.position = joint;
             mBounds.expandBy(vertex.position);
         }
@@ -741,12 +745,69 @@ namespace Liquid
         mStats.peakIndices = std::max(mStats.peakIndices, unsigned(mIndices.size()));
     }
 
+    void Projection::carryFilm(std::span<const SupportMotion> motions)
+    {
+        const auto motion = [&](const Hit& hit) -> const SupportMotion* {
+            if (hit.surface != Surface::Prop)
+                return nullptr;
+            const auto it = std::ranges::find(motions, hit.receiver, &SupportMotion::receiver);
+            return it == motions.end() ? nullptr : &*it;
+        };
+        const auto move = [](Wetting& event, const SupportMotion& m) {
+            m.carry(event.spot);
+            event.from = m.point(event.from);
+            event.foldNormal = m.rotation * event.foldNormal;
+        };
+        for (auto& area : mAreas)
+            if (area.used >= 0 && motion(area.hit))
+                area.used = -1;
+        for (auto& r : mPending)
+            if (const auto* m = motion(r.event.spot))
+                move(r.event, *m);
+        bool moved = false;
+        for (auto& d : mDecals)
+        {
+            const auto* m = motion(d.wetting.spot);
+            if (!m)
+                continue;
+            // A prop projection contains only faces from the prop itself.
+            // Preserve its exact clipped silhouette and UVs, including joins.
+            move(d.wetting, *m);
+            const bool attached = d.pivotOffset.has_value();
+            d.pivotOffset = m->rotation * d.pivotOffset.value_or(d.centre - m->from);
+            d.centre = m->to + *d.pivotOffset;
+            d.normal = m->rotation * d.normal;
+            d.axis = m->rotation * d.axis;
+            d.startPlane = m->rotation * d.startPlane;
+            d.endPlane = m->rotation * d.endPlane;
+            for (auto& v : std::span(mVertices).subspan(d.first, d.count))
+            {
+                v.pivotOffset = m->rotation * (attached ? v.pivotOffset : v.position - m->from);
+                v.position = m->to + v.pivotOffset;
+                v.normal = m->rotation * v.normal;
+            }
+            d.revision = ++mRevision;
+            moved = true;
+        }
+        if (moved)
+        {
+            mBounds.init();
+            for (const auto& v : mVertices)
+                mBounds.expandBy(v.position);
+        }
+    }
+
     void Projection::update(const Simulation& sim, Collector& collector)
     {
         mStats.areas = mStats.cached = mStats.collected = mStats.projected = 0;
         mSampleCount = 0;
         const double now = sim.time();
         retire(sim);
+        if (!sim.supportMotions().empty() && mMovedAt != now)
+        {
+            carryFilm(sim.supportMotions());
+            mMovedAt = now;
+        }
         for (const auto& e : sim.wettings())
             enqueue(e, now);
 

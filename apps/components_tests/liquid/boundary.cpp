@@ -597,7 +597,23 @@ namespace
             ASSERT_EQ(projection.decals().size(), 1u);
             const auto prior = s.patches().front().id;
             if (change == 0)
-                scene.pose->position.x() += .25f;
+            {
+                const auto edge = s.patches().front().outlet.lip.point;
+                const auto vertex = projection.vertices().front().position;
+                const auto bead = s.beads().front().position;
+                scene.pose->position.y() += .25f;
+                scene.faces.front().a.y() += .25f;
+                tick(s, scene, .02f, &projection);
+                ASSERT_TRUE(s.retained(prior, false));
+                ASSERT_EQ(s.beads().size(), 1u);
+                ASSERT_EQ(projection.decals().size(), 1u);
+                EXPECT_NEAR(s.beads().front().position.y(), bead.y() + .25f, .001f);
+                EXPECT_NEAR(s.patches().front().outlet.lip.point.y(), edge.y() + .25f, .001f);
+                EXPECT_NEAR(projection.vertices().front().position.y(), vertex.y() + .25f, .001f);
+                EXPECT_EQ(s.counters().dislodged, 0);
+                s.beginFrame();
+                scene.pose->position.x() += meter; // teleport
+            }
             else if (change == 1)
                 scene.pose->rotation = { 0, 0, .6, .8 };
             else if (change == 2)
@@ -878,6 +894,65 @@ namespace
         EXPECT_GT(p.fold.normal.x(), .99f);
         EXPECT_EQ(p.outlet.pending, 0);
         EXPECT_LE(sim.counters().support, 8u);
+    }
+
+    TEST(LiquidBoundary, RigidSupportCarriesTheClippedPoolWithoutRepeatedProjectionOrDrift)
+    {
+        Course scene;
+        scene.origin = { 47400, -406610, 190 };
+        scene.pose.emplace().position = scene.origin;
+        scene.face(-.5f, 0, .5f, 0, 7, Surface::Prop);
+        Simulation s;
+        s.options.secondary = false;
+        Projection projection;
+        s.beginFrame();
+        auto e = scene.spill(-.04f, 0);
+        auto m = std::make_shared<Material>();
+        m->flowSpeed = 0;
+        e.material = m;
+        s.emit(e);
+        tick(s, scene, .01f, &projection);
+        ASSERT_EQ(s.patches().size(), 1);
+        ASSERT_EQ(projection.decals().size(), 1);
+        const auto key = s.patches().front().id;
+        const auto original = projection.vertices().front().position;
+        const auto centre = projection.decals().front().centre;
+        for (int i = 1; i <= 360; ++i)
+        {
+            s.beginFrame();
+            const auto prior = projection.revision();
+            const float theta = i * .009f;
+            auto& pose = *scene.pose;
+            pose.rotation = osg::Quat(theta, Vec(0, 0, 1)) * osg::Quat(.13f * std::sin(3 * theta), Vec(1, 0, 0));
+            pose.position = scene.origin + Vec(i * .2f, std::sin(theta) * meter, .5f * std::cos(theta));
+            tick(s, scene, .01f, &projection);
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& p = s.patches().front();
+            EXPECT_EQ(p.id, key);
+            EXPECT_EQ(s.counters().dislodged, 0);
+            EXPECT_NEAR(s.counters().deposited, 500, .001f);
+            EXPECT_LT((p.point - (pose.position + pose.rotation * (e.position - scene.origin))).length(), .05);
+            ASSERT_EQ(projection.decals().size(), 1u);
+            EXPECT_GT(projection.revision(), prior);
+            EXPECT_EQ(projection.stats().areas, 0);
+            EXPECT_EQ(projection.stats().projected, 0);
+            const auto v = Vec(projection.vertices().front().position);
+            EXPECT_LT((projection.vertices().front().normal - pose.rotation * Vec(0, 0, 1)).length(), .001f);
+            EXPECT_TRUE(projection.bounds().contains(v));
+            EXPECT_LT((v - (pose.position + pose.rotation * (Vec(original) - scene.origin))).length(), .05);
+            EXPECT_LT((projection.decals().front().centre - (pose.position + pose.rotation * (centre - scene.origin)))
+                          .length(),
+                .05);
+            // A second view in the same update must not apply the shift twice.
+            projection.update(s, scene);
+            EXPECT_EQ(projection.vertices().front().position, v);
+        }
+        scene.pose.reset();
+        s.beginFrame();
+        tick(s, scene, .01f, &projection);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_TRUE(projection.vertices().empty());
+        EXPECT_EQ(s.counters().dislodged, 1);
     }
 
 }

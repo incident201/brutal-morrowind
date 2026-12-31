@@ -60,7 +60,7 @@ namespace MWRender
             "pose_candidates,indices,peak_indices,debug_lines,debug_bytes,debug_limit,trace_limit,active_kb,reserved_"
             "kb,profiles,profile_bytes,lenses,lens_pixels,lens_limit,joint_rays,wraps,beads,drips,dripped_ml,bead_"
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
-            "moving_parts,impulses,impulse_errors");
+            "moving_parts,impulses,impulse_errors,support_moves,strands_ml");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -164,11 +164,13 @@ namespace MWRender
                 | (o.decals << 4) | (o.render << 5) | ((o.layerOverride == Liquid::Layer::Glow) << 6)
                 | (o.refraction << 7) | (o.push << 8);
             unsigned k[4]{}, generation[3]{}, moving = 0, samples = 0, tracked = 0;
-            double oldest = 0;
+            double oldest = 0, strands = 0;
             for (const auto& d : s.drops())
             {
                 ++k[unsigned(d.kind == Liquid::Kind::Drip ? Liquid::Kind::Free : d.kind)];
                 ++generation[d.generation];
+                if (d.largeDrip())
+                    strands += d.volume;
             }
             for (const auto& patch : s.patches())
             {
@@ -202,7 +204,7 @@ namespace MWRender
                 r.profiles, tick ? r.profileBytes : 0, r.lenses, r.lensPixels, r.lensLimit, costs.jointRays, c.wraps,
                 s.beads().size(), c.drips, c.dripped, c.beadLimit, tracked, c.dislodged, r.caps, c.cuts, c.passed,
                 c.pushes, c.carried, costs.itemQueries, costs.itemCandidates, costs.movingParts, costs.impulses,
-                costs.impulseErrors);
+                costs.impulseErrors, tick ? s.supportMotions().size() : 0, strands);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

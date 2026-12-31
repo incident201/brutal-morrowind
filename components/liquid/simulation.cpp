@@ -73,6 +73,7 @@ namespace Liquid
         mContacts.reserve(Limits::drops + Limits::bursts + Limits::spheres);
         mDeposits.reserve(Limits::deposits);
         mPatches.reserve(Limits::patches);
+        mSupportMotions.reserve(Limits::patches);
         mMarks.reserve(Limits::marks);
         mWettings.reserve(Limits::changes);
     }
@@ -81,7 +82,7 @@ namespace Liquid
     {
         bytes.add(true, mSources, mDrops, mBeads, mLinks, mCrowns, mFine, mMist, mPatches, mMarks);
         bytes.add(!empty(), mTraces);
-        bytes.add(false, mDeposits, mContacts, mWettings, mReleases);
+        bytes.add(false, mDeposits, mContacts, mWettings, mReleases, mSupportMotions);
     }
 
     void Simulation::clear()
@@ -100,6 +101,7 @@ namespace Liquid
         mContacts.clear();
         mDeposits.clear();
         mPatches.clear();
+        mSupportMotions.clear();
         mMarks.clear();
         mWettings.clear();
         ++mRetired;
@@ -141,6 +143,7 @@ namespace Liquid
             mTraces.clear();
         mContacts.clear();
         mWettings.clear();
+        mSupportMotions.clear();
         mReleases.clear();
         mCounters.spheres = mCounters.rays = mCounters.support = 0;
         mCounters.queryMs = 0;

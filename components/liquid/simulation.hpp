@@ -107,13 +107,27 @@ namespace Liquid
         bool claim(float size);
     };
 
-    // A movable rigid support can carry world-space film while its
-    // transform is unchanged. No object handles survive a scene query.
+    // No object handles survive a scene query.
     struct SupportPose
     {
         Vec position, scale{ 1, 1, 1 };
         osg::Quat rotation;
         bool operator==(const SupportPose&) const = default;
+    };
+
+    // A rigid displacement for film clipped to one receiver. Positions on
+    // opposite sides of a world-space jump must never be connected.
+    struct SupportMotion
+    {
+        Id receiver;
+        Vec from, to;
+        osg::Quat rotation;
+        osg::Vec3d point(const osg::Vec3d& p) const { return osg::Vec3d(to) + rotation * (p - osg::Vec3d(from)); }
+        void carry(Hit& hit) const
+        {
+            hit.point = point(hit.point);
+            hit.normal = rotation * hit.normal;
+        }
     };
 
     // Called only during the simulation update, on the world thread.
@@ -384,6 +398,7 @@ namespace Liquid
         Hit fold;
         Crease crease;
         SupportPose pose;
+        Vec localOrigin, localUp;
         Outlet outlet;
         double arrival = 0;
         float searched = 0;
@@ -455,6 +470,7 @@ namespace Liquid
         std::span<const SurfacePatch> patches() const { return mPatches; }
         std::span<const WetSpot> marks() const { return mMarks; }
         std::span<const Wetting> wettings() const { return mWettings; }
+        std::span<const SupportMotion> supportMotions() const { return mSupportMotions; }
         std::span<const Trace> traces() const { return mTraces; }
         bool retained(Id id, bool small) const;
         Id retired() const { return mRetired; }
@@ -540,6 +556,7 @@ namespace Liquid
         std::vector<SurfacePatch> mPatches;
         std::vector<WetSpot> mMarks;
         std::vector<Wetting> mWettings;
+        std::vector<SupportMotion> mSupportMotions;
         std::vector<Trace> mTraces;
         Id mRetired = 0;
         double mNextDry = 0;

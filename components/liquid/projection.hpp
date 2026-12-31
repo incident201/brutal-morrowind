@@ -137,6 +137,9 @@ namespace Liquid
         std::array<Id, Area::maxNeighbours> neighbours{};
         Barriers barriers{};
         bool continued = false;
+        // A moving prop can travel in sub-pixel steps at a large world
+        // origin. Keep the centre relative to its pivot between updates.
+        std::optional<Vec> pivotOffset{};
         // Last edit to the vertices, film or the choice of neighbours.
         Id revision = 0;
         bool pool() const { return !wetting.index && !wetting.small; }
@@ -148,6 +151,7 @@ namespace Liquid
     {
         Vec position, normal;
         osg::Vec2f uv;
+        Vec pivotOffset{};
     };
 
     // Cross sections in the impact's downhill frame. Within the projection
@@ -225,12 +229,14 @@ namespace Liquid
         std::array<ProjectionSample, Limits::projectPerFrame> mSamples;
         unsigned mSampleCount = 0;
         double mNextExpiry = 0;
+        double mMovedAt = -1;
         Id mRetired = 0, mRevision = 0;
 
         void enqueue(const Wetting& event, double now);
         void link(unsigned index);
         void join(const Decal& side, const Decal& other);
         void retire(const Simulation& sim);
+        void carryFilm(std::span<const SupportMotion> motions);
         Area* region(const Hit& hit, float size, double now, Collector& collector);
         void project(const Area& area, const Wetting& event, const Vec& centre, float scale, float halfLength);
     };
