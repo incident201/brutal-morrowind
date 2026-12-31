@@ -283,6 +283,7 @@ namespace MWMechanics
             float mEyeLift = 0.f;
             float mTotalDamage = 0.f;
             float mDealtDamage = 0.f;
+            float mLossGrace = 0.f;
             bool mAttackQueued = false;
             bool mLethal = false;
             bool mReleased = false;

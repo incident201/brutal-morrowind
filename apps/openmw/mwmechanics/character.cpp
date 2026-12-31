@@ -2917,14 +2917,8 @@ namespace MWMechanics
             {
                 if (const MWWorld::Ptr backstabTarget = findBackstabTarget(false); !backstabTarget.isEmpty())
                 {
-                    MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
-                    mAnimation->disable(mCurrentWeapon);
-                    mReadyToHit = false;
-                    mBrutalChargedHold = false;
-                    mUpperBodyState = UpperBodyState::WeaponEquipped;
-                    enterBackstabStance(backstabTarget);
-                    mBackstab.mAttackQueued = true;
-                    return false;
+                    if (startBackstabExecution(backstabTarget))
+                        return false;
                 }
             }
             if (!getAttackingOrSpell() && fullyCharged && mPtr == getPlayer() && !mWeapon.isEmpty()

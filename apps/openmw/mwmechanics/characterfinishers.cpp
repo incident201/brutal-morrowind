@@ -100,7 +100,7 @@ namespace MWMechanics
                 return true;
             const auto* rays = world.getRayCasting();
             const float radius = std::min(extent.x(), extent.y()) * .85f;
-            for (float height : { extent.z() * .5f, extent.z() * 1.55f })
+            for (float height : { extent.z() * .65f, extent.z() * 1.55f })
             {
                 const osg::Vec3f offset(0.f, 0.f, std::max(radius + 2.f, height));
                 if (rays->castSphere(from + offset, to + offset, radius, mask).mHit)
@@ -112,26 +112,40 @@ namespace MWMechanics
         std::optional<osg::Vec3f> backstabPlacement(const MWBase::World& world, const MWWorld::Ptr& player,
             const MWWorld::Ptr& victim, const osg::Vec3f& forward)
         {
+            const osg::Vec3f playerPos = player.getRefData().getPosition().asVec3();
             const osg::Vec3f from = victim.getRefData().getPosition().asVec3();
             const osg::Vec3f extent = world.getHalfExtents(victim);
             // The paired clip brings the bodies inside ordinary movement range.
             // Those larger collision hulls would leave the wrist beyond the neck.
-            constexpr float separation = 42.f;
-            osg::Vec3f to = player.getRefData().getPosition().asVec3() + forward * separation;
-            to.z() = from.z();
             const auto* rays = world.getRayCasting();
             const osg::Vec3f side(forward.y(), -forward.x(), 0.f);
-            for (float lateral : { 0.f, -.6f, .6f })
-            {
-                const osg::Vec3f foot = to + side * (extent.x() * lateral);
-                const auto ground = rays->castRay(foot + osg::Vec3f(0.f, 0.f, 12.f),
-                    foot - osg::Vec3f(0.f, 0.f, 14.f), CharacterBrutal::sFinisherGround);
-                if (!ground.mHit || ground.mHitNormal.z() < .7f)
+            const float probeTop = std::max(playerPos.z(), from.z()) + 32.f;
+            const float probeBottom = std::min(playerPos.z(), from.z()) - 40.f;
+
+            auto probe = [&](float separation) -> std::optional<osg::Vec3f> {
+                osg::Vec3f to = playerPos + forward * separation;
+                to.z() = playerPos.z();
+                for (float lateral : { 0.f, -.6f, .6f })
+                {
+                    const osg::Vec3f foot = to + side * (extent.x() * lateral);
+                    const auto ground = rays->castRay(osg::Vec3f(foot.x(), foot.y(), probeTop),
+                        osg::Vec3f(foot.x(), foot.y(), probeBottom), CharacterBrutal::sFinisherGround);
+                    if (!ground.mHit || ground.mHitNormal.z() < .55f)
+                        return std::nullopt;
+                    if (lateral == 0.f)
+                        to.z() = ground.mHitPos.z() + 1.f;
+                }
+                if (std::abs(to.z() - playerPos.z()) > 36.f)
                     return std::nullopt;
-                if (lateral == 0.f)
-                    to.z() = ground.mHitPos.z() + 1.f;
+                return backstabPathClear(world, from, to, extent) ? std::optional(to) : std::nullopt;
+            };
+
+            for (float separation : { 42.f, 48.f, 36.f, 56.f })
+            {
+                if (auto placed = probe(separation))
+                    return placed;
             }
-            return backstabPathClear(world, from, to, extent) ? std::optional(to) : std::nullopt;
+            return std::nullopt;
         }
 
         osg::Vec3f backstabContact(const MWWorld::Ptr& victim, MWRender::NpcAnimation* player, int step,
@@ -693,10 +707,10 @@ namespace MWMechanics
         const osg::Vec3f playerPos = playerPosData.asVec3();
         const osg::Vec3f targetPos = targetPosData.asVec3();
         const osg::Vec3f delta = targetPos - playerPos;
-        if (std::abs(delta.z()) > 36.f)
+        if (std::abs(delta.z()) > (maintain ? 58.f : 48.f))
             return false;
 
-        const float maxDist = maintain ? 155.f : 115.f;
+        const float maxDist = maintain ? 170.f : 115.f;
         osg::Vec2f flat(delta.x(), delta.y());
         const float dist = flat.length();
         if (dist < 1e-3f || dist > maxDist)
@@ -728,7 +742,7 @@ namespace MWMechanics
         if (!canPlayBackstab(false))
             return MWWorld::Ptr();
         const osg::Vec3f origin = mPtr.getRefData().getPosition().asVec3();
-        const float searchRadius = maintain ? 165.f : 125.f;
+        const float searchRadius = maintain ? 180.f : 125.f;
         std::vector<MWWorld::Ptr> actors;
         MWBase::Environment::get().getMechanicsManager()->getActorsInRange(origin, searchRadius, actors);
         MWWorld::Ptr best;
@@ -1179,34 +1193,73 @@ namespace MWMechanics
 
         if (mBackstab.mPhase == BrutalBackstabPhase::Entering || mBackstab.mPhase == BrutalBackstabPhase::Ready)
         {
-            const MWWorld::Ptr locked = mBackstab.mVictim.ptrOrEmpty();
-            MWWorld::Ptr target = (!locked.isEmpty() && canPlayBackstab(false) && isValidBackstabTarget(locked, true))
-                ? locked
-                : findBackstabTarget(true);
-            if (target.isEmpty() || mUpperBodyState != UpperBodyState::WeaponEquipped)
+            if (mUpperBodyState != UpperBodyState::WeaponEquipped)
             {
                 cancelBackstab(true);
                 return false;
             }
+            const MWWorld::Ptr locked = mBackstab.mVictim.ptrOrEmpty();
+            MWWorld::Ptr target = (!locked.isEmpty() && canPlayBackstab(false) && isValidBackstabTarget(locked, true))
+                ? locked
+                : findBackstabTarget(true);
+            if (target.isEmpty())
+            {
+                const bool canGrace = canPlayBackstab(false)
+                    && !locked.isEmpty() && locked.isInCell() && locked.getRefData().isEnabled()
+                    && locked.getClass().isNpc() && !locked.getClass().getCreatureStats(locked).isDead()
+                    && !locked.getClass().getCreatureStats(locked).getAiSequence().isInCombat()
+                    && !locked.getClass().getCreatureStats(locked).getAiSequence().isInPursuit();
+                bool withinGraceArc = false;
+                if (canGrace)
+                {
+                    const auto& pPos = mPtr.getRefData().getPosition();
+                    const auto& tPos = locked.getRefData().getPosition();
+                    const osg::Vec3f delta = tPos.asVec3() - pPos.asVec3();
+                    osg::Vec2f flat(delta.x(), delta.y());
+                    const float dist = flat.length();
+                    const osg::Vec2f pFwd(std::sin(pPos.rot[2]), std::cos(pPos.rot[2]));
+                    const osg::Vec2f tFwd(std::sin(tPos.rot[2]), std::cos(tPos.rot[2]));
+                    const osg::Vec2f dir = dist > 1e-3f ? flat / dist : osg::Vec2f();
+                    withinGraceArc = dist > 1e-3f && dist <= 190.f && std::abs(delta.z()) <= 64.f
+                        && (pFwd * dir) >= 0.35f && (tFwd * dir) >= 0.55f
+                        && !MWBase::Environment::get().getWorld()->getRayCasting()->castRay(
+                               getMeleeAim(mPtr).first, getMeleeTorsoPosition(locked), { mPtr, locked }, {},
+                               CharacterBrutal::sBackstabObstruction | MWPhysics::Layers::ACTOR)
+                               .mHit;
+                }
+                if (withinGraceArc)
+                {
+                    mBackstab.mAttackQueued |= getAttackingOrSpell();
+                    if (mBackstab.mAttackQueued)
+                        return startBackstabExecution(locked);
+                    mBackstab.mLossGrace += MWBase::Environment::get().getFrameDuration();
+                    if (mBackstab.mLossGrace < 0.22f)
+                    {
+                        syncStats();
+                        return false;
+                    }
+                }
+                cancelBackstab(true);
+                return false;
+            }
+            mBackstab.mLossGrace = 0.f;
             mBackstab.mVictim = MWWorld::SafePtr(target);
             mBackstab.mAttackQueued |= getAttackingOrSpell();
+            if (mBackstab.mAttackQueued)
+                return startBackstabExecution(target);
             if (mBackstab.mPhase == BrutalBackstabPhase::Entering)
             {
                 if (mAnimation->isPlaying(sBackstabIn))
                 {
                     syncStats();
-                    return mBackstab.mAttackQueued;
+                    return false;
                 }
-                if (mBackstab.mAttackQueued)
-                    return startBackstabExecution(target);
                 mBackstab.mPhase = BrutalBackstabPhase::Ready;
                 MWRender::Animation::ScopedDeferActiveGroupReset defer(*mAnimation);
                 mAnimation->disable(sBackstabIn);
                 playBlendedAnimation(sBackstabIdle, Priority_Weapon, MWRender::BlendMask_All,
                     false, 1.f, "start", "stop", 0.f, std::numeric_limits<uint32_t>::max(), true);
             }
-            else if (mBackstab.mAttackQueued)
-                return startBackstabExecution(target);
             syncStats();
             return false;
         }
