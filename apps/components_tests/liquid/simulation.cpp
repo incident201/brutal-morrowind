@@ -698,7 +698,7 @@ namespace
         EXPECT_EQ(launch(2).stretch, 1);
     }
 
-    TEST(Liquid, TrackedFurnitureReceivesASplashOnlyUntilItMoves)
+    TEST(Liquid, TrackedFurnitureCarriesTheSplashAndFilmUntilItTeleports)
     {
         struct Shelf final : Plane
         {
@@ -745,9 +745,20 @@ namespace
         drop();
         ASSERT_EQ(s.patches().size(), 1);
         ASSERT_EQ(s.crowns().size(), 1);
+        const auto birth = s.crowns().front().birth;
+        const auto axis = s.crowns().front().axis;
+        shelf.pose->position = Vec(.25f, -.3f, .05f);
+        shelf.pose->rotation.makeRotate(.04, Vec(1, 0, 0));
         s.beginFrame();
         s.advance(shelf, .008f);
-        EXPECT_EQ(s.crowns().size(), 1);
+        ASSERT_EQ(s.crowns().size(), 1);
+        ASSERT_EQ(s.patches().size(), 1);
+        const auto& crown = s.crowns().front();
+        EXPECT_EQ(crown.birth, birth);
+        EXPECT_TRUE(crown.cap(s.time()));
+        EXPECT_LT((crown.normal - s.patches().front().normal).length(), .0001f);
+        EXPECT_LT((crown.point - s.patches().front().point).length(), .0001f);
+        EXPECT_LT((crown.axis - shelf.pose->rotation * axis).length(), .0001f);
         shelf.pose->position.x() += meter;
         s.beginFrame();
         s.advance(shelf, .008f);

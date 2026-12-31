@@ -483,6 +483,19 @@ namespace Liquid
         mCounters.tipped += released;
     }
 
+    std::optional<SupportMotion> SupportMotion::between(
+        Id receiver, const SupportPose& old, const std::optional<SupportPose>& next, float dt)
+    {
+        // Use the same discontinuity test for the sheet and the wet footprint.
+        if (!next || next->scale != old.scale
+            || !((next->position - old.position).length() < meter * std::min(.45f, .02f + 18 * dt)))
+            return {};
+        const auto rotation = old.rotation.inverse() * next->rotation;
+        if (!(std::abs(rotation.w()) > .965))
+            return {};
+        return SupportMotion{ receiver, old.position, next->position, rotation };
+    }
+
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
         mWettings.clear();
@@ -493,25 +506,14 @@ namespace Liquid
             const auto pose = scene.supportPose(p);
             if (pose == p.pose)
                 return false;
-            // Track continuous rigid motion. A removed, resized or
-            // teleported support cannot carry the old footprint.
-            if (pose && pose->scale == p.pose.scale
-                && (pose->position - p.pose.position).length() < meter * std::min(.45f, .02f + 18 * dt))
+            if (const auto move = SupportMotion::between(p.receiver, p.pose, pose, dt))
             {
-                const auto rotation = p.pose.rotation.inverse() * pose->rotation;
-                if (std::abs(rotation.w()) > .965)
-                {
-                    auto it = std::ranges::find(mSupportMotions, p.receiver, &SupportMotion::receiver);
-                    if (it == mSupportMotions.end())
-                    {
-                        mSupportMotions.push_back({ p.receiver, p.pose.position, pose->position, rotation });
-                        it = mSupportMotions.end() - 1;
-                    }
-                    const Vec old = p.point;
-                    carryFilm(p, *pose, *it);
-                    tip(p, (p.point - old) / dt);
-                    return false;
-                }
+                if (std::ranges::find(mSupportMotions, p.receiver, &SupportMotion::receiver) == mSupportMotions.end())
+                    mSupportMotions.push_back(*move);
+                const Vec old = p.point;
+                carryFilm(p, *pose, *move);
+                tip(p, (p.point - old) / dt);
+                return false;
             }
             mCounters.deposited -= p.volume;
             mCounters.disperse(p.volume, Loss::Removed);

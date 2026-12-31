@@ -852,10 +852,29 @@ namespace Liquid
             if (!c.support || expired(c))
                 continue;
             const auto pose = scene.supportPose({ Surface::Prop, c.point, c.normal, c.support });
-            if (!pose || (c.pose && c.pose != pose))
+            if (!pose)
                 c.life = 0;
             else if (!c.pose)
                 c.pose = pose;
+            else if (c.pose != pose)
+            {
+                const auto move = SupportMotion::between(c.support, *c.pose, pose, dt);
+                if (!move)
+                {
+                    c.life = 0;
+                    continue;
+                }
+                c.point = move->point(c.point);
+                c.normal = move->rotation * c.normal;
+                c.drift = move->rotation * c.drift;
+                c.axis = move->rotation * c.axis;
+                if (c.separation)
+                {
+                    c.separation->lip = move->point(c.separation->lip);
+                    c.separation->offset = move->rotation * c.separation->offset;
+                }
+                c.pose = pose;
+            }
         }
         std::erase_if(mCrowns, expired);
         std::erase_if(mFine, expired);

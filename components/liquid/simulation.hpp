@@ -124,6 +124,8 @@ namespace Liquid
         Id receiver;
         Vec from, to;
         osg::Quat rotation;
+        static std::optional<SupportMotion> between(
+            Id receiver, const SupportPose& old, const std::optional<SupportPose>& next, float dt);
         osg::Vec3d point(const osg::Vec3d& p) const { return osg::Vec3d(to) + rotation * (p - osg::Vec3d(from)); }
         void carry(Hit& hit) const
         {
