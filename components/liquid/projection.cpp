@@ -500,7 +500,14 @@ namespace Liquid
         if (std::abs(cosine) >= .96f)
             return;
         const Vec adjust = (b.normal - a.normal * cosine) / (1 - cosine * cosine);
-        const Vec bias = (a.normal + b.normal) * (lift / (1 + cosine));
+        const Vec bisector = (a.normal + b.normal) / (1 + cosine);
+        const Vec bias = bisector * lift;
+        // Two recessed skins can meet just past a thin partition's
+        // reverse face. Keep the shared edge slightly inside the wet
+        // corner. Only use space both collision skins actually leave.
+        const float recess
+            = std::min((a.wetting.spot.point - a.centre) * a.normal, (b.wetting.spot.point - b.centre) * b.normal);
+        const Vec clearance = bisector * std::clamp(.5f * recess, 0.f, 2 * lift);
         const auto covered = [&](const Decal& face, const Vec& point) {
             const auto& hit = face.wetting.spot;
             return std::ranges::any_of(mAreas, [&](const Area& region) {
@@ -511,7 +518,7 @@ namespace Liquid
         for (auto& vertex : std::span(mVertices).subspan(a.first, a.count))
         {
             const float gap = (vertex.position - b.centre) * b.normal;
-            const Vec joint = vertex.position - adjust * gap;
+            Vec joint = vertex.position - adjust * gap;
             if (std::abs(gap - lift * (cosine - 1)) >= .04f)
             {
                 // The physics partition can stand slightly proud of the
@@ -522,6 +529,7 @@ namespace Liquid
                     || (joint - vertex.position).length2() > 1.f || !covered(a, joint - bias)
                     || !covered(b, joint - bias))
                     continue;
+                joint += clearance;
             }
             vertex.position = joint;
             mBounds.expandBy(vertex.position);

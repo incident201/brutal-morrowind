@@ -557,8 +557,16 @@ namespace
                     {
                         EXPECT_GE(position, -.125f);
                     }
-                    if (std::abs(position + .5f - .075f) < .02f)
-                        ++shared;
+                    else
+                    {
+                        // The inner joint needs clearance on both sides. A
+                        // reversed companion panel can be 1/8 unit closer
+                        // than the visible skin on the wet side.
+                        EXPECT_GE(position, -.35f);
+                        const float depth = (vertex.position - scene.origin) * d.normal;
+                        if (position < -.125f && std::abs(position - depth) < .025f)
+                            ++shared;
+                    }
                 }
                 if (!shortFace)
                 {
