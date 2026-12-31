@@ -304,6 +304,7 @@ namespace Liquid
         std::array<Id, Limits::displaced> displaced{};
         unsigned displacedCount = 0;
         float clearUntil = 0; // secondary only, age in seconds
+        float deferred = 0; // unchecked flight time, primary only
 
         bool largeDrip() const { return kind == Kind::Drip && volume >= 20; }
     };
@@ -592,7 +593,7 @@ namespace Liquid
         void drip(Coating& film);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
-        bool move(const Scene& scene, Drop& drop, float dt);
+        bool move(const Scene& scene, Drop& drop, float dt, unsigned waiting);
 
         struct Deposit
         {
@@ -642,6 +643,8 @@ namespace Liquid
         std::vector<SupportMotion> mSupportMotions;
         std::vector<Trace> mTraces;
         Id mRetired = 0;
+        Id mResume = 0;
+        unsigned mSweepEnd = Limits::spheres;
         double mNextDry = 0;
         Id mNextId = 1;
         double mTime = 0;

@@ -93,6 +93,8 @@ namespace Liquid
     void Simulation::clear()
     {
         mTime = 0;
+        mResume = 0;
+        mSweepEnd = Limits::spheres;
         mDetail = 1;
         mCounters = {};
         mSources.clear();
@@ -707,21 +709,40 @@ namespace Liquid
         return true;
     }
 
-    bool Simulation::move(const Scene& scene, Drop& d, float dt)
+    bool Simulation::move(const Scene& scene, Drop& d, float dt, unsigned waiting)
     {
+        const bool major = d.kind == Kind::Blob;
+        // A delayed sweep still queries the most recent pair of poses.
+        // Bound catch-up to avoid creating an arbitrarily long chord.
+        const float extra = std::min(d.deferred, std::max(0.f, .2f - dt));
+        const float duration = dt + extra;
+        d.deferred -= extra;
         const float delay = d.birthOffset;
         d.birthOffset = 0;
-        const float span = std::min(dt - delay, d.material->lifetime - d.age);
+        const float span = std::min(duration - delay, d.material->lifetime - d.age);
         if (span <= 0)
             return d.age < d.material->lifetime;
         // Drag alone changes speed but never bends a path. Subdividing it
         // would spend twice the ray budget on the first frame over 33 ms.
         const bool straight = d.material->gravity == 0;
-        const unsigned steps = straight ? 1u : std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
+        unsigned steps = straight ? 1u : std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
+        if (major && options.collision)
+        {
+            // Launch probes have already spent part of this frame's budget.
+            // Reserve a complete sweep for each following blob before
+            // spending anything on finer curvature or clearance at a lip.
+            const unsigned left = Limits::spheres - mCounters.spheres;
+            mSweepEnd = Limits::spheres - std::min(waiting, left ? left - 1 : 0u);
+            const auto share = std::max(1u, left / (waiting + 1));
+            if (left && steps > share)
+            {
+                ++mCounters.sphereLimit;
+                steps = share;
+            }
+        }
         const float interval = span / steps;
         // Narrow streams and secondary droplets may fall back to swept rays;
         // the primary blob never advances over an unchecked segment.
-        const bool major = d.kind == Kind::Blob;
         const auto trace = [&](const Vec& a, const Vec& b, Vec normal = {}) {
             if (options.debug != Debug::Contacts)
                 return;
@@ -734,8 +755,14 @@ namespace Liquid
         float shapeStart = 0;
         for (unsigned i = 0; i < steps;)
         {
-            const float end = (i + 1) * interval;
+            const float end = i + 1 == steps ? span : (i + 1) * interval;
             const float step = end - elapsed;
+            if (major && options.collision && mCounters.spheres >= mSweepEnd)
+            {
+                ++mCounters.sphereLimit;
+                break;
+            }
+            const osg::Vec3d startPosition = d.position, startVelocity = d.velocity;
             const Vec from(d.position);
             const Vec velocity(d.velocity);
             integrate(d, step);
@@ -750,7 +777,7 @@ namespace Liquid
                 // without length cannot intersect any triangle.
                 Sweep sweep;
                 if (major)
-                    sweep = { dt, (delay + elapsed) / dt, std::min(1.f, (delay + end) / dt),
+                    sweep = { dt, (delay + elapsed) / duration, std::min(1.f, (delay + end) / duration),
                         std::span(d.displaced).first(d.displacedCount), options.push };
                 else if (d.age < d.clearUntil)
                     sweep.ignored = std::span(d.displaced).first(d.displacedCount);
@@ -759,6 +786,12 @@ namespace Liquid
                     : query(scene, from, to, size, d.ignorePlayer && d.age < .15f, sweep);
                 if (h.surface == Surface::Budget)
                 {
+                    if (major)
+                    {
+                        d.position = startPosition;
+                        d.velocity = startVelocity;
+                        break;
+                    }
                     mCounters.disperse(d.volume, Loss::Budget);
                     d.volume = 0;
                     return false;
@@ -785,7 +818,8 @@ namespace Liquid
                         : f;
                     elapsed += step * t;
                     Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
-                        mTime + delay + elapsed, d.generation, 0, h.surfaceVelocity, h.impulseMass };
+                        mTime + (delay + elapsed) * (dt / duration), d.generation, 0, h.surfaceVelocity,
+                        h.impulseMass };
                     if (major || d.largeDrip())
                         c.transient = c.surface == Surface::Actor || c.surface == Surface::Ragdoll
                             || c.surface == Surface::Door
@@ -817,8 +851,18 @@ namespace Liquid
         }
         if (d.age >= d.material->lifetime)
             return false;
+        if (elapsed < span)
+        {
+            d.deferred = std::clamp(d.deferred + span - elapsed, 0.f, d.material->lifetime - d.age);
+            if (elapsed == 0)
+            {
+                if (!mResume)
+                    mResume = d.id;
+                return true;
+            }
+        }
         if (options.deformation)
-            deform(d, std::max(0.f, span - shapeStart));
+            deform(d, std::max(0.f, elapsed - shapeStart));
         else
         {
             d.stretch = 1;
@@ -838,20 +882,28 @@ namespace Liquid
             followCoatings(scene, dt);
         updateSources(scene, dt);
         // Keep storage stable while resolving contacts. New children enter the next update.
-        const auto count = mDrops.size();
-        for (bool primary : { true, false })
-            for (std::size_t i = 0; i < count; ++i)
+        const auto live = std::span(mDrops);
+        unsigned waiting = std::ranges::count(live, Kind::Blob, &Drop::kind);
+        // Resume at the first unserved ID without reordering the stable
+        // storage used by links. A saturated frame must not starve the tail.
+        const auto start = mResume ? std::ranges::lower_bound(live, mResume, {}, &Drop::id) : live.begin();
+        mResume = 0;
+        const auto advanceOne = [&](Drop& d, unsigned left) {
+            if (!move(scene, d, dt, left))
             {
-                auto& d = mDrops[i];
-                if ((d.kind == Kind::Blob) != primary)
-                    continue;
-                if (!move(scene, d, dt))
-                {
-                    if (d.volume > 0)
-                        mCounters.disperse(d.volume, Loss::Removed);
-                    d.volume = 0;
-                }
+                if (d.volume > 0)
+                    mCounters.disperse(d.volume, Loss::Removed);
+                d.volume = 0;
             }
+        };
+        for (auto part : { std::span(start, live.end()), std::span(live.begin(), start) })
+            for (auto& d : part)
+                if (d.kind == Kind::Blob)
+                    advanceOne(d, --waiting);
+        mSweepEnd = Limits::spheres;
+        for (auto& d : live)
+            if (d.kind != Kind::Blob)
+                advanceOne(d, 0);
         std::erase_if(mDrops, [](const Drop& d) { return d.volume <= 0; });
         mTime += dt;
         advanceLinks(scene);

@@ -249,4 +249,80 @@ namespace
         ASSERT_EQ(x.simulation().drops().size(), 1);
         EXPECT_EQ(x.simulation().drops().front().stretch, 1.f);
     }
+
+    TEST(LiquidCommands, BatchPreservesEveryPrimaryAcrossLongFrames)
+    {
+        for (const int rate : { 60, 30, 24, 15, 10, 5 })
+        {
+            SCOPED_TRACE(rate);
+            Experiment x;
+            x.execute("seed 407", straight);
+            x.execute("set breakup 0", straight);
+            x.execute("secondary off", straight);
+            for (unsigned i = 0; i < Limits::commands; ++i)
+                x.execute("throw 250 10", straight);
+            const auto& s = x.simulation();
+            double primary = 0;
+            unsigned contacts = 0;
+            for (int i = 0; i < rate; ++i)
+            {
+                ASSERT_TRUE(x.update(Room{}, straight, 1.f / rate, 0).empty());
+                ASSERT_LE(s.counters().spheres, Limits::spheres);
+                for (const auto& hit : s.contacts())
+                    if (!hit.generation)
+                    {
+                        ++contacts;
+                        primary += hit.volume;
+                    }
+                ASSERT_NEAR(primary + s.flying(), Limits::commands * 250, 1.e-4);
+            }
+            EXPECT_EQ(contacts, Limits::commands);
+            EXPECT_EQ(primary, Limits::commands * 250);
+        }
+    }
+
+    TEST(LiquidCommands, SweepSaturationPreservesAndRotatesPendingBulk)
+    {
+        Simulation s;
+        const Room scene;
+        auto material = std::make_shared<Material>();
+        material->breakup = 0;
+        s.options.secondary = false;
+        constexpr unsigned n = 2 * Limits::spheres + 5;
+        for (unsigned i = 0; i < n; ++i)
+            ASSERT_NE(s.emit({ straight.eye, straight.direction * meter, 250, material }), 0);
+        const auto initial = s.drops().front().position;
+        s.beginFrame();
+        for (unsigned i = 0; i < Limits::spheres; ++i)
+            s.cast(scene, straight.eye, straight.eye + straight.direction, 1, true);
+        s.advance(scene, .05f);
+        ASSERT_EQ(s.drops().size(), n);
+        for (const auto& d : s.drops())
+        {
+            EXPECT_EQ(d.position, initial);
+            EXPECT_EQ(d.age, 0);
+        }
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .05f);
+            ASSERT_LE(s.counters().spheres, Limits::spheres);
+            ASSERT_EQ(s.drops().size(), n);
+        }
+        for (const auto& d : s.drops())
+            EXPECT_GT(d.position.y(), initial.y());
+        EXPECT_EQ(s.counters().dispersed, 0);
+        EXPECT_EQ(s.flying(), n * 250);
+        unsigned hits = 0;
+        for (int i = 0; i < 90; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .05f);
+            for (const auto& hit : s.contacts())
+                if (!hit.generation)
+                    ++hits;
+            ASSERT_LE(s.counters().spheres, Limits::spheres);
+        }
+        EXPECT_EQ(hits, n);
+    }
 }

@@ -330,7 +330,7 @@ namespace Liquid
         // remaining sphere back and forth in the very same time step.
         const Vec opening = exit + along * ((exit - top.point) * n);
         const bool ignore = d.ignorePlayer && d.age < .15f;
-        if (!scene.active(exit) || !scene.active(opening) || mCounters.spheres + 2 >= Limits::spheres
+        if (!scene.active(exit) || !scene.active(opening) || mCounters.spheres + 2 >= mSweepEnd
             || cast(scene, centre, exit, size, ignore).surface != Surface::None
             || cast(scene, exit, opening, size, ignore).surface != Surface::None)
             return {};
