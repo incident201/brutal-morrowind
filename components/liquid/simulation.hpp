@@ -291,12 +291,20 @@ namespace Liquid
         Id patch, drop;
     };
 
+    // Plane of the incoming face at the most recent turn. The next
+    // support probes must fit inside the opening between both faces.
+    struct Crease
+    {
+        Vec point, normal;
+    };
+
     struct SurfacePatch : WetSpot
     {
         // The root never changes receivers. The travelling front can turn
         // at a common edge, with one strip on each actual supporting face.
         Hit head;
         Hit fold;
+        Crease crease;
         SupportPose pose;
         Outlet outlet;
         double arrival = 0;
@@ -410,7 +418,7 @@ namespace Liquid
         void deposit(const Scene& scene, const Deposit& d);
         Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
         FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0,
-            bool leavingBend = false);
+            const Crease* crease = nullptr);
         struct Bend
         {
             Hit face;

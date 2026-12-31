@@ -771,4 +771,42 @@ namespace
         }
     }
 
+    TEST(LiquidBoundary, AcuteInsideFoldKeepsTheSupportProbeInFrontOfTheFirstWall)
+    {
+        constexpr float c = .70710678f;
+        for (const int hz : { 30, 60, 120 })
+        {
+            Course scene;
+            scene.twoSided = true;
+            scene.origin = { 47400, -406610, 280 };
+            scene.faces.push_back({ scene.origin, { 0, 1, 0 }, { -1, 0, 0 }, meter, 1, Surface::Static });
+            scene.faces.push_back({ scene.origin, { -c, c, 0 }, { c, c, 0 }, meter, 2, Surface::Static });
+            auto e = scene.spill(0, 0, "oil");
+            e.volume = 250;
+            e.seed = 407;
+            e.velocity = { 298.f, -579.f, -257.f };
+            e.target.point.y() += .082f * meter;
+            e.position = e.target.point;
+            Simulation sim;
+            sim.options.secondary = false;
+            sim.emit(e);
+            for (int i = 0; i < 3 * hz; ++i)
+            {
+                tick(sim, scene, 1.f / hz);
+                sim.beginFrame();
+            }
+            ASSERT_EQ(sim.patches().size(), 1u);
+            const auto& p = sim.patches().front();
+            ASSERT_EQ(p.fold.receiver, 2u);
+            EXPECT_EQ(p.turns, 1u);
+            EXPECT_GT(p.count, 6u) << hz;
+            EXPECT_LT(p.head.point.z(), scene.origin.z() - .18f * meter) << hz;
+            for (unsigned i = 0; i < p.count; ++i)
+            {
+                EXPECT_EQ(p.trail[i].receiver, 2u);
+                EXPECT_LT(p.trail[i].point.x(), scene.origin.x());
+                EXPECT_NEAR((p.trail[i].point - scene.origin) * scene.faces[1].normal, 0, .04f);
+            }
+        }
+    }
 }

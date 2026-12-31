@@ -150,6 +150,7 @@ namespace Liquid
             p.arrival = std::max(mTime, p.birth + (.135f + .49f * m.viscosity) * progress);
             p.fold = joint->face;
             p.foldStart = p.count;
+            p.crease = { p.fold.point, p.normal };
             p.head = p.fold;
             p.stop = FlowStop::Moving;
             const float moved = p.mobile * std::max(0.f, distance - p.distance) / (p.reach - p.distance);
@@ -337,6 +338,7 @@ namespace Liquid
         const float keep = 1.f - loss * std::min(1.f, 1.f - a * b);
         p.velocity = transport(p.velocity, a, b) * keep;
         p.displacement = transport(p.displacement - delta, a, b) * keep;
+        p.crease = { joint.face.point, a };
         p.head = joint.face;
         ++p.turns;
         ++mCounters.wraps;
