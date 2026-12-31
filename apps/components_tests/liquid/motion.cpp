@@ -507,12 +507,13 @@ namespace
         {
             Vec offset{};
             bool present = true;
-            unsigned samples = 0;
+            unsigned samples = 0, meshes = 0;
             unsigned revision = 0, region = 0;
             FilmPiece piece{};
-            std::optional<FilmPose> sample() override
+            std::optional<FilmPose> sample(bool mesh) override
             {
                 ++samples;
+                meshes += mesh;
                 if (!present)
                     return {};
                 FilmPose result;
@@ -760,4 +761,46 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, TurningAwaySkipsOnlyTheMeshAndKeepsTheSameMovingOutlets)
+    {
+        struct Partial : WetTarget
+        {
+            bool visible = true;
+            bool visibleFilm(const Vec&, float) const override { return visible; }
+        } a, b;
+        Simulation full, turning;
+        auto e = parcel(2000, 12);
+        e.material = std::make_shared<Material>();
+        for (auto* s : { &full, &turning })
+        {
+            s->options.secondary = false;
+            s->emit(e);
+        }
+        unsigned behind = 0;
+        for (int frame = 0; frame < 220; ++frame)
+        {
+            b.visible = frame < 18 || frame > 161;
+            a.skin->offset.y() = b.skin->offset.y() = .04f * meter * std::sin(frame * .05f);
+            full.beginFrame();
+            turning.beginFrame();
+            full.advance(a, .016f);
+            turning.advance(b, .016f);
+            ASSERT_EQ(full.releases().size(), turning.releases().size());
+            EXPECT_EQ(full.inventory().skins, turning.inventory().skins);
+            for (std::size_t i = 0; i < full.releases().size(); ++i)
+            {
+                const auto* x = full.find(full.releases()[i].drop);
+                const auto* y = turning.find(turning.releases()[i].drop);
+                ASSERT_TRUE(x && y);
+                EXPECT_EQ(x->velocity, y->velocity);
+                EXPECT_EQ(x->position, y->position);
+                EXPECT_EQ(x->volume, y->volume);
+                behind += !b.visible;
+            }
+        }
+        EXPECT_GT(behind, 4);
+        EXPECT_EQ(a.skin->meshes, a.skin->samples);
+        EXPECT_LT(b.skin->meshes, a.skin->meshes / 2);
+        EXPECT_EQ(a.skin->samples, b.skin->samples);
+    }
 }

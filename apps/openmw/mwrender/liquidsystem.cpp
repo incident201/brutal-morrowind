@@ -46,19 +46,23 @@ namespace MWRender
         class WorldScene final : public Scene
         {
         public:
-            WorldScene(MWBase::World& world, const MWWorld::Ptr& player, LiquidTargets& targets, LiquidCosts& costs)
+            WorldScene(MWBase::World& world, const MWWorld::Ptr& player, LiquidTargets& targets, LiquidCosts& costs,
+                const Visibility& view)
                 : mWorld(world)
                 , mCasts(*world.getRayCasting())
                 , mPlayer(player)
                 , mCell(*player.getCell())
                 , mTargets(targets)
                 , mCosts(costs)
+                , mView(view)
             {
             }
 
             ~WorldScene() override { mTargets.finishFrame(); }
 
             bool active(const Vec& point) const override { return cell(point) != nullptr; }
+
+            bool visibleFilm(const Vec& point, float extent) const override { return mView.intersects(point, extent); }
 
             std::optional<SupportPose> supportPose(const Hit& hit) const override { return liquidSupportPose(hit); }
 
@@ -176,6 +180,7 @@ namespace MWRender
             const MWWorld::CellStore& mCell;
             LiquidTargets& mTargets;
             LiquidCosts& mCosts;
+            const Visibility& mView;
         };
 
         void pushItems(MWBase::World& world, const Simulation& sim, LiquidCosts& costs)
@@ -366,7 +371,9 @@ namespace MWRender
         const auto aim = view(camera, nearClip);
         auto& sim = mExperiment.simulation();
         {
-            const WorldScene scene(world, player, mTargets, costs);
+            const Visibility visibility{ camera.getViewPosition(), aim.direction, aim.right, viewport.projection,
+                viewport.height, nearClip, viewport.farClip };
+            const WorldScene scene(world, player, mTargets, costs, visibility);
             const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
             const double queries = sim.counters().queryMs;
             costs.simulation = elapsed(start) - queries;
@@ -385,9 +392,7 @@ namespace MWRender
                     costs.meshLimits = collector.limits;
                     costs.projection = elapsed(before);
                 }
-                mRenderer.publish(sim, mProjection,
-                    { camera.getViewPosition(), aim.direction, aim.right, viewport.projection, viewport.height,
-                        nearClip, viewport.farClip });
+                mRenderer.publish(sim, mProjection, visibility);
                 costs.projection += mRenderer.stats().wetMs;
             }
             else

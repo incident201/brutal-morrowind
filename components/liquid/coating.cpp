@@ -109,7 +109,10 @@ namespace Liquid
         unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
             const bool dry = mTime + dt >= film.wetted + film.material->dryTime;
-            const auto pose = dry ? std::nullopt : film.binding->sample();
+            const float margin = std::min(.55f, .04f + 12.f * dt) * meter;
+            const bool mesh
+                = options.decals && options.render && scene.visibleFilm(film.point, film.size * 2.4f + margin);
+            const auto pose = dry ? std::nullopt : film.binding->sample(mesh);
             if (!pose || !valid(*pose) || !scene.active(pose->centre)
                 || (pose->centre - film.point).length2() > std::pow(meter * std::min(2.f, .16f + dt * 32.f), 2))
             {

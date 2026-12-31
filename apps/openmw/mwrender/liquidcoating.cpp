@@ -108,7 +108,7 @@ namespace MWRender
             std::uintptr_t branch;
             unsigned region;
             osg::observer_ptr<const osg::StateAttribute> material;
-            unsigned first = 0, count = 0, samples = 0, required = 0;
+            unsigned first = 0, count = 0, samples = 0, required = 0, anchors = 0;
             bool seen = false;
         };
 
@@ -232,7 +232,7 @@ namespace MWRender
             osg::observer_ptr<const SceneUtil::Skeleton> mRestSkeleton;
             unsigned mRestPose = 0, mRestStructure = 0, mRestCull = 0;
             std::vector<osg::Matrixd> mRestTransforms;
-            bool mCheckRest = false;
+            bool mCheckRest = false, mAnchorsOnly = false;
             Anchor mCentre;
             std::array<Anchor, Limits::outlets> mTips;
             FilmPose mPose;
@@ -315,6 +315,8 @@ namespace MWRender
                     if (found == parts.end())
                         return;
                     part = &*found;
+                    if (mAnchorsOnly && !mCheckRest && !part->anchors)
+                        return;
                 }
                 // Checking a detached limb locks its visibility entries.
                 // On an existing film only wet branches need that check.
@@ -408,12 +410,13 @@ namespace MWRender
                 const bool smooth = normals && normals->size() == positions->size();
                 const auto base = mVertices.size();
                 const auto first = part->first * 3;
-                if (rig && !rig->sampleCurrentSkin(this, std::span(mSources).subspan(first, part->samples), mSamples))
+                const auto count = mAnchorsOnly ? part->anchors : part->samples;
+                if (rig && !rig->sampleCurrentSkin(this, std::span(mSources).subspan(first, count), mSamples))
                     return;
                 const auto position = [&](unsigned i) -> const Vec& {
                     return rig ? mSamples.positions[mSamples.slots[i]] : (*positions)[i];
                 };
-                for (auto corner : std::span(mCorners).subspan(first, part->samples))
+                for (auto corner : std::span(mCorners).subspan(first, count))
                 {
                     const auto& f = mFaces[corner / 3];
                     const unsigned k = f.index[corner % 3];
@@ -433,10 +436,13 @@ namespace MWRender
                     }
                     mVertices.push_back({ osg::Vec3d(position(k)) * matrix, n, f.uvw[corner % 3] });
                 }
-                const auto offset = mIndices.size();
-                mIndices.resize(offset + 3 * part->count);
-                std::transform(mLocalIndices.begin() + first, mLocalIndices.begin() + first + 3 * part->count,
-                    mIndices.begin() + offset, [base](unsigned i) { return std::uint16_t(base + i); });
+                if (!mAnchorsOnly)
+                {
+                    const auto offset = mIndices.size();
+                    mIndices.resize(offset + 3 * part->count);
+                    std::transform(mLocalIndices.begin() + first, mLocalIndices.begin() + first + 3 * part->count,
+                        mIndices.begin() + offset, [base](unsigned i) { return std::uint16_t(base + i); });
+                }
 
                 // Only four barycentric points need interpolation, regardless
                 // of the number of triangles in the footprint.
@@ -558,8 +564,7 @@ namespace MWRender
                     constexpr auto unused = std::numeric_limits<std::uint16_t>::max();
                     slots.assign(part.required, unused);
                     const unsigned first = 3 * part.first;
-                    for (unsigned i = first; i < first + 3 * part.count; ++i)
-                    {
+                    const auto add = [&](unsigned i) {
                         auto& slot = slots[mFaces[i / 3].index[i % 3]];
                         if (slot == unused)
                         {
@@ -568,7 +573,21 @@ namespace MWRender
                             slot = static_cast<std::uint16_t>(part.samples++);
                         }
                         mLocalIndices[i] = slot;
-                    }
+                    };
+                    // Store the four anchor triangles first. The same
+                    // deduplicated vertices drive both visible and hidden
+                    // drainage, including face-normal fallbacks.
+                    const auto anchor = [&](const Anchor& a) {
+                        if (a.triangle >= part.first && a.triangle < part.first + part.count)
+                            for (unsigned i = 0; i < 3; ++i)
+                                add(3 * a.triangle + i);
+                    };
+                    anchor(mCentre);
+                    for (const auto& tip : mTips)
+                        anchor(tip);
+                    part.anchors = part.samples;
+                    for (unsigned i = first; i < first + 3 * part.count; ++i)
+                        add(i);
                     vertices += part.samples;
                 }
                 mVertices.reserve(vertices);
@@ -601,7 +620,7 @@ namespace MWRender
                 mFaces.reserve(Limits::filmFaces);
             }
 
-            std::optional<FilmPose> sample() override
+            std::optional<FilmPose> sample(bool mesh) override
             {
                 osg::ref_ptr<osg::Node> owner;
                 osg::ref_ptr<const ActorAnimation> actor;
@@ -651,6 +670,7 @@ namespace MWRender
                 mNewCuts = changed ? layout & ~mLayout : 0;
                 mLayout = layout;
                 mCapture = mBinding;
+                mAnchorsOnly = !mesh && !mCapture;
                 FilmPiece separated;
                 if (mBinding)
                 {
@@ -749,6 +769,8 @@ namespace MWRender
                 traverseParts();
                 if (!mCentred)
                     return {};
+                if (mAnchorsOnly)
+                    mVertices.clear();
                 // A hidden branch may become visible again at the very
                 // same transform. Never cache an incomplete footprint.
                 mRestSkeleton = mIndices.size() == 3 * mFaces.size() ? rest : nullptr;

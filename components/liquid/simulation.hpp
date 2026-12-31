@@ -118,7 +118,8 @@ namespace Liquid
     struct FilmBinding
     {
         virtual ~FilmBinding() = default;
-        virtual std::optional<FilmPose> sample() = 0;
+        // Drainage anchors are mandatory even when the mesh is invisible.
+        virtual std::optional<FilmPose> sample(bool mesh = true) = 0;
         virtual std::span<const FilmVertex> vertices() const = 0;
         virtual std::span<const std::uint16_t> indices() const = 0;
         virtual void measure(BufferUsage&) const {}
@@ -204,6 +205,7 @@ namespace Liquid
         virtual bool active(const Vec& point) const = 0;
         virtual std::optional<SupportPose> supportPose(const Hit&) const { return {}; }
         virtual std::shared_ptr<FilmBinding> bindFilm(const Hit&, float /*radius*/) const { return {}; }
+        virtual bool visibleFilm(const Vec&, float /*extent*/) const { return true; }
     };
 
     enum class Layer : std::uint8_t
