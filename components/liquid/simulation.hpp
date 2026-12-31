@@ -258,6 +258,8 @@ namespace Liquid
         std::array<Id, Limits::displaced> displaced{};
         unsigned displacedCount = 0;
         float clearUntil = 0; // secondary only, age in seconds
+
+        bool largeDrip() const { return kind == Kind::Drip && volume >= 20; }
     };
 
     struct Link

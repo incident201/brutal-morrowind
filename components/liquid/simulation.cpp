@@ -703,7 +703,7 @@ namespace Liquid
             if (options.collision)
             {
                 const bool sphere = major
-                    || (d.kind == Kind::Stream && d.size > .45f
+                    || (((d.kind == Kind::Stream && d.size > .45f) || d.largeDrip())
                         && mCounters.spheres < Limits::spheres - Limits::primaryReserve / 2);
                 const float size = sphere ? d.size : 0;
                 // A stationary sphere can overlap a moving receiver. A ray

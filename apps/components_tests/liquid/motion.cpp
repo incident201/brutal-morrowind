@@ -159,14 +159,18 @@ namespace
     {
         struct SceneWithWall : MovingPlanes
         {
-            mutable unsigned clearing = 0;
+            mutable unsigned clearing = 0, bulk = 0;
             SweepHit sweep(const Vec& a, const Vec& b, float r, bool ignore, const Sweep& s) const override
             {
                 if (s.dt)
                     return MovingPlanes::sweep(a, b, r, ignore, s);
                 EXPECT_EQ(s.ignored.size(), 1);
                 EXPECT_EQ(s.ignored.front(), 7);
-                EXPECT_EQ(r, 0);
+                if (r > 0)
+                {
+                    EXPECT_GE(r, radius(20));
+                    ++bulk;
+                }
                 ++clearing;
                 return {};
             }
@@ -185,6 +189,8 @@ namespace
             s.advance(scene, .02f);
         }
         EXPECT_EQ(scene.clearing, count * 3);
+        EXPECT_GT(scene.bulk, 0);
+        EXPECT_LT(scene.bulk, scene.clearing);
         EXPECT_TRUE(s.patches().empty());
     }
 
@@ -249,15 +255,16 @@ namespace
         {
             SweepHit sweep(const Vec& a, const Vec& b, float r, bool ignore, const Sweep& s) const override
             {
-                if (b.z() <= -meter || !s.dt)
+                if (b.z() <= -meter + r || !s.dt)
                     return { cast(a, b, r, ignore) };
                 return MovingPlanes::sweep(a, b, r, ignore, s);
             }
 
-            Hit cast(const Vec& a, const Vec& b, float, bool) const override
+            Hit cast(const Vec& a, const Vec& b, float r, bool) const override
             {
-                if (b.z() <= -meter && a.z() > -meter)
-                    return { Surface::Terrain, a + (b - a) * ((a.z() + meter) / (a.z() - b.z())), { 0, 0, 1 }, 0 };
+                if (b.z() <= -meter + r && a.z() > -meter + r)
+                    return { Surface::Terrain, a + (b - a) * ((a.z() + meter - r) / (a.z() - b.z())) - Vec(0, 0, r),
+                        { 0, 0, 1 }, 0 };
                 return {};
             }
         } scene;
@@ -273,14 +280,52 @@ namespace
         EXPECT_GT(s.flying(), 6000);
         ASSERT_EQ(s.contacts().size(), 1);
         EXPECT_LE(s.drops().size(), Limits::children + 1);
+        bool secondSplash = false;
         for (int i = 0; i < 100; ++i)
         {
             s.beginFrame();
             s.advance(scene, .02f);
+            for (const auto& waves : s.crowns())
+                secondSplash |= !waves.carrierVelocity && std::abs(waves.point.z() + meter) < .001f
+                    && waves.collapse > 0 && waves.size > radius(600);
         }
+        EXPECT_TRUE(secondSplash);
         EXPECT_GT(s.counters().deposited, 4000);
         EXPECT_EQ(s.counters().pushes, 1);
         EXPECT_NEAR(s.flying() + s.counters().dispersed + s.counters().deposited, 8000, .02);
+    }
+
+    TEST(LiquidMotion, LargeStrandsKeepTheirNeckStrainBeyondTheFirstRoundTrip)
+    {
+        MovingPlanes scene;
+        scene.mass = 25;
+        Simulation s;
+        s.options.push = true;
+        s.beginFrame();
+        s.emit(parcel(4000, 12));
+        s.advance(scene, .025f);
+        for (int i = 0; i < 10; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .012f);
+        }
+        unsigned strands = 0;
+        for (const auto& d : s.drops())
+        {
+            if (d.volume < 80 || d.velocity.length() < meter)
+                continue;
+            ++strands;
+            EXPECT_GT(d.stretch, 1.45f);
+            EXPECT_GT(d.axis * Vec(d.velocity), d.velocity.length() * .95f);
+        }
+        EXPECT_GE(strands, 4);
+        for (int i = 0; i < 30; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .012f);
+        }
+        for (const auto& d : s.drops())
+            EXPECT_EQ(d.pullTime, 0);
     }
 
 }

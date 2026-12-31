@@ -382,7 +382,15 @@ namespace Liquid
                 remaining -= e.volume;
                 depart(*d, parent, c);
                 if (options.deformation)
-                    d->stretch = 1 + (head ? 1.36f : .79f) * m.deformation;
+                {
+                    // The separated tips are still fed by a narrowing neck.
+                    // Give larger strands longer to round off, including
+                    // after the rendered connection has broken.
+                    const float pull = (head ? 1.23f : .92f) * m.deformation;
+                    d->stretch = 1 + pull;
+                    d->pull = pull * std::clamp(e.velocity.length() / meter, 0.f, 1.f);
+                    d->pullTime = std::clamp(.05f + 2.4f * d->size / meter, .07f, .20f);
+                }
                 if (head && options.surface)
                     link(head, *d, false);
                 head = d->id;
@@ -414,8 +422,8 @@ namespace Liquid
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
         const Id support = !moving && !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
-        if (options.surface && (fixed || support || mobileCap) && parent.kind == Kind::Blob && c.volume >= 15
-            && approach > .6f * meter && density > .1f)
+        if (options.surface && (fixed || support || mobileCap) && (parent.kind == Kind::Blob || parent.largeDrip())
+            && c.volume >= 15 && approach > .6f * meter && density > .1f)
         {
             if (mCrowns.size() < Limits::crowns)
             {
