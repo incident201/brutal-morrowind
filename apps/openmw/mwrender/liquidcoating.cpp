@@ -1,6 +1,7 @@
 #include "liquidcoating.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 
 #include <osg/NodeVisitor>
@@ -13,6 +14,7 @@
 #include <components/sceneutil/riggeometry.hpp>
 
 #include "actoranimation.hpp"
+#include "cutsurface.hpp"
 #include "limbsevering.hpp"
 #include "vismask.hpp"
 
@@ -163,6 +165,22 @@ namespace MWRender
             }
         };
 
+        // CutSurface prepares its posed pick buffer on intersection
+        // traversal. Ask only the selected surfaces, after the outer
+        // traversal has checked visibility, bounds and branch identity.
+        struct CutReader final : osg::NodeVisitor
+        {
+            std::function<void(const osg::Geometry*)> receive;
+
+            CutReader()
+                : osg::NodeVisitor(INTERSECTION_VISITOR, TRAVERSE_NONE)
+            {
+                getNodePath().reserve(2);
+            }
+
+            void apply(osg::Drawable& buffer) override { receive(buffer.asGeometry()); }
+        };
+
         class SkinFilm final : public FilmBinding, private osg::NodeVisitor
         {
             osg::observer_ptr<osg::Node> mOwner;
@@ -179,6 +197,7 @@ namespace MWRender
             Vec mSide, mDown;
             std::array<Part, 64> mParts;
             std::optional<LiquidRegions> mRegions;
+            CutReader mCut;
             unsigned mCount = 0, mNodes = 0, mRemaining = 0;
             bool mBinding = true, mCentred = false;
             std::vector<Face> mFaces;
@@ -236,9 +255,6 @@ namespace MWRender
             {
                 if (mNodes++ >= 1536)
                     return;
-                const auto& actor = *mActor.get();
-                if (actor.hasDetachedVisibility() && !actor.isVisibleForIntersection(getNodePath()))
-                    return;
                 // The same mesh can be instanced on both arms. Distinguish
                 // occurrences by the path, without retaining parent nodes.
                 std::uintptr_t branch = 0;
@@ -259,8 +275,14 @@ namespace MWRender
                     if (found == parts.end())
                         return;
                     part = &*found;
-                    part->seen = true;
                 }
+                // Checking a detached limb locks its visibility entries.
+                // On an existing film only wet branches need that check.
+                const auto& actor = *mActor.get();
+                if (actor.hasDetachedVisibility() && !actor.isVisibleForIntersection(getNodePath()))
+                    return;
+                if (part)
+                    part->seen = true;
                 const auto matrix = SceneUtil::computeLocalToWorldUnmasked(getNodePath());
                 if (mBinding)
                 {
@@ -269,6 +291,21 @@ namespace MWRender
                     if (bounds.valid() && (bounds.center() - mHit.point).length() > bounds.radius() + mWidth * 1.9f)
                         return;
                 }
+                if (auto* cut = dynamic_cast<CutSurface*>(&drawable))
+                {
+                    if (!cut->isCullEnabled() || dynamic_cast<CutRim*>(cut))
+                        return;
+                    // The pick buffer is valid only for the duration of
+                    // the call. Keep the wrapper as the persistent key.
+                    const auto read = [&](const osg::Geometry* current) {
+                        if (current && current != cut)
+                            samplePart(drawable, current, nullptr, part, matrix, branch);
+                    };
+                    mCut.receive = std::ref(read);
+                    cut->accept(mCut);
+                    mCut.receive = {};
+                    return;
+                }
                 auto* rig = dynamic_cast<SceneUtil::RigGeometry*>(&drawable);
                 auto* morph = dynamic_cast<SceneUtil::MorphGeometry*>(&drawable);
                 const auto* source = rig ? rig->getSourceGeometry().get()
@@ -276,6 +313,12 @@ namespace MWRender
                                          : drawable.asGeometry();
                 if (!source || (!mBinding && !morph && part->source.get() != source))
                     return;
+                samplePart(drawable, source, rig, part, matrix, branch);
+            }
+
+            void samplePart(osg::Drawable& drawable, const osg::Geometry* source, SceneUtil::RigGeometry* rig,
+                Part* part, const osg::Matrixd& matrix, std::uintptr_t branch)
+            {
                 const auto* positions = dynamic_cast<const osg::Vec3Array*>(source->getVertexArray());
                 const auto* normals = dynamic_cast<const osg::Vec3Array*>(source->getNormalArray());
                 if (!positions || positions->empty() || positions->size() > mRemaining)
@@ -359,7 +402,7 @@ namespace MWRender
                         if (mSurfaceNormal.normalize() < .5f)
                             mSurfaceNormal = mHit.normal;
                         if (mCapture)
-                            captureBone(actor, rig, f, matrix);
+                            captureBone(*mActor.get(), rig, f, matrix);
                     }
                     for (unsigned j = 0; j < mTips.size(); ++j)
                     {
@@ -443,10 +486,6 @@ namespace MWRender
                 }
                 mLayout = layout;
                 mCapture = mBinding;
-                // CutSurface's wrapper retains the vertices from the instant
-                // of cutting. Intersection traversal samples the current pose
-                // while leaving all render buffers untouched.
-                setVisitorType(mLayout ? INTERSECTION_VISITOR : NODE_VISITOR);
                 if (mBinding)
                 {
                     mAssembly = assembly;
