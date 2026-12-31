@@ -131,18 +131,18 @@ namespace Liquid
         const float density = detail(c.point, parent.size);
         const float approach = std::max(0.f, -(c.normal * c.velocity));
         const Vec tangent = c.velocity + c.normal * approach;
-        // A crown is a short-lived sheet anchored at the impact. A moving
-        // receiver can leave it behind, and overlapping sheets on a jet
-        // accumulate into a rigid fan. Both use free-flight spray only.
+        // Never stack sheets from a continuous jet. A prop must confirm
+        // a stationary support in advance() before the first rendered frame.
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
-        if (options.surface && fixed && parent.kind == Kind::Blob && c.volume >= 15 && approach > .6f * meter
-            && density > .1f)
+        const Id support = c.surface == Surface::Prop ? c.receiver : 0;
+        if (options.surface && (fixed || support) && parent.kind == Kind::Blob && c.volume >= 15
+            && approach > .6f * meter && density > .1f)
         {
             if (mCrowns.size() < Limits::crowns)
             {
                 mCrowns.push_back({ c.point, c.normal, tangent * .32f, parent.size,
                     std::min(approach, 16.f * meter) * (.07f + .25f * energy), .083f + .062f * m.viscosity, parent.seed,
-                    c.time, parent.material, parent.layer });
+                    c.time, parent.material, parent.layer, support });
                 mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
             }
             else

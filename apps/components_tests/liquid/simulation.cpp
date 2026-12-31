@@ -637,4 +637,57 @@ namespace
         m->deformation = 0;
         EXPECT_EQ(launch(2).stretch, 1);
     }
+
+    TEST(Liquid, TrackedFurnitureReceivesASplashOnlyUntilItMoves)
+    {
+        struct Shelf final : Plane
+        {
+            std::optional<SupportPose> pose;
+            std::optional<SupportPose> supportPose(const Hit& h) const override
+            {
+                return h.receiver == 19 ? pose : std::nullopt;
+            }
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+            {
+                Hit h = Plane::cast(from, to, size, ignore);
+                if (h.surface != Surface::None)
+                {
+                    h.surface = Surface::Prop;
+                    h.receiver = 19;
+                }
+                return h;
+            }
+        } shelf;
+        Simulation s;
+        const auto drop = [&] {
+            s.clear();
+            s.options.secondary = false;
+            Emission e{ { 0, 0, radius(350) + .002f * meter }, { 0, 0, -2.4f * meter }, 350,
+                std::make_shared<Material>() };
+            s.beginFrame();
+            ASSERT_TRUE(s.emit(e));
+            s.advance(shelf, .005f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            EXPECT_EQ(s.counters().spheres, 1);
+            EXPECT_TRUE(s.drops().empty());
+            balanced(s);
+        };
+        drop();
+        EXPECT_TRUE(s.crowns().empty());
+        EXPECT_TRUE(s.patches().empty());
+        shelf.pose.emplace();
+        drop();
+        ASSERT_EQ(s.patches().size(), 1);
+        ASSERT_EQ(s.crowns().size(), 1);
+        s.beginFrame();
+        s.advance(shelf, .008f);
+        EXPECT_EQ(s.crowns().size(), 1);
+        shelf.pose->position.x() += meter;
+        s.beginFrame();
+        s.advance(shelf, .008f);
+        EXPECT_TRUE(s.crowns().empty());
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_TRUE(s.empty());
+        balanced(s);
+    }
 }

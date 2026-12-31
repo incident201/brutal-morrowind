@@ -252,6 +252,8 @@ namespace Liquid
         double birth;
         std::shared_ptr<const Material> material;
         Layer layer;
+        Id support = 0;
+        std::optional<SupportPose> pose{};
     };
 
     // Positions, widths and local clocks are available to secondary effects

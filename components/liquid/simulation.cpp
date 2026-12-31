@@ -670,6 +670,16 @@ namespace Liquid
         mTime += dt;
         advanceLinks(scene);
         const auto expired = [this](const auto& particle) { return mTime >= particle.birth + particle.life; };
+        for (auto& c : mCrowns)
+        {
+            if (!c.support || expired(c))
+                continue;
+            const auto pose = scene.supportPose({ Surface::Prop, c.point, c.normal, c.support });
+            if (!pose || (c.pose && c.pose != pose))
+                c.life = 0;
+            else if (!c.pose)
+                c.pose = pose;
+        }
         std::erase_if(mCrowns, expired);
         std::erase_if(mFine, expired);
         std::erase_if(mMist, expired);
