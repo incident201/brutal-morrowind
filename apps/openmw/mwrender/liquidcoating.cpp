@@ -80,6 +80,32 @@ namespace MWRender
             unsigned primitive;
         };
 
+        struct FootprintArea
+        {
+            float weight = 0;
+            Vec moment;
+            void add(const Face& face)
+            {
+                if (face.facing <= .08f)
+                    return;
+                const auto& p = face.uvw;
+                const float area = std::abs(((p[1] - p[0]) ^ (p[2] - p[0])).z());
+                // Three interior samples capture the shoulder of a
+                // broad triangle crossing the edge of the contact.
+                const Vec sum = (p[0] + p[1] + p[2]) / 6;
+                for (const auto& vertex : p)
+                {
+                    const Vec q = sum + vertex * .5f;
+                    const float y = (q.y() - .13f) * (q.y() > .13f ? .91f : 1.26f);
+                    const float d2 = q.x() * q.x() + y * y + 1.17f * q.z() * q.z();
+                    const float w
+                        = area * std::clamp((1.f - d2) * 1.72f, 0.f, 1.f) * std::clamp((.55f - q.z()) / .27f, 0.f, 1.f);
+                    weight += w;
+                    moment += q * w;
+                }
+            }
+        };
+
         // Barycentric locations of the impact and low points of the film.
         // Selection is done only once, in the coordinates of the impact pose.
         struct Anchor
@@ -237,31 +263,46 @@ namespace MWRender
             std::array<Anchor, Limits::outlets> mTips;
             FilmPose mPose;
 
-            void captureBone(const ActorAnimation& actor, const SceneUtil::RigGeometry* rig, const Face& face,
-                const osg::Matrixd& toWorld)
+            struct WetAnchor
             {
-                // A cut can move an entire piece in a single frame. Take
-                // one local reference at binding time so a replacement is
-                // searched in the new pose, not at the old world point.
-                if (mBone.empty() && rig)
+                std::string bone;
+                osg::Vec3d local;
+                float weight;
+            };
+            std::vector<WetAnchor> mWetAnchors;
+            float mCoveredArea = 0;
+
+            std::string boneAt(const ActorAnimation& actor, const SceneUtil::RigGeometry* rig, const Face& face,
+                const osg::Matrixd& toWorld, const Vec& point) const
+            {
+                std::string name;
+                if (rig)
                 {
                     osg::Matrixd local;
                     if (local.invert(toWorld))
-                        mBone = rig->getHitBone(face.primitive, osg::Vec3d(mPose.centre) * local);
+                        name = rig->getHitBone(face.primitive, osg::Vec3d(point) * local);
                 }
-                if (mBone.empty())
+                if (name.empty())
                 {
                     const auto& path = getNodePath();
                     for (auto it = path.rbegin(); it != path.rend(); ++it)
                     {
-                        const auto& name = (*it)->getName();
-                        if (!name.empty() && (*it)->asTransform() && actor.getNode(name) == *it)
+                        const auto& parent = (*it)->getName();
+                        if (!parent.empty() && (*it)->asTransform() && actor.getNode(parent) == *it)
                         {
-                            mBone = name;
+                            name = parent;
                             break;
                         }
                     }
                 }
+                return name;
+            }
+
+            void captureBone(const ActorAnimation& actor, const SceneUtil::RigGeometry* rig, const Face& face,
+                const osg::Matrixd& toWorld)
+            {
+                if (mBone.empty())
+                    mBone = boneAt(actor, rig, face, toWorld, mPose.centre);
                 if (mBone.empty())
                     return;
                 const auto matrix = actor.getBoneWorldMatrix(mBone);
@@ -472,6 +513,56 @@ namespace MWRender
                 for (unsigned j = 0; j < mTips.size(); ++j)
                     if (mFaces[mTips[j].triangle].part == partIndex)
                         mPose.tips[j] = locate(mTips[j]);
+
+                if (mCapture && mCount > 1)
+                {
+                    // A detached part can already be outside the original
+                    // projection by the time the new pose becomes available.
+                    // Keep a representative local point for each wet mesh.
+                    FootprintArea area;
+                    for (const auto& f : std::span(mFaces).subspan(part->first, part->count))
+                        area.add(f);
+                    mCoveredArea += area.weight;
+                    if (area.weight < .002f || centre.part == partIndex)
+                        return;
+                    Anchor anchor;
+                    const Vec target = area.moment / area.weight;
+                    for (unsigned i = part->first; i < part->first + part->count; ++i)
+                        anchor.consider(target, mFaces[i].uvw, i);
+                    const Vec point = locate(anchor).point;
+                    const auto& actor = *mActor.get();
+                    auto bone = boneAt(actor, rig, mFaces[anchor.triangle], matrix, point);
+                    if (bone.empty() || bone == mBone)
+                        return;
+                    const auto transform = actor.tryGetBoneWorldMatrixReadOnly(bone);
+                    osg::Matrixd inverse;
+                    if (transform && inverse.invert(osg::Matrixd(*transform)))
+                        mWetAnchors.push_back({ std::move(bone), osg::Vec3d(point) * inverse, area.weight });
+                }
+            }
+
+            FilmPiece priorFootprint(const ActorAnimation& actor) const
+            {
+                FilmPiece best;
+                if (mCoveredArea <= 0 || !mNewCuts)
+                    return best;
+                const LiquidRegions regions(&actor);
+                for (const auto& anchor : mWetAnchors)
+                {
+                    const auto* node = actor.getNode(anchor.bone);
+                    if (!node || anchor.weight <= best.share * mCoveredArea)
+                        continue;
+                    const auto paths = node->getParentalNodePaths();
+                    if (paths.empty())
+                        continue;
+                    const auto region = regions.at(paths.front());
+                    if (region == mRegion || regions.previous(region, mNewCuts) != regions.previous(mRegion, mNewCuts))
+                        continue;
+                    const Vec point = anchor.local * SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                    if (std::isfinite(point.length2()))
+                        best = { region, point, anchor.weight / mCoveredArea };
+                }
+                return best;
             }
 
             FilmPiece separatedFootprint() const
@@ -479,11 +570,9 @@ namespace MWRender
                 // The collector already rejected hidden surfaces and
                 // descendants of other pieces. Integrate the visible wet
                 // area in impact UVs, not the number of mesh triangles.
-                struct Area
+                struct Area : FootprintArea
                 {
-                    unsigned region;
-                    float weight;
-                    Vec moment;
+                    unsigned region = 0;
                 };
                 std::array<Area, 8> areas{};
                 unsigned count = 0;
@@ -491,8 +580,6 @@ namespace MWRender
                 {
                     if (face.facing <= .08f)
                         continue;
-                    const auto& p = face.uvw;
-                    const float area = std::abs(((p[1] - p[0]) ^ (p[2] - p[0])).z());
                     const auto region = mParts[face.part].region;
                     auto used = std::span(areas).first(count);
                     const auto found = std::ranges::find(used, region, &Area::region);
@@ -503,20 +590,7 @@ namespace MWRender
                             continue;
                         areas[count++].region = region;
                     }
-                    auto& a = areas[index];
-                    // Three interior samples capture the shoulder of a
-                    // broad triangle crossing the edge of the contact.
-                    const Vec sum = (p[0] + p[1] + p[2]) / 6;
-                    for (const auto& vertex : p)
-                    {
-                        const Vec q = sum + vertex * .5f;
-                        const float y = (q.y() - .13f) * (q.y() > .13f ? .91f : 1.26f);
-                        const float d2 = q.x() * q.x() + y * y + 1.17f * q.z() * q.z();
-                        const float w = area * std::clamp((1.f - d2) * 1.72f, 0.f, 1.f)
-                            * std::clamp((.55f - q.z()) / .27f, 0.f, 1.f);
-                        a.weight += w;
-                        a.moment += q * w;
-                    }
+                    areas[index].add(face);
                 }
                 float total = 0;
                 const Area* other = nullptr;
@@ -701,7 +775,12 @@ namespace MWRender
                             return {};
                         mRegion = mParts[mFaces[closest.triangle].part].region;
                         if (mNewCuts)
+                        {
                             separated = separatedFootprint();
+                            const auto prior = priorFootprint(*actor);
+                            if (prior.share > separated.share)
+                                separated = prior;
+                        }
                         std::erase_if(mFaces, [&](const Face& f) { return mParts[f.part].region != mRegion; });
                     }
                     std::ranges::sort(mFaces, {}, &Face::part);
@@ -729,6 +808,8 @@ namespace MWRender
                         if (tip.distance > 1.15f)
                             tip = mCentre;
                     indexFootprint();
+                    mWetAnchors.clear();
+                    mCoveredArea = 0;
                     mBinding = false;
                 }
                 const auto wetParts = std::span(mParts).first(mCount);
@@ -783,7 +864,7 @@ namespace MWRender
             {
                 bytes.reserved += sizeof(*this);
                 bytes.active += sizeof(*this);
-                bytes.add(true, mFaces, mVertices, mIndices);
+                bytes.add(true, mFaces, mVertices, mIndices, mWetAnchors);
                 bytes.add(true, mCorners, mLocalIndices, mSources, mRestTransforms);
                 bytes.add(false, mSamples.positions, mSamples.normals, mSamples.matrices, mSamples.slots);
             }
