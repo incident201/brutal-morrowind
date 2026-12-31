@@ -269,7 +269,18 @@ namespace Liquid
             }
             if (speed > .03f)
                 d.axis = direction;
-            spring.step(d, targetStretch(d, speed), dt);
+            const float target = targetStretch(d, speed);
+            if (d.pullTime > 0)
+            {
+                // While the back of the lobe is still attached, the front
+                // moves with the incident velocity. Release the extra strain
+                // at the actual separation time, even at low frame rates.
+                const float attached = std::min(dt, d.pullTime);
+                spring.step(d, target + d.pull, attached);
+                d.pullTime -= attached;
+                dt -= attached;
+            }
+            spring.step(d, target, dt);
         }
     }
 
@@ -515,8 +526,8 @@ namespace Liquid
     void Simulation::split(Drop& d)
     {
         const auto& m = *d.material;
-        if (!options.deformation || d.kind != Kind::Blob || d.alignIn > 0 || d.volume < 8.f || d.splits >= 3
-            || m.breakup <= 0 || d.stretch < 1.f + .68f * (1.f - m.breakup))
+        if (!options.deformation || d.kind != Kind::Blob || d.alignIn > 0 || d.pullTime > 0 || d.volume < 8.f
+            || d.splits >= 3 || m.breakup <= 0 || d.stretch < 1.f + .68f * (1.f - m.breakup))
             return;
 
         // A fast, already stretched sheet develops a neck sooner.
@@ -631,14 +642,19 @@ namespace Liquid
                         d.velocity = c.velocity;
                         if (options.deformation)
                             deform(d, elapsed - shapeStart);
-                        if (auto part = divide(scene, d, from + delta * f, c))
+                        const Vec centre = from + delta * f;
+                        if (auto part = divide(scene, d, centre, c))
                         {
+                            const float share = c.volume / d.volume;
+                            const float crossTime
+                                = d.size / std::max(.4f * Constants::UnitsPerMeter, -c.velocity * c.normal);
                             if (c.volume > 0)
                             {
                                 mContacts.push_back(c);
+                                d.position = centre;
                                 d.volume = c.volume;
                                 d.size = radius(c.volume);
-                                impact(c, d);
+                                impact(c, d, &*part);
                             }
                             else
                                 --mCounters.hits[static_cast<unsigned>(h.surface)];
@@ -653,10 +669,12 @@ namespace Liquid
                             mCounters.passed += c.passing;
                             if (options.deformation && d.material->deformation > 0)
                             {
-                                d.axis = part->outward;
-                                d.stretch = std::clamp(.5f * part->width / d.size, .55f, 1.f);
-                                d.stretchRate = 0;
-                                d.alignIn = Spring(*d.material).roundTime();
+                                // The two lobes pull apart along the flight
+                                // axis. A glancing touch exerts little pull.
+                                const float strain = 4 * share * (1 - share) * d.material->deformation;
+                                d.pull = .62f * strain;
+                                d.pullTime = std::clamp(crossTime * (2.1f + .8f * d.material->viscosity), .028f, .09f);
+                                d.stretchRate += strain * (29 - 8 * d.material->tension);
                             }
                             shapeStart = elapsed;
                             if (elapsed >= end)
@@ -693,6 +711,7 @@ namespace Liquid
             d.stretch = 1;
             d.stretchRate = 0;
             d.alignIn = 0;
+            d.pullTime = 0;
         }
         split(d);
         return true;

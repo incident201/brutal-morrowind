@@ -226,6 +226,7 @@ namespace Liquid
         Vec axis{ 0, 0, 1 };
         float alignIn = 0;
         unsigned cuts = 0;
+        float pull = 0, pullTime = 0;
     };
 
     struct Link
@@ -269,7 +270,17 @@ namespace Liquid
         Vec axis{};
         float stretch = 1, incomingAge = 0, collapse = 0;
 
+        // The departing lobe shares the incoming silhouette briefly while
+        // its swept sphere is already clear of the obstacle.
+        struct Separation
+        {
+            Id drop;
+            Vec offset, lip;
+            float radius;
+        };
+        std::optional<Separation> separation{};
         std::optional<ImpactCap> cap(double now) const;
+        std::optional<Drop> departing(const Drop& child, double now) const;
     };
 
     // Positions, widths and local clocks are available to secondary effects
@@ -438,11 +449,10 @@ namespace Liquid
         void split(Drop& d);
         struct Overhang
         {
-            Vec exit, outward;
-            float width;
+            Vec exit, lip;
         };
         std::optional<Overhang> divide(const Scene& scene, const Drop& d, const Vec& centre, Contact& contact);
-        void impact(const Contact& contact, const Drop& parent);
+        void impact(const Contact& contact, const Drop& parent, const Overhang* edge = nullptr);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);

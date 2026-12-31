@@ -577,18 +577,33 @@ namespace MWRender
             // flying drops, with priority given to the ballistic ones.
             const auto firstCap = all.size() + beads.size();
             std::array<std::optional<ImpactCap>, Limits::crowns> caps;
+            std::array<std::optional<Drop>, Limits::crowns> departing;
+            std::array<unsigned char, Limits::drops> replacement{};
             unsigned capCount = 0;
+            unsigned changed = 0;
             if (drops.instanced && sim.options.surface)
                 for (const Crown& crown : sim.crowns())
                 {
+                    if (crown.separation)
+                    {
+                        if (const auto* d = sim.find(crown.separation->drop))
+                            if (auto lobe = crown.departing(*d, sim.time()))
+                            {
+                                // Replace the silhouette in place. Depth
+                                // sorting, visibility and the lens budget
+                                // all see the same single instance.
+                                departing[changed] = std::move(lobe);
+                                replacement[d - all.data()] = ++changed;
+                            }
+                    }
                     if (firstCap + capCount >= Limits::drops)
-                        break;
+                        continue;
                     if (auto cap = crown.cap(sim.time()))
                         caps[capCount++] = std::move(cap);
                 }
             const auto sample = [&](unsigned i) -> const Drop& {
                 if (i < all.size())
-                    return all[i];
+                    return replacement[i] ? *departing[replacement[i] - 1] : all[i];
                 return i < firstCap ? beads[i - all.size()] : caps[i - firstCap]->drop;
             };
             const auto size = [&](const Drop& d) {

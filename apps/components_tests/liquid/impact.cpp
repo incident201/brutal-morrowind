@@ -167,6 +167,7 @@ namespace
             EXPECT_EQ(sim.flying(), 0);
         }
     }
+
     TEST(LiquidImpact, NearVerticalEdgeNormalCanPointAlongASlightlyTiltedShelf)
     {
         struct Rim final : Shelf
@@ -189,5 +190,180 @@ namespace
         sim.advance(Rim{}, .14f);
         EXPECT_NEAR(sim.flying(), 500, 10);
         EXPECT_NEAR(sim.counters().deposited, 500, 10);
+    }
+
+    TEST(LiquidImpact, TheFreeLobeStretchesAlongFlightWhileSeparatingFromTheShelf)
+    {
+        for (int fps : { 30, 60, 120, 480 })
+        {
+            SCOPED_TRACE(fps);
+            Simulation sim;
+            sim.options.secondary = false;
+            sim.emit(fall());
+            double contact = 0;
+            float peak = 0;
+            for (int i = 0; i < fps / 3; ++i)
+            {
+                sim.beginFrame();
+                sim.advance(Shelf{}, 1.f / fps);
+                if (!sim.contacts().empty())
+                    contact = sim.contacts()[0].time;
+                if (!contact)
+                    continue;
+                ASSERT_EQ(sim.drops().size(), 1);
+                const auto& d = sim.drops()[0];
+                const double time = sim.time() - contact;
+                EXPECT_LT(d.axis.z(), -.96f);
+                if (time > .02 && time < .074)
+                {
+                    EXPECT_GT(d.stretch, 1.53f);
+                }
+                if (time > .15)
+                {
+                    EXPECT_LT(d.stretch, 1.4f);
+                }
+                peak = std::max(peak, d.stretch);
+            }
+            EXPECT_GT(peak, 1.65f);
+            EXPECT_LT(peak, 2.45f);
+        }
+    }
+
+    TEST(LiquidImpact, FirstContactSharesOneSilhouetteBeforeThePartsDiverge)
+    {
+        Simulation sim;
+        sim.options.secondary = false;
+        const auto e = fall();
+        sim.emit(e);
+        const auto source = sim.drops().front();
+        const float time = (e.position.z() - source.size) / -e.velocity.z();
+        sim.beginFrame();
+        sim.advance(Shelf{}, time + .00001f);
+        ASSERT_EQ(sim.crowns().size(), 1);
+        ASSERT_EQ(sim.drops().size(), 1);
+        const auto& c = sim.crowns().front();
+        const auto& d = sim.drops().front();
+        const auto before = d.position;
+        ASSERT_TRUE(c.separation);
+        const auto at = c.departing(d, c.birth);
+        ASSERT_TRUE(at);
+        EXPECT_NEAR(at->position.x(), 0, .005);
+        EXPECT_NEAR(at->position.z(), source.size, .005);
+        EXPECT_FLOAT_EQ(at->size, source.size);
+        EXPECT_NEAR(at->stretch, source.stretch, .001f);
+        ASSERT_TRUE(c.cap(c.birth));
+        EXPECT_FLOAT_EQ(c.cap(c.birth)->coverage, 0.f);
+        EXPECT_GT(c.cap(c.birth + .4 * c.collapse)->coverage, .98f);
+        const auto later = c.departing(d, c.birth + .5 * c.life);
+        ASSERT_TRUE(later);
+        EXPECT_EQ(later->position, before);
+        EXPECT_FLOAT_EQ(later->size, d.size);
+        EXPECT_FALSE(c.departing(d, c.birth + 2 * c.life));
+        EXPECT_EQ(d.position, before);
+        EXPECT_FLOAT_EQ(d.size, radius(d.volume));
+        EXPECT_NEAR(sim.flying() + sim.counters().deposited, 1000, .001);
+    }
+
+    TEST(LiquidImpact, PartialContactIsIndependentOfSecondarySprayAndPresentation)
+    {
+        for (auto quality : { Quality::Low, Quality::High })
+            for (bool secondary : { false, true })
+                for (bool render : { false, true })
+                {
+                    Simulation s;
+                    s.options.quality = quality;
+                    s.options.secondary = secondary;
+                    s.options.render = s.options.surface = s.options.decals = render;
+                    const auto e = fall(-.5f * radius(1000));
+                    s.emit(e);
+                    s.beginFrame();
+                    s.advance(Shelf{}, .14f);
+                    ASSERT_EQ(s.contacts().size(), 1);
+                    const auto& c = s.contacts()[0];
+                    EXPECT_NEAR(c.volume + c.passing, 1000, .001);
+                    EXPECT_NEAR(c.passing, 125, 18);
+                    ASSERT_FALSE(s.drops().empty());
+                    EXPECT_FLOAT_EQ(s.drops()[0].volume, c.passing);
+                    EXPECT_EQ(s.counters().cuts, 1);
+                    EXPECT_NEAR(s.counters().deposited + s.counters().dispersed + s.flying(), 1000, .005);
+                }
+    }
+
+    TEST(LiquidImpact, CrossingAnEdgeDoesNotSkipASecondHitInTheSameFrame)
+    {
+        Shelf scene;
+        scene.floor = -.15f * meter;
+        Simulation s;
+        auto e = fall();
+        e.position.z() = .1f * meter;
+        e.velocity.z() = -6 * meter;
+        e.velocity.x() = 2 * meter;
+        e.position.x() = -.1f * meter / 3;
+        s.options.secondary = s.options.deformation = false;
+        s.emit(e);
+        s.beginFrame();
+        s.advance(scene, .06f);
+        ASSERT_EQ(s.contacts().size(), 2);
+        const Contact& upper = s.contacts().front();
+        const Contact& lower = s.contacts().back();
+        EXPECT_NEAR(upper.volume, 500, 12);
+        EXPECT_FLOAT_EQ(upper.passing, lower.volume);
+        EXPECT_EQ(lower.velocity, e.velocity);
+        EXPECT_GT(lower.time, upper.time);
+        EXPECT_LT(lower.time, s.time());
+        EXPECT_FLOAT_EQ(lower.passing, 0);
+        EXPECT_EQ(s.flying(), 0);
+        EXPECT_NEAR(s.counters().deposited, 1000, .005);
+    }
+
+    TEST(LiquidImpact, APartialStrikeUsesTheActualWidthAtContact)
+    {
+        for (bool transverse : { false, true })
+        {
+            Simulation s;
+            auto e = fall(-.5f * radius(1000));
+            e.position.z() = radius(1000) + .002f * meter;
+            e.form = BlobForm{ transverse ? Vec(1, 0, 0) : Vec(0, 1, 0), 3 };
+            s.options.secondary = false;
+            s.emit(e);
+            s.beginFrame();
+            s.advance(Shelf{}, .01f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            EXPECT_NEAR(s.contacts().front().volume, transverse ? 677.f : 947.f, 14);
+        }
+    }
+
+    TEST(LiquidImpact, ClearanceAndQueryLimitsFailClosedWithoutLosingVolume)
+    {
+        for (int reason = 0; reason < 3; ++reason)
+        {
+            struct Obstacle final : Shelf
+            {
+                Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+                {
+                    if (size > 0 && to.x() > from.x())
+                        return { Surface::Prop, (from + to) * .5f, { -1, 0, 0 }, 4 };
+                    return Shelf::cast(from, to, size, ignore);
+                }
+            };
+            Simulation s;
+            s.options.secondary = false;
+            s.beginFrame();
+            if (reason == 0)
+                for (unsigned j = 0; j < Limits::rays; ++j)
+                    s.cast(Shelf{}, { 0, 0, 1 }, { 0, 0, 2 }, 0, true);
+            if (reason == 1)
+                for (unsigned j = 0; j < Limits::spheres - 1; ++j)
+                    s.cast(Shelf{}, { 0, 0, 1 }, { 0, 0, 2 }, 1, true);
+            s.emit(fall());
+            const Shelf plain;
+            const Obstacle blocker;
+            s.advance(reason == 2 ? static_cast<const Shelf&>(blocker) : plain, .14f);
+            EXPECT_EQ(s.counters().deposited, 1000);
+            EXPECT_EQ(s.counters().cuts, 0);
+            EXPECT_LE(s.counters().support, Limits::supportRays);
+            EXPECT_LE(s.counters().spheres, Limits::spheres);
+            EXPECT_LE(s.counters().rays, Limits::rays);
+        }
     }
 }

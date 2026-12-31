@@ -133,13 +133,17 @@ namespace Liquid
         // Start on the last swept sphere with its incident shape, phase
         // and highlight intact. As the foot spreads the remaining volume
         // sinks into the growing film, flattening along the contact normal.
-        const float press = 1 - free * free;
-        const float scale = 1 - .5f * t * t;
+        // A cut has only one round leading surface. The retained part
+        // rises out of its foot as the moving part leaves, without a
+        // second complete ball appearing on the shelf.
+        const float unpressed = free * free * (separation ? .30f : 1.f);
+        const float press = 1 - unpressed;
+        const float scale = (1 - .5f * t * t) * (separation ? .82f : 1.f);
         const float height = std::lerp(stretch, .10f, press);
         const Vec down = normal * (axis * normal < 0 ? -1.f : 1.f);
         Vec direction = axis + (down - axis) * std::min(1.f, press * 2.5f);
         direction.normalize();
-        const float centre = size * free * free;
+        const float centre = size * unpressed;
         Vec slide = drift * (age * (1 - .5f * t));
         slide *= std::min(1.f, .75f * size / std::max(.001f, slide.length()));
         const Vec position = point + normal * centre + slide;
@@ -147,8 +151,32 @@ namespace Liquid
         body.age = incomingAge + age;
         body.axis = direction;
         body.stretch = height;
-        const float fade = std::min(1.f, 1.65f * free);
+        const float fade = std::min({ 1.f, 1.65f * free, separation ? 3.8f * t : 1.f });
         return ImpactCap{ body, fade * fade * (3 - 2 * fade) };
+    }
+
+    std::optional<Drop> Crown::departing(const Drop& child, double now) const
+    {
+        if (!separation || child.id != separation->drop || now < birth || now >= birth + life)
+            return {};
+        const float t = float(now - birth) / life;
+        const float free = std::min(1.f, t * 4.2f);
+        const float joined = 1 - free * free * (3 - 2 * free);
+        Drop body = child;
+        body.position += separation->offset * joined;
+        body.size = std::lerp(body.size, separation->radius, joined);
+        body.stretch = std::lerp(body.stretch, stretch, joined);
+        // Aim the tapered tail back at the wet edge. Let it spring free
+        // once the leading end is beyond the reach of the sheet.
+        Vec tether = Vec(body.position) - separation->lip;
+        const float distance = tether.normalize();
+        const float bend = std::clamp(2 - .64f * distance / body.size, 0.f, 1.f);
+        if (tether * body.axis > 0)
+        {
+            body.axis += (tether - body.axis) * (.72f * bend * (1 - joined));
+            body.axis.normalize();
+        }
+        return body;
     }
 
     std::optional<Simulation::Overhang> Simulation::divide(
@@ -288,10 +316,10 @@ namespace Liquid
             static_cast<Hit&>(c) = hit;
         c.volume = d.volume * fraction;
         c.passing = through;
-        return Overhang{ exit, out, (1 - x) * width };
+        return Overhang{ exit, footprint + out * ((edge - footprint) * out) };
     }
 
-    void Simulation::impact(const Contact& c, const Drop& parent)
+    void Simulation::impact(const Contact& c, const Drop& parent, const Overhang* edge)
     {
         const auto& m = *parent.material;
         const bool air = c.surface == Surface::None;
@@ -321,6 +349,9 @@ namespace Liquid
                     crown.collapse
                         = std::clamp(.015f + 2 * parent.size / approach, .030f, .063f) * (1 + .58f * m.viscosity);
                     crown.life = std::max(crown.life, 1.8f * crown.collapse + .02f);
+                    if (edge)
+                        crown.separation = Crown::Separation{ parent.id, Vec(parent.position) - edge->exit, edge->lip,
+                            radius(c.volume + c.passing) };
                 }
                 mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
             }
