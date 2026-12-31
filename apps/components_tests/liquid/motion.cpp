@@ -328,4 +328,44 @@ namespace
             EXPECT_EQ(d.pullTime, 0);
     }
 
+    TEST(LiquidMotion, HeavyRunoffCanGlanceOffAnotherMobileSurfaceWithoutPushingIt)
+    {
+        struct Deflector : MovingPlanes
+        {
+            Hit cast(const Vec& a, const Vec& b, float r, bool) const override
+            {
+                if (r > 0 && a.x() > -.25f * meter && b.x() <= -.25f * meter)
+                    return { Surface::Prop, { -.25f * meter - r, b.y(), b.z() }, { 1, 0, 0 }, 9 };
+                return {};
+            }
+        } scene;
+        scene.receiver = Surface::Actor;
+        scene.speed = -1.6f * meter;
+        Simulation s;
+        s.options.push = true;
+        s.beginFrame();
+        s.emit(parcel(1000, 0));
+        s.advance(scene, .16f);
+        const auto initial = s.flying();
+        unsigned deflected = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            s.beginFrame();
+            s.advance(scene, .01f);
+            for (const auto& hit : s.contacts())
+                if (hit.receiver == 9)
+                {
+                    EXPECT_EQ(hit.impulse.length2(), 0);
+                    EXPECT_EQ(hit.generation, 1);
+                    EXPECT_TRUE(hit.transient);
+                    ++deflected;
+                }
+        }
+        EXPECT_GT(deflected, 2);
+        EXPECT_GT(s.flying(), .70 * initial);
+        EXPECT_LE(std::ranges::count_if(s.drops(), [](const Drop& d) { return d.generation == 2; }), deflected);
+        EXPECT_EQ(s.counters().pushes, 0);
+        EXPECT_NEAR(s.flying() + s.counters().dispersed, 1000, .005);
+    }
+
 }

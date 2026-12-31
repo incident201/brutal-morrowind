@@ -589,8 +589,6 @@ namespace Liquid
         constexpr float meter = Constants::UnitsPerMeter;
         const float approach = -(c.velocity - c.surfaceVelocity) * c.normal;
         const bool coupled = c.impulseMass > 0;
-        c.transient = c.surface == Surface::Actor || c.surface == Surface::Ragdoll || c.surface == Surface::Door
-            || (c.surface == Surface::Prop && (coupled || c.surfaceVelocity.length2() > 0 || !scene.supportPose(c)));
         Vec carried = c.velocity;
         if (coupled)
         {
@@ -618,7 +616,8 @@ namespace Liquid
             c.volume -= through;
             mCounters.carried += through;
         }
-        else if (c.transient || (c.surface != Surface::Static && c.surface != Surface::Prop))
+        else if (c.transient || c.surfaceVelocity.length2() > 0
+            || (c.surface != Surface::Static && c.surface != Surface::Prop))
             return false;
 
         const auto axis = d.axis;
@@ -745,6 +744,10 @@ namespace Liquid
                     elapsed += step * t;
                     Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
                         mTime + delay + elapsed, d.generation, 0, h.surfaceVelocity, h.impulseMass };
+                    if (major || d.largeDrip())
+                        c.transient = c.surface == Surface::Actor || c.surface == Surface::Ragdoll
+                            || c.surface == Surface::Door
+                            || (c.surface == Surface::Prop && (c.impulseMass > 0 || !scene.supportPose(c)));
                     trace(from, h.point, h.normal);
                     d.age += step * t;
                     if (major && partition(scene, d, c, from + delta * f, elapsed - shapeStart))

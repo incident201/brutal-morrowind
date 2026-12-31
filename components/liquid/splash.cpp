@@ -347,8 +347,10 @@ namespace Liquid
         // applying another impulse or recursively producing more strands.
         const auto& m = *parent.material;
         float volume = remaining * (1 - .24f * m.adhesion);
-        const unsigned count
-            = std::clamp(unsigned(std::lround((1 + 1.65f * std::cbrt(volume / 250)) * detail)), 1u, maxStrands);
+        const bool deflect = parent.generation != 0;
+        const unsigned count = deflect
+            ? 1u
+            : std::clamp(unsigned(std::lround((1 + 1.65f * std::cbrt(volume / 250)) * detail)), 1u, maxStrands);
         const float approach = std::max(0.f, -c.normal * c.velocity);
         const Vec tangent = c.velocity + c.normal * approach;
         const Vec side = perpendicular(c.normal), up = c.normal ^ side;
@@ -363,7 +365,7 @@ namespace Liquid
             const Vec outward = radial(side, up, angle);
             const Vec sideways = outward * rng.between(.19f, .51f) + c.normal * rng.between(.055f, .22f);
             const Vec slide = tangent * rng.between(.53f, .86f);
-            const float tail = amount > 12 ? rng.between(.20f, .42f) : 0;
+            const float tail = !deflect && amount > 12 ? rng.between(.20f, .42f) : 0;
             Id head = 0;
             for (float part : { 1 - tail, tail })
             {
@@ -372,6 +374,14 @@ namespace Liquid
                 Emission e;
                 e.position = c.point + (c.normal * .43f + outward * (head ? .07f : .23f)) * parent.size;
                 e.velocity = c.surfaceVelocity + slide + sideways * (speed * (head ? .52f : 1.f));
+                if (deflect)
+                {
+                    // A returning strand may touch the rotating object or a
+                    // second moving obstruction. Slide one packet clear at
+                    // the local surface velocity, without another fan or kick.
+                    e.position = c.point + c.normal * parent.size;
+                    e.velocity = c.surfaceVelocity + tangent * .78f + c.normal * (.18f * speed);
+                }
                 e.material = parent.material;
                 e.layer = parent.layer;
                 e.seed = mix(rng.state + (head ? 1 : 0));
@@ -420,7 +430,7 @@ namespace Liquid
         // Never stack sheets from a continuous jet. A prop must confirm
         // a stationary support in advance() before the first rendered frame.
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
-        const Id support = !moving && !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
+        const Id support = !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
         if (options.surface && (fixed || support || mobileCap) && (parent.kind == Kind::Blob || parent.largeDrip())
             && c.volume >= 15 && approach > .6f * meter && density > .1f)
@@ -460,8 +470,9 @@ namespace Liquid
         // Approximately 55/30/15 at a strong, normal impact with the reference
         // material. An unavailable child stays in the local deposit.
         float remaining = c.volume;
-        const bool runoff = c.transient && options.secondary && c.volume >= 5;
-        if (options.secondary && parent.generation < Limits::generations && energy > .006f && c.volume > .12f)
+        const bool canSplit = options.secondary && parent.generation < Limits::generations;
+        const bool runoff = c.transient && canSplit && c.volume >= 5;
+        if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : energy * (1.f - .5f * m.adhesion) * .67f;
             const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0);

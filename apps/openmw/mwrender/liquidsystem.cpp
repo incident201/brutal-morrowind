@@ -98,7 +98,7 @@ namespace MWRender
                 }
                 const auto start = std::chrono::steady_clock::now();
                 mTargets.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, interval, hit, mCosts);
-                if (interval.dt > 0 && hit.surface == Surface::Prop && hit.receiver)
+                if (size > 0 && hit.surface == Surface::Prop && hit.receiver)
                 {
                     const auto motion = mWorld.getPropMotion(resolve(hit.receiver), hit.point, interval.push);
                     hit.impulseMass = motion.impulseMass;
