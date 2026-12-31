@@ -191,6 +191,8 @@ namespace Liquid
             c.sphereLimit + c.rayLimit + c.supportLimit);
         for (std::size_t i = 1; i <= static_cast<unsigned>(Surface::Invalid); ++i)
             result += std::format(" {}", c.hits[i]);
+        result += std::format("\n{} bends, {} hanging, {} detached ({:.2f} ml), {} over budget", c.wraps,
+            s.beads().size(), c.drips, c.dripped, c.beadLimit);
         return result;
     }
 

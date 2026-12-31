@@ -58,7 +58,8 @@ namespace MWRender
             "peak_drops,peak_fine,peak_mist,peak_links,peak_crowns,peak_patches,peak_marks,peak_decals,peak_queued,"
             "peak_vertices,pose_queries,pose_cached,pose_hits,pose_faces,pose_limit,pose_ms,pose_nodes,pose_checks,"
             "pose_candidates,indices,peak_indices,debug_lines,debug_bytes,debug_limit,trace_limit,active_kb,reserved_"
-            "kb,profiles,profile_bytes,lenses,lens_pixels,lens_limit,joint_rays");
+            "kb,profiles,profile_bytes,lenses,lens_pixels,lens_limit,joint_rays,wraps,beads,drips,dripped_ml,bead_"
+            "limit");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment");
@@ -123,7 +124,7 @@ namespace MWRender
         const auto& p = projection.stats();
         const auto limits = c.sphereLimit + c.rayLimit + c.supportLimit + c.dropLimit + c.fineLimit + c.mistLimit
             + c.linkLimit + c.crownLimit + c.portionLimit + c.patchLimit + c.markLimit + c.depositLimit + c.flowLimit
-            + p.queueLimit + p.areaLimit + p.vertexLimit + p.triangleLimit + p.decalLimit;
+            + c.beadLimit + p.queueLimit + p.areaLimit + p.vertexLimit + p.triangleLimit + p.decalLimit;
         label->setCaption(
             std::format("Liquid  {}   {:.2f}x    {} sources   {} drops   {} spray\n"
                         "{} pools / {} marks   {} decals   {} batches   {}\n"
@@ -196,7 +197,8 @@ namespace MWRender
                 costs.poseReused, costs.poseHits, costs.poseFaces, costs.poseLimit, costs.poseMs, costs.poseNodes,
                 costs.poseChecks, costs.poseCandidates, projection.indices().size(), p.peakIndices, r.debugLines,
                 tick ? r.debugBytes : 0, r.debugLimit, c.traceLimit, bytes.active / 1024., bytes.reserved / 1024.,
-                r.profiles, tick ? r.profileBytes : 0, r.lenses, r.lensPixels, r.lensLimit, costs.jointRays);
+                r.profiles, tick ? r.profileBytes : 0, r.lenses, r.lensPixels, r.lensLimit, costs.jointRays, c.wraps,
+                s.beads().size(), c.drips, c.dripped, c.beadLimit);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {
@@ -207,9 +209,20 @@ namespace MWRender
             for (const auto& event : s.wettings())
             {
                 const auto& h = event.spot;
-                row(mEvents, frame, h.wetted, event.index ? "flow" : "spot", h.emission, h.id, event.index,
-                    unsigned(h.surface), h.receiver, h.point.x(), h.point.y(), h.point.z(), h.normal.x(), h.normal.y(),
-                    h.normal.z(), h.volume, 0, 0, 0, -1, 0, 0, 0, 0, 0);
+                row(mEvents, frame, h.wetted,
+                    event.folded()    ? "fold"
+                        : event.index ? "flow"
+                                      : "spot",
+                    h.emission, h.id, event.index, unsigned(h.surface), h.receiver, h.point.x(), h.point.y(),
+                    h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), h.volume, 0, 0, 0, -1, 0, 0, 0, 0, 0);
+            }
+            for (const auto& release : s.releases())
+            {
+                const auto& h = release.lip;
+                if (const auto* d = s.find(release.drop))
+                    row(mEvents, frame, s.time(), "drip", d->emission, release.patch, d->id, unsigned(h.surface),
+                        h.receiver, h.point.x(), h.point.y(), h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(),
+                        d->volume, d->velocity.x(), d->velocity.y(), d->velocity.z(), -1, 0, 0, 0, d->size, d->stretch);
             }
             for (const auto& sample : projection.samples())
             {

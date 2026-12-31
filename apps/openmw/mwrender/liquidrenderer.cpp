@@ -567,10 +567,16 @@ namespace MWRender
             ordered.clear();
             drops.begin();
             const auto all = sim.drops();
+            const auto beads = sim.beads();
+            // Pendant volumes remain part of the film until they detach.
+            // Sort and shade them in the existing drop batch.
+            const auto sample
+                = [&](unsigned i) -> const Drop& { return i < all.size() ? all[i] : beads[i - all.size()]; };
             float largest = 0;
-            for (unsigned i = 0; i < all.size(); ++i)
+            const auto count = std::min<std::size_t>(all.size() + beads.size(), Limits::drops);
+            for (unsigned i = 0; i < count; ++i)
             {
-                const auto& d = all[i];
+                const auto& d = sample(i);
                 const float z = view.depth(d.position);
                 const float extent
                     = d.size * (drops.instanced ? 1.85f * std::max(d.stretch, 1.f / std::sqrt(d.stretch)) : 7.f);
@@ -585,7 +591,7 @@ namespace MWRender
             {
                 for (auto it = ordered.rbegin(); it != ordered.rend(); ++it)
                 {
-                    const auto& d = all[it->index];
+                    const auto& d = sample(it->index);
                     const float radius = view.pixels(d.size, it->depth);
                     const float width = radius / std::sqrt(d.stretch);
                     const float length = radius * d.stretch;
@@ -595,7 +601,7 @@ namespace MWRender
             }
             for (const auto& entry : ordered)
             {
-                const auto& d = all[entry.index];
+                const auto& d = sample(entry.index);
                 const auto& m = *d.material;
                 const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(view, entry.depth, d.size)
                     * std::min(1.f, 2.f - connections[entry.index]);
@@ -1056,8 +1062,9 @@ namespace MWRender
     void LiquidRenderer::publish(const Simulation& sim, const Projection& projection, const Visibility& view)
     {
         hide();
-        if (sim.drops().empty() && sim.crowns().empty() && sim.fine().empty() && sim.mist().empty()
-            && projection.decals().empty() && !(sim.options.debug == Debug::Flow && !sim.patches().empty())
+        if (sim.drops().empty() && sim.beads().empty() && sim.crowns().empty() && sim.fine().empty()
+            && sim.mist().empty() && projection.decals().empty()
+            && !(sim.options.debug == Debug::Flow && !sim.patches().empty())
             && !(sim.options.debug == Debug::Contacts && !sim.empty() && !sim.traces().empty()))
             return;
         // Update only detached buffers, before cull. There is one read-only
