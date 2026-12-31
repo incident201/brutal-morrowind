@@ -4928,6 +4928,27 @@ namespace MWRender
         mThrownDaggerModel.clear();
     }
 
+    float NpcAnimation::getBrutalRightDaggerThrowShiftScale() const
+    {
+        if (!mObjectParts[ESM::PRT_Weapon])
+            return 1.f;
+        osg::Node* weaponNode = mObjectParts[ESM::PRT_Weapon]->getNode();
+        if (!weaponNode)
+            return 1.f;
+        osg::ComputeBoundsVisitor cbv;
+        weaponNode->accept(cbv);
+        const osg::BoundingBox& bb = cbv.getBoundingBox();
+        if (!bb.valid() || bb.yMax() <= 6.f)
+            return 1.f;
+        // Pinch ~3.5 MW units back from the actual blade tip so the point protrudes
+        // cleanly past the fingers across Iron/Daedric/Glass daggers, tantos, and wakizashi.
+        constexpr float hiltY = -3.25f;
+        constexpr float tipBackoff = 3.5f;
+        constexpr float refShift = 19.0f;
+        const float desiredShift = std::max(8.f, bb.yMax() - tipBackoff - hiltY);
+        return std::clamp(desiredShift / refShift, 0.70f, 1.85f);
+    }
+
     float NpcAnimation::targetFirstPersonArmPitchFactor(float pitch, bool& restShield) const
     {
         restShield = false;

@@ -821,6 +821,7 @@ namespace MWRender
         bool hasRootRotationControllerForAudit() const { return mRootController.valid(); }
         virtual void setBodyPitchRadians(float v) { mBodyPitchRadians = v; }
         virtual float getBodyPitchRadians() const { return mBodyPitchRadians; }
+        virtual float getBrutalRightDaggerThrowShiftScale() const { return 1.f; }
 
         virtual void setAccurateAiming(bool enabled) {}
         virtual bool canBeHarvested() const { return false; }

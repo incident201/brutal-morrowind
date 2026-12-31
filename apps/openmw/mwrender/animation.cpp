@@ -102,12 +102,21 @@
 
 namespace
 {
+    enum class DaggerThrowAction
+    {
+        None,
+        ThrowIn,
+        ThrowHold,
+        ThrowOut
+    };
+
     struct DaggerItemCommand
     {
         float mTime;
         bool mReverse;
         bool mFast;
         bool mReset = false;
+        DaggerThrowAction mThrowAction = DaggerThrowAction::None;
     };
 
     // Dark Messiah animates each dagger as a separate entity. Its item clock
@@ -116,6 +125,13 @@ namespace
     class DaggerItemState : public osg::Object
     {
     public:
+        enum class ThrowMode
+        {
+            None,
+            In,
+            Out
+        };
+
         DaggerItemState() { setName("BrutalDaggerItemClock"); }
         DaggerItemState(const DaggerItemState& other, const osg::CopyOp& copy)
             : osg::Object(other, copy)
@@ -126,6 +142,7 @@ namespace
         bool mInitialized = false;
         bool mReverse = false;
         bool mFast = false;
+        ThrowMode mThrowMode = ThrowMode::None;
         float mElapsed = 1000.f;
         std::shared_ptr<float> mArmTime;
         std::weak_ptr<float> mPendingArmTime;
@@ -161,6 +178,8 @@ namespace
         osg::ref_ptr<DaggerItemState> mState;
         std::shared_ptr<float> mArmTime;
         std::array<Primitive, 4> mPrimitives;
+        Primitive mThrowIn;
+        Primitive mThrowOut;
         std::vector<DaggerItemCommand> mCommands;
         float mStart;
         float mEntry;
@@ -168,9 +187,16 @@ namespace
         float mLoopStart;
         float mLoopStop;
         bool mRight;
+        float mThrowShiftScale = 1.f;
         float mAdvancedThisFrame = 0.f;
         float mRangeScale = 1.f;
         float mOldClockAtHandoff = 0.f;
+
+        bool hasThrowPrimitives() const
+        {
+            return mRight && mThrowIn.mStart >= 0.f && mThrowIn.mStop > mThrowIn.mStart
+                && mThrowOut.mStart >= 0.f && mThrowOut.mStop > mThrowOut.mStart;
+        }
 
         static std::size_t primitiveIndex(bool reverse, bool fast)
         {
@@ -196,11 +222,47 @@ namespace
                 cursor = command.mTime;
                 if (command.mReset)
                 {
+                    mState->mThrowMode = DaggerItemState::ThrowMode::None;
                     mState->mReverse = mRight;
                     mState->mFast = false;
                     mState->mElapsed = 1000.f;
                     continue;
                 }
+                if (command.mThrowAction != DaggerThrowAction::None)
+                {
+                    if (command.mThrowAction == DaggerThrowAction::ThrowIn)
+                    {
+                        if (mState->mThrowMode != DaggerItemState::ThrowMode::In)
+                        {
+                            mState->mThrowMode = DaggerItemState::ThrowMode::In;
+                            mState->mReverse = true;
+                            mState->mFast = false;
+                            mState->mElapsed = 0.f;
+                        }
+                    }
+                    else if (command.mThrowAction == DaggerThrowAction::ThrowHold)
+                    {
+                        if (mState->mThrowMode != DaggerItemState::ThrowMode::In)
+                        {
+                            mState->mThrowMode = DaggerItemState::ThrowMode::In;
+                            mState->mReverse = true;
+                            mState->mFast = false;
+                            mState->mElapsed = 1000.f;
+                        }
+                    }
+                    else if (command.mThrowAction == DaggerThrowAction::ThrowOut)
+                    {
+                        if (mState->mThrowMode != DaggerItemState::ThrowMode::Out)
+                        {
+                            mState->mThrowMode = DaggerItemState::ThrowMode::Out;
+                            mState->mReverse = true;
+                            mState->mFast = false;
+                            mState->mElapsed = 0.f;
+                        }
+                    }
+                    continue;
+                }
+                mState->mThrowMode = DaggerItemState::ThrowMode::None;
                 // Preserve the visible item pose/clock for a repeated grip.
                 // The source server sometimes changes the right sequence ID
                 // for this request, but actual reference renders do not rewind
@@ -230,7 +292,7 @@ namespace
         DaggerItemController(SceneUtil::KeyframeController* track, DaggerItemState* state,
             std::shared_ptr<float> armTime, const SceneUtil::TextKeyMap& keys, std::string_view group,
             float start, float entry, float stop, float loopStart, float loopStop, bool right,
-            NifOsg::MatrixTransform* armFrame)
+            NifOsg::MatrixTransform* armFrame, float throwShiftScale = 1.f)
             : mTrack(track)
             , mArmFrame(armFrame)
             , mState(state)
@@ -241,6 +303,7 @@ namespace
             , mLoopStart(std::clamp(loopStart, start, stop))
             , mLoopStop(std::clamp(loopStop, start, stop))
             , mRight(right)
+            , mThrowShiftScale(throwShiftScale)
         {
             if (mState->mArmTime != mArmTime || mState->mPhaseStart != mStart)
             {
@@ -275,6 +338,26 @@ namespace
                 }
                 if (time >= start && time <= stop && key == prefix + "item " + side + "reset")
                     mCommands.push_back({ time, right, false, true });
+                if (right)
+                {
+                    if (key == prefix + "primitive right throw_in start")
+                        mThrowIn.mStart = time;
+                    else if (key == prefix + "primitive right throw_in stop")
+                        mThrowIn.mStop = time;
+                    else if (key == prefix + "primitive right throw_out start")
+                        mThrowOut.mStart = time;
+                    else if (key == prefix + "primitive right throw_out stop")
+                        mThrowOut.mStop = time;
+                    if (time >= start && time <= stop)
+                    {
+                        if (key == prefix + "item right throw_in")
+                            mCommands.push_back({ time, true, false, false, DaggerThrowAction::ThrowIn });
+                        else if (key == prefix + "item right throw_hold")
+                            mCommands.push_back({ time, true, false, false, DaggerThrowAction::ThrowHold });
+                        else if (key == prefix + "item right throw_out")
+                            mCommands.push_back({ time, true, false, false, DaggerThrowAction::ThrowOut });
+                    }
+                }
                 for (bool reverse : { false, true })
                 {
                     const std::string direction = reverse ? "reverse " : "forward ";
@@ -380,9 +463,29 @@ namespace
                 mState->mPendingArmTime.reset();
             }
             auto transform = mTrack->getCurrentTransformation(visitor);
-            const Primitive& primitive = mPrimitives[primitiveIndex(mState->mReverse, mState->mFast)];
+            if (mState->mThrowMode != DaggerItemState::ThrowMode::None && !hasThrowPrimitives())
+            {
+                // Left throw stance into an ordinary clip (e.g., jump attack, block, idle):
+                // cleanly restore standard handle grip instead of sticking at the blade point.
+                mState->mThrowMode = DaggerItemState::ThrowMode::None;
+                mState->mReverse = mRight;
+                mState->mFast = false;
+                mState->mElapsed = 1000.f;
+            }
+            const bool usingThrowPrimitive = mState->mThrowMode != DaggerItemState::ThrowMode::None && hasThrowPrimitives();
+            const Primitive& primitive = usingThrowPrimitive
+                ? (mState->mThrowMode == DaggerItemState::ThrowMode::In ? mThrowIn : mThrowOut)
+                : mPrimitives[primitiveIndex(mState->mReverse, mState->mFast)];
             mProbeTime->mTime = std::min(primitive.mStart + mState->mElapsed, primitive.mStop);
-            const auto item = mProbe->getCurrentTransformation(visitor);
+            auto item = mProbe->getCurrentTransformation(visitor);
+            if (usingThrowPrimitive && item.mRotation && item.mTranslation && std::abs(mThrowShiftScale - 1.f) > 1e-3f)
+            {
+                // Scale the authored blade-tip shift proportionally to the equipped dagger's actual blade length.
+                const osg::Matrix rotMat = osg::Matrix::rotate(*item.mRotation);
+                const osg::Vec3f hiltRotated = osg::Matrix::transform3x3(osg::Vec3f(0.f, -3.25f, 0.f), rotMat);
+                const osg::Vec3f tossOffset = *item.mTranslation + hiltRotated;
+                item.mTranslation = tossOffset * mThrowShiftScale - hiltRotated;
+            }
             if (mArmFrame && item.mRotation)
             {
                 // This inert sibling is keyed and blended with the anatomical
@@ -3507,11 +3610,13 @@ namespace MWRender
                                 if (frame != getNodeMap().end())
                                     armFrame = dynamic_cast<NifOsg::MatrixTransform*>(frame->second.get());
                             }
+                            const bool isRightWeapon = Misc::StringUtils::ciEqual(it->first, "Weapon Bone");
+                            const float throwShiftScale = isRightWeapon ? getBrutalRightDaggerThrowShiftScale() : 1.f;
                             osg::ref_ptr<DaggerItemController> itemController = new DaggerItemController(it->second,
                                 itemState, itemOwner.mTime, animsrc->getTextKeys(), itemOwner.mGroupname,
                                 itemOwner.mStartTime, itemEntry, itemOwner.mStopTime,
                                 itemOwner.mLoopStartTime, itemOwner.mLoopStopTime,
-                                Misc::StringUtils::ciEqual(it->first, "Weapon Bone"), armFrame);
+                                isRightWeapon, armFrame, throwShiftScale);
                             if (itemController->valid())
                             {
                                 bool stored = false;

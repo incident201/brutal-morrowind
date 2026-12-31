@@ -667,6 +667,7 @@ namespace MWRender
         void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);
         void setBrutalThrownDagger(VFS::Path::NormalizedView model, const osg::Matrixf& worldMatrix);
         void clearBrutalThrownDagger();
+        float getBrutalRightDaggerThrowShiftScale() const override;
         void setGroundFinisherStance(std::optional<float> pitch, float lowering)
         {
             mGroundFinisherPitch = pitch;
