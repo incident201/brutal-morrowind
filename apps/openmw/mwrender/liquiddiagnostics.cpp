@@ -62,7 +62,8 @@ namespace MWRender
             "limit,tracked,dislodged,caps,edge_cuts,passed_ml,pushes,carried_ml,item_queries,item_candidates,"
             "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
             "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml,skins,skin_ml,skin_bindings,"
-            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds,sleep_culls,bounds_culls,paths");
+            "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds,sleep_culls,bounds_culls,paths,resting_"
+            "parts,crowd_limit");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -217,7 +218,7 @@ namespace MWRender
                 water.marks, water.pending, water.attached, c.lost(Liquid::Loss::Mist), c.lost(Liquid::Loss::Budget),
                 c.lost(Liquid::Loss::Removed), c.lost(Liquid::Loss::Residue), s.coatings().size(), water.skins,
                 tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit, c.rebindings,
-                costs.sleepCulls, costs.boundsCulls, paths);
+                costs.sleepCulls, costs.boundsCulls, paths, costs.restingParts, costs.crowdLimit);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

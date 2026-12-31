@@ -6,10 +6,12 @@
 #include <osg/Geometry>
 #include <osg/Switch>
 #include <osg/TriangleFunctor>
+#include <osg/TriangleIndexFunctor>
 
 #include <components/esm/util.hpp>
 #include <components/misc/constants.hpp>
 #include <components/sceneutil/batchmaterial.hpp>
+#include <components/sceneutil/batchstream.hpp>
 #include <components/sceneutil/morphgeometry.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/riggeometry.hpp>
@@ -66,6 +68,27 @@ namespace MWRender
                 output->push_back({ transform(a), transform(b), transform(c) });
             }
         };
+        struct IndexedFaces
+        {
+            const Vec* vertices;
+            std::size_t vertexCount;
+            std::vector<Triangle>* output;
+            unsigned limit;
+            void operator()(unsigned a, unsigned b, unsigned c)
+            {
+                if (output->size() == limit || a >= vertexCount || b >= vertexCount || c >= vertexCount)
+                    return;
+                output->push_back({ vertices[a], vertices[b], vertices[c] });
+            }
+        };
+
+        const osg::BoundingBox& tightDrawableBounds(const osg::Drawable& drawable)
+        {
+            if (const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(&drawable))
+                if (const auto& tight = rig->getTightBoundingBox(); tight.valid())
+                    return tight;
+            return drawable.getBoundingBox();
+        }
     }
 
     LiquidTargets::LiquidTargets()
@@ -80,7 +103,9 @@ namespace MWRender
 
     void LiquidTargets::measure(BufferUsage& bytes) const
     {
-        bytes.add(false, mParts, mFaces, mBlocks, mHistory, mOldFaces, mOldBlocks, mPath);
+        bytes.add(false, mParts, mFaces, mBlocks, mHistory, mOldFaces, mOldBlocks, mVertexScratch, mSkinScratch, mPath);
+        for (const auto& entry : mResting)
+            bytes.add(false, entry.parts);
     }
 
     void LiquidTargets::forget()
@@ -89,7 +114,10 @@ namespace MWRender
         mOldFaces.clear();
         mOldBlocks.clear();
         for (auto& entry : mResting)
+        {
             entry.skeleton = nullptr;
+            entry.parts.clear();
+        }
     }
 
     void LiquidTargets::finishFrame()
@@ -184,7 +212,7 @@ namespace MWRender
                 Target target{ node, receiver(item), Surface::Prop, false };
                 prepare(target, costs);
                 for (auto& part : std::span(mParts).subspan(target.first, target.count))
-                    prepare(part, costs);
+                    prepare(target, part, costs);
                 if (costs.poseLimit == before && mFaces.size() > first)
                 {
                     mItems[mItemCount++] = item;
@@ -209,14 +237,16 @@ namespace MWRender
         }
         // Query a little beyond each reusable region so that a sleeve or
         // shield extending beyond a movement hull can be hit first.
-        const Vec reach = Vec(1, 1, 1) * (.75f * meter);
-        const osg::BoundingBox region(box._min - reach, box._max + reach);
+        const Vec pad = Vec(1, 1, 1) * (.45f * meter);
+        const Vec reach = Vec(1, 1, 1) * (.55f * meter);
+        const osg::BoundingBox region(box._min - pad, box._max + pad);
         mRegions[mRegionCount++] = region;
         bool truncated = false;
-        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 12> storage;
+        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 24> storage;
         const auto candidates = world.queryActorBounds(region._min - reach, region._max + reach, storage, truncated);
         ++costs.poseQueries;
         costs.poseLimit += truncated;
+        costs.crowdLimit += truncated;
         for (const auto& candidate : candidates)
         {
             const auto& actor = candidate.actor;
@@ -255,7 +285,7 @@ namespace MWRender
                 // This is a conservative culling hint only. The intersection
                 // still uses this frame's meshes, never a frozen collider.
                 if (last.skeleton.get() == skeleton && last.pose == skeleton->getPoseVersion()
-                    && last.cull == skeleton->getCullCacheVersion())
+                    && last.structure == skeleton->getStructureVersion() && last.cull == skeleton->getCullCacheVersion())
                 {
                     osg::Matrixd local;
                     node->computeLocalToWorldMatrix(local, nullptr);
@@ -286,7 +316,7 @@ namespace MWRender
         branch = (branch * 1000003u) ^ reinterpret_cast<std::uintptr_t>(&node);
         if (const auto* drawable = node.asDrawable())
         {
-            const auto& box = drawable->getBoundingBox();
+            const auto& box = tightDrawableBounds(*drawable);
             if (!box.valid() || (regions.actor && !regions.actor->isVisibleForIntersection(mPath)))
                 return;
             mParts.push_back({ drawable, matrix, SceneUtil::BatchStateUtil::transformBoundingBox(box, matrix), branch,
@@ -325,9 +355,37 @@ namespace MWRender
             mPath.pop_back();
     }
 
+    bool LiquidTargets::reuseParts(Target& target, LiquidCosts& costs)
+    {
+        // gather() matched the pose, structure, visibility revision and root matrix.
+        // Another body may have claimed this direct-mapped slot since then.
+        const auto& last = mResting[target.id % mResting.size()];
+        if (last.parts.empty() || last.parts.size() > maxParts - mParts.size()
+            || last.skeleton.get() != target.sleeping->getSkeleton())
+            return false;
+        for (std::size_t i = 0; i < last.parts.size(); ++i)
+        {
+            const auto& part = last.parts[i];
+            const auto* node = part.source.get();
+            if (!node || !node->getNumParents() || node->getNodeMask() != part.mask
+                || tightDrawableBounds(*node) != part.local)
+            {
+                mParts.resize(target.first);
+                return false;
+            }
+            mParts.push_back({ node, part.matrix, part.bounds, part.key, 0, 0, 0, 0, 0, static_cast<int>(i) });
+        }
+        target.count = mParts.size() - target.first;
+        target.prepared = true;
+        costs.restingParts += target.count;
+        return true;
+    }
+
     void LiquidTargets::prepare(Target& target, LiquidCosts& costs)
     {
         target.first = mParts.size();
+        if (target.sleeping && target.bounds.valid() && reuseParts(target, costs))
+            return;
         const unsigned before = costs.poseLimit;
         visit(*target.root, osg::Matrixd::identity(), costs, LiquidRegions(target.split));
         target.count = mParts.size() - target.first;
@@ -341,22 +399,36 @@ namespace MWRender
             const auto* skeleton = target.sleeping->getSkeleton();
             last.skeleton = skeleton;
             last.pose = skeleton->getPoseVersion();
+            last.structure = skeleton->getStructureVersion();
             last.cull = skeleton->getCullCacheVersion();
             last.matrix.makeIdentity();
             target.root->asTransform()->computeLocalToWorldMatrix(last.matrix, nullptr);
             last.bounds = target.bounds;
+            last.parts.clear();
+            if (target.count <= maxRestingParts && !skeleton->getActive())
+            {
+                last.parts.reserve(target.count);
+                auto parts = std::span(mParts).subspan(target.first, target.count);
+                for (std::size_t i = 0; i < parts.size(); ++i)
+                {
+                    auto& part = parts[i];
+                    part.restingIndex = static_cast<int>(i);
+                    last.parts.push_back({ part.drawable, part.matrix, part.bounds,
+                        tightDrawableBounds(*part.drawable), part.key, part.drawable->getNodeMask() });
+                }
+            }
         }
     }
 
-    void LiquidTargets::prepare(Part& part, LiquidCosts& costs)
+    void LiquidTargets::prepare(Target& target, Part& part, LiquidCosts& costs)
     {
         const auto* drawable = part.drawable;
         part.drawable = nullptr;
-        const auto* geometry = drawable->asGeometry();
-        if (const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(drawable))
-            geometry = rig->getSourceGeometry().get();
-        else if (const auto* morph = dynamic_cast<const SceneUtil::MorphGeometry*>(drawable))
-            geometry = morph->getLastMorphedGeometry();
+        const auto* rig = dynamic_cast<const SceneUtil::RigGeometry*>(drawable);
+        const auto* morph = !rig ? dynamic_cast<const SceneUtil::MorphGeometry*>(drawable) : nullptr;
+        const auto* geometry = rig ? rig->getSourceGeometry().get()
+            : morph                ? morph->getLastMorphedGeometry()
+                                   : drawable->asGeometry();
         if (!geometry)
             return;
         unsigned remaining = maxFaces - mFaces.size();
@@ -375,14 +447,60 @@ namespace MWRender
             }
             remaining -= upper;
         }
-        // PrimitiveFunctor follows the rendered skin and morph buffers. A
-        // source mesh's bind-pose vertex array is not a valid contact surface.
-        osg::TriangleFunctor<Faces> sink;
-        sink.output = &mFaces;
-        sink.limit = maxFaces;
-        sink.rotationScale = part.matrix;
         part.first = mFaces.size();
-        drawable->accept(sink);
+        bool gathered = false;
+        if (rig || morph || drawable->asGeometry())
+        {
+            const osg::Vec3f* vertsPtr = nullptr;
+            std::size_t vertCount = 0;
+            osg::Matrixf localToRig;
+            SceneUtil::BatchReadGuard guard;
+            bool ok = false;
+            if (rig)
+                ok = rig->readSkinnedPositions(vertsPtr, vertCount, localToRig, mSkinScratch, guard);
+            else if (const auto* arr = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
+                arr && !arr->empty())
+            {
+                vertsPtr = arr->asVector().data();
+                vertCount = arr->size();
+                ok = true;
+            }
+            if (ok && vertsPtr && vertCount)
+            {
+                mVertexScratch.resize(vertCount);
+                if (localToRig.isIdentity())
+                {
+                    const osg::Matrixf rotScale(part.matrix);
+                    for (std::size_t i = 0; i < vertCount; ++i)
+                        mVertexScratch[i] = osg::Matrixf::transform3x3(vertsPtr[i], rotScale);
+                }
+                else
+                {
+                    osg::Matrixf rotOnly(part.matrix);
+                    rotOnly.setTrans(0.f, 0.f, 0.f);
+                    const osg::Matrixf combined = localToRig * rotOnly;
+                    for (std::size_t i = 0; i < vertCount; ++i)
+                        mVertexScratch[i] = vertsPtr[i] * combined;
+                }
+                osg::TriangleIndexFunctor<IndexedFaces> sink;
+                sink.vertices = mVertexScratch.data();
+                sink.vertexCount = vertCount;
+                sink.output = &mFaces;
+                sink.limit = maxFaces;
+                geometry->accept(sink);
+                gathered = true;
+            }
+        }
+        if (!gathered)
+        {
+            // PrimitiveFunctor follows the rendered skin and morph buffers. A
+            // source mesh's bind-pose vertex array is not a valid contact surface.
+            osg::TriangleFunctor<Faces> sink;
+            sink.output = &mFaces;
+            sink.limit = maxFaces;
+            sink.rotationScale = part.matrix;
+            drawable->accept(sink);
+        }
         part.count = mFaces.size() - part.first;
         part.firstBlock = mBlocks.size();
         appendBlockBounds(std::span(mFaces).subspan(part.first), mBlocks);
@@ -396,6 +514,14 @@ namespace MWRender
                 local.expandBy(block);
             const auto origin = part.matrix.getTrans();
             part.bounds.set(Vec(origin + local._min), Vec(origin + local._max));
+            if (target.sleeping && part.restingIndex >= 0)
+            {
+                auto& last = mResting[target.id % mResting.size()];
+                const auto index = static_cast<std::size_t>(part.restingIndex);
+                if (last.skeleton.get() == target.sleeping->getSkeleton() && index < last.parts.size()
+                    && last.parts[index].source.get() == drawable)
+                    last.parts[index].bounds = part.bounds;
+            }
         }
         costs.poseFaces += part.count;
     }
@@ -427,9 +553,11 @@ namespace MWRender
             if ((target.player && ignorePlayer) || (target.type == Surface::Prop && !moving)
                 || std::ranges::find(sweep.ignored, target.id) != sweep.ignored.end())
                 continue;
+            const bool resting = target.sleeping != nullptr;
+            const auto& queryBox = resting ? narrow : box;
             if (!target.prepared)
             {
-                if (target.bounds.valid() && !target.bounds.intersects(box))
+                if (target.bounds.valid() && !target.bounds.intersects(queryBox))
                 {
                     ++costs.sleepCulls;
                     continue;
@@ -437,24 +565,24 @@ namespace MWRender
                 // A post-simulation ragdoll can lie outside an old skeletal
                 // cull bound. Always derive its extent from the posed pieces.
                 if (target.type != Surface::Ragdoll && target.root->isCullingActive()
-                    && !near(target.root->getBound(), box))
+                    && !near(target.root->getBound(), queryBox))
                     continue;
                 prepare(target, costs);
             }
-            if (!target.bounds.intersects(box))
+            if (!target.bounds.intersects(queryBox))
                 continue;
             for (auto& part : std::span(mParts).subspan(target.first, target.count))
             {
-                if (!box.intersects(part.bounds))
+                if (!queryBox.intersects(part.bounds))
                     continue;
                 if (part.drawable)
-                    prepare(part, costs);
+                    prepare(target, part, costs);
                 else
                     ++costs.poseReused;
                 if (!part.count)
                     continue;
                 auto previous = mHistory.end();
-                if (moving)
+                if (moving && !resting)
                 {
                     part.tracked = true;
                     previous = std::ranges::find_if(mHistory, [&](const Previous& p) {

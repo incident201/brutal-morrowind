@@ -20,8 +20,8 @@ namespace MWRender
     struct LiquidRegions;
     struct LiquidCosts;
 
-    // All nodes and world handles are borrowed inside one update. Only a
-    // bounded copy of near-field triangles and weak resting bounds survive.
+    // All nodes and world handles are borrowed inside one update. Only
+    // bounded copies of near-field triangles and weak resting parts survive.
     class LiquidTargets
     {
     public:
@@ -37,12 +37,23 @@ namespace MWRender
             LiquidCosts& costs);
 
     private:
+        // Cache only the scene traversal of an intact sleeping model.
+        // Narrow-phase queries always read live geometry and its vertices.
+        struct RestingPart
+        {
+            osg::observer_ptr<const osg::Drawable> source;
+            osg::Matrixd matrix;
+            osg::BoundingBox bounds, local;
+            std::uintptr_t key;
+            osg::Node::NodeMask mask;
+        };
         struct RestingBounds
         {
             osg::observer_ptr<const osg::Node> skeleton;
             osg::Matrixd matrix;
-            unsigned pose = 0, cull = 0;
+            unsigned pose = 0, structure = 0, cull = 0;
             osg::BoundingBox bounds;
+            std::vector<RestingPart> parts;
         };
         struct Target
         {
@@ -65,6 +76,7 @@ namespace MWRender
             unsigned region;
             unsigned first = 0, count = 0;
             unsigned firstBlock = 0, blockCount = 0;
+            int restingIndex = -1;
             bool tracked = false;
         };
         struct Previous
@@ -75,10 +87,10 @@ namespace MWRender
             unsigned first, count, firstBlock, blockCount;
             osg::BoundingBox bounds;
         };
-        static constexpr unsigned maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
+        static constexpr unsigned maxRestingParts = 64, maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
         std::array<osg::BoundingBox, 16> mRegions;
         std::array<Target, 48> mTargets;
-        std::array<RestingBounds, 64> mResting;
+        std::array<RestingBounds, 128> mResting;
         std::array<osg::BoundingBox, 8> mItemRegions;
         std::array<MWWorld::ConstPtr, maxItems> mItems;
         unsigned mItemRegionCount = 0, mItemCount = 0;
@@ -89,14 +101,17 @@ namespace MWRender
         std::vector<Previous> mHistory;
         std::vector<Liquid::Triangle> mOldFaces;
         std::vector<osg::BoundingBox> mOldBlocks;
+        std::vector<Liquid::Vec> mVertexScratch;
+        std::vector<osg::Vec3f> mSkinScratch;
         osg::NodePath mPath;
 
         void gather(const MWPhysics::RayCastingInterface& world, const MWWorld::Ptr& player,
             const osg::BoundingBox& box, LiquidCosts& costs);
         void visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs, const LiquidRegions& regions,
             std::uintptr_t branch = 0);
+        bool reuseParts(Target& target, LiquidCosts& costs);
         void prepare(Target& target, LiquidCosts& costs);
-        void prepare(Part& part, LiquidCosts& costs);
+        void prepare(Target& target, Part& part, LiquidCosts& costs);
     };
 }
 #endif

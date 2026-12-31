@@ -485,7 +485,7 @@ namespace MWPhysics
                 return layer == ObjectLayers::ACTOR || layer == ObjectLayers::RAGDOLL;
             }
         };
-        constexpr std::size_t bodyBudget = 96;
+        constexpr std::size_t bodyBudget = 384;
         struct Candidates final : JPH::CollideShapeBodyCollector
         {
             std::array<JPH::BodyID, bodyBudget> ids;

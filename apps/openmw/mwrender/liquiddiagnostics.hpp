@@ -23,7 +23,7 @@ namespace MWRender
         unsigned probes = 0, meshLimits = 0, jointRays = 0;
         unsigned poseQueries = 0, poseReused = 0, poseHits = 0, poseFaces = 0, poseLimit = 0;
         unsigned poseNodes = 0, poseChecks = 0, poseCandidates = 0;
-        unsigned sleepCulls = 0, boundsCulls = 0;
+        unsigned sleepCulls = 0, boundsCulls = 0, restingParts = 0, crowdLimit = 0;
         unsigned itemQueries = 0, itemCandidates = 0, movingParts = 0, impulses = 0, impulseErrors = 0;
         double poseMs = 0;
     };
