@@ -690,4 +690,77 @@ namespace
         EXPECT_NEAR(s.counters().dispersed, e.volume, .001);
     }
 
+    TEST(LiquidBoundary, GrowingPoolFindsAnEdgeAfterAnEarlyTangentialFilm)
+    {
+        for (bool solid : { false, true })
+        {
+            Course scene;
+            scene.face(-1, 0, 0, 0);
+            if (solid)
+                scene.face(0, 0, 0, -.8f);
+            scene.face(-1, -.8f, 1, -.8f, 2);
+            Simulation s;
+            s.options.secondary = false;
+            Projection projection;
+            auto e = scene.spill(-.22f, 0);
+            e.velocity += Vec(-5, 0, 0) * meter;
+            e.volume = 12;
+            const auto first = s.emit(e);
+            for (int i = 0; i < 100; ++i)
+            {
+                tick(s, scene, 1.f / 60, &projection);
+                s.beginFrame();
+            }
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto& p = s.patches().front();
+            ASSERT_GT(p.count, 0u);
+            EXPECT_LT(p.end().x(), e.target.point.x());
+            ASSERT_EQ(p.turns, 0u);
+            ASSERT_EQ(s.counters().drips, 0u);
+            const auto originalCount = p.count;
+            unsigned searches = 0;
+            for (int i = 0; i < 300; ++i)
+            {
+                if (i < 110)
+                    s.emit(e);
+                tick(s, scene, 1.f / 60, &projection);
+                searches += s.counters().support;
+                s.beginFrame();
+            }
+            EXPECT_LT(searches, 400u);
+            ASSERT_EQ(s.patches().front().emission, first);
+            EXPECT_GT(p.size, .26f * meter);
+            if (!solid)
+            {
+                ASSERT_GT(s.counters().drips, 0u);
+                EXPECT_NEAR(p.outlet.lip.point.x(), 0, .001f * meter);
+            }
+            else
+            {
+                ASSERT_GT(p.turns, 0u);
+                EXPECT_LT(p.end().z(), -.12f * meter);
+                EXPECT_EQ(s.counters().drips, 0u);
+                projection.resume(s);
+                for (int i = 0; i < 5; ++i)
+                {
+                    tick(s, scene, .01f, &projection);
+                    s.beginFrame();
+                }
+                // Restoring decals may not draw a line diagonally through
+                // the corner from the old in-plane trail to the new side.
+                unsigned side = 0;
+                for (const auto& d : projection.decals())
+                {
+                    if (d.wetting.index <= originalCount)
+                        continue;
+                    ++side;
+                    EXPECT_NEAR(d.wetting.from.x(), 0, .02f);
+                    EXPECT_NEAR(d.wetting.spot.point.x(), 0, .02f);
+                    EXPECT_LT(d.halfLength, .04f * meter);
+                }
+                EXPECT_GT(side, 0u);
+            }
+        }
+    }
+
 }

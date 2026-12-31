@@ -241,12 +241,17 @@ namespace Liquid
             const bool folded = p.fold.surface != Surface::None;
             if (folded)
                 queue(p.foldedSpot());
-            Vec from = folded ? p.fold.point : p.point;
-            double start = p.arrival;
+            Vec from = p.point;
+            double start = p.birth;
             for (unsigned i = 0; i < p.count; ++i)
             {
                 if (mPending.size() == Limits::projections)
                     return;
+                if (folded && i == p.foldStart)
+                {
+                    from = p.fold.point;
+                    start = p.arrival;
+                }
                 const auto& t = p.trail[i];
                 WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
                     p.seed, start, t.wetted, 0, t.size };
@@ -689,7 +694,8 @@ namespace Liquid
         decal.revision = ++mRevision;
         if (e.index > 1)
             for (auto it = mDecals.rbegin(); it != mDecals.rend(); ++it)
-                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1)
+                if (it->wetting.spot.id == spot.id && it->wetting.index == e.index - 1
+                    && it->wetting.spot.point == e.from)
                 {
                     Vec join = it->axis + axis;
                     const bool crease = it->normal * decal.normal < .965f;

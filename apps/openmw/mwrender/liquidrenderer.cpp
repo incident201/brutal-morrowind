@@ -905,6 +905,11 @@ namespace MWRender
                     previous = origin;
                     for (unsigned i = 0; i < p.count; ++i)
                     {
+                        if (i == p.foldStart && p.fold.surface != Surface::None)
+                        {
+                            previous = p.fold.point + p.fold.normal * .32f;
+                            line(origin, previous, color(p.arrival));
+                        }
                         const auto& sample = p.trail[i];
                         const Vec next = sample.point + sample.normal * .32f;
                         Vec width = (next - previous) ^ sample.normal;

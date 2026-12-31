@@ -46,14 +46,21 @@ namespace Liquid
             p.mobile = 0;
         }
 
+        void supply(SurfacePatch& p)
+        {
+            const auto& m = *p.material;
+            const float share = .46f * (1.f - .55f * m.adhesion);
+            const float available = float(p.volume) * share;
+            p.reach = meter * std::min(m.flowLength, .145f * std::cbrt(available));
+            p.mobile = p.reach > p.distance ? available * (1 - p.distance / p.reach) : 0;
+        }
+
         void startFlow(SurfacePatch& p, const Contact& hit)
         {
             p.head = p;
             p.arrival = p.birth;
             const auto& m = *p.material;
-            const float share = .46f * (1.f - .55f * m.adhesion);
-            p.mobile = float(p.volume) * share;
-            p.reach = meter * std::min(m.flowLength, .145f * std::cbrt(p.mobile));
+            supply(p);
             p.velocity
                 = limited(tangent(hit.velocity, p.normal) * (.105f * (1.f - .7f * m.viscosity)), meter * m.flowSpeed);
             p.stop = FlowStop::Moving;
@@ -242,7 +249,7 @@ namespace Liquid
         p.mobile -= moved;
         p.distance += length;
         mCounters.transferred += moved;
-        const double last = p.count ? p.trail[p.count - 1].wetted : p.arrival;
+        const double last = p.count > p.foldStart ? p.trail[p.count - 1].wetted : p.arrival;
         p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
         p.head = next;
         WetSpot spot{ next, p.id, p.emission, p.material, p.layer, p.seed, last, mTime, moved, width };
@@ -253,7 +260,7 @@ namespace Liquid
     void Simulation::flow(const Scene& scene, SurfacePatch& p, float dt)
     {
         const auto& m = *p.material;
-        const float age = std::max(0.f, float(mTime - p.birth));
+        const float age = std::max(0.f, float(mTime - p.arrival));
         const float remaining = p.reach - p.distance;
         if (!options.collision || age >= std::min(maxFlowSeconds, m.dryTime) || p.mobile <= .01f || remaining < .05f)
         {
@@ -320,8 +327,9 @@ namespace Liquid
             const float full = std::clamp(p.size * .26f, .01f * meter, .067f * meter);
             const float drained = full * std::lerp(.18f, 1.f, left * left * (3.f - 2.f * left));
             const float spread = std::lerp(flat, drained, std::min(1.f, 2.f * grade * grade * m.gravity));
-            const float width = p.count ? std::max(spread, .7f * p.trail[p.count - 1].size) : spread;
-            const Vec& previous = p.count ? p.trail[p.count - 1].normal : p.normal;
+            const bool continuing = p.count > p.foldStart;
+            const float width = continuing ? std::max(spread, .7f * p.trail[p.count - 1].size) : spread;
+            const Vec& previous = continuing ? p.trail[p.count - 1].normal : p.normal;
             const auto reason
                 = supported(scene, p.head, from + movement, next, width, previous * p.head.normal < .985f);
             if (reason != FlowStop::Moving)
@@ -411,8 +419,19 @@ namespace Liquid
         mBeads.clear();
         for (auto& p : mPatches)
         {
-            if (p.stop == FlowStop::Moving && !p.count && !p.turns && p.size > p.searched * 1.3f)
-                spread(scene, p);
+            if (!p.turns && p.size > p.searched * 1.3f)
+            {
+                // A stream's first parcels can move away from the lip.
+                // Recheck the root only on substantial growth and while its
+                // footprint still contains the short in-plane trail.
+                const bool growing = p.searched > 0 && p.normal.z() > .975f && p.surface != Surface::Terrain
+                    && p.material->flowSpeed > 0 && p.distance < .75f * p.size
+                    && (p.stop == FlowStop::Moving || p.stop == FlowStop::Rest || p.stop == FlowStop::Spent);
+                if (growing)
+                    supply(p);
+                if (growing || (p.stop == FlowStop::Moving && !p.count))
+                    spread(scene, p);
+            }
             if (p.stop == FlowStop::Moving)
                 flow(scene, p, dt);
             if (p.outlet.pending > 0)

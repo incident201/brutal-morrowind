@@ -304,7 +304,9 @@ namespace Liquid
         Wetting foldedSpot(bool refresh = false) const;
         Vec velocity, displacement;
         float mobile = 0, distance = 0, reach = 0;
-        unsigned count = 0, turns = 0;
+        // A growing pool can reach the crease after a short lateral
+        // trail. Subsequent samples start at the fold, not that trail.
+        unsigned count = 0, turns = 0, foldStart = 0;
         FlowStop stop = FlowStop::Rest;
         std::array<FlowSample, Limits::samples> trail;
         const Vec& end() const { return head.point; }

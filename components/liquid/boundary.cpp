@@ -105,8 +105,8 @@ namespace Liquid
         p.searched = p.size;
         const auto& m = *p.material;
         const bool level = p.normal.z() > .975f;
-        if (!options.collision || m.gravity <= 0 || p.volume < 6 || (level && p.surface == Surface::Terrain)
-            || (!level && std::abs(p.normal.z()) > .15f))
+        if (!options.collision || m.gravity <= 0 || p.volume < 6 || p.mobile < .25f
+            || (level && p.surface == Surface::Terrain) || (!level && std::abs(p.normal.z()) > .15f))
             return;
 
         const float reach = std::min(.89f * p.size, .66f * p.reach);
@@ -147,11 +147,13 @@ namespace Liquid
             // Match the footprint growth interval. The part inside the
             // pool has no independent strip or second volume of liquid.
             const float progress = std::clamp(distance / p.size, 0.f, 1.f);
-            p.arrival = p.birth + (.135f + .49f * m.viscosity) * progress;
+            p.arrival = std::max(mTime, p.birth + (.135f + .49f * m.viscosity) * progress);
             p.fold = joint->face;
+            p.foldStart = p.count;
             p.head = p.fold;
-            p.distance = distance;
-            const float moved = p.mobile * (distance / p.reach);
+            p.stop = FlowStop::Moving;
+            const float moved = p.mobile * std::max(0.f, distance - p.distance) / (p.reach - p.distance);
+            p.distance = std::max(p.distance, distance);
             mCounters.transferred += moved;
             p.mobile -= moved;
             const Vec impulse = direction * (m.flowSpeed * meter * .54f);
@@ -167,7 +169,7 @@ namespace Liquid
     bool Simulation::openEdge(const Scene& scene, SurfacePatch& p, const Vec& direction, float reach, float width)
     {
         const auto& m = *p.material;
-        const Hit& face = p.head;
+        const Hit& face = width > 0 ? p.head : static_cast<const Hit&>(p);
         if (m.gravity <= 0 || p.mobile < .5f || face.normal.z() < -.12f || direction.z() > .2f
             || !scene.active(face.point + direction * reach))
             return false;
@@ -200,7 +202,7 @@ namespace Liquid
         if (outward.normalize() < .1f)
             return false;
         const float span = (lip.point - face.point).length();
-        if (span >= p.reach - p.distance)
+        if (span >= (width > 0 ? p.reach - p.distance : p.reach))
             return false;
         if (width > 0 && span > .025f)
             advanceFilm(p, lip, span, width);
