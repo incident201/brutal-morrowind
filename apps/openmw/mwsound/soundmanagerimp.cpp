@@ -186,6 +186,7 @@ namespace MWSound
                 { "Brutal Backstab Voice Female", "backstab_voice_female", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
                 { "Brutal Backstab Voice Orc", "backstab_voice_orc", 2, { .85f, 1.f }, { .96f, 1.04f }, "Health Damage" },
                 // Adrenaline combat finishers: sword impale gasps and dual-dagger throw/impact.
+                { "Brutal Dagger Throw Ready", "dagger_throw_ready", 1, { .85f, 1.f }, { .96f, 1.04f }, "Weapon Swish" },
                 { "Brutal Dagger Throw", "dagger_throw", 3, { .85f, 1.f }, { .96f, 1.04f }, "Weapon Swish" },
                 { "Brutal Dagger Throw Hit", "dagger_throw_hit", 3, { .9f, 1.f }, { .95f, 1.05f }, "Health Damage" },
                 { "Brutal Impale Voice Male", "impale_voice_male", 2, { .9f, 1.f }, { .96f, 1.04f }, "Health Damage" },
