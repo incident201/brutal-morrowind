@@ -591,9 +591,11 @@ namespace MWRender
                     return all[i];
                 return i < firstCap ? beads[i - all.size()] : caps[i - firstCap]->drop;
             };
-            const auto coverage = [&](unsigned i) {
-                return i < firstCap ? std::min(1.f, 2.f - connections[i]) : caps[i - firstCap]->coverage;
+            const auto size = [&](const Drop& d) {
+                return d.kind == Kind::Stream && sim.options.surface ? d.size * std::clamp(.59f + d.age, .59f, 1.f)
+                                                                     : d.size;
             };
+            std::array<float, Limits::drops> opacity;
             float largest = 0;
             const auto count = std::min<std::size_t>(firstCap + capCount, Limits::drops);
             for (unsigned i = 0; i < count; ++i)
@@ -602,7 +604,13 @@ namespace MWRender
                 const float z = view.depth(d.position);
                 const float extent
                     = d.size * (drops.instanced ? 1.85f * std::max(d.stretch, 1.f / std::sqrt(d.stretch)) : 7.f);
-                if (z > view.nearClip && connections[i] < 2.f && view.intersects(d.position, extent))
+                if (z <= view.nearClip || connections[i] >= 2.f || !view.intersects(d.position, extent))
+                    continue;
+                const float coverage
+                    = i < firstCap ? std::min(1.f, 2.f - connections[i]) : caps[i - firstCap]->coverage;
+                opacity[i] = d.material->opacity * std::min(1.f, (d.material->lifetime - d.age) * 9.f)
+                    * nearFade(view, z, d.size) * coverage;
+                if (opacity[i] > 0)
                     ordered.push_back({ z, i });
             }
             std::sort(ordered.begin(), ordered.end(), backToFront);
@@ -614,35 +622,27 @@ namespace MWRender
                 for (auto it = ordered.rbegin(); it != ordered.rend(); ++it)
                 {
                     const auto& d = sample(it->index);
-                    const float radius = view.pixels(d.size, it->depth);
-                    const float width = radius / std::sqrt(d.stretch);
-                    const float length = radius * d.stretch;
-                    const float alpha = d.material->opacity * coverage(it->index);
-                    if (it->index >= firstCap && length <= 10.f)
-                        continue;
-                    transmit[it->index] = lenses.claim(width, std::max(width, length), alpha);
+                    if (d.material->opacity < .99f)
+                        transmit[it->index]
+                            = lenses.claimDrop(view.pixels(size(d), it->depth), d.stretch, opacity[it->index]);
                 }
             }
             for (const auto& entry : ordered)
             {
                 const auto& d = sample(entry.index);
                 const auto& m = *d.material;
-                const float fade = std::min(1.f, (m.lifetime - d.age) * 9.f) * nearFade(view, entry.depth, d.size)
-                    * coverage(entry.index);
                 stats.caps += entry.index >= firstCap;
-                const bool stream = d.kind == Kind::Stream && sim.options.surface;
-                const float scale = stream ? std::clamp(.59f + d.age, .59f, 1.f) : 1.f;
-                const float size = d.size * scale;
+                const float radius = size(d);
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
-                largest = std::max(largest, view.pixels(size * thickness, entry.depth));
+                largest = std::max(largest, view.pixels(radius * thickness, entry.depth));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
                 // Stretch is positive. Its sign on the GPU selects the lens
                 // path without an extra attribute or a second draw.
                 const osg::Vec4f axis = drops.instanced
                     ? osg::Vec4f(d.axis, transmit[entry.index] ? d.stretch : -d.stretch)
                     : osg::Vec4f(Vec(d.velocity), .06f / meter);
-                drops.instance(d.position, size, osg::Vec4f(m.color, m.opacity * fade), axis,
-                    optics(sim, m, d.layer, d.age, phase), size * (drops.instanced ? thickness * 1.85f : 7.f));
+                drops.instance(d.position, radius, osg::Vec4f(m.color, opacity[entry.index]), axis,
+                    optics(sim, m, d.layer, d.age, phase), radius * (drops.instanced ? thickness * 1.85f : 7.f));
             }
             stats.drops = ordered.size();
             drops.selectSphere(largest, level);

@@ -35,6 +35,17 @@ namespace
         EXPECT_FALSE(view.intersects(eye + Vec(-100, 0, -60), 1));
     }
 
+    TEST(LiquidView, AThinOpticalPathDoesNotReserveTheWideFace)
+    {
+        LensBudget lenses(Options{});
+        EXPECT_FALSE(lenses.claimDrop(15, .55f, .68f));
+        EXPECT_FALSE(lenses.claimDrop(15, 3, .68f));
+        EXPECT_EQ(lenses.coverage(), 0);
+        EXPECT_TRUE(lenses.claimDrop(24, .5f, .68f));
+        EXPECT_TRUE(lenses.claimDrop(15, 1, .68f));
+        EXPECT_NEAR(lenses.coverage(), (24 * 24 * 2 + 15 * 15) * 3.14159265, .001);
+    }
+
     TEST(LiquidView, ScreenBudgetRejectsSmallAndRedundantLenses)
     {
         Options opts;

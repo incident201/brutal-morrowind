@@ -1,5 +1,6 @@
 #include "visibility.hpp"
 
+#include <cmath>
 #include <numbers>
 
 namespace Liquid
@@ -42,6 +43,15 @@ namespace Liquid
                 ? 0.f
                 : Limits::lensPixels * (options.quality == Quality::Medium ? .5f : 1.f))
     {
+    }
+
+    bool LensBudget::claimDrop(float radius, float stretch, float opacity)
+    {
+        const float width = radius / std::sqrt(stretch);
+        const float length = radius * stretch;
+        // The shader uses the shorter optical path, but looking along
+        // the axis of a flattened drop can expose the whole wide face.
+        return length > 10.f && claim(width, std::max(width, length), opacity);
     }
 
     bool LensBudget::claim(float minor, float major, float opacity)

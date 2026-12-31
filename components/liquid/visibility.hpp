@@ -35,6 +35,7 @@ namespace Liquid
     public:
         explicit LensBudget(const Options& options);
         bool claim(float minor, float major, float opacity);
+        bool claimDrop(float radius, float stretch, float opacity);
         unsigned count() const { return mCount; }
         float coverage() const { return mCoverage; }
         unsigned skipped() const { return mSkipped; }
