@@ -388,8 +388,6 @@ namespace MWRender
         bool mDeferActiveGroupReset = false;
         bool mDeferredActiveGroupReset = false;
 
-        const NodeMap& getNodeMap() const;
-
         /* Sets the appropriate animations on the bone groups based on priority by finding
          * the highest priority AnimationStates and linking the appropriate controllers stored
          * in the AnimationState to the corresponding nodes.
@@ -797,6 +795,7 @@ namespace MWRender
         float getAlpha() const { return std::min(mActorFade, mAlpha); }
 
         SceneUtil::Skeleton* getSkeleton() const { return mSkeleton; }
+        const NodeMap& getNodeMap() const;
         bool hasGlowUpdater() const;
         bool hasAnimSources() const { return !mAnimSources.empty(); }
         virtual void setPitchFactor(float factor) {}

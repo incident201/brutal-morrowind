@@ -30,6 +30,7 @@
 #include <utility>
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loadnpc.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm/records.hpp>
@@ -684,11 +685,11 @@ namespace MWMechanics
     bool CharacterController::isValidBackstabTarget(const MWWorld::Ptr& target, bool maintain) const
     {
         if (target.isEmpty() || !target.isInCell() || !target.getRefData().isEnabled()
-            || !target.getClass().isNpc() || target == mPtr)
+            || !target.getClass().isActor() || target == mPtr)
             return false;
         const auto& stats = target.getClass().getCreatureStats(target);
-        const auto& npcStats = target.getClass().getNpcStats(target);
-        if (stats.isDead() || stats.getHealth().getCurrent() <= 0.f || npcStats.isWerewolf()
+        const bool isWerewolf = target.getClass().isNpc() && target.getClass().getNpcStats(target).isWerewolf();
+        if (stats.isDead() || stats.getHealth().getCurrent() <= 0.f || isWerewolf
             || stats.getKnockedDown() || stats.inPairedAnimation() || !stats.mBrutalClinchOpponent.ptrOrEmpty().isEmpty()
             || stats.mBrutalBackstabVictim || stats.mBrutalAdrenalineFinisherVictim)
             return false;
@@ -697,8 +698,9 @@ namespace MWMechanics
 
         const auto world = MWBase::Environment::get().getWorld();
         const auto* animation = world->getAnimation(target);
-        if (!animation || !animation->hasAnimation(sBackstabVictim) || !world->isOnGround(target)
-            || world->isSwimming(target) || world->isFlying(target) || world->isNpcGroundedRagdoll(target))
+        if (!animation || !animation->hasAnimation(sBackstabVictim) || !animation->getBoneWorldMatrix("Bip01 Neck")
+            || !world->isOnGround(target) || world->isSwimming(target) || world->isFlying(target)
+            || world->isNpcGroundedRagdoll(target))
             return false;
 
         const auto& playerPosData = mPtr.getRefData().getPosition();
@@ -838,7 +840,7 @@ namespace MWMechanics
             const osg::Vec3f towardNeck = osg::Vec3f(neck->getTrans()) - getMeleeAim(mPtr).first;
             mBackstab.mNeckPitch = std::clamp(
                 -std::atan2(towardNeck.z(), std::hypot(towardNeck.x(), towardNeck.y())), -.55f, .35f);
-            mBackstab.mEyeLift = std::clamp(towardNeck.z() - 2.f, -8.f, 32.f);
+            mBackstab.mEyeLift = std::clamp(towardNeck.z() - 2.f, -16.f, 32.f);
         }
         mBackstab.mTotalDamage = totalDamage;
         mBackstab.mDealtDamage = 0.f;
@@ -950,7 +952,7 @@ namespace MWMechanics
         if (mBackstab.mPhase != BrutalBackstabPhase::Executing)
             return;
         const MWWorld::Ptr victim = mBackstab.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isActor())
             return;
         auto& victimStats = victim.getClass().getCreatureStats(victim);
         if (victimStats.isDead())
@@ -965,16 +967,25 @@ namespace MWMechanics
 
             if (step == 2)
             {
-                const ESM::NPC* npc = victim.get<ESM::NPC>()->mBase;
-                const std::string race = Misc::StringUtils::lowerCase(npc->mRace.getRefIdString());
-                const char* voiceId = "Brutal Backstab Voice Male";
-                if (race == "orc")
-                    voiceId = "Brutal Backstab Voice Orc";
-                else if (!npc->isMale())
-                    voiceId = "Brutal Backstab Voice Female";
-                else if ((victim.getCellRef().getRefNum().mIndex & 1u) != 0)
-                    voiceId = "Brutal Backstab Voice Male B";
-                sndMgr->playSound3D(victim, ESM::RefId::stringRefId(voiceId), 1.f, 1.f, MWSound::Type::Voice);
+                if (victim.getClass().isNpc())
+                {
+                    const ESM::NPC* npc = victim.get<ESM::NPC>()->mBase;
+                    const std::string race = Misc::StringUtils::lowerCase(npc->mRace.getRefIdString());
+                    const char* voiceId = "Brutal Backstab Voice Male";
+                    if (race == "orc")
+                        voiceId = "Brutal Backstab Voice Orc";
+                    else if (!npc->isMale())
+                        voiceId = "Brutal Backstab Voice Female";
+                    else if ((victim.getCellRef().getRefNum().mIndex & 1u) != 0)
+                        voiceId = "Brutal Backstab Voice Male B";
+                    sndMgr->playSound3D(victim, ESM::RefId::stringRefId(voiceId), 1.f, 1.f, MWSound::Type::Voice);
+                }
+                else
+                {
+                    const ESM::RefId hitSound = victim.getClass().getSoundIdFromSndGen(victim, "scream");
+                    if (!hitSound.empty())
+                        sndMgr->playSound3D(victim, hitSound, 1.f, 1.f, MWSound::Type::Voice);
+                }
             }
         }
 
@@ -984,7 +995,9 @@ namespace MWMechanics
             outward = osg::Vec3f(0.f, 0.f, 1.f);
         auto* playerNpc = dynamic_cast<MWRender::NpcAnimation*>(mAnimation);
         const osg::Vec3f contact = backstabContact(victim, playerNpc, step, outward);
-        const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        const int bloodType = victim.getClass().isNpc()
+            ? victim.get<ESM::NPC>()->mBase->mBloodType
+            : (victim.getType() == ESM::Creature::sRecordId ? victim.get<ESM::Creature>()->mBase->mBloodType : 0);
         const bool redBlood = bloodType == 0;
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
         {
@@ -1021,7 +1034,7 @@ namespace MWMechanics
         mBackstab.mReleased = true;
 
         const MWWorld::Ptr victim = mBackstab.mVictim.ptrOrEmpty();
-        if (victim.isEmpty() || !victim.getClass().isNpc())
+        if (victim.isEmpty() || !victim.getClass().isActor())
             return;
 
         auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
@@ -1069,7 +1082,7 @@ namespace MWMechanics
 
     bool CharacterController::updateBackstabVictim(float duration)
     {
-        if (!mPtr.getClass().isNpc() || mPtr == getPlayer())
+        if (!mPtr.getClass().isActor() || mPtr == getPlayer())
             return false;
         auto& stats = mPtr.getClass().getCreatureStats(mPtr);
         if (!stats.mBrutalBackstabVictim)
@@ -1206,7 +1219,7 @@ namespace MWMechanics
             {
                 const bool canGrace = canPlayBackstab(false)
                     && !locked.isEmpty() && locked.isInCell() && locked.getRefData().isEnabled()
-                    && locked.getClass().isNpc() && !locked.getClass().getCreatureStats(locked).isDead()
+                    && locked.getClass().isActor() && !locked.getClass().getCreatureStats(locked).isDead()
                     && isTargetUnawareOfAttacker(mPtr, locked, true);
                 bool withinGraceArc = false;
                 if (canGrace)

@@ -405,9 +405,12 @@ namespace MWClass
 
         // Self defense
         bool setOnPcHitMe = true;
+        const bool silentBackstabHit = stats.mBrutalSilentBackstab
+            && !attacker.isEmpty() && attacker == stats.mBrutalBackstabTarget.ptrOrEmpty();
 
         // NOTE: 'object' and/or 'attacker' may be empty.
-        if (!attacker.isEmpty() && attacker.getClass().isActor() && !stats.getAiSequence().isInCombat(attacker))
+        if (!silentBackstabHit && !attacker.isEmpty() && attacker.getClass().isActor()
+            && !stats.getAiSequence().isInCombat(attacker))
         {
             stats.setAttacked(true);
 
@@ -420,7 +423,7 @@ namespace MWClass
         }
 
         // Attacker and target store each other as hitattemptactor if they have no one stored yet
-        if (!attacker.isEmpty() && attacker.getClass().isActor())
+        if (!silentBackstabHit && !attacker.isEmpty() && attacker.getClass().isActor())
         {
             MWMechanics::CreatureStats& statsAttacker = attacker.getClass().getCreatureStats(attacker);
             // First handle the attacked actor
@@ -487,7 +490,7 @@ namespace MWClass
             }
         }
 
-        if (hasDamage && !attacker.isEmpty() && !weak)
+        if (hasDamage && !attacker.isEmpty() && !weak && !stats.mBrutalBackstabVictim)
         {
             const bool humanoid = MWMechanics::usesNpcMelee(ptr);
             const auto reaction = hitResponse(stats,
@@ -522,7 +525,11 @@ namespace MWClass
         }
 
         if (!wasDead && stats.isDead())
+        {
+            if (!silentBackstabHit)
+                stats.mBrutalSilentBackstab = false;
             MWBase::Environment::get().getMechanicsManager()->actorKilled(ptr, attacker);
+        }
     }
 
     std::unique_ptr<MWWorld::Action> Creature::activate(const MWWorld::Ptr& ptr, const MWWorld::Ptr& actor) const

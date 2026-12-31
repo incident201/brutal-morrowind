@@ -1744,7 +1744,7 @@ namespace MWRender
     {
         AnimSourceBatch batch;
         batch.mPrepared = &clip;
-        batch.mCreatureSpecial = true;
+        batch.mCreatureSpecial = (clip.mName.filename().value() != "brutal_backstabbed.kf");
         if (addSingleAnimSource(clip.mName, baseModel, false, &batch))
             mCreatureSpecialCaps |= cap;
     }

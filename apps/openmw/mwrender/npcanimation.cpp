@@ -4474,11 +4474,11 @@ namespace MWRender
             mBackstabSourcePose.emplace_back(bone, bone->getMatrix());
             bone->setMatrix(pose);
         };
-        const auto updateBounds = [&](NpcAnimation& actor) {
-            if (!actor.mSkeleton || !actor.mObjectRoot)
+        const auto updateBounds = [&](Animation& actor) {
+            if (!actor.getSkeleton() || !actor.getObjectRoot())
                 return;
-            actor.mSkeleton->bumpPoseVersion();
-            NpcGuardIk::refreshBoundsAfterPose(actor.mObjectRoot.get(), visitor);
+            actor.getSkeleton()->bumpPoseVersion();
+            NpcGuardIk::refreshBoundsAfterPose(actor.getObjectRoot(), visitor);
         };
         const auto applyArm = [&](const GripArm& arm) {
             if (arm.clavicle)
@@ -4513,27 +4513,43 @@ namespace MWRender
             if (dip > 0.f)
                 shiftLeftClavicle({ 0.f, 0.f, -72.f * dip });
         };
-        const auto lowerVictimWeapon = [&](NpcAnimation& victim, const osg::Vec3f& shoulder,
+        const auto lowerVictimWeapon = [&](Animation& victim, const osg::Vec3f& shoulder,
                                            const osg::Vec3f& side, const osg::Vec3f& forward, const osg::Vec3f& up,
                                            float weight) {
-            if (weight <= 0.f || !victim.mPtr.getClass().getCreatureStats(victim.mPtr).mBrutalBackstabVictim)
+            const MWWorld::Ptr vPtr = victim.getPtr();
+            if (weight <= 0.f || !vPtr.getClass().hasInventoryStore(vPtr)
+                || !vPtr.getClass().getCreatureStats(vPtr).mBrutalBackstabVictim)
                 return;
-            const auto& inventory = victim.mPtr.getClass().getInventoryStore(victim.mPtr);
+            const auto& inventory = vPtr.getClass().getInventoryStore(vPtr);
             const auto item = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
             if (item == inventory.end() || item->getType() != ESM::Weapon::sRecordId)
                 return;
             const auto* type = MWMechanics::getWeaponType(item->get<ESM::Weapon>()->mBase->mData.mType);
             if (type->mWeaponClass != ESM::WeaponType::Melee || !(type->mFlags & ESM::WeaponType::TwoHanded))
                 return;
-            const auto weapon = victim.getWeaponBladeForBlood();
+            osg::Vec3f weaponAxis;
+            if (auto* victimNpc = dynamic_cast<NpcAnimation*>(&victim))
+            {
+                const auto weapon = victimNpc->getWeaponBladeForBlood();
+                if (!weapon || (weapon->second - weapon->first).length2() < 1.f)
+                    return;
+                weaponAxis = weapon->second - weapon->first;
+            }
+            else
+            {
+                const auto weaponBone = victim.getBoneWorldMatrix("Weapon Bone");
+                if (!weaponBone)
+                    return;
+                weaponAxis = weaponBone->getRotate() * osg::Vec3f(0.f, 1.f, 0.f);
+            }
             const auto hand = victim.getBoneWorldMatrix("Bip01 R Hand");
-            if (!hand || !weapon || (weapon->second - weapon->first).length2() < 1.f)
+            if (!hand)
                 return;
             // Let the victim's weapon arm sag out to their right as they recoil.
             const osg::Vec3f grip = shoulder + side * 9.f + forward * 6.f - up * 13.f;
             const osg::Vec3f wrist = hand->getTrans();
             osg::Quat lower, turn;
-            lower.makeRotate(weapon->second - weapon->first, forward * .8f + side * .45f - up * .65f);
+            lower.makeRotate(weaponAxis, forward * .8f + side * .45f - up * .65f);
             turn.slerp(weight, osg::Quat(), lower);
             const osg::Matrixf correction = osg::Matrixf::translate(-wrist) * osg::Matrixf::rotate(turn)
                 * osg::Matrixf::translate(wrist + (grip - wrist) * weight);
@@ -4542,7 +4558,7 @@ namespace MWRender
             if (solveGripArms(victim.getNodeMap(), correction,
                     [](osg::MatrixTransform* bone) { return bone->getMatrix(); }, arms, clamp, {}, nullptr, 1))
             {
-                mBackstabVictimSkeleton = victim.mSkeleton;
+                mBackstabVictimSkeleton = victim.getSkeleton();
                 applyArm(arms[0]);
                 updateBounds(victim);
             }
@@ -4563,8 +4579,8 @@ namespace MWRender
             const auto& stats = mPtr.getClass().getCreatureStats(mPtr);
             if (!stats.mBrutalBackstabTarget.ptrOrEmpty().isEmpty())
             {
-                auto* victim = dynamic_cast<NpcAnimation*>(
-                    MWBase::Environment::get().getWorld()->getAnimation(stats.mBrutalBackstabTarget.ptrOrEmpty()));
+                auto* victim
+                    = MWBase::Environment::get().getWorld()->getAnimation(stats.mBrutalBackstabTarget.ptrOrEmpty());
                 const auto neck = victim ? victim->getBoneWorldMatrix("Bip01 Neck") : std::nullopt;
                 const auto leftShoulder = victim ? victim->getBoneWorldMatrix("Bip01 L UpperArm") : std::nullopt;
                 const auto rightShoulder = victim ? victim->getBoneWorldMatrix("Bip01 R UpperArm") : std::nullopt;

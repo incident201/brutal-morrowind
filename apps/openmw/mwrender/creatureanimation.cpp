@@ -110,6 +110,7 @@ namespace MWRender
             bool canKick = false;
             bool canJump = false;
             bool canGrab = false;
+            bool canBackstab = false;
             bool canGuard = false;
             bool canBash = false;
             float pelvisTransScale = 1.f;
@@ -268,9 +269,14 @@ namespace MWRender
             if (bip01Up.z() < 0.80f)
                 return rig;
 
-            // Reject strongly rotated/floating non-facing rigs (dwarvenspecter is 57 deg; Dagoth Ur is 38.5, goblins 41.8).
-            if (quatAngleDeg(bip01World.getRotate(), canonicalBip01Rot()) > 48.f)
+            // Reject strongly rotated/floating non-facing rigs for combat specials
+            // (Dagoth Ur is 38.5 deg, goblins 41.8 deg). Upright humanoids whose bind pose
+            // was exported yaw-turned by ~1 rad (Ash Slaves/Zombies at 57.4 deg) can still
+            // receive backstab retargeting because bip01Canonical resets Bip01 forward.
+            const float bip01RotDeg = quatAngleDeg(bip01World.getRotate(), canonicalBip01Rot());
+            if (bip01RotDeg > 65.f)
                 return rig;
+            const bool combatSpecialsAllowed = bip01RotDeg <= 48.f;
 
             // Compute bind-pose world proportions & posture.
             const osg::Vec3f pelvisW = bindWorldMatrix(pelvis, root).getTrans();
@@ -329,26 +335,46 @@ namespace MWRender
                 const auto* shieldBone = find("Shield Bone");
                 const bool hasShieldBone = isChildOf(shieldBone, lHand) || isChildOf(shieldBone, lFore);
 
-                rig.valid = true;
-                rig.canKick = true;
-                rig.canJump = true;
-                rig.canGuard = true;
-                rig.canBash = hasShieldBone;
-                // Paired grab requires upright human-sized proportions so hand/player alignment holds.
-                rig.canGrab = uprightDeg <= 22.f && kneeBendDeg <= 45.f && !hasWing
+                const bool uprightPaired = uprightDeg <= 22.f && kneeBendDeg <= 45.f && !hasWing
                     && effHeight >= 88.f && effHeight <= 155.f;
+                if (combatSpecialsAllowed)
+                {
+                    rig.valid = true;
+                    rig.canKick = true;
+                    rig.canJump = true;
+                    rig.canGuard = true;
+                    rig.canBash = hasShieldBone;
+                    // Paired grab requires upright human-sized proportions so hand/player alignment holds.
+                    rig.canGrab = uprightPaired;
+                    rig.canBackstab = uprightPaired && !hasTail;
+                }
+                else if (uprightPaired && !hasTail)
+                {
+                    rig.valid = true;
+                    rig.canBackstab = true;
+                }
                 return rig;
             }
 
             // Unarmed upright humanoids (Vivec, Dagoth Ur, Ash Vampires, Hircine Hunt Aspect,
-            // Ash Ghouls, Spriggans, TR Nocturnals, Herne/Morphoid). Exclude hunched monsters,
-            // elementals/atronachs (upright >= 25 deg), giants (effHeight > 155), and winged beasts.
+            // Ash Ghouls, Ash Slaves/Zombies for backstab, Spriggans, TR Nocturnals, Herne/Morphoid).
+            // Exclude hunched monsters, elementals/atronachs (upright >= 25 deg), giants (effHeight > 155),
+            // and winged beasts.
             if (uprightDeg > 22.f || kneeBendDeg > 72.f || hasWing || effHeight < 88.f || effHeight > 155.f)
                 return rig;
 
-            rig.valid = true;
-            rig.canKick = true;
-            rig.canGrab = !hasTail && effHeight >= 90.f && effHeight <= 150.f;
+            if (combatSpecialsAllowed)
+            {
+                rig.valid = true;
+                rig.canKick = true;
+                rig.canGrab = !hasTail && effHeight >= 90.f && effHeight <= 150.f;
+                rig.canBackstab = rig.canGrab;
+            }
+            else if (!hasTail && effHeight >= 90.f && effHeight <= 150.f)
+            {
+                rig.valid = true;
+                rig.canBackstab = true;
+            }
             return rig;
         }
 
@@ -460,6 +486,8 @@ namespace MWRender
             tryLoad("brutal_npc_attack_jump", CreatureSpecial_Jump);
         if (rig.canGrab)
             tryLoad("brutal_npc_grab", CreatureSpecial_Grab);
+        if (rig.canBackstab)
+            tryLoad("brutal_backstabbed", CreatureSpecial_None);
         if (rig.canGuard)
         {
             tryLoad("brutal_weapon_guard", CreatureSpecial_Guard, true);
@@ -519,7 +547,12 @@ namespace MWRender
             // the animation setting later, when the joint transforms have moved.
             if (Settings::game().mUseAdditionalAnimSources && ref->mBase->mData.mHealth > 0
                 && bipedal && !(ref->mBase->mFlags & ESM::Creature::Flies) && hasHumanoidRig())
+            {
                 mNpcPairedModel = model;
+                const auto backstabPath = VFS::Path::toNormalized("animations/brutal_npc/brutal_backstabbed.kf");
+                if (resourceSystem->getVFS()->exists(backstabPath))
+                    addSingleAnimSource(backstabPath, model);
+            }
             else if (animated || bipedal)
                 loadCreatureSpecials(model, resourceSystem, *ref->mBase, true);
 

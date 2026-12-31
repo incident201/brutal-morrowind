@@ -5082,6 +5082,8 @@ namespace MWMechanics
                     {
                         if (playerAnimation)
                             playerAnimation->restorePlayerDeathView();
+                        if (mAnimation)
+                            mAnimation->disable("brutal_backstabbed");
                         // A player or creature with an unsupported rig can still use the normal death animation.
                         playRandomDeath();
                         resetCurrentIdleState();
