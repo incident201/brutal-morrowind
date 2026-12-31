@@ -113,7 +113,7 @@ namespace MWBase
             bool brutalPoweredResisted = false, const MWMechanics::MeleeSweepHitInfo* sweepInfo = nullptr) = 0;
         virtual void meleeResolved(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon,
             uint64_t attackId, const std::string& token, bool powered, bool successful, bool blocked,
-            float damage, float strength, const osg::Vec3f& hitPos) = 0;
+            float damage, float strength, const osg::Vec3f& hitPos, bool disarmed = false) = 0;
         virtual void adrenalineInterrupted(
             const MWWorld::Ptr& player, const MWWorld::Ptr& defender, float penalty) {}
         virtual void adrenalineClashStart(const MWWorld::Ptr& player, const MWWorld::Ptr& target, uint64_t clashId,

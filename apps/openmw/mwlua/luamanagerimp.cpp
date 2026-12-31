@@ -1681,7 +1681,7 @@ namespace MWLua
 
     void LuaManager::meleeResolved(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, const MWWorld::Ptr& weapon,
         uint64_t attackId, const std::string& token, bool powered, bool successful, bool blocked,
-        float damage, float strength, const osg::Vec3f& hitPos)
+        float damage, float strength, const osg::Vec3f& hitPos, bool disarmed)
     {
         mLua.protectedCall([&](LuaUtil::LuaView& view) {
             sol::table data = view.newTable();
@@ -1690,6 +1690,7 @@ namespace MWLua
             data["powered"] = powered;
             data["successful"] = successful;
             data["blocked"] = blocked;
+            data["disarmed"] = disarmed;
             data["damage"] = damage; // Before Lua armor/difficulty mitigation, never final health loss.
             data["strength"] = strength;
             data["hitPos"] = hitPos;

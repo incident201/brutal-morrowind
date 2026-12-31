@@ -723,6 +723,14 @@ local function resolved(e,ranged)
     -- Native receipts authenticate the swing. DM spends on a living opponent's
     -- contact (including a parry), while an empty swing retains the charge.
     if not ranged and not e.successful and not e.blocked then clearReservation();return end
+    if not ranged and e.blocked and not e.disarmed then
+        -- Defender held their weapon/shield through the adrenaline strike: spend 50% instead of 100%.
+        deduct(C.CAPACITY*0.5)
+        S.decayElapsed,S.outOfCombatElapsed=0,0
+        clearReservation()
+        syncArrestEffect(visible())
+        return
+    end
     -- Do not require a current reservation: a menu/cancel event can arrive after
     -- an already-resolved native strike but before its notification reaches Lua.
     meter,S.decayElapsed,S.outOfCombatElapsed=0,0,0;spent=spent+1

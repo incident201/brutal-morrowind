@@ -1530,6 +1530,71 @@ namespace
         EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineCounterHpFactor(1.0f), 1.f);
     }
 
+    TEST(BrutalAdrenalineCounter, StatBasedDisarmChance)
+    {
+        using Params = MWMechanics::BrutalAdrenalineDisarmParams;
+
+        // Equal 1H weapon parry at full fatigue/health -> 24% base.
+        Params equalWeapon;
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineDisarmChance(equalWeapon), 0.24f, 1e-5f);
+
+        // Active shield resists disarm more than weapon parry; passive shield gives way more easily.
+        Params activeShield = equalWeapon;
+        activeShield.mShield = true;
+        activeShield.mActiveGuard = true;
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineDisarmChance(activeShield), 0.16f, 1e-5f);
+
+        Params passiveShield = activeShield;
+        passiveShield.mActiveGuard = false;
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineDisarmChance(passiveShield), 0.28f, 1e-5f);
+        EXPECT_LT(MWMechanics::computeBrutalAdrenalineDisarmChance(activeShield),
+            MWMechanics::computeBrutalAdrenalineDisarmChance(equalWeapon));
+        EXPECT_GT(MWMechanics::computeBrutalAdrenalineDisarmChance(passiveShield),
+            MWMechanics::computeBrutalAdrenalineDisarmChance(activeShield));
+
+        // Floor is 5% even when a weak dagger attacker hits a master defender's active shield.
+        Params outmatched;
+        outmatched.mAttackerSkill = 20.f;
+        outmatched.mDefenderSkill = 100.f;
+        outmatched.mAttackerStrength = 35.f;
+        outmatched.mDefenderStrength = 100.f;
+        outmatched.mShield = true;
+        outmatched.mActiveGuard = true;
+        outmatched.mAttackerLightWeapon = true;
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineDisarmChance(outmatched), 0.05f);
+
+        // Skill, strength, defender fatigue depletion, and 2H weight all increase disarm chance.
+        Params fatigued = equalWeapon;
+        fatigued.mDefenderFatigueRatio = 0.15f;
+        EXPECT_GT(MWMechanics::computeBrutalAdrenalineDisarmChance(fatigued),
+            MWMechanics::computeBrutalAdrenalineDisarmChance(equalWeapon));
+
+        Params heavyVsOneHand = equalWeapon;
+        heavyVsOneHand.mAttackerTwoHanded = true;
+        heavyVsOneHand.mDefenderTwoHanded = false;
+        EXPECT_NEAR(MWMechanics::computeBrutalAdrenalineDisarmChance(heavyVsOneHand), 0.36f, 1e-5f);
+
+        // Caps remain well below 100% so strong enemies do not automatically lose gear.
+        Params maxWeapon;
+        maxWeapon.mAttackerSkill = 100.f;
+        maxWeapon.mDefenderSkill = 0.f;
+        maxWeapon.mAttackerStrength = 150.f;
+        maxWeapon.mDefenderStrength = 10.f;
+        maxWeapon.mDefenderFatigueRatio = 0.f;
+        maxWeapon.mDefenderHealthRatio = 0.30f;
+        maxWeapon.mAttackerTwoHanded = true;
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineDisarmChance(maxWeapon), 0.70f);
+
+        Params maxActiveShield = maxWeapon;
+        maxActiveShield.mShield = true;
+        maxActiveShield.mActiveGuard = true;
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineDisarmChance(maxActiveShield), 0.55f);
+
+        Params maxPassiveShield = maxActiveShield;
+        maxPassiveShield.mActiveGuard = false;
+        EXPECT_FLOAT_EQ(MWMechanics::computeBrutalAdrenalineDisarmChance(maxPassiveShield), 0.65f);
+    }
+
     TEST(BrutalGroundFinisher, WeaknessClassificationAndDeduplication)
     {
         EXPECT_TRUE(MWMechanics::isWeaknessMagicEffect(ESM::MagicEffect::WeaknessToMagicka));

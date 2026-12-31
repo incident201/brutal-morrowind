@@ -942,9 +942,10 @@ namespace MWMechanics
         }
 
         void applyAdrenalineShieldStopImpact(
-            const MWWorld::Ptr& blocker, const osg::Vec3f& away, float damage, bool damageShield)
+            const MWWorld::Ptr& blocker, const osg::Vec3f& away, float damage, bool damageShield, bool allowDisarm)
         {
             const auto world = MWBase::Environment::get().getWorld();
+            bool disarmedOrBroken = false;
             if (damageShield && blocker.getClass().hasInventoryStore(blocker))
             {
                 auto& inv = blocker.getClass().getInventoryStore(blocker);
@@ -955,17 +956,77 @@ namespace MWMechanics
                     shieldHealth -= std::min(shieldHealth, std::max(1, int(damage)));
                     shield->getCellRef().setCharge(shieldHealth);
                     if (shieldHealth == 0)
+                    {
                         inv.unequipItem(*shield);
-                    else if (Settings::game().mBrutalEquipmentPhysics)
+                        disarmedOrBroken = true;
+                    }
+                    else if (allowDisarm && Settings::game().mBrutalEquipmentPhysics)
                     {
                         const osg::Vec3f npcLeft(away.y(), -away.x(), 0.f);
-                        world->disarmNpcShield(
+                        disarmedOrBroken = world->disarmNpcShield(
                             blocker, away * 140.f + npcLeft * 210.f + osg::Vec3f(0, 0, 120.f));
                     }
                 }
             }
             if (world->isOnGround(blocker))
-                world->addActorExternalVelocity(blocker, away * 180.f);
+                world->addActorExternalVelocity(blocker, away * (disarmedOrBroken ? 180.f : 135.f));
+        }
+
+        BrutalAdrenalineDisarmParams buildAdrenalineDisarmParams(const MWWorld::Ptr& attacker,
+            const MWWorld::Ptr& blocker, const MWWorld::Ptr& weapon, bool shield, bool activeGuard,
+            bool defenderTwoHanded)
+        {
+            BrutalAdrenalineDisarmParams params;
+            params.mShield = shield;
+            params.mActiveGuard = activeGuard;
+            params.mDefenderTwoHanded = defenderTwoHanded;
+
+            if (!weapon.isEmpty() && weapon.getType() == ESM::Weapon::sRecordId)
+            {
+                const ESM::RefId weaponSkill = weapon.getClass().getEquipmentSkill(weapon);
+                params.mAttackerSkill = attacker.getClass().getSkill(attacker, weaponSkill);
+                const auto* wt = getWeaponType(weapon.get<ESM::Weapon>()->mBase->mData.mType);
+                params.mAttackerTwoHanded = wt && (wt->mFlags & ESM::WeaponType::TwoHanded) != 0;
+                params.mAttackerLightWeapon = weaponSkill == ESM::Skill::ShortBlade;
+            }
+            else
+            {
+                params.mAttackerSkill = attacker.getClass().getSkill(attacker, ESM::Skill::HandToHand);
+                params.mAttackerLightWeapon = true;
+            }
+
+            if (shield)
+            {
+                params.mDefenderSkill = blocker.getClass().getSkill(blocker, ESM::Skill::Block);
+            }
+            else if (blocker.getClass().hasInventoryStore(blocker))
+            {
+                const auto& inv = blocker.getClass().getInventoryStore(blocker);
+                const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+                    params.mDefenderSkill
+                        = blocker.getClass().getSkill(blocker, right->getClass().getEquipmentSkill(*right));
+                else
+                    params.mDefenderSkill = blocker.getClass().getSkill(blocker, ESM::Skill::Block);
+            }
+            else
+            {
+                params.mDefenderSkill = blocker.getClass().getSkill(blocker, ESM::Skill::Block);
+            }
+
+            const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
+            const auto& blockerStats = blocker.getClass().getCreatureStats(blocker);
+            params.mAttackerStrength = attackerStats.getAttribute(ESM::Attribute::Strength).getModified();
+            params.mDefenderStrength = blockerStats.getAttribute(ESM::Attribute::Strength).getModified();
+
+            const auto& fatigue = blockerStats.getFatigue();
+            params.mDefenderFatigueRatio = fatigue.getModified() > 0.f
+                ? std::clamp(fatigue.getCurrent() / fatigue.getModified(), 0.f, 1.f)
+                : 0.f;
+            const auto& hp = blockerStats.getHealth();
+            params.mDefenderHealthRatio
+                = hp.getModified() > 0.f ? std::clamp(hp.getCurrent() / hp.getModified(), 0.f, 1.f) : 0.f;
+            return params;
         }
 
         void openBrutalGuard(const MWWorld::Ptr& blocker)
@@ -1613,28 +1674,61 @@ namespace MWMechanics
                 if (away.normalize() < 1e-4f)
                     away.set(0.f, 1.f, 0.f);
                 if (!adrenalinePiercesWounded && attacker == getPlayer() && npcGuard && blockerStats.mBrutalParry
-                    && !carriesShield && Settings::game().mBrutalEquipmentPhysics
-                    && (adrenalineStopsOnGuard
-                        || (chargeBreaksGuard
-                            && Misc::Rng::rollProbability(world->getPrng()) < (wounded ? .30f : .10f))))
+                    && !carriesShield && Settings::game().mBrutalEquipmentPhysics)
                 {
-                    const osg::Vec3f disarmVel = adrenalineStopsOnGuard
-                        ? (away * 220.f + osg::Vec3f(0, 0, 105.f))
-                        : (away * 155.f + osg::Vec3f(0, 0, 75.f));
-                    disarmed = world->disarmNpcWeapon(blocker, disarmVel);
-                    if (disarmed && world->isOnGround(blocker))
-                        world->addActorExternalVelocity(blocker, away * (adrenalineStopsOnGuard ? 120.f : 90.f));
+                    const bool shouldDisarmWeapon = adrenalineStopsOnGuard
+                        ? (Misc::Rng::rollProbability(world->getPrng())
+                              < computeBrutalAdrenalineDisarmChance(buildAdrenalineDisarmParams(
+                                  attacker, blocker, weapon, /*shield=*/false, /*activeGuard=*/true, twoHandGuard)))
+                        : (chargeBreaksGuard
+                              && Misc::Rng::rollProbability(world->getPrng()) < (wounded ? .30f : .10f));
+                    if (shouldDisarmWeapon)
+                    {
+                        const osg::Vec3f disarmVel = adrenalineStopsOnGuard
+                            ? (away * 220.f + osg::Vec3f(0, 0, 105.f))
+                            : (away * 155.f + osg::Vec3f(0, 0, 75.f));
+                        disarmed = world->disarmNpcWeapon(blocker, disarmVel);
+                        if (disarmed && world->isOnGround(blocker))
+                            world->addActorExternalVelocity(blocker, away * (adrenalineStopsOnGuard ? 120.f : 90.f));
+                    }
                 }
                 bool shieldDisarmed = false;
                 if (adrenalineStopsOnGuard && !disarmed)
                 {
-                    applyAdrenalineShieldStopImpact(blocker, away, damage, carriesShield);
-                    if (carriesShield && blocker.getClass().hasInventoryStore(blocker))
+                    if (carriesShield)
                     {
-                        const auto& invAfter = blocker.getClass().getInventoryStore(blocker);
-                        shieldDisarmed = invAfter.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == invAfter.end();
+                        const bool allowShieldDisarm = Settings::game().mBrutalEquipmentPhysics
+                            && Misc::Rng::rollProbability(world->getPrng())
+                                < computeBrutalAdrenalineDisarmChance(buildAdrenalineDisarmParams(
+                                    attacker, blocker, weapon, /*shield=*/true, /*activeGuard=*/true, twoHandGuard));
+                        applyAdrenalineShieldStopImpact(blocker, away, damage, true, allowShieldDisarm);
+                        if (blocker.getClass().hasInventoryStore(blocker))
+                        {
+                            const auto& invAfter = blocker.getClass().getInventoryStore(blocker);
+                            shieldDisarmed
+                                = invAfter.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == invAfter.end();
+                        }
+                    }
+                    else
+                    {
+                        // Held weapon parry: degrade the parrying weapon and push the defender back.
+                        if (blockerStats.mBrutalParry && blocker.getClass().hasInventoryStore(blocker))
+                        {
+                            auto& inv = blocker.getClass().getInventoryStore(blocker);
+                            const auto right = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);
+                            if (right != inv.end() && right->getType() == ESM::Weapon::sRecordId)
+                            {
+                                MWWorld::Ptr parrying = *right;
+                                reduceWeaponCondition(damage, true, parrying, blocker);
+                                if (inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight) == inv.end())
+                                    disarmed = true;
+                            }
+                        }
+                        if (world->isOnGround(blocker))
+                            world->addActorExternalVelocity(blocker, away * 95.f);
                     }
                 }
+                guard.mDisarmed = disarmed || shieldDisarmed;
                 if (adrenalineStopsOnGuard && attacker == getPlayer())
                     attacker.getClass().getCreatureStats(attacker).mBrutalDeflectRecoil = true;
                 // When a metal shield or weapon is knocked out of the blocker's hand before Lua onHit runs,
@@ -1724,6 +1818,14 @@ namespace MWMechanics
         {
             const bool adrenalineStopsOnShield = brutalPowered && attacker == getPlayer()
                 && !isBelowWoundedThreshold(blocker);
+            bool allowPassiveShieldDisarm = false;
+            if (adrenalineStopsOnShield && Settings::game().mBrutalEquipmentPhysics)
+            {
+                const auto disarmParams = buildAdrenalineDisarmParams(
+                    attacker, blocker, weapon, /*shield=*/true, /*activeGuard=*/false, twoHandGuard);
+                allowPassiveShieldDisarm = Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
+                    < computeBrutalAdrenalineDisarmChance(disarmParams);
+            }
             spendBrutalBlockStamina(attacker, blocker, true);
             openBrutalGuard(blocker);
             if (adrenalineStopsOnShield)
@@ -1735,7 +1837,7 @@ namespace MWMechanics
                 away.z() = 0.f;
                 if (away.normalize() < 1e-4f)
                     away.set(0.f, 1.f, 0.f);
-                applyAdrenalineShieldStopImpact(blocker, away, damage, true);
+                applyAdrenalineShieldStopImpact(blocker, away, damage, true, allowPassiveShieldDisarm);
                 attacker.getClass().getCreatureStats(attacker).mBrutalDeflectRecoil = true;
                 bool shieldDisarmed = false;
                 if (blocker.getClass().hasInventoryStore(blocker))
@@ -1743,6 +1845,7 @@ namespace MWMechanics
                     const auto& invAfter = blocker.getClass().getInventoryStore(blocker);
                     shieldDisarmed = invAfter.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft) == invAfter.end();
                 }
+                guard.mDisarmed = shieldDisarmed;
                 if (shieldDisarmed && carriedShieldMetal)
                 {
                     const osg::Vec3f sparkOut = -away;
@@ -1995,6 +2098,48 @@ namespace MWMechanics
     {
         // 100% of tier at >= 95% HP, decaying linearly to 0% at <= 30% HP (wounded finisher threshold).
         return clamp01((clamp01(hpFrac) - 0.30f) / 0.65f);
+    }
+
+    float computeBrutalAdrenalineDisarmChance(const BrutalAdrenalineDisarmParams& params)
+    {
+        const float attSkill = std::clamp(params.mAttackerSkill, 0.f, 100.f);
+        const float defSkill = std::clamp(params.mDefenderSkill, 0.f, 100.f);
+        const float attStr = std::clamp(params.mAttackerStrength, 0.f, 150.f);
+        const float defStr = std::clamp(params.mDefenderStrength, 0.f, 150.f);
+
+        const float skillDiff = (attSkill - defSkill) / 100.f;
+        const float strDiff = std::clamp((attStr - defStr) / 100.f, -1.f, 1.f);
+        const float advantage = 0.70f * skillDiff + 0.30f * strDiff;
+
+        // Shields strapped to the forearm resist disarm better than a weapon grip when actively
+        // raised, while an unraised (passive) shield caught mid-swing gives way more easily.
+        float chance = params.mShield ? (params.mActiveGuard ? 0.16f : 0.28f) : 0.24f;
+        chance += advantage * 0.45f;
+
+        // Exhausted and battered defenders lose their grip much more often.
+        const float fatigueRatio = clamp01(params.mDefenderFatigueRatio);
+        chance += clamp01((0.60f - fatigueRatio) / 0.60f) * 0.28f;
+
+        const float healthRatio = clamp01(params.mDefenderHealthRatio);
+        chance += clamp01((0.55f - healthRatio) / 0.25f) * 0.10f;
+
+        if (params.mAttackerTwoHanded)
+        {
+            if (params.mShield)
+                chance += 0.08f;
+            else if (!params.mDefenderTwoHanded)
+                chance += 0.12f;
+        }
+        else if (params.mAttackerLightWeapon)
+        {
+            if (params.mShield || params.mDefenderTwoHanded)
+                chance -= 0.12f;
+            else
+                chance -= 0.06f;
+        }
+
+        const float maxChance = params.mShield ? (params.mActiveGuard ? 0.55f : 0.65f) : 0.70f;
+        return std::clamp(chance, 0.05f, maxChance);
     }
 
     bool isBrutalAdrenalineExecutionResisted(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker)

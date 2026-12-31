@@ -91,7 +91,7 @@ namespace MWClass
 
         // One receipt per native melee hit frame, including empty/range/occlusion failures.
         const uint64_t brutalAttackId = MWMechanics::nextCombatAttackId();
-        bool brutalPowered = false, brutalBlocked = false, brutalSuccessful = false;
+        bool brutalPowered = false, brutalBlocked = false, brutalSuccessful = false, brutalDisarmed = false;
         float brutalMultiplier = 1.f, damage = 0.f;
         std::string brutalToken;
         auto& armed = getCreatureStats(ptr).mPowerStrike;
@@ -122,7 +122,8 @@ namespace MWClass
                     ptr, clinched ? "clinch" : (brutalBlocked ? "blocked" : (brutalSuccessful ? "hit_resolve" : "miss")));
             }
             MWBase::Environment::get().getLuaManager()->meleeResolved(ptr, victim, weapon, brutalAttackId,
-                brutalToken, brutalPowered, brutalSuccessful, brutalBlocked, damage, attackStrength, hitPosition);
+                brutalToken, brutalPowered, brutalSuccessful, brutalBlocked, damage, attackStrength, hitPosition,
+                brutalDisarmed);
         } };
         // The jump already paid its full cost at commitment, even on a miss.
         if (!followThroughWeapon && !(getCreatureStats(ptr).mBrutalNpcLeapDrop
@@ -245,6 +246,7 @@ namespace MWClass
             // distant body or apply on-strike enchantments through the item.
             brutalBlocked = MWMechanics::blockMeleeAttack(
                 ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
+            brutalDisarmed = guard.mDisarmed;
             damage = 0.f;
             brutalSuccessful = true;
             MWBase::Environment::get().getLuaManager()->onHit(ptr, victim, weapon, MWWorld::Ptr(), type, attackStrength,
@@ -287,6 +289,7 @@ namespace MWClass
         brutalBlocked = !groundFinisher
             && MWMechanics::blockMeleeAttack(
                 ptr, victim, weapon, damage, attackStrength, hitPosition, contactPart, guard, brutalPowered, sweepInfo);
+        brutalDisarmed = guard.mDisarmed;
         if (brutalBlocked)
         {
             damage = 0.f;

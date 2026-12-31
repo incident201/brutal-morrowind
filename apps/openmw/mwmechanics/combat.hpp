@@ -92,6 +92,22 @@ namespace MWMechanics
         ESM::RefId mWeapon;
         osg::Vec3f mPoint;
         std::string mTexture;
+        bool mDisarmed = false;
+    };
+
+    struct BrutalAdrenalineDisarmParams
+    {
+        float mAttackerSkill = 50.f;
+        float mDefenderSkill = 50.f;
+        float mAttackerStrength = 50.f;
+        float mDefenderStrength = 50.f;
+        float mDefenderFatigueRatio = 1.f;
+        float mDefenderHealthRatio = 1.f;
+        bool mShield = false;
+        bool mActiveGuard = true;
+        bool mAttackerTwoHanded = false;
+        bool mAttackerLightWeapon = false;
+        bool mDefenderTwoHanded = false;
     };
 
     struct MeleeSweepHitInfo
@@ -119,6 +135,7 @@ namespace MWMechanics
     bool isWeaknessMagicEffect(ESM::RefId effectId);
     float computeBrutalAdrenalineExecThreshold(float strongEnemyTier);
     float computeBrutalAdrenalineCounterHpFactor(float hpFrac);
+    float computeBrutalAdrenalineDisarmChance(const BrutalAdrenalineDisarmParams& params);
     float getBrutalStrongEnemyTier(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     bool isBrutalAdrenalineExecutionResisted(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
     float getBrutalAdrenalineCounterChance(const MWWorld::Ptr& target, const MWWorld::Ptr& attacker);
