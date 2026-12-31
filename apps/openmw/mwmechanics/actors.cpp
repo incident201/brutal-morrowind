@@ -2655,7 +2655,8 @@ namespace MWMechanics
                 MWBase::Environment::get().getWorld()->applyDeferredPreviewRotationToPlayer(duration);
                 playerCharacter->update(duration);
                 if (deferPlayerFatigue)
-                    updateFatigue(player, duration, playerCharacter->isBrutalSprinting());
+                    updateFatigue(player, duration,
+                        playerCharacter->isBrutalSprinting() || playerCharacter->isBrutalCrouchSprinting());
                 playerCharacter->setVisibility(1.f);
                 MWBase::LuaManager::ActorControls* luaControls
                     = MWBase::Environment::get().getLuaManager()->getActorControls(player);

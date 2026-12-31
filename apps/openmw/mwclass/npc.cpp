@@ -915,15 +915,16 @@ namespace MWClass
             if (world->isSwimming(ptr))
                 return MWPhysics::PlayerKinetics::SwimSpeed
                     * (1.f + std::max(0.f, mageffects.getOrDefault(ESM::MagicEffect::SwiftSwim).getMagnitude()) * 0.01f);
-            if (MWBase::Environment::get().getMechanicsManager()->isSneaking(ptr))
-                return MWPhysics::PlayerKinetics::SneakSpeed;
-            if (normalizedEncumbrance > 1.0f)
-                return MWPhysics::PlayerKinetics::WalkSpeed;
             namespace K = MWPhysics::PlayerKinetics;
+            const bool sneaking = MWBase::Environment::get().getMechanicsManager()->isSneaking(ptr);
+            if (normalizedEncumbrance > 1.0f)
+                return sneaking ? K::SneakSpeed : K::WalkSpeed;
             const int stance = running ? K::Gait_Run : K::Gait_Walk;
             const int gait = stats.mBrutalGait == K::Gait_Stance ? stance : stats.mBrutalGait;
             const float speed = stats.getAttribute(ESM::Attribute::Speed).getModified();
-            return K::directionalMotion(gait, false, 0.f, 1.f, speed).mSpeed;
+            const float sneakSkill = static_cast<float>(getSkill(ptr, ESM::Skill::Sneak));
+            const float agility = stats.getAttribute(ESM::Attribute::Agility).getModified();
+            return K::directionalMotion(gait, sneaking, 0.f, 1.f, speed, 1.f, sneakSkill, agility).mSpeed;
         }
 
         float moveSpeed;

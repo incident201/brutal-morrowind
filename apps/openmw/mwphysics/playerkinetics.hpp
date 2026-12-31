@@ -111,9 +111,27 @@ namespace MWPhysics::PlayerKinetics
         return y > .3f && x * x <= .09f;
     }
 
+    inline constexpr GroundMotion sneakMotion(float sneakSkill, float speed, float agility, bool crouchSprint)
+    {
+        const float sneakFrac = std::clamp(sneakSkill, 0.f, 100.f) / 100.f;
+        const float speedFrac = std::clamp(speed, 0.f, 100.f) / 100.f;
+        const float agilityFrac = std::clamp(agility, 0.f, 100.f) / 100.f;
+        const float rating = 0.60f * sneakFrac + 0.25f * speedFrac + 0.15f * agilityFrac;
+        const float magBonus = magicalSpeedBonus(speed);
+        float pace = SneakSpeed * (1.08f + 1.32f * rating + 0.35f * magBonus);
+        if (crouchSprint)
+            pace = std::min(pace * 1.45f, RunSpeed * 0.90f);
+        const float ratio = pace / SneakSpeed;
+        // Keep crouch leg animation brisk without frantic shuffling, and keep
+        // leg IK stride extension inside the proven 1.333x anatomical envelope.
+        const float cadence = std::min(1.55f, 1.f + 0.35f * std::max(0.f, ratio - 1.f));
+        const float stride = std::clamp(ratio / cadence, 1.f, 1.333f);
+        return { pace, cadence, stride };
+    }
+
     // DM's directional speeds: x = side input, y = forward input.
-    inline GroundMotion directionalMotion(
-        int gait, bool sneak, float x, float y, float speed, float inputMagnitude = 1.f)
+    inline GroundMotion directionalMotion(int gait, bool sneak, float x, float y, float speed,
+        float inputMagnitude = 1.f, float sneakSkill = 50.f, float agility = 50.f, bool overloaded = false)
     {
         const float len = std::hypot(x, y);
         const float nx = len > 0.f ? x / len : 0.f;
@@ -123,7 +141,24 @@ namespace MWPhysics::PlayerKinetics
         };
         const bool side = nx * nx > .09f, forward = ny > .3f, back = ny < -.3f;
         if (sneak)
-            return isotropic(DmScale * (back ? (side ? 60.f : 30.f) : forward ? (side ? 60.f : 50.f) : 45.f));
+        {
+            if (overloaded)
+            {
+                const float dirScale = back ? (side ? 0.70f : 0.60f) : forward ? (side ? 0.95f : 1.00f) : 0.85f;
+                return isotropic(SneakSpeed * dirScale, inputMagnitude, 1.f);
+            }
+            const bool crouchSprint = gait == Gait_Sprint && sprintDirection(nx, ny);
+            const GroundMotion base = sneakMotion(sneakSkill, speed, agility, crouchSprint);
+            const float dirScale = crouchSprint ? 1.f
+                : back                          ? (side ? 0.70f : 0.60f)
+                : forward                       ? (side ? 0.95f : 1.00f)
+                                                : 0.85f;
+            const float pace = base.mSpeed * dirScale;
+            const float ratio = pace / SneakSpeed;
+            const float cadence = std::min(1.55f, 1.f + 0.35f * std::max(0.f, ratio - 1.f));
+            const float stride = std::clamp(ratio / cadence, 1.f, 1.333f);
+            return isotropic(pace, cadence * inputMagnitude, stride);
+        }
         if (back)
             return isotropic(DmScale * (side ? 80.f : 60.f));
         if (gait == Gait_Walk)

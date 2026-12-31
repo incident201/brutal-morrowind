@@ -162,6 +162,7 @@ namespace MWMechanics
         float mMovementAnimSpeed{ 0.f };
         bool mAdjustMovementAnimSpeed{ false };
         bool mBrutalSprinting{ false }; // kinetic player sprints forward this frame
+        bool mBrutalCrouchSprinting{ false }; // kinetic player crouch-sprints forward this frame
         bool mBrutalSprintTail{ false }; // finish a visual half-step without charging for it
         bool mBrutalSprintRequested{ false }; // sprint request at the last movement animation refresh
         double mWristReactionDeadline = 0;
@@ -735,6 +736,7 @@ namespace MWMechanics
         // The pickup clip is playing, including the rise after the item was taken.
         bool isBrutalPickingUp() const;
         bool isBrutalSprinting() const { return mBrutalSprinting; }
+        bool isBrutalCrouchSprinting() const { return mBrutalCrouchSprinting; }
         bool startBrutalRangedDefense(const MWWorld::Ptr& target);
         bool isBrutalBowKicking() const;
         void updateRangedSearch(bool searching);

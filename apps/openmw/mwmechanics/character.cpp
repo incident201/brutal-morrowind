@@ -3319,6 +3319,7 @@ namespace MWMechanics
         if (!mAnimation)
         {
             mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             return;
         }
         const MWWorld::Class& cls = mPtr.getClass();
@@ -3354,6 +3355,7 @@ namespace MWMechanics
                 if (stats.getActiveSpells().begin() != stats.getActiveSpells().end())
                     updateMagicEffects();
                 mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
                 return;
             }
         }
@@ -3393,6 +3395,7 @@ namespace MWMechanics
                 finalizeMeleeStroke(true);
             clearThreatOnAbort();
             mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             if (mPtr == getPlayer() && cls.isActor())
             {
                 auto& movementSettings = cls.getMovementSettings(mPtr);
@@ -3462,6 +3465,7 @@ namespace MWMechanics
         if (playerKnockdownRecovering)
         {
             mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             auto& movementSettings = cls.getMovementSettings(mPtr);
             movementSettings.mPosition[0] = movementSettings.mPosition[1] = movementSettings.mPosition[2] = 0.f;
             movementSettings.mRotation[0] = movementSettings.mRotation[1] = movementSettings.mRotation[2] = 0.f;
@@ -3577,6 +3581,7 @@ namespace MWMechanics
         {
             if (forcedWalk)
                 mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             updateBrutalSlide(duration);
         }
 
@@ -3824,11 +3829,16 @@ namespace MWMechanics
                     ? gait
                     : (isrunning ? MWPhysics::PlayerKinetics::Gait_Run : MWPhysics::PlayerKinetics::Gait_Walk);
                 groundMotion = MWPhysics::PlayerKinetics::directionalMotion(effective, sneak, vec.x(), vec.y(),
-                    stats.getAttribute(ESM::Attribute::Speed).getModified(), movementSettings.mSpeedFactor);
+                    stats.getAttribute(ESM::Attribute::Speed).getModified(), movementSettings.mSpeedFactor,
+                    static_cast<float>(cls.getSkill(mPtr, ESM::Skill::Sneak)),
+                    stats.getAttribute(ESM::Attribute::Agility).getModified(), forcedWalk);
                 speed = groundMotion.mSpeed * movementSettings.mSpeedFactor;
             }
             mBrutalSprinting = (kineticPlayer || Settings::game().mBrutalSlide)
                 && gait == MWPhysics::PlayerKinetics::Gait_Sprint && !sneak && !inwater && !flying && speed > 0.f
+                && MWPhysics::PlayerKinetics::sprintDirection(vec.x(), vec.y());
+            mBrutalCrouchSprinting = kineticPlayer && !forcedWalk
+                && gait == MWPhysics::PlayerKinetics::Gait_Sprint && sneak && !inwater && !flying && speed > 0.f
                 && MWPhysics::PlayerKinetics::sprintDirection(vec.x(), vec.y());
             if (kineticPlayer && !inwater && !flying && canMove)
             {
@@ -3846,6 +3856,7 @@ namespace MWMechanics
             {
                 vec = osg::Vec3f();
                 mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             }
 
             if (isKnockedOut() || isKnockedDown() || (isRecovery() && !isUpperBodyRecovery())
@@ -3853,6 +3864,7 @@ namespace MWMechanics
             {
                 vec = osg::Vec3f();
                 mBrutalSprinting = false;
+            mBrutalCrouchSprinting = false;
             }
 
             CharacterState movestate = CharState_None;
@@ -4254,10 +4266,10 @@ namespace MWMechanics
             }
             else if (mMovementState != CharState_None && mAdjustMovementAnimSpeed)
             {
-                // Keep first-person DM sprint arms on the shared cadence (capped at 1.35x)
-                // even when high Fortify Speed exceeds the leg IK stride envelope.
+                // Keep first-person DM sprint and scaled sneak arms on the shared cadence
+                // even when high Speed/Sneak exceeds the leg IK stride envelope.
                 if (dmArmTailMove
-                    || (mBrutalSprinting && kineticPlayer && isFirstPersonPlayer && brutalDmFirstPerson()))
+                    || ((mBrutalSprinting || sneak) && kineticPlayer && isFirstPersonPlayer && brutalDmFirstPerson()))
                     mAnimation->adjustSpeedMult(mCurrentMovement, groundMotion.mCadence);
                 else
                 {
