@@ -501,4 +501,127 @@ namespace
         }
     }
 
+    struct WetTarget : MovingPlanes
+    {
+        struct Skin : FilmBinding
+        {
+            Vec offset{};
+            bool present = true;
+            unsigned samples = 0;
+            std::optional<FilmPose> sample() override
+            {
+                ++samples;
+                if (!present)
+                    return {};
+                FilmPose result;
+                result.centre = Vec(.3f * meter, 0, 0) + offset;
+                for (auto& tip : result.tips)
+                    tip = { Surface::Actor, result.centre - Vec(0, 0, 10), { -1, 0, 0 }, 7 };
+                return result;
+            }
+            std::span<const FilmVertex> vertices() const override { return {}; }
+        };
+        std::shared_ptr<Skin> skin = std::make_shared<Skin>();
+        WetTarget()
+        {
+            receiver = Surface::Actor;
+            mass = 0;
+        }
+        std::shared_ptr<FilmBinding> bindFilm(const Hit&, float) const override { return skin; }
+    };
+
+    TEST(LiquidMotion, DeformingFilmTracksItsOutletAndSpendsOnlyRetainedLiquid)
+    {
+        for (auto surface : { Surface::Actor, Surface::Ragdoll })
+            for (const int hz : { 24, 60, 144 })
+            {
+                WetTarget target;
+                target.receiver = surface;
+                Simulation s;
+                s.options.secondary = s.options.render = false;
+                auto e = parcel(2000, 12);
+                auto m = std::make_shared<Material>();
+                m->breakup = 0;
+                e.material = m;
+                s.beginFrame();
+                const auto id = s.emit(e);
+                s.advance(target, .04f);
+                ASSERT_EQ(s.coatings().size(), 1);
+                ASSERT_TRUE(s.patches().empty());
+                const double held = s.inventory().skins;
+                ASSERT_GT(held, 100);
+                ASSERT_LT(held, 1000);
+                EXPECT_NEAR(held + s.counters().dispersed, 2000, 1.e-6);
+                const auto calls = target.skin->samples;
+                s.advance(target, 0);
+                EXPECT_EQ(target.skin->samples, calls);
+                EXPECT_DOUBLE_EQ(held, s.inventory().skins);
+                bool hanging = false;
+                for (int i = 1; i < 4 * hz; ++i)
+                {
+                    target.skin->offset.y() = meter * i / hz;
+                    s.beginFrame();
+                    s.advance(target, 1.f / hz);
+                    ASSERT_EQ(s.coatings().size(), 1);
+                    const auto& c = s.counters();
+                    EXPECT_DOUBLE_EQ(s.inventory().skins + c.filmDripped, held);
+                    EXPECT_NEAR(s.inventory().total() + c.dispersed, 2000, 1.e-6);
+                    EXPECT_EQ(s.coatings()[0].point.y(), target.skin->offset.y());
+                    hanging |= !s.beads().empty();
+                    for (auto& r : s.releases())
+                    {
+                        const auto* drop = s.find(r.drop);
+                        ASSERT_NE(drop, nullptr);
+                        EXPECT_EQ(drop->emission, id);
+                        EXPECT_NEAR(drop->position.y(), target.skin->offset.y(), .001);
+                        EXPECT_NEAR(drop->velocity.y(), meter, .1);
+                        EXPECT_LT(drop->velocity.z(), 0);
+                        EXPECT_EQ(drop->displaced[0], 7);
+                    }
+                }
+                EXPECT_TRUE(hanging);
+                EXPECT_GT(s.counters().filmDrips, 5);
+                EXPECT_GT(s.counters().filmDripped, 5);
+                EXPECT_TRUE(s.patches().empty());
+                for (int i = 0; i < 120; ++i)
+                {
+                    s.beginFrame();
+                    s.advance(target, .1f);
+                }
+                EXPECT_TRUE(s.empty());
+                EXPECT_NEAR(s.counters().dried + s.counters().dispersed, 2000, .00001);
+            }
+    }
+
+    TEST(LiquidMotion, RewetTheSameSkinAndDropItsAnchorsOnReplacementOrUnload)
+    {
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            WetTarget target;
+            Simulation s;
+            s.options.secondary = false;
+            for (int i = 0; i < 5; ++i)
+            {
+                s.beginFrame();
+                s.emit(parcel(500));
+                s.advance(target, .05f);
+                ASSERT_EQ(s.coatings().size(), 1);
+                EXPECT_EQ(s.counters().bindings, i == 0 ? 1 : 0);
+                EXPECT_LE(s.inventory().skins, s.coatings()[0].capacity() + .001f);
+            }
+            if (mode == 0)
+                target.skin->present = false;
+            else if (mode == 1)
+                target.skin->offset.x() = 50 * meter;
+            else
+                s.unload(-meter, -meter, meter, meter);
+            s.beginFrame();
+            s.advance(target, .2f);
+            EXPECT_TRUE(s.empty());
+            EXPECT_EQ(s.inventory().total(), 0);
+            EXPECT_EQ(s.counters().dispersed, 2500);
+            EXPECT_EQ(target.skin.use_count(), 1);
+        }
+    }
+
 }

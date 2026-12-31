@@ -26,6 +26,7 @@ namespace Liquid
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
         static constexpr unsigned turns = 4, beads = 32;
+        static constexpr unsigned films = 8, filmBindings = 2, filmFaces = 512, outlets = 3;
         static constexpr unsigned displaced = 4;
         static constexpr unsigned deposits = drops + bursts;
         // A tilt or detached bead updates both sides of a folded footprint.
@@ -87,6 +88,27 @@ namespace Liquid
         Id receiver = 0;
     };
 
+    // A wet patch on deforming geometry. UV and depth are fixed at impact.
+    // Positions, normals and drainage points follow the receiver's pose.
+    struct FilmVertex
+    {
+        Vec position, normal, uvw;
+    };
+
+    struct FilmPose
+    {
+        Vec centre;
+        std::array<Hit, Limits::outlets> tips{};
+    };
+
+    struct FilmBinding
+    {
+        virtual ~FilmBinding() = default;
+        virtual std::optional<FilmPose> sample() = 0;
+        virtual std::span<const FilmVertex> vertices() const = 0;
+        virtual void measure(BufferUsage&) const {}
+    };
+
     // A chord spans [first,last] of a single frame of duration dt.
     // Only the bulk in flight needs temporal geometry and impulse coupling.
     struct Sweep
@@ -146,6 +168,7 @@ namespace Liquid
         }
         virtual bool active(const Vec& point) const = 0;
         virtual std::optional<SupportPose> supportPose(const Hit&) const { return {}; }
+        virtual std::shared_ptr<FilmBinding> bindFilm(const Hit&, float /*radius*/) const { return {}; }
     };
 
     enum class Layer : std::uint8_t
@@ -349,6 +372,18 @@ namespace Liquid
         float wetness(double now) const;
     };
 
+    struct Coating : WetSpot
+    {
+        std::shared_ptr<FilmBinding> binding;
+        FilmPose pose;
+        std::array<Vec, Limits::outlets> velocities{};
+        double start = 0;
+        float interval = 0, portion = 0, draining = 0;
+        unsigned serial = 0;
+        float capacity() const;
+        float moisture(double time) const;
+    };
+
     struct FlowSample
     {
         Vec point, normal, velocity;
@@ -438,8 +473,8 @@ namespace Liquid
     // to its pool. A pending deposit belongs to neither a drop nor a pool.
     struct Inventory
     {
-        double airborne = 0, pools = 0, marks = 0, pending = 0, attached = 0;
-        double surface() const { return pools + marks + pending; }
+        double airborne = 0, pools = 0, marks = 0, pending = 0, attached = 0, skins = 0;
+        double surface() const { return pools + marks + pending + skins; }
         double total() const { return airborne + surface(); }
     };
 
@@ -471,6 +506,8 @@ namespace Liquid
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
         unsigned flowSamples = 0, edges = 0, wraps = 0, dislodged = 0;
         unsigned drips = 0, beadLimit = 0;
+        unsigned bindings = 0, filmLimit = 0, filmDrips = 0;
+        double filmDripped = 0;
         double dripped = 0, tipped = 0;
         unsigned cuts = 0;
         double passed = 0;
@@ -498,6 +535,7 @@ namespace Liquid
         std::span<const Spray> mist() const { return mMist; }
         std::span<const Contact> contacts() const { return mContacts; }
         std::span<const SurfacePatch> patches() const { return mPatches; }
+        std::span<const Coating> coatings() const { return mCoatings; }
         std::span<const WetSpot> marks() const { return mMarks; }
         std::span<const Wetting> wettings() const { return mWettings; }
         std::span<const SupportMotion> supportMotions() const { return mSupportMotions; }
@@ -539,8 +577,12 @@ namespace Liquid
         SweepHit query(
             const Scene& scene, const Vec& from, const Vec& to, float radius, bool ignorePlayer, const Sweep& sweep);
         bool partition(const Scene& scene, Drop& drop, Contact& contact, const Vec& centre, float elapsed);
-        void impact(const Contact& contact, const Drop& parent, const Overhang* edge = nullptr);
-        void shed(const Contact& contact, const Drop& parent, float detail, float& remaining);
+        void impact(
+            const Contact& contact, const Drop& parent, const Overhang* edge = nullptr, const Scene* scene = nullptr);
+        void shed(const Contact& contact, const Drop& parent, float detail, float& remaining, bool coated = false);
+        bool coat(const Scene& scene, const Contact& contact, const Drop& parent, float& remaining);
+        void followCoatings(const Scene& scene, float dt);
+        void drip(Coating& film);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt);
@@ -587,6 +629,7 @@ namespace Liquid
         std::vector<Contact> mContacts;
         std::vector<Deposit> mDeposits;
         std::vector<SurfacePatch> mPatches;
+        std::vector<Coating> mCoatings;
         std::vector<WetSpot> mMarks;
         std::vector<Wetting> mWettings;
         std::vector<SupportMotion> mSupportMotions;

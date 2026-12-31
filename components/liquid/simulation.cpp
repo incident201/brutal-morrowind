@@ -75,6 +75,7 @@ namespace Liquid
         mContacts.reserve(Limits::drops + Limits::bursts + Limits::spheres);
         mDeposits.reserve(Limits::deposits);
         mPatches.reserve(Limits::patches);
+        mCoatings.reserve(Limits::films);
         mSupportMotions.reserve(Limits::patches);
         mMarks.reserve(Limits::marks);
         mWettings.reserve(Limits::changes);
@@ -82,7 +83,9 @@ namespace Liquid
 
     void Simulation::measure(BufferUsage& bytes) const
     {
-        bytes.add(true, mSources, mDrops, mBeads, mLinks, mCrowns, mFine, mMist, mPatches, mMarks);
+        bytes.add(true, mSources, mDrops, mBeads, mLinks, mCrowns, mFine, mMist, mPatches, mMarks, mCoatings);
+        for (const auto& film : mCoatings)
+            film.binding->measure(bytes);
         bytes.add(!empty(), mTraces);
         bytes.add(false, mDeposits, mContacts, mWettings, mReleases, mSupportMotions);
     }
@@ -103,6 +106,7 @@ namespace Liquid
         mContacts.clear();
         mDeposits.clear();
         mPatches.clear();
+        mCoatings.clear();
         mSupportMotions.clear();
         mMarks.clear();
         mWettings.clear();
@@ -114,7 +118,7 @@ namespace Liquid
     bool Simulation::empty() const
     {
         return mSources.empty() && mDrops.empty() && mCrowns.empty() && mFine.empty() && mMist.empty()
-            && mDeposits.empty() && mPatches.empty() && mMarks.empty();
+            && mDeposits.empty() && mPatches.empty() && mMarks.empty() && mCoatings.empty();
     }
 
     double Simulation::flying() const
@@ -139,6 +143,8 @@ namespace Liquid
             result.pending += d.contact.volume;
         for (const auto& d : mBeads)
             result.attached += d.volume;
+        for (const auto& film : mCoatings)
+            result.skins += film.volume;
         return result;
     }
 
@@ -165,6 +171,7 @@ namespace Liquid
         mSupportMotions.clear();
         mReleases.clear();
         mCounters.spheres = mCounters.rays = mCounters.support = 0;
+        mCounters.bindings = 0;
         mCounters.queryMs = 0;
         if (options.quality == Quality::Auto)
         {
@@ -795,7 +802,7 @@ namespace Liquid
                     mContacts.push_back(c);
                     if (h.surface != Surface::Water)
                     {
-                        impact(c, d);
+                        impact(c, d, nullptr, &scene);
                         d.volume = 0;
                     }
                     return false;
@@ -827,6 +834,8 @@ namespace Liquid
     {
         if (!(dt > 0) || !std::isfinite(dt))
             return;
+        if (!mCoatings.empty())
+            followCoatings(scene, dt);
         updateSources(scene, dt);
         // Keep storage stable while resolving contacts. New children enter the next update.
         const auto count = mDrops.size();
@@ -880,5 +889,7 @@ namespace Liquid
         std::erase_if(mFine, expired);
         std::erase_if(mMist, expired);
         updateSurfaces(scene, dt);
+        for (auto& film : mCoatings)
+            drip(film);
     }
 }

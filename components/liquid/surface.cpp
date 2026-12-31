@@ -601,6 +601,7 @@ namespace Liquid
         std::erase_if(mTraces, [&](const Trace& t) { return inside(t.from) || inside(t.to); });
         std::erase_if(mDeposits, [&](const Deposit& d) { return inside(d.contact.point) && remove(d.contact.volume); });
         std::erase_if(mMarks, [&](const WetSpot& p) { return inside(p.point) && remove(p.volume); });
+        std::erase_if(mCoatings, [&](const Coating& p) { return inside(p.point) && remove(p.volume); });
         std::erase_if(mPatches, [&](const SurfacePatch& p) {
             if (inside(p.point) || (p.fold.surface != Surface::None && inside(p.fold.point))
                 || (p.outlet.lip.surface != Surface::None && inside(p.outlet.lip.point)))
@@ -610,7 +611,10 @@ namespace Liquid
                     return remove(p.volume);
             return false;
         });
-        std::erase_if(mBeads, [&](const Drop& d) { return !retained(d.id, false); });
-        std::erase_if(mReleases, [&](const Release& r) { return !find(r.drop) || !retained(r.patch, false); });
+        const auto attached = [&](Id id) {
+            return retained(id, false) || std::ranges::find(mCoatings, id, &Coating::id) != mCoatings.end();
+        };
+        std::erase_if(mBeads, [&](const Drop& d) { return !attached(d.id); });
+        std::erase_if(mReleases, [&](const Release& r) { return !find(r.drop) || !attached(r.patch); });
     }
 }

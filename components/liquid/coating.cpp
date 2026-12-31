@@ -1,0 +1,197 @@
+#include "simulation.hpp"
+#include "splash.hpp"
+
+#include <cmath>
+#include <numbers>
+
+#include <components/misc/constants.hpp>
+
+namespace Liquid
+{
+    namespace
+    {
+        constexpr float meter = Constants::UnitsPerMeter;
+
+        bool valid(const FilmPose& pose)
+        {
+            return std::isfinite(pose.centre.length2());
+        }
+    }
+
+    float Coating::capacity() const
+    {
+        // A thin absorbent layer, with some mobile liquid on top. Width
+        // is the projection radius. One square metre holds 1 l per mm.
+        const float r = size / meter;
+        return std::numbers::pi_v<float> * r * r * (340 + 640 * material->adhesion);
+    }
+
+    float Coating::moisture(double time) const
+    {
+        const float t = std::clamp(float(time - wetted) / material->dryTime, 0.f, 1.f);
+        const float fill = std::min(1.f, float(volume) / capacity());
+        return material->wetness * std::sqrt(fill) * (1 - t * t * (3 - 2 * t));
+    }
+
+    bool Simulation::coat(const Scene& scene, const Contact& c, const Drop& d, float& remaining)
+    {
+        if (!c.receiver || remaining < .25f || (d.kind == Kind::Blob && c.volume < 5))
+            return false;
+        Coating* film = nullptr;
+        unsigned existing = 0;
+        float best = 1.f;
+        for (auto& f : mCoatings)
+        {
+            if (f.receiver != c.receiver)
+                continue;
+            ++existing;
+            if (f.layer != d.layer || (f.material != d.material && *f.material != *d.material))
+                continue;
+            const float distance = (f.point - c.point).length2() / (f.size * f.size);
+            if (distance < best)
+            {
+                best = distance;
+                film = &f;
+            }
+        }
+        if (!film)
+        {
+            if (existing >= 3 || mCoatings.size() >= Limits::films || mCounters.bindings >= Limits::filmBindings)
+            {
+                ++mCounters.filmLimit;
+                return false;
+            }
+            const float width
+                = d.kind == Kind::Stream ? .24f * meter : std::clamp(4.5f * d.size, .085f * meter, .51f * meter);
+            ++mCounters.bindings;
+            auto binding = scene.bindFilm(c, width);
+            if (!binding)
+                return false;
+            const auto pose = binding->sample();
+            if (!pose || !valid(*pose) || !scene.active(pose->centre))
+                return false;
+            film = &mCoatings.emplace_back();
+            static_cast<WetSpot&>(*film)
+                = { c, reserveId(), c.emission, d.material, d.layer, d.seed, c.time, c.time, 0, width };
+            film->pose = *pose;
+            film->point = pose->centre;
+            film->binding = std::move(binding);
+            film->start = c.time + .24f + .3f * d.material->viscosity;
+        }
+        const float space = std::max(0.f, film->capacity() - float(film->volume));
+        const Portion deposit(remaining, std::min(space, remaining * (.13f + .33f * d.material->adhesion)));
+        if (deposit.taken > 0)
+        {
+            remaining = deposit.remaining;
+            film->volume += deposit.taken;
+            film->draining += deposit.taken * (.52f - .32f * d.material->adhesion);
+            film->wetted = c.time;
+            mCounters.deposited += deposit.taken;
+        }
+        return true;
+    }
+
+    void Simulation::followCoatings(const Scene& scene, float dt)
+    {
+        std::erase_if(mCoatings, [&](Coating& film) {
+            const bool dry = mTime + dt >= film.wetted + film.material->dryTime;
+            const auto pose = dry ? std::nullopt : film.binding->sample();
+            if (!pose || !valid(*pose) || !scene.active(pose->centre)
+                || (pose->centre - film.point).length2() > std::pow(meter * std::min(2.f, .16f + dt * 32.f), 2))
+            {
+                mCounters.deposited -= film.volume;
+                if (dry)
+                    mCounters.dried += film.volume;
+                else
+                    mCounters.disperse(film.volume, Loss::Removed);
+                return true;
+            }
+            for (unsigned i = 0; i < Limits::outlets; ++i)
+            {
+                auto& velocity = film.velocities[i];
+                const auto& a = film.pose.tips[i];
+                const auto& b = pose->tips[i];
+                if (a.surface == Surface::None || b.surface == Surface::None)
+                    velocity = {};
+                else
+                {
+                    Vec motion = (b.point - a.point) / dt;
+                    motion *= std::min(1.f, 8 * meter / std::max(1.f, motion.length()));
+                    velocity += (motion - velocity) * std::min(1.f, dt * 30.f);
+                }
+            }
+            film.pose = *pose;
+            film.point = pose->centre;
+            return false;
+        });
+    }
+
+    void Simulation::drip(Coating& film)
+    {
+        const auto& m = *film.material;
+        if (!options.collision || m.gravity <= 0 || film.draining < .08f || mTime < film.start
+            || mTime - film.wetted > std::min(4.5f, .65f * m.dryTime))
+            return;
+        const auto seed = mix(film.seed + 11 * film.serial);
+        const auto index = (mix(film.seed) + film.serial) % Limits::outlets;
+        const auto& tip = film.pose.tips[index];
+        if (tip.surface == Surface::None)
+        {
+            ++film.serial;
+            film.portion = 0;
+            film.start = mTime + .06;
+            return;
+        }
+        if (film.portion <= 0)
+        {
+            Random rng{ seed };
+            const float mm = std::clamp(rng.between(5.f, 9.5f) + 2.7f * m.viscosity, m.minRadius, m.maxRadius);
+            film.portion = std::min({ film.draining, float(film.volume), milliliters(mm) });
+            const float slow = 1 + .48f * std::min(3.f, float(mTime - film.wetted));
+            film.interval = slow * (.085f + .22f * m.viscosity) * rng.between(.75f, 1.24f)
+                / std::clamp(std::sqrt(m.gravity), .4f, 1.8f);
+        }
+        if (mBeads.size() + mReleases.size() >= Limits::beads || mBeads.size() + mDrops.size() >= Limits::drops)
+        {
+            ++mCounters.beadLimit;
+            film.start = mTime;
+            return;
+        }
+        const float t = std::clamp(float(mTime - film.start) / film.interval, 0.f, 1.f);
+        const Vec down(0, 0, -1);
+        const float stretch = options.deformation ? 1 + .96f * m.deformation * t * t : 1;
+        const float size = radius(film.portion * t);
+        const Vec point = tip.point + tip.normal * (size * .72f) + down * (size * t * .58f);
+        if (t < 1)
+        {
+            if (size > .01f)
+            {
+                auto& bead = mBeads.emplace_back(Drop{ film.id, film.emission, point, {}, t * film.portion, size,
+                    film.material, seed, Kind::Drip, film.layer, false, 1 });
+                bead.stretch = stretch;
+                bead.axis = down;
+            }
+            return;
+        }
+        Emission e{ point, film.velocities[index] + (tip.normal * .11f + down * .20f) * meter, film.portion,
+            film.material, seed };
+        e.layer = film.layer;
+        film.start = mTime;
+        if (auto* drop = add(e, film.emission, Kind::Drip, 1))
+        {
+            drop->axis = down;
+            drop->stretch = stretch;
+            drop->displaced[0] = film.receiver;
+            drop->displacedCount = 1;
+            drop->clearUntil = .095f;
+            mReleases.push_back({ tip, film.id, drop->id });
+            film.volume -= e.volume;
+            film.draining -= e.volume;
+            mCounters.deposited -= e.volume;
+            mCounters.filmDripped += e.volume;
+            ++mCounters.filmDrips;
+            ++film.serial;
+            film.portion = 0;
+        }
+    }
+}

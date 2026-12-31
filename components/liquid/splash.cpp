@@ -341,7 +341,7 @@ namespace Liquid
         return Overhang{ exit, footprint + out * ((edge - footprint) * out) };
     }
 
-    void Simulation::shed(const Contact& c, const Drop& parent, float detail, float& remaining)
+    void Simulation::shed(const Contact& c, const Drop& parent, float detail, float& remaining, bool coated)
     {
         // A surface moving out from under the liquid cannot retain its
         // entire deposit. Resolve the excess into a few coherent strands.
@@ -353,7 +353,7 @@ namespace Liquid
         // When tipping a real pool its retained part stays on that pool.
         const float r = parent.size / meter;
         const float coating = parent.id ? std::min(.24f * remaining, circle * r * r * 2000.f) : .24f * remaining;
-        float volume = remaining - coating * m.adhesion;
+        float volume = coated ? remaining : remaining - coating * m.adhesion;
         const bool deflect = parent.generation != 0;
         // At capacity, a retiring parent can still become one coherent
         // strand, never a fan. A continuing portion owns its slot already.
@@ -422,7 +422,7 @@ namespace Liquid
         }
     }
 
-    void Simulation::impact(const Contact& contact, const Drop& parent, const Overhang* edge)
+    void Simulation::impact(const Contact& contact, const Drop& parent, const Overhang* edge, const Scene* scene)
     {
         const auto& m = *parent.material;
         // Generate the splash in the frame of the struck surface. Keep the
@@ -539,8 +539,10 @@ namespace Liquid
                 available -= part.volume;
             }
         }
+        const bool coated = scene && !parent.generation && (parent.kind == Kind::Blob || parent.kind == Kind::Stream)
+            && (c.surface == Surface::Actor || c.surface == Surface::Ragdoll) && coat(*scene, c, parent, remaining);
         if (runoff && remaining >= 1)
-            shed(c, parent, density, remaining);
+            shed(c, parent, density, remaining, coated);
         // A series of drops from a lip feeds a new pool like a slow stream,
         // even when an individual parcel would only make a tiny spray mark.
         const bool feed = parent.kind == Kind::Stream || parent.kind == Kind::Drip;
