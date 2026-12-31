@@ -1066,6 +1066,26 @@ namespace MWRender
                 for (const auto& c : sim.crowns())
                     if (!c.carrierVelocity)
                         crown(sheet, sim, c, view);
+                // Briefly keep the neck between each departing drop and its
+                // actual moving outlet. A fast change of pose breaks the neck.
+                for (const auto& film : sim.coatings())
+                {
+                    if (sheet.positions->size() + tubeSides * tubeRings > sheetCapacity)
+                        break;
+                    const auto& tip = film.pose.tips[film.lastTip];
+                    if (!film.lastDrop || tip.surface == Surface::None)
+                        continue;
+                    const auto* drop = sim.find(film.lastDrop);
+                    if (!drop || drop->age >= .085f)
+                        continue;
+                    const float length = drop->size * 5.2f;
+                    if ((drop->position - osg::Vec3d(tip.point)).length2() > length * length)
+                        continue;
+                    auto stem = *drop;
+                    stem.axis = tip.point - Vec(drop->position);
+                    stem.axis.normalize();
+                    neck(sheet, sim, stem, tip.point, nullptr, 1 - drop->age / .085f, length, false, view, lenses);
+                }
             }
             // Deforming receivers share the remaining transient sheet budget.
             if (sim.options.decals && !sim.coatings().empty())

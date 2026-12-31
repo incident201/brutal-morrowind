@@ -155,7 +155,11 @@ namespace Liquid
         if (film.portion <= 0)
         {
             Random rng{ seed };
-            const float mm = std::clamp(rng.between(5.f, 9.5f) + 2.7f * m.viscosity, m.minRadius, m.maxRadius);
+            // A newly drenched surface releases a few heavier drops before
+            // the supply thins. The cap below still charges only what is left.
+            const float head = std::min(1.f, film.draining / 45.f) * std::max(0.f, 1 - film.serial / 7.f);
+            const float mm
+                = std::clamp(rng.between(5.f, 9.5f) + 2.7f * m.viscosity + 2.4f * head, m.minRadius, m.maxRadius);
             film.portion = std::min({ film.draining, float(film.volume), milliliters(mm) });
             const float slow = 1 + .48f * std::min(3.f, float(mTime - film.wetted));
             film.interval = slow * (.085f + .22f * m.viscosity) * rng.between(.75f, 1.24f)
@@ -194,6 +198,8 @@ namespace Liquid
             drop->displaced[0] = film.receiver;
             drop->displacedCount = 1;
             drop->clearUntil = .095f;
+            film.lastDrop = drop->id;
+            film.lastTip = index;
             mReleases.push_back({ tip, film.id, drop->id });
             film.volume -= e.volume;
             film.draining -= e.volume;

@@ -573,6 +573,8 @@ namespace
                     {
                         const auto* drop = s.find(r.drop);
                         ASSERT_NE(drop, nullptr);
+                        ASSERT_EQ(s.coatings().front().lastDrop, drop->id);
+                        ASSERT_EQ(s.coatings().front().pose.tips[s.coatings().front().lastTip].point, r.lip.point);
                         EXPECT_EQ(drop->emission, id);
                         EXPECT_NEAR(drop->position.y(), target.skin->offset.y(), .001);
                         EXPECT_NEAR(drop->velocity.y(), meter, .1);
