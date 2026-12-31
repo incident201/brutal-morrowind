@@ -1034,7 +1034,8 @@ namespace MWRender
                             connections[a - base] += neck(
                                 sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view, lenses);
                 for (const auto& c : sim.crowns())
-                    crown(sheet, sim, c, view);
+                    if (!c.carrierVelocity)
+                        crown(sheet, sim, c, view);
             }
             stats.sheetBytes = sheet.finish(stats);
             drawDebug(sim, renderer, stats);

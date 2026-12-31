@@ -217,6 +217,7 @@ namespace Liquid
         Vec surfaceVelocity{};
         float impulseMass = 0;
         Vec impulse{}; // kg * world units / s, for the world thread after all queries
+        bool transient = false; // this contact cannot retain a fixed film
     };
 
     struct Trace
@@ -309,6 +310,8 @@ namespace Liquid
             float radius;
         };
         std::optional<Separation> separation{};
+        // A short-lived volume on a mobile receiver has no anchored sheet.
+        std::optional<Vec> carrierVelocity{};
         std::optional<ImpactCap> cap(double now) const;
         std::optional<Drop> departing(const Drop& child, double now) const;
     };

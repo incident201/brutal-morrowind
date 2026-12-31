@@ -586,6 +586,8 @@ namespace Liquid
         constexpr float meter = Constants::UnitsPerMeter;
         const float approach = -(c.velocity - c.surfaceVelocity) * c.normal;
         const bool coupled = c.impulseMass > 0;
+        c.transient = c.surface == Surface::Actor || c.surface == Surface::Ragdoll || c.surface == Surface::Door
+            || (c.surface == Surface::Prop && (coupled || c.surfaceVelocity.length2() > 0 || !scene.supportPose(c)));
         Vec carried = c.velocity;
         if (coupled)
         {
@@ -613,7 +615,7 @@ namespace Liquid
             c.volume -= through;
             mCounters.carried += through;
         }
-        else if (c.surfaceVelocity.length2() > 0 || (c.surface != Surface::Static && c.surface != Surface::Prop))
+        else if (c.transient || (c.surface != Surface::Static && c.surface != Surface::Prop))
             return false;
 
         const auto axis = d.axis;

@@ -673,8 +673,14 @@ namespace
             balanced(s);
         };
         drop();
-        EXPECT_TRUE(s.crowns().empty());
+        // An untracked hit may flatten briefly but never anchor a sheet.
+        ASSERT_EQ(s.crowns().size(), 1);
+        EXPECT_TRUE(s.crowns().front().carrierVelocity);
+        EXPECT_EQ(s.crowns().front().support, 0);
         EXPECT_TRUE(s.patches().empty());
+        s.beginFrame();
+        s.advance(shelf, .06f);
+        EXPECT_TRUE(s.empty());
         shelf.pose.emplace();
         drop();
         ASSERT_EQ(s.patches().size(), 1);

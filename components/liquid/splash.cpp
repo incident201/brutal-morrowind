@@ -138,15 +138,15 @@ namespace Liquid
         // second complete ball appearing on the shelf.
         const float unpressed = free * free * (separation ? .30f : 1.f);
         const float press = 1 - unpressed;
-        const float scale = (1 - .5f * t * t) * (separation ? .82f : 1.f);
-        const float height = std::lerp(stretch, .10f, press);
+        const float scale = (1 - (carrierVelocity ? .80f : .50f) * t * t) * (separation ? .82f : 1.f);
+        const float height = std::lerp(stretch, carrierVelocity ? .28f : .10f, press);
         const Vec down = normal * (axis * normal < 0 ? -1.f : 1.f);
         Vec direction = axis + (down - axis) * std::min(1.f, press * 2.5f);
         direction.normalize();
-        const float centre = size * unpressed;
+        const float centre = size * (unpressed + (carrierVelocity ? .22f * scale * press : 0));
         Vec slide = drift * (age * (1 - .5f * t));
         slide *= std::min(1.f, .75f * size / std::max(.001f, slide.length()));
-        const Vec position = point + normal * centre + slide;
+        const Vec position = point + normal * centre + slide + carrierVelocity.value_or(Vec{}) * age;
         Drop body{ 0, 0, position, drift, 0, size * scale, material, seed, Kind::Blob, layer, false };
         body.age = incomingAge + age;
         body.axis = direction;
@@ -346,8 +346,9 @@ namespace Liquid
         // Never stack sheets from a continuous jet. A prop must confirm
         // a stationary support in advance() before the first rendered frame.
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
-        const Id support = !moving && c.surface == Surface::Prop ? c.receiver : 0;
-        if (options.surface && (fixed || support) && parent.kind == Kind::Blob && c.volume >= 15
+        const Id support = !moving && !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
+        const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
+        if (options.surface && (fixed || support || mobileCap) && parent.kind == Kind::Blob && c.volume >= 15
             && approach > .6f * meter && density > .1f)
         {
             if (mCrowns.size() < Limits::crowns)
@@ -365,6 +366,13 @@ namespace Liquid
                     crown.collapse
                         = std::clamp(.015f + 2 * parent.size / approach, .030f, .063f) * (1 + .58f * m.viscosity);
                     crown.life = std::max(crown.life, 1.8f * crown.collapse + .02f);
+                    if (mobileCap)
+                    {
+                        // Only extrapolate the contact point for the brief
+                        // compression. The rest of the splash is ballistic.
+                        crown.carrierVelocity = c.surfaceVelocity;
+                        crown.life = crown.collapse = std::min(crown.collapse, .05f);
+                    }
                     if (edge)
                         crown.separation = Crown::Separation{ parent.id, Vec(parent.position) - edge->exit, edge->lip,
                             radius(c.volume + c.passing) };
@@ -418,8 +426,7 @@ namespace Liquid
                 if (!d)
                     break;
                 d->age = parent.age;
-                if (parent.kind == Kind::Blob && parent.id && c.receiver
-                    && (moving || c.surface == Surface::Actor || c.surface == Surface::Ragdoll))
+                if (c.transient && c.receiver)
                 {
                     // Outgoing spray already inherited the receiver's
                     // velocity. Give it a moment to clear the un-interpolated

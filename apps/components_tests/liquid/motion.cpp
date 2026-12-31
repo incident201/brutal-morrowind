@@ -21,6 +21,8 @@ namespace
 
         SweepHit sweep(const Vec& a, const Vec& b, float r, bool, const Sweep& s) const override
         {
+            if (!s.dt)
+                return { cast(a, b, r, false) };
             EXPECT_GT(r, 0);
             EXPECT_GE(s.first, 0);
             EXPECT_LE(s.last, 1.00001f);
@@ -184,5 +186,34 @@ namespace
         }
         EXPECT_EQ(scene.clearing, count * 3);
         EXPECT_TRUE(s.patches().empty());
+    }
+
+    TEST(LiquidMotion, ContactVolumeFlattensWithReceiverInsteadOfLeavingAStationarySheet)
+    {
+        MovingPlanes scene;
+        scene.receiver = Surface::Actor;
+        scene.speed = -6 * meter;
+        Simulation s;
+        s.beginFrame();
+        s.emit(parcel(1000, 0));
+        s.advance(scene, .042f);
+        ASSERT_EQ(s.contacts().size(), 1);
+        ASSERT_EQ(s.crowns().size(), 1);
+        const auto& c = s.crowns().front();
+        ASSERT_GT(c.collapse, 0);
+        EXPECT_LE(c.life, .055f);
+        const auto start = c.cap(c.birth), mid = c.cap(c.birth + c.collapse * .5);
+        ASSERT_TRUE(start && mid);
+        EXPECT_NEAR(start->drop.position.x(), 0, .002);
+        EXPECT_NEAR(start->drop.size, radius(1000), .001);
+        EXPECT_LT(mid->drop.stretch, start->drop.stretch);
+        const float plane = c.point.x() + scene.speed * c.collapse * .5f;
+        EXPECT_LT(mid->drop.position.x(), plane);
+        EXPECT_GT(mid->drop.position.x(), plane - radius(1000));
+        EXPECT_FALSE(c.cap(c.birth + .056));
+        EXPECT_TRUE(s.patches().empty());
+        s.beginFrame();
+        s.advance(scene, .056f);
+        EXPECT_TRUE(s.crowns().empty());
     }
 }
