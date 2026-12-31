@@ -161,4 +161,44 @@ namespace
         EXPECT_FALSE(intersectMovingMesh(a, b, {}, { 0, 20, 0 }, { 0, 20, 0 }, 1, { .02f }, &checks));
         EXPECT_EQ(checks, 1);
     }
+
+    TEST(LiquidMesh, SpheroidAlignsItsNoseAndFitsItsWaistThroughAGap)
+    {
+        const Spheroid longX{ { 1, 0, 0 }, 4, .5f };
+        const Spheroid longY{ { 0, 1, 0 }, 4, .5f };
+        const Vec a{ 0, 5, 0 }, b{ 60, 5, 0 };
+        auto nose = intersectMesh(geometry, a, b, 1, {}, nullptr, longX);
+        ASSERT_TRUE(nose);
+        EXPECT_NEAR(nose->point.x(), front, .001);
+        EXPECT_NEAR(nose->fraction, 36.f / 60, .0001);
+        EXPECT_NEAR(nose->normal.x(), -1, .001);
+        EXPECT_FALSE(intersectMesh(geometry, { 0, 0, 0 }, { 50, 0, 0 }, 3, {}, nullptr, longX));
+        auto tip = intersectMesh(geometry, { 0, 0, 0 }, { 50, 0, 0 }, 1, {}, nullptr, longY);
+        ASSERT_TRUE(tip);
+        EXPECT_NEAR(std::abs(tip->point.y()), 2, .001);
+        EXPECT_NEAR(tip->point.x(), front, .001);
+        const auto side = intersectMesh(geometry, a, b, 1, {}, nullptr, longY);
+        ASSERT_TRUE(side);
+        EXPECT_NEAR(side->fraction, 39.5f / 60, .0001);
+    }
+
+    TEST(LiquidMesh, MovingReceiverPreservesPhysicalVelocityUnderAnisotropicSweep)
+    {
+        Triangle first{ { -8, -10, -10 }, { -8, 10, -10 }, { -8, 0, 10 } };
+        Triangle last{ { 8, -10, -10 }, { 8, 10, -10 }, { 8, 0, 10 } };
+        Sweep sweep{ .02f };
+        sweep.shape = { { 1, 0, 0 }, 4, .5f };
+        auto hit = intersectMovingMesh({ { &first, 1 } }, { { &last, 1 } }, {}, {}, {}, 1, sweep);
+        ASSERT_TRUE(hit);
+        EXPECT_NEAR(hit->fraction, .25f, .0005);
+        EXPECT_NEAR(hit->point.x(), -4, .001);
+        EXPECT_NEAR(hit->velocity.x(), 800, .005);
+        EXPECT_GT(hit->normal.x(), .999f);
+        sweep.shape = { { 1, 0, 0 }, .5f, std::sqrt(2.f) };
+        hit = intersectMovingMesh({ { &first, 1 } }, { { &last, 1 } }, {}, {}, {}, 1, sweep);
+        ASSERT_TRUE(hit);
+        EXPECT_NEAR(hit->fraction, 7.5f / 16.f, .0005);
+        EXPECT_NEAR(hit->point.x(), -.5f, .001);
+    }
+
 }

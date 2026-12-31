@@ -324,15 +324,25 @@ namespace Liquid
             return {};
         const float size = radius(through);
         const Vec shift = reach * (moment / (1 - fraction));
-        const Vec exit = centre + shift + out * std::max(0.f, (edge - centre - shift) * out + size + .0015f * meter);
-        // Check the whole opening at the height of the lip. A ray through
-        // the centre alone can fit between two boards that keep batting the
-        // remaining sphere back and forth in the very same time step.
+        Sweep clearance;
+        if (options.deformation)
+            clearance.shape = d.spheroid();
+        const float side = size * std::max(1.f, clearance.shape.fromSphere(out).length());
+        const Vec exit = centre + shift + out * std::max(0.f, (edge - centre - shift) * out + side + .0015f * meter);
+        // A thin falling lobe can be closer to a rim than the radius of
+        // its equal-volume sphere. Sweep away using its real profile,
+        // allowing only a small contact tolerance at the starting plane.
+        const float support = clearance.shape.fromSphere(c.normal).length();
+        const float initial = std::min(size, ((centre - c.point) * c.normal - .0005f * meter) / support);
+        if (initial <= 0.f)
+            return {};
+        // Check the whole opening at the height of the lip, including
+        // room to round out again. A centre ray alone can fit in a slit.
         const Vec opening = exit + along * ((exit - top.point) * n);
         const bool ignore = d.ignorePlayer && d.age < .15f;
         if (!scene.active(exit) || !scene.active(opening) || mCounters.spheres + 2 >= mSweepEnd
-            || cast(scene, centre, exit, size, ignore).surface != Surface::None
-            || cast(scene, exit, opening, size, ignore).surface != Surface::None)
+            || query(scene, centre, exit, initial, ignore, clearance).surface != Surface::None
+            || cast(scene, exit, opening, side, ignore).surface != Surface::None)
             return {};
         if (fraction > 0)
             static_cast<Hit&>(c) = hit;

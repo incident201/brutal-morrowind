@@ -89,7 +89,8 @@ namespace MWRender
                 if (interval.dt > 0)
                 {
                     const auto start = std::chrono::steady_clock::now();
-                    items = mTargets.looseItems(mWorld, sweptBox(from, to, size + motionReach(interval.dt)), mCosts);
+                    items = mTargets.looseItems(
+                        mWorld, sweptBox(from, to, size * interval.shape.bound() + motionReach(interval.dt)), mCosts);
                     mCosts.poseMs
                         += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 }
@@ -99,6 +100,13 @@ namespace MWRender
                     if (!departing.isEmpty())
                         items = { &departing, 1 };
                 }
+                const auto solid = [&](std::span<const MWWorld::ConstPtr> filter) {
+                    if (!interval.shape.round())
+                        return mCasts.castEllipsoid(from, to, interval.shape.axis, size * interval.shape.radial,
+                            size * interval.shape.axial, SCENERY, 0xff, filter);
+                    return size > 0 || !filter.empty() ? mCasts.castSphere(from, to, size, SCENERY, 0xff, filter)
+                                                       : mCasts.castRay(from, to, SCENERY);
+                };
                 const auto cast = [&]() {
                     if (interval.dt > 0 && !interval.ignored.empty())
                     {
@@ -114,13 +122,14 @@ namespace MWRender
                             if (!item.isEmpty() && std::ranges::find(items, item) == items.end())
                                 *end++ = item;
                         }
-                        return mCasts.castSphere(from, to, size, SCENERY, 0xff, { filter.begin(), end });
+                        return solid({ filter.begin(), end });
                     }
-                    return size > 0 || !items.empty() ? mCasts.castSphere(from, to, size, SCENERY, 0xff, items)
-                                                      : mCasts.castRay(from, to, SCENERY);
+                    return solid(items);
                 };
                 const auto raw = cast();
                 SweepHit hit{ liquidSceneryContact(raw, mWorld) };
+                if (!interval.shape.round() && raw.mHit)
+                    hit.fraction = raw.mFraction;
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
                 {

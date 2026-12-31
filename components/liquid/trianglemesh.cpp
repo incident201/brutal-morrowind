@@ -81,11 +81,12 @@ namespace Liquid
     }
 
     std::optional<Intersection> intersectMesh(std::span<const Triangle> faces, const Vec& from, const Vec& to,
-        float size, std::span<const osg::BoundingBox> blocks, unsigned* checks)
+        float size, std::span<const osg::BoundingBox> blocks, unsigned* checks, Spheroid shape)
     {
-        const auto bounds = sweptBox(from, to, size);
-        const auto start = toJolt<JPH::Vec3>(from);
-        const auto motion = toJolt<JPH::Vec3>(to - from);
+        const auto bounds = sweptBox(from, to, size * shape.bound());
+        const bool shaped = size > 0 && !shape.round();
+        const auto start = shaped ? JPH::Vec3::sZero() : toJolt<JPH::Vec3>(from);
+        const auto motion = toJolt<JPH::Vec3>(shaped ? shape.toSphere(to - from) : to - from);
         if (size <= 0)
         {
             const Triangle* first = nullptr;
@@ -121,13 +122,17 @@ namespace Liquid
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         JPH::CastSphereVsTriangles tester(cast, settings, unit, JPH::Mat44::sIdentity(), {}, collector);
         candidates(faces, bounds, blocks, checks, [&](const Triangle& t) {
-            tester.Cast(toJolt<JPH::Vec3>(t.a), toJolt<JPH::Vec3>(t.b), toJolt<JPH::Vec3>(t.c), 7, {});
+            const auto local = [&](const Vec& p) { return toJolt<JPH::Vec3>(shaped ? shape.toSphere(p - from) : p); };
+            tester.Cast(local(t.a), local(t.b), local(t.c), 7, {});
         });
         if (!collector.HadHit())
             return {};
         const auto& hit = collector.mHit;
         const Vec normal = toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()));
-        return Intersection{ toOsg(hit.mContactPointOn2), normal, hit.mFraction };
+        const Vec point = toOsg(hit.mContactPointOn2);
+        if (shaped)
+            return Intersection{ from + shape.fromSphere(point), shape.normal(normal), hit.mFraction };
+        return Intersection{ point, normal, hit.mFraction };
     }
 
     float motionReach(float dt)
@@ -141,14 +146,15 @@ namespace Liquid
         const Vec& from, const Vec& to, float size, const Sweep& s, unsigned* checks)
     {
         if (size <= 0 || !(s.dt > 0) || old.faces.size() != current.faces.size())
-            return intersectMesh(current.faces, from, to, size, current.blocks, checks);
+            return intersectMesh(current.faces, from, to, size, current.blocks, checks, s.shape);
 
         // Advance the sphere towards the triangle using a separating plane
         // at the closest point. Any convex combination of the three vertex
         // velocities closes the gap no faster than its fastest vertex.
         const float reach = motionReach(s.dt);
-        const auto bounds = sweptBox(from, to, size);
+        const auto bounds = sweptBox(from, to, size * s.shape.bound());
         const Vec delta = to - from;
+        const auto local = [&](const Vec& p) { return s.shape.round() ? p : s.shape.toSphere(p); };
         const float span = s.last - s.first;
         std::optional<Intersection> best;
         const auto test = [&](const Triangle& start, const Triangle& end) {
@@ -157,10 +163,10 @@ namespace Liquid
             Vec w = end.c - (start.c + oldOrigin);
             if (std::max({ u.length2(), v.length2(), w.length2() }) > reach * reach)
                 u = v = w = {};
-            const Vec a = end.a - u * (1 - s.first) - from;
-            const Vec b = end.b - v * (1 - s.first) - from;
-            const Vec c = end.c - w * (1 - s.first) - from;
-            const Vec da = u * span - delta, db = v * span - delta, dc = w * span - delta;
+            const Vec a = local(end.a - u * (1 - s.first) - from);
+            const Vec b = local(end.b - v * (1 - s.first) - from);
+            const Vec c = local(end.c - w * (1 - s.first) - from);
+            const Vec da = local(u * span - delta), db = local(v * span - delta), dc = local(w * span - delta);
             for (int i = 0; i < 3; ++i)
             {
                 if (std::min({ a[i], b[i], c[i], a[i] + da[i], b[i] + db[i], c[i] + dc[i] }) > size
@@ -185,7 +191,7 @@ namespace Liquid
                     if (!JPH::ClosestPoint::GetBaryCentricCoordinates(x - q, y - q, z - q, p, r, k))
                         return;
                     const Vec shift = u * p + v * r + w * k;
-                    const Vec relative = shift * span - delta;
+                    const Vec relative = local(shift * span - delta);
                     if (distance < 1e-6f)
                     {
                         n = toOsg((y - x).Cross(z - x));
@@ -196,7 +202,10 @@ namespace Liquid
                     }
                     if (t == 0 && n * relative < -1e-5f)
                         return;
-                    best = Intersection{ from + delta * t + toOsg(q), n, t, shift / s.dt };
+                    const Vec offset = s.shape.round() ? toOsg(q) : s.shape.fromSphere(toOsg(q));
+                    if (!s.shape.round())
+                        n = s.shape.normal(n);
+                    best = Intersection{ from + delta * t + offset, n, t, shift / s.dt };
                     return;
                 }
                 const float closing = std::max({ n * da, n * db, n * dc });

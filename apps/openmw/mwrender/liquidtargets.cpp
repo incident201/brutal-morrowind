@@ -411,13 +411,15 @@ namespace MWRender
             return;
         // A scenery hit limits the search, even if a moving target behind
         // it was closer to the sphere during the previous animation pose.
-        float fraction = hit.surface == Surface::None
+        float fraction = hit.fraction >= 0 ? hit.fraction
+            : hit.surface == Surface::None
             ? 1.f
             : std::clamp(((hit.point + hit.normal * size - from) * delta) / std::max(1e-10f, length2), 0.f, 1.f);
         if (fraction <= 0)
             return;
-        const auto narrow = sweptBox(from, from + delta * fraction, size + .05f);
-        const auto box = moving ? sweptBox(from, from + delta * fraction, size + .05f + motionReach(sweep.dt)) : narrow;
+        const float reach = size * sweep.shape.bound() + .05f;
+        const auto narrow = sweptBox(from, from + delta * fraction, reach);
+        const auto box = moving ? sweptBox(from, from + delta * fraction, reach + motionReach(sweep.dt)) : narrow;
         gather(world, player, box, costs);
         bool collided = false;
         for (auto& target : std::span(mTargets).first(mTargetCount))
@@ -489,7 +491,7 @@ namespace MWRender
                     ++costs.movingParts;
                 }
                 else
-                    contact = intersectMesh(faces, start, start + delta, size, blocks, &costs.poseChecks);
+                    contact = intersectMesh(faces, start, start + delta, size, blocks, &costs.poseChecks, sweep.shape);
                 if (contact && contact->fraction <= fraction)
                 {
                     fraction = contact->fraction;

@@ -114,6 +114,25 @@ namespace Liquid
         virtual void measure(BufferUsage&) const {}
     };
 
+    // Axial and transverse scale relative to the equal-volume sphere.
+    // Converting both the triangle and the motion uses the same unit-sphere
+    // sweep for faces, edges and corners. Normals use its inverse transpose.
+    struct Spheroid
+    {
+        Vec axis{};
+        float axial = 1, radial = 1;
+        bool round() const { return axial == 1; }
+        float bound() const { return std::max(axial, radial); }
+        Vec toSphere(const Vec& v) const { return v / radial + axis * ((1.f / axial - 1.f / radial) * (v * axis)); }
+        Vec fromSphere(const Vec& v) const { return v * radial + axis * ((axial - radial) * (v * axis)); }
+        Vec normal(const Vec& n) const
+        {
+            Vec result = toSphere(n);
+            result.normalize();
+            return result;
+        }
+    };
+
     // A chord spans [first,last] of a single frame of duration dt.
     // Only the bulk in flight needs temporal geometry and impulse coupling.
     struct Sweep
@@ -121,6 +140,7 @@ namespace Liquid
         float dt = 0, first = 0, last = 1;
         std::span<const Id> ignored{};
         bool push = false;
+        Spheroid shape{};
     };
 
     struct SweepHit : Hit
@@ -307,6 +327,7 @@ namespace Liquid
         float deferred = 0; // unchecked flight time, primary only
 
         bool largeDrip() const { return kind == Kind::Drip && volume >= 20; }
+        Spheroid spheroid() const;
     };
 
     struct Link

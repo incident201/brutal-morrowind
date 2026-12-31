@@ -35,7 +35,7 @@ namespace Liquid
     constexpr unsigned trianglesPerBlock = 16;
     void appendBlockBounds(std::span<const Triangle> faces, std::vector<osg::BoundingBox>& blocks);
     std::optional<Intersection> intersectMesh(std::span<const Triangle> faces, const Vec& from, const Vec& to,
-        float size, std::span<const osg::BoundingBox> blocks = {}, unsigned* checks = nullptr);
+        float size, std::span<const osg::BoundingBox> blocks = {}, unsigned* checks = nullptr, Spheroid shape = {});
     // Both meshes have the same topology, in axes relative to their own
     // origins. Coordinates, including the result, use the current origin.
     float motionReach(float dt);

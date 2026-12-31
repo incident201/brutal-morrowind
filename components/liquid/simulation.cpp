@@ -44,6 +44,13 @@ namespace Liquid
         return std::cbrt(aspect * aspect);
     }
 
+    Spheroid Drop::spheroid() const
+    {
+        if (std::abs(stretch - 1.f) * size <= .001f * Constants::UnitsPerMeter)
+            return {};
+        return { axis, stretch, 1.f / std::sqrt(stretch) };
+    }
+
     std::uint32_t mix(std::uint32_t seed)
     {
         seed ^= seed >> 16;
@@ -222,8 +229,9 @@ namespace Liquid
         if (!mCounters.claim(size))
             return { { Surface::Budget, {}, {} } };
         const auto start = Clock::now();
-        auto h = sweep.dt > 0 || !sweep.ignored.empty() ? scene.sweep(from, to, size, ignorePlayer, sweep)
-                                                        : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
+        auto h = sweep.dt > 0 || !sweep.ignored.empty() || !sweep.shape.round()
+            ? scene.sweep(from, to, size, ignorePlayer, sweep)
+            : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         if (h.surface != Surface::None && h.surface != Surface::Budget)
         {
@@ -777,8 +785,20 @@ namespace Liquid
                 // without length cannot intersect any triangle.
                 Sweep sweep;
                 if (major)
+                {
                     sweep = { dt, (delay + elapsed) / duration, std::min(1.f, (delay + end) / duration),
                         std::span(d.displaced).first(d.displacedCount), options.push };
+                    // The visual mesh and the collision hull use the same
+                    // volume-preserving axes. Keep near-round drops on the
+                    // cheaper sphere path if the tip differs by under 1 mm.
+                    if (options.deformation && d.material->deformation > 0)
+                    {
+                        Drop mid = d;
+                        mid.velocity = (startVelocity + d.velocity) * .5;
+                        deform(mid, elapsed - shapeStart + .5f * step);
+                        sweep.shape = mid.spheroid();
+                    }
+                }
                 else if (d.age < d.clearUntil)
                     sweep.ignored = std::span(d.displaced).first(d.displacedCount);
                 const auto h = !sphere && from == to
@@ -813,7 +833,8 @@ namespace Liquid
                     // For a straight damped sweep, velocity is linear in
                     // distance, but time is the inverse of the integrated drag.
                     const double x = d.material->drag * step;
-                    const float t = straight && h.fraction < 0 && x > 1e-5 && f < 1.f
+                    const float t
+                        = straight && (h.fraction < 0 || h.surfaceVelocity.length2() == 0) && x > 1e-5 && f < 1.f
                         ? static_cast<float>(-std::log1p(f * std::expm1(-x)) / x)
                         : f;
                     elapsed += step * t;
