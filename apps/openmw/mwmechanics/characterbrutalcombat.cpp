@@ -134,6 +134,8 @@ namespace MWMechanics
         stats.mBrutalPowerCounter.target = MWWorld::SafePtr(victim);
         stats.mBrutalPowerCounter.weapon = MWWorld::SafePtr(mWeapon);
         mPendingAdrenalineCounter.reset();
+        if (stats.mBrutalAdrenalineClashId != 0)
+            endBrutalAdrenalineClash(mPtr, "cancelled");
         beginBrutalAdrenalineClash(mPtr, victim);
         if (shouldBeginBrutalAdrenalineReleaseCounter(mPtr, victim))
         {
@@ -169,20 +171,35 @@ namespace MWMechanics
             || target.isEmpty() || !target.isInCell()
             || target.getClass().getCreatureStats(target).isDead())
         {
+            stats.mBrutalAdrenalineClashCountered = false;
             mPendingAdrenalineCounter.reset();
             return;
         }
         const float curScale = world->getTimeManager()->getSimulationTimeScale();
         const float elapsedSim = static_cast<float>(std::max(0.0, nowSim - mPendingAdrenalineCounter->mQueuedAtSim));
         // Wait until slow-motion is active AND the current frame is actually stepping at slow-mo dt
-        // (<= 8ms sim), with a bounded fallback if slow-motion is disabled externally.
-        const bool slowMoStepping = curScale < 0.5f && duration <= 0.008f;
+        // (<= 8ms sim, or >= 12ms elapsed sim on low-FPS slow-mo frames), with a bounded fallback if
+        // slow-motion is disabled externally.
+        const bool slowMoStepping = curScale < 0.5f && (duration <= 0.008f || elapsedSim >= 0.012f);
         if (!slowMoStepping && elapsedSim < 0.055f)
+        {
+            auto& victimStats = target.getClass().getCreatureStats(target);
+            victimStats.mBrutalExternalControlLock = std::max(victimStats.mBrutalExternalControlLock, 2);
             return;
+        }
         const auto pending = *std::exchange(mPendingAdrenalineCounter, std::nullopt);
         const float remainingHit = std::clamp(pending.mPlayerTimeToHit - elapsedSim, 0.14f, 0.45f);
         if (!executeBrutalAdrenalineReleaseCounter(mPtr, target, remainingHit))
+        {
             stats.mBrutalAdrenalineClashCountered = false;
+        }
+        else
+        {
+            auto& victimStats = target.getClass().getCreatureStats(target);
+            const bool guardActive = victimStats.mBrutalBlockRaised || victimStats.mBrutalNpcGuardRequested;
+            victimStats.mBrutalExternalControlLock
+                = std::max(victimStats.mBrutalExternalControlLock, guardActive ? 2 : 3);
+        }
     }
 
     void CharacterController::resolveMeleeHit()
@@ -1348,7 +1365,7 @@ namespace MWMechanics
     void CharacterController::beginMeleeStroke(ActiveMeleeStroke stroke)
     {
         if (mActiveStroke.mActive && !mActiveStroke.mFinalized)
-            finalizeMeleeStroke(false);
+            finalizeMeleeStroke(false, stroke.mRush && stroke.mSecondStroke);
         // All armed strokes use the same contact rules, including the second
         // hand and each separately authored strike. Fists stop at one body.
         if (!stroke.mWeaponType.empty())
@@ -1390,7 +1407,7 @@ namespace MWMechanics
             && !mPtr.getClass().getCreatureStats(mPtr).mBrutalBlockAttackBracing;
     }
 
-    void CharacterController::finalizeMeleeStroke(bool cancelled)
+    void CharacterController::finalizeMeleeStroke(bool cancelled, bool preserveClash)
     {
         // Immediately disarm animation sweep state WITHOUT resetting swingId / wall-bounce recoil IK (H1).
         if (auto* weapAnim = dynamic_cast<MWRender::WeaponActorAnimation*>(mAnimation))
@@ -1401,6 +1418,11 @@ namespace MWMechanics
         if (!mActiveStroke.mActive && mActiveStroke.mFinalized)
         {
             mActiveStroke = {};
+            if (cancelled && mPtr == getPlayer())
+            {
+                mPendingAdrenalineCounter.reset();
+                endBrutalAdrenalineClash(mPtr, "cancelled");
+            }
             return;
         }
         const ActiveMeleeStroke stroke = std::exchange(mActiveStroke, {});
@@ -1415,7 +1437,13 @@ namespace MWMechanics
             }
         };
         const MWWorld::Ptr strokeWeapon = stroke.mWeapon.ptrOrEmpty();
-        if (mPtr == getPlayer() && (!stroke.mPrimaryHitDone || cancelled || stroke.mWallBlocked))
+        const bool rushSecondPending = preserveClash
+            || (stroke.mRush && !stroke.mSecondStroke && mBrutalCombo == BrutalCombo::Rush
+                && !brutalPairedWeapon(mWeaponTypeId) && mAnimation && mAnimation->isPlaying("brutal_rush")
+                && (mAnimation->getTextKeyTime("brutal_rush: hit2") >= 0.f
+                    || mAnimation->getTextKeyTime("brutal_rush: swing2") >= 0.f));
+        if (mPtr == getPlayer() && (!stroke.mPrimaryHitDone || cancelled || stroke.mWallBlocked)
+            && (cancelled || stroke.mWallBlocked || !rushSecondPending))
             endBrutalAdrenalineClash(mPtr, cancelled ? "cancelled" : (stroke.mWallBlocked ? "wall" : "miss"));
         if (!stroke.mUseSweep || stroke.mFinalized || stroke.mPrimaryHitDone || stroke.mWallBlocked || cancelled)
         {

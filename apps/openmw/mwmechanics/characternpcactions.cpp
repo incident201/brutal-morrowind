@@ -335,6 +335,7 @@ namespace MWMechanics
             stats.mBrutalBlockRequested = stats.mBrutalBlockRaised = stats.mBrutalBlockImpact = stats.mBrutalParry = false;
             stats.mBrutalParryResult = BrutalParry_None;
             stats.mBrutalNpcGuardRequested = false;
+            stats.mBrutalAdrenalineClashGuard = false;
             stats.mBrutalBlockAttackBracing = false;
             stats.mBrutalGuardUntil = 0.0;
             stats.mBrutalPickupPhase = 0;
@@ -3274,6 +3275,9 @@ namespace MWMechanics
                     && current < stats.getFatigue().getBase() * BrutalNpcCombat::GuardReserve))
                 return false;
         }
+        const double nextGuardUntil = std::max(stats.mBrutalGuardUntil, now + duration);
+        if (nextGuardUntil <= now)
+            return false;
         if (adrenalineClash)
         {
             // Defer active-group teardown until updateBrutalNpcGuard() installs the new guard
@@ -3298,7 +3302,7 @@ namespace MWMechanics
             stats.mBrutalAdrenalineClashGuard = true;
             stats.mBrutalNpcGuardRequested = true;
             stats.mBrutalMissileGuard = missile;
-            stats.mBrutalGuardUntil = std::max(stats.mBrutalGuardUntil, now + duration);
+            stats.mBrutalGuardUntil = nextGuardUntil;
             updateBrutalNpcGuard(0.f);
             if (!stats.mBrutalBlockRaised)
                 stats.mBrutalAdrenalineClashGuard = false;
@@ -3308,7 +3312,7 @@ namespace MWMechanics
         }
         stats.mBrutalNpcGuardRequested = true;
         stats.mBrutalMissileGuard = missile;
-        stats.mBrutalGuardUntil = std::max(stats.mBrutalGuardUntil, now + duration);
+        stats.mBrutalGuardUntil = nextGuardUntil;
         updateBrutalNpcGuard(0.f);
         return stats.mBrutalBlockRaised;
     }

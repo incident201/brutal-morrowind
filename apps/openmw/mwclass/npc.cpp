@@ -729,7 +729,8 @@ namespace MWClass
                     * gmst.iKnockDownOddsMult->mValue.getInteger() * 0.01f
                 + gmst.iKnockDownOddsBase->mValue.getInteger();
             const float hurtFraction = Settings::game().mNpcHurtHealthFraction;
-            if (!reaction.allowed || clinchLossDamage || stats.mBrutalBackstabVictim || stats.mWristWound.active())
+            if (!reaction.allowed || clinchLossDamage || stats.mBrutalBackstabVictim
+                || stats.mBrutalAdrenalineFinisherVictim || stats.mWristWound.active())
                 ; // Weak/protected hits cannot interrupt; paired clips own their own reaction.
             else if (ptr == MWMechanics::getPlayer() && !Settings::game().mPlayerHitRecovery)
                 ; // Blows never freeze the player; knockout from exhausted fatigue stays native.

@@ -338,6 +338,7 @@ namespace MWMechanics
             std::uint64_t mDaggerAttackId = 0;
             bool mDaggerFlying = false;
             bool mDaggerHit = false;
+            bool mResolvingDaggerThrowImpact = false;
             bool mDaggerCounterPending = false;
             bool mDaggerCounterChecked = false;
             bool mDaggerDodged = false;
@@ -657,6 +658,7 @@ namespace MWMechanics
         bool updateBackstabVictim(float duration);
         void releaseBackstabVictim(const MWWorld::Ptr& victim);
         bool canEnterDaggerThrowStance() const;
+        bool isDaggerThrowVictimEligible(const MWWorld::Ptr& victim) const;
         MWWorld::Ptr findDaggerThrowTarget(bool maintain, const MWWorld::Ptr& preferred = MWWorld::Ptr()) const;
         bool updateDaggerThrowStance(float duration);
         void cancelDaggerThrowStance(bool playCancelAnim = false, bool resumeChargedHold = false);
@@ -838,7 +840,7 @@ namespace MWMechanics
             std::uint64_t swing, const MWRender::WeaponSweepResult& result, bool wallBlocked) override;
         bool canUseWeaponSweep(unsigned mount = 0u, const ESM::RefId& weaponTypeOverride = {}) const;
         void beginMeleeStroke(ActiveMeleeStroke stroke);
-        void finalizeMeleeStroke(bool cancelled);
+        void finalizeMeleeStroke(bool cancelled, bool preserveClash = false);
         void applyBrutalComboPush(const MWWorld::Ptr& victim, float push, bool falling) const;
         bool brutalBounce();
         bool startBrutalDeflectBounce();

@@ -1527,7 +1527,7 @@ namespace MWMechanics
                     // Clip has no swing2 key (or Stroke 1 already expired its post-hit window):
                     // finalize Stroke 1 if still active and arm Stroke 2 with full rush flags (M1).
                     if (mActiveStroke.mActive && !mActiveStroke.mFinalized)
-                        finalizeMeleeStroke(false);
+                        finalizeMeleeStroke(false, true);
                     SweepStrokeParams params;
                     params.mGroup = "brutal_rush";
                     params.mAttackType = ESM::Weapon::AT_Slash;
@@ -1784,11 +1784,15 @@ namespace MWMechanics
                             const std::array<MWWorld::ConstPtr, 2> ignore{ mPtr, enemy };
                             constexpr int solidMask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP
                                 | MWPhysics::Layers::DOOR | MWPhysics::Layers::DYNAMIC_WORLD;
-                            const bool wallNear = world->getRayCasting()
-                                ->castSphere(from, from + dir * 55.f, 2.f, solidMask, 0xff, ignore).mHit;
-                            const bool actorInLane = world->getRayCasting()
-                                ->castSphere(from, from + dir * 220.f, 2.f, MWPhysics::Layers::ACTOR, 0xff, ignore).mHit;
-                            shotClear = !wallNear && !actorInLane;
+                            const auto firstHit = world->getRayCasting()->castSphere(
+                                from, from + dir * 220.f, 2.f, solidMask | MWPhysics::Layers::ACTOR, 0xff, ignore);
+                            if (firstHit.mHit)
+                            {
+                                const bool hitActor = !firstHit.mHitObject.isEmpty()
+                                    && firstHit.mHitObject.getClass().isActor();
+                                const bool hitWallNear = !hitActor && (firstHit.mHitPos - from).length2() < 55.f * 55.f;
+                                shotClear = !hitActor && !hitWallNear;
+                            }
                         }
                         else
                         {
