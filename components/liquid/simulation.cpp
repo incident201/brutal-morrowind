@@ -182,16 +182,29 @@ namespace Liquid
 
     Hit Simulation::cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer)
     {
+        return query(scene, from, to, size, ignorePlayer, {});
+    }
+
+    SweepHit Simulation::query(
+        const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer, const Sweep& sweep)
+    {
         if (!mCounters.claim(size))
-            return { Surface::Budget, {}, {} };
+            return { { Surface::Budget, {}, {} } };
         const auto start = Clock::now();
-        Hit h = scene.cast(from, to, size, ignorePlayer);
+        auto h = sweep.dt > 0 ? scene.sweep(from, to, size, ignorePlayer, sweep)
+                              : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         if (h.surface != Surface::None && h.surface != Surface::Budget)
         {
-            if (h.surface >= Surface::Invalid || !finite(h.point) || !finite(h.normal) || h.normal.normalize() < 1e-5f)
-                return { Surface::Invalid, {}, {} };
-            if (h.normal * (to - from) > 0)
+            if (h.surface >= Surface::Invalid || !finite(h.point) || !finite(h.normal) || h.normal.normalize() < 1e-5f
+                || !finite(h.surfaceVelocity) || !std::isfinite(h.impulseMass) || !std::isfinite(h.fraction)
+                || h.fraction > 1 || h.fraction < -1)
+                return { { Surface::Invalid, {}, {} } };
+            if (!sweep.push || !h.receiver || h.surface != Surface::Prop || h.impulseMass <= 0)
+                h.impulseMass = 0;
+            // A temporal sweep gives an oriented normal at the instant
+            // of impact. Do not turn a departing receiver into an impact.
+            if (h.fraction < 0 && h.normal * (to - from) > 0)
                 h.normal = -h.normal;
         }
         return h;
@@ -568,6 +581,90 @@ namespace Liquid
         }
     }
 
+    bool Simulation::partition(const Scene& scene, Drop& d, Contact& c, const Vec& centre, float elapsed)
+    {
+        constexpr float meter = Constants::UnitsPerMeter;
+        const float approach = -(c.velocity - c.surfaceVelocity) * c.normal;
+        const bool coupled = c.impulseMass > 0;
+        Vec carried = c.velocity;
+        if (coupled)
+        {
+            // Normal component of an inelastic collision. The reduced mass
+            // prevents light props accelerating past the incident liquid.
+            // Tangential motion survives, including on an oblique hit.
+            const float kg = d.volume * (.001f * d.material->density);
+            const float share = kg / (kg + c.impulseMass);
+            const float kick = std::min(share * approach, 13.f * meter);
+            if (d.volume < 5 || approach < .35f * meter || kick < .04f * meter)
+                return false;
+            c.impulse = -c.normal * (kick * c.impulseMass);
+            ++mCounters.pushes;
+            carried -= c.impulse / kg;
+
+            // Yielding blockers take a smaller part of the incoming bulk.
+            // A heavy body or a slow splash disperses all of it locally.
+            const float yield = std::clamp((share - .18f) / .82f, 0.f, 1.f);
+            const float release = std::clamp((kick / meter - .4f) / 1.6f, 0.f, 1.f);
+            const float through = d.volume * (.90f * yield * release);
+            if (through < 5 || d.displacedCount == d.displaced.size())
+                return false;
+            d.displaced[d.displacedCount++] = c.receiver;
+            c.passing = through;
+            c.volume -= through;
+            mCounters.carried += through;
+        }
+        else if (c.surfaceVelocity.length2() > 0 || (c.surface != Surface::Static && c.surface != Surface::Prop))
+            return false;
+
+        const auto axis = d.axis;
+        const auto stretch = d.stretch;
+        d.velocity = c.velocity;
+        if (options.deformation)
+            deform(d, elapsed);
+        std::optional<Overhang> edge;
+        if (!coupled)
+        {
+            edge = divide(scene, d, centre, c);
+            if (!edge)
+            {
+                // Keep the last published silhouette on an intact landing.
+                d.axis = axis;
+                d.stretch = stretch;
+                return false;
+            }
+            ++d.cuts;
+            ++mCounters.cuts;
+            mCounters.passed += c.passing;
+        }
+        const float share = c.volume / d.volume;
+        const float crossTime = d.size / std::max(.4f * meter, -c.velocity * c.normal);
+        if (c.volume > 0)
+        {
+            mContacts.push_back(c);
+            d.position = centre;
+            d.volume = c.volume;
+            d.size = radius(c.volume);
+            impact(c, d, edge ? &*edge : nullptr);
+        }
+        else
+            --mCounters.hits[static_cast<unsigned>(c.surface)];
+
+        // Sweep every remaining bit of the chord from the same time of
+        // contact, including blockers immediately behind a displaced item.
+        d.position = edge ? edge->exit : centre;
+        d.velocity = carried;
+        d.volume = c.passing;
+        d.size = radius(c.passing);
+        if (options.deformation && d.material->deformation > 0)
+        {
+            const float strain = 4 * share * (1 - share) * d.material->deformation;
+            d.pull = .62f * strain;
+            d.pullTime = std::clamp(crossTime * (2.1f + .8f * d.material->viscosity), .028f, .09f);
+            d.stretchRate += strain * (29 - 8 * d.material->tension);
+        }
+        return true;
+    }
+
     bool Simulation::move(const Scene& scene, Drop& d, float dt)
     {
         const float delay = d.birthOffset;
@@ -609,8 +706,13 @@ namespace Liquid
                 const float size = sphere ? d.size : 0;
                 // A stationary sphere can overlap a moving receiver. A ray
                 // without length cannot intersect any triangle.
-                const auto h
-                    = !sphere && from == to ? Hit{} : cast(scene, from, to, size, d.ignorePlayer && d.age < .15f);
+                Sweep sweep;
+                if (major)
+                    sweep = { dt, (delay + elapsed) / dt, std::min(1.f, (delay + end) / dt),
+                        std::span(d.displaced).first(d.displacedCount), options.push };
+                const auto h = !sphere && from == to
+                    ? SweepHit{}
+                    : query(scene, from, to, size, d.ignorePlayer && d.age < .15f, sweep);
                 if (h.surface == Surface::Budget)
                     return false;
                 if (h.surface != Surface::None)
@@ -623,68 +725,27 @@ namespace Liquid
                     }
                     // A sphere cast reports the point on the receiver, not its centre.
                     const Vec delta = to - from;
-                    const float f = std::clamp(
-                        ((h.point + h.normal * size - from) * delta) / std::max(1e-10f, delta.length2()), 0.f, 1.f);
+                    const float f = h.fraction >= 0
+                        ? h.fraction
+                        : std::clamp(
+                            ((h.point + h.normal * size - from) * delta) / std::max(1e-10f, delta.length2()), 0.f, 1.f);
                     // For a straight damped sweep, velocity is linear in
                     // distance, but time is the inverse of the integrated drag.
                     const double x = d.material->drag * step;
-                    const float t
-                        = straight && x > 1e-5 && f < 1.f ? static_cast<float>(-std::log1p(f * std::expm1(-x)) / x) : f;
+                    const float t = straight && h.fraction < 0 && x > 1e-5 && f < 1.f
+                        ? static_cast<float>(-std::log1p(f * std::expm1(-x)) / x)
+                        : f;
                     elapsed += step * t;
                     Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
-                        mTime + delay + elapsed, d.generation };
+                        mTime + delay + elapsed, d.generation, 0, h.surfaceVelocity, h.impulseMass };
                     trace(from, h.point, h.normal);
                     d.age += step * t;
-                    if (major && h.surface != Surface::Water)
+                    if (major && partition(scene, d, c, from + delta * f, elapsed - shapeStart))
                     {
-                        const auto axis = d.axis;
-                        const auto stretch = d.stretch;
-                        d.velocity = c.velocity;
-                        if (options.deformation)
-                            deform(d, elapsed - shapeStart);
-                        const Vec centre = from + delta * f;
-                        if (auto part = divide(scene, d, centre, c))
-                        {
-                            const float share = c.volume / d.volume;
-                            const float crossTime
-                                = d.size / std::max(.4f * Constants::UnitsPerMeter, -c.velocity * c.normal);
-                            if (c.volume > 0)
-                            {
-                                mContacts.push_back(c);
-                                d.position = centre;
-                                d.volume = c.volume;
-                                d.size = radius(c.volume);
-                                impact(c, d, &*part);
-                            }
-                            else
-                                --mCounters.hits[static_cast<unsigned>(h.surface)];
-                            // Reuse the primary, including its age, launch
-                            // identity and velocity. Sweep the unused time in
-                            // this chord too, even over closely spaced steps.
-                            d.position = part->exit;
-                            d.volume = c.passing;
-                            d.size = radius(c.passing);
-                            ++d.cuts;
-                            ++mCounters.cuts;
-                            mCounters.passed += c.passing;
-                            if (options.deformation && d.material->deformation > 0)
-                            {
-                                // The two lobes pull apart along the flight
-                                // axis. A glancing touch exerts little pull.
-                                const float strain = 4 * share * (1 - share) * d.material->deformation;
-                                d.pull = .62f * strain;
-                                d.pullTime = std::clamp(crossTime * (2.1f + .8f * d.material->viscosity), .028f, .09f);
-                                d.stretchRate += strain * (29 - 8 * d.material->tension);
-                            }
-                            shapeStart = elapsed;
-                            if (elapsed >= end)
-                                ++i;
-                            continue;
-                        }
-                        // Keep the last published silhouette on an intact
-                        // landing. Only the cut used the interpolated strain.
-                        d.axis = axis;
-                        d.stretch = stretch;
+                        shapeStart = elapsed;
+                        if (elapsed >= end)
+                            ++i;
+                        continue;
                     }
                     mContacts.push_back(c);
                     if (h.surface != Surface::Water)

@@ -1,0 +1,156 @@
+#include <gtest/gtest.h>
+
+#include <cmath>
+
+#include <components/liquid/simulation.hpp>
+#include <components/misc/constants.hpp>
+
+namespace
+{
+    using namespace Liquid;
+    constexpr float meter = Constants::UnitsPerMeter;
+
+    // Planes whose origins move in world space over one update. Only the
+    // primary should ask for motion. Other queries are instantaneous.
+    struct MovingPlanes : Scene
+    {
+        float speed = 0, mass = .25f, first = .30f * meter, wall = 10 * meter;
+        Surface receiver = Surface::Prop;
+        bool active(const Vec&) const override { return true; }
+        Hit cast(const Vec&, const Vec&, float, bool) const override { return {}; }
+
+        SweepHit sweep(const Vec& a, const Vec& b, float r, bool, const Sweep& s) const override
+        {
+            EXPECT_GT(r, 0);
+            EXPECT_GE(s.first, 0);
+            EXPECT_LE(s.last, 1.00001f);
+            EXPECT_LT(s.first, s.last);
+            const auto time = [&](float t) { return first + speed * t * s.dt; };
+            if (std::ranges::find(s.ignored, Id(7)) == s.ignored.end())
+            {
+                const float start = time(s.first) - a.x() - r;
+                const float end = time(s.last) - b.x() - r;
+                if (start >= 0 && end <= 0 && start > end)
+                {
+                    const float t = start / (start - end);
+                    return { { receiver, { std::lerp(time(s.first), time(s.last), t), 0, 0 }, { -1, 0, 0 }, 7 },
+                        { speed, 0, 0 }, mass, t };
+                }
+            }
+            if (a.x() + r < wall && b.x() + r >= wall)
+                return { { Surface::Static, { wall, 0, 0 }, { -1, 0, 0 }, 8 } };
+            return {};
+        }
+    };
+
+    Emission parcel(float volume = 1000, float speed = 10, float density = 1)
+    {
+        auto m = std::make_shared<Material>();
+        m->density = density;
+        m->gravity = m->drag = m->breakup = 0;
+        return { {}, { speed * meter, 0, 0 }, volume, m, 28 };
+    }
+
+    TEST(LiquidMotion, LightObjectReceivesNormalMomentumOnceAndRemainderKeepsFlying)
+    {
+        MovingPlanes scene;
+        Simulation s;
+        s.options.push = true;
+        s.options.secondary = false;
+        s.beginFrame();
+        const auto e = parcel();
+        s.emit(e);
+        s.advance(scene, .06f);
+        ASSERT_EQ(s.contacts().size(), 1);
+        const auto& c = s.contacts()[0];
+        EXPECT_EQ(c.receiver, 7);
+        EXPECT_NEAR(c.impulse.x(), 2 * meter, .01);
+        EXPECT_FLOAT_EQ(c.impulseMass, .25f);
+        EXPECT_GT(c.passing, 500);
+        EXPECT_LT(c.passing, 950);
+        EXPECT_NEAR(c.volume + c.passing, 1000, .001);
+        ASSERT_EQ(s.drops().size(), 1);
+        const auto& d = s.drops().front();
+        EXPECT_NEAR(d.velocity.x(), 8 * meter, .01);
+        EXPECT_NEAR(d.position.x(), scene.first - radius(e.volume) + d.velocity.x() * (.06 - c.time), .001);
+        EXPECT_NEAR(s.flying() + s.counters().dispersed, 1000, .001);
+        EXPECT_TRUE(s.patches().empty());
+        s.beginFrame();
+        s.advance(scene, .025f);
+        EXPECT_TRUE(s.contacts().empty());
+        EXPECT_EQ(s.counters().pushes, 1);
+    }
+
+    TEST(LiquidMotion, RecastUnusedTimeAgainstWallEvenWithGraphicsDisabled)
+    {
+        MovingPlanes scene;
+        scene.wall = .38f * meter;
+        for (bool visible : { false, true })
+        {
+            Simulation s;
+            s.options.push = true;
+            s.options.render = s.options.secondary = s.options.deformation = visible;
+            s.beginFrame({ 5 * meter, 0, 0 });
+            s.emit(parcel());
+            s.advance(scene, .10f);
+            ASSERT_EQ(s.contacts().size(), 2);
+            const auto a = s.contacts()[0], b = s.contacts()[1];
+            EXPECT_NEAR(a.impulse.x(), 2 * meter, .01);
+            EXPECT_EQ(b.receiver, 8);
+            EXPECT_GT(b.time, a.time);
+            EXPECT_NEAR(b.volume + a.volume, 1000, .001);
+            EXPECT_EQ(b.impulse.length2(), 0);
+            EXPECT_EQ(s.counters().pushes, 1);
+            EXPECT_NEAR(s.flying() + s.counters().dispersed + s.counters().deposited, 1000, .005);
+        }
+    }
+
+    TEST(LiquidMotion, CrossStationaryVolumeInReceiverFrameAndCarrySpray)
+    {
+        MovingPlanes scene;
+        scene.receiver = Surface::Actor;
+        scene.speed = -6 * meter;
+        Simulation s;
+        s.options.push = true;
+        s.beginFrame();
+        s.emit(parcel(1000, 0));
+        s.advance(scene, .08f);
+        ASSERT_EQ(s.contacts().size(), 1);
+        const auto& c = s.contacts()[0];
+        EXPECT_NEAR(c.time, (scene.first - radius(1000)) / -scene.speed, .0001);
+        EXPECT_EQ(c.velocity.length2(), 0);
+        EXPECT_EQ(c.surfaceVelocity.x(), scene.speed);
+        EXPECT_EQ(c.impulse.length2(), 0);
+        EXPECT_FALSE(s.fine().empty());
+        ASSERT_FALSE(s.drops().empty());
+        for (const auto& d : s.drops())
+            EXPECT_LT(d.velocity.x(), scene.speed);
+        EXPECT_TRUE(s.patches().empty());
+    }
+
+    TEST(LiquidMotion, ClosingSpeedAndMassControlImpulseWithoutPromotingEveryTouch)
+    {
+        const auto collide = [](float mass, float speed, bool push, float volume, float density) {
+            MovingPlanes scene;
+            scene.mass = mass;
+            scene.speed = speed * meter;
+            Simulation s;
+            s.options.push = push;
+            s.beginFrame();
+            s.emit(parcel(volume, 10, density));
+            s.advance(scene, .08f);
+            if (s.contacts().size() != 1)
+                ADD_FAILURE() << s.contacts().size();
+            return s.contacts().empty() ? Contact{} : s.contacts()[0];
+        };
+        auto light = collide(.25f, 0, true, 1000, 1);
+        auto heavy = collide(25, 0, true, 1000, 1);
+        EXPECT_FLOAT_EQ(heavy.passing, 0);
+        EXPECT_NEAR(heavy.impulse.x() / (25 * meter), 10.f / 26, .0001);
+        EXPECT_LT(collide(.25f, 4, true, 1000, 1).impulse.x(), light.impulse.x());
+        EXPECT_LT(collide(.25f, 0, true, 1000, .5f).impulse.x(), light.impulse.x());
+        EXPECT_EQ(collide(.25f, 0, true, 2, 1).impulse.length2(), 0);
+        EXPECT_EQ(collide(.25f, 0, false, 1000, 1).impulse.length2(), 0);
+        EXPECT_EQ(collide(0, 0, true, 1000, 1).impulse.length2(), 0);
+    }
+}

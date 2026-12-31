@@ -27,7 +27,7 @@ namespace Liquid
         };
         constexpr Switch switches[]{ { "collision", &Options::collision }, { "deformation", &Options::deformation },
             { "secondary", &Options::secondary }, { "surface", &Options::surface }, { "decals", &Options::decals },
-            { "render", &Options::render }, { "refraction", &Options::refraction } };
+            { "render", &Options::render }, { "refraction", &Options::refraction }, { "push", &Options::push } };
 
         struct Usage
         {
@@ -119,6 +119,7 @@ namespace Liquid
         : mSequence(static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()))
     {
         mPending.reserve(Limits::commands);
+        mSimulation.options.push = true;
     }
 
     void Experiment::clear()
@@ -197,6 +198,8 @@ namespace Liquid
             result += std::format(" {}", c.hits[i]);
         result += std::format("\n{} bends, {} hanging, {} detached ({:.2f} ml), {} over budget", c.wraps,
             s.beads().size(), c.drips, c.dripped, c.beadLimit);
+        result += std::format(
+            "\n{} edge cuts ({:.1f} ml passed), {} pushes ({:.1f} ml carried)", c.cuts, c.passed, c.pushes, c.carried);
         return result;
     }
 

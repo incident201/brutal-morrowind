@@ -26,6 +26,7 @@ namespace Liquid
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
         static constexpr unsigned turns = 4, beads = 32;
+        static constexpr unsigned displaced = 4;
         static constexpr unsigned deposits = drops + bursts;
         static constexpr unsigned changes = 2 * deposits + patches * (segments + 1);
         static constexpr double maxSurfaceDelay = .14;
@@ -84,6 +85,22 @@ namespace Liquid
         Id receiver = 0;
     };
 
+    // A chord spans [first,last] of a single frame of duration dt.
+    // Only the bulk in flight needs temporal geometry and impulse coupling.
+    struct Sweep
+    {
+        float dt = 0, first = 0, last = 1;
+        std::span<const Id> ignored{};
+        bool push = false;
+    };
+
+    struct SweepHit : Hit
+    {
+        Vec surfaceVelocity{};
+        float impulseMass = 0;
+        float fraction = -1; // negative for a snapshot cast without time of impact
+    };
+
     struct QueryBudget
     {
         unsigned spheres = 0, rays = 0, sphereLimit = 0, rayLimit = 0;
@@ -105,6 +122,10 @@ namespace Liquid
     {
         virtual ~Scene() = default;
         virtual Hit cast(const Vec& from, const Vec& to, float radius, bool ignorePlayer) const = 0;
+        virtual SweepHit sweep(const Vec& from, const Vec& to, float radius, bool ignorePlayer, const Sweep&) const
+        {
+            return { cast(from, to, radius, ignorePlayer) };
+        }
         virtual bool active(const Vec& point) const = 0;
         virtual std::optional<SupportPose> supportPose(const Hit&) const { return {}; }
     };
@@ -143,6 +164,7 @@ namespace Liquid
         Debug debug = Debug::Off;
         bool collision = true, deformation = true, secondary = true, surface = true, decals = true, render = true;
         bool refraction = true;
+        bool push = false;
     };
 
     // Axial length divided by transverse diameter, before local ripples.
@@ -190,8 +212,11 @@ namespace Liquid
         double time;
         unsigned generation;
         // Only volume struck this face. The remainder is already included
-        // in flying(), with the same emission and ballistic velocity.
+        // in flying(), with the same emission and any impulse deducted.
         float passing = 0;
+        Vec surfaceVelocity{};
+        float impulseMass = 0;
+        Vec impulse{}; // kg * world units / s, for the world thread after all queries
     };
 
     struct Trace
@@ -227,6 +252,10 @@ namespace Liquid
         float alignIn = 0;
         unsigned cuts = 0;
         float pull = 0, pullTime = 0;
+        // Do not repeatedly push the same receiver as its new pose catches
+        // up with the contact. Other receivers remain solid in this chord.
+        std::array<Id, Limits::displaced> displaced{};
+        unsigned displacedCount = 0;
     };
 
     struct Link
@@ -394,6 +423,8 @@ namespace Liquid
         double dripped = 0;
         unsigned cuts = 0;
         double passed = 0;
+        unsigned pushes = 0;
+        double carried = 0;
         unsigned traceLimit = 0;
         double queryMs = 0;
     };
@@ -452,6 +483,9 @@ namespace Liquid
             Vec exit, lip;
         };
         std::optional<Overhang> divide(const Scene& scene, const Drop& d, const Vec& centre, Contact& contact);
+        SweepHit query(
+            const Scene& scene, const Vec& from, const Vec& to, float radius, bool ignorePlayer, const Sweep& sweep);
+        bool partition(const Scene& scene, Drop& drop, Contact& contact, const Vec& centre, float elapsed);
         void impact(const Contact& contact, const Drop& parent, const Overhang* edge = nullptr);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);

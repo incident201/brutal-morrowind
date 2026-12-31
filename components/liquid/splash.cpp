@@ -115,8 +115,8 @@ namespace Liquid
                     life = std::min(
                         life, 2.f * std::max(0.f, velocity * c.normal) / (normalGravity * (1.f + m.drag * life)));
                 if (life > .012f)
-                    pool.push_back(
-                        { c.point + c.normal * size, velocity, size, life, c.time, parent.material, parent.layer });
+                    pool.push_back({ c.point + c.normal * size, velocity + c.surfaceVelocity, size, life, c.time,
+                        parent.material, parent.layer });
             }
         }
         mCounters.peakFine = std::max(mCounters.peakFine, unsigned(mFine.size()));
@@ -324,18 +324,29 @@ namespace Liquid
         return Overhang{ exit, footprint + out * ((edge - footprint) * out) };
     }
 
-    void Simulation::impact(const Contact& c, const Drop& parent, const Overhang* edge)
+    void Simulation::impact(const Contact& contact, const Drop& parent, const Overhang* edge)
     {
         const auto& m = *parent.material;
+        // Generate the splash in the frame of the struck surface. Keep the
+        // recorded incident speed in world space for consumers of contacts().
+        Contact c = contact;
+        c.velocity -= c.surfaceVelocity;
         const bool air = c.surface == Surface::None;
-        const float energy = intensity(c, m);
+        const bool moving = c.impulseMass > 0 || c.surfaceVelocity.length2() > 0;
+        const float energy = moving && c.normal * c.velocity >= 0 ? 0.f : intensity(c, m);
+        if (c.impulseMass > 0)
+        {
+            const Vec change = c.impulse / c.impulseMass;
+            c.surfaceVelocity += change;
+            c.velocity -= change;
+        }
         const float density = detail(c.point, parent.size);
         const float approach = std::max(0.f, -(c.normal * c.velocity));
         const Vec tangent = c.velocity + c.normal * approach;
         // Never stack sheets from a continuous jet. A prop must confirm
         // a stationary support in advance() before the first rendered frame.
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
-        const Id support = c.surface == Surface::Prop ? c.receiver : 0;
+        const Id support = !moving && c.surface == Surface::Prop ? c.receiver : 0;
         if (options.surface && (fixed || support) && parent.kind == Kind::Blob && c.volume >= 15
             && approach > .6f * meter && density > .1f)
         {
@@ -399,7 +410,7 @@ namespace Liquid
                 part.volume
                     = std::clamp(available / (target - i) * rng.between(.34f, 1.66f), min, std::min(max, available));
                 part.position = c.point + c.normal * std::min(.2f, radius(part.volume) * .32f);
-                part.velocity = splashVelocity(c, side, up, angle, rng, rim);
+                part.velocity = splashVelocity(c, side, up, angle, rng, rim) + c.surfaceVelocity;
                 part.material = parent.material;
                 part.layer = parent.layer;
                 part.seed = mix(parent.seed + i + 37);
@@ -418,7 +429,7 @@ namespace Liquid
         const bool small = parent.kind == Kind::Free || (!feed && remaining < 3.f);
         // A prop must be trackable before it can own a patch. Do not retain
         // a per-frame transform dependency for individual flecks of spray.
-        if (remaining > 0 && (fixed || (!small && c.surface == Surface::Prop && c.receiver)))
+        if (remaining > 0 && (fixed || (!small && support)))
         {
             if (mDeposits.size() < Limits::deposits)
             {

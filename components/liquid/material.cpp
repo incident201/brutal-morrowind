@@ -9,6 +9,7 @@ namespace Liquid
     {
         static constexpr Parameter values[]{
             { "gravity", "x", &Material::gravity, 0, 5 },
+            { "density", "kg/l", &Material::density, .05f, 5 },
             { "drag", "/s", &Material::drag, 0, 20 },
             { "spread", "deg", &Material::spread, 0, 180 },
             { "viscosity", "", &Material::viscosity, 0, 1 },
@@ -63,6 +64,7 @@ namespace Liquid
         }
         else if (name == "oil")
         {
+            m.density = .85f;
             m.color.set(.66f, .37f, .09f);
             m.opacity = .8f;
             m.viscosity = .45f;

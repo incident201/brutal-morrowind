@@ -34,6 +34,7 @@ namespace Liquid
         float flowLength = .56f; // m
         float layerLife = 2.f;
         float layerIntensity = .9f;
+        float density = 1.f; // kg per litre
 
         bool valid() const;
         bool operator==(const Material&) const = default;
