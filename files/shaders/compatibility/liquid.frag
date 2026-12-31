@@ -13,6 +13,20 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
+
+// The same medium is seen on a receiver, at a lip and in flight.
+// In particular, skipping the lens on a tiny drop must not turn its
+// transmitted background into opaque, diffusely lit pigment.
+vec3 wetTint(float depth)
+{
+    return tint.rgb * (0.27 - 0.11 * depth);
+}
+
+vec3 skyLight(vec3 ambient, float sky)
+{
+    return ambient * (0.67 + 0.55 * sky) + sun.diffuse.rgb * (0.17 + 0.32 * sky);
+}
+
 #if @liquidPass == 0 || @liquidPass == 1 || @liquidPass == 4
 #include "lib/view/depth.glsl"
 
@@ -427,8 +441,8 @@ void main()
     // Use world up so that pitching the camera does not rotate the sky.
     vec3 reflected = mat3(osg_ViewMatrixInverse) * reflect(-V, N);
     float sky = smoothstep(-0.15, 0.68, reflected.z);
-    vec3 reflection = ambient * (0.67 + 0.55 * sky) + sun.diffuse.rgb * (0.17 + 0.32 * sky);
-    color = tint.rgb * (ambient + diffuse) * (0.27 - 0.11 * moisture);
+    vec3 reflection = skyLight(ambient, sky);
+    color = wetTint(moisture) * (ambient + diffuse);
     float glint = max(0.0, -dot(radial, V) + 0.23 + 0.17 * wave);
     float bead = rim * (1.0 - smoothstep(0.933 - aa, 0.975 + aa, d));
     float sheen = glint * (lip * 1.05 + max(0.0, crest) * 0.44) + abs(crest) * 0.044;
@@ -469,7 +483,10 @@ void main()
     if (opacity < 0.003)
         discard;
     vec3 illumination = sun.ambient.rgb + sun.diffuse.rgb * 0.72;
-    color = (tint.rgb * (0.9 + 0.3 * mask.g) + mask.g * (1.0 - haze) * optics.x) * illumination;
+    // Fine spray has many unresolved interfaces. Their white scatter
+    // should not amplify the dissolved colour as the drops get smaller.
+    vec3 scatter = mix(wetTint(0.2) + vec3(0.17 + 0.37 * haze), tint.rgb, smoothstep(0.78, 1.0, tint.a));
+    color = (scatter * (0.9 + 0.3 * mask.g) + mask.g * (1.0 - haze) * optics.x) * illumination;
 #else
 #if @liquidPass == 1
     // Closed liquid necks need one interface. The open crown is two sided.
@@ -491,31 +508,36 @@ void main()
     float gloss = optics.x;
     vec3 diffuse, ambient, specular;
     doLighting(gl_FragCoord.xy, viewPos, N, mix(10.0, 130.0, gloss * gloss), 1.0, diffuse, ambient, specular);
-    vec3 scatter = mix(tint.rgb, tint.rgb * tint.rgb, thickness * 0.45);
+    float dense = smoothstep(0.78, 1.0, tint.a);
+    vec3 pigment = mix(tint.rgb, tint.rgb * tint.rgb, thickness * 0.45);
+    vec3 scatter = mix(wetTint(thickness), pigment, dense);
     vec3 R = reflect(-V,N);
     // A broad sky reflection and a narrow highlight, with no scene colour copy.
-    float sky = smoothstep(-0.3, 0.5, (mat3(osg_ViewMatrixInverse) * R).z);
-    vec3 reflectLight = ambient * (0.45 + 0.7 * sky) + sun.diffuse.rgb * 0.36;
+    float elevation = (mat3(osg_ViewMatrixInverse) * R).z;
+    float sky = smoothstep(-0.3, 0.5, elevation);
+    vec3 reflectLight = skyLight(ambient, sky);
     float shine = pow(max(dot(N, normalize(V + normalize(sun.position.xyz))), 0.0), 12.0 + 210.0 * gloss);
     vec3 glint = min(vec3(1.7), specular * (0.49 + 0.66 * gloss) + sun.diffuse.rgb * (shine * 0.69 * gloss));
     color = scatter * (ambient + diffuse * 0.74 + sun.diffuse.rgb * (0.17 * thickness));
-    color = mix(color, reflectLight, min(0.92, fresnel + 0.085 * gloss)) + glint;
+    color = mix(color, reflectLight, min(0.92, fresnel + (0.06 + 0.10 * sky) * gloss)) + glint;
     float sheen = clamp(fresnel + dot(glint, vec3(0.28)), 0.0, 1.0);
 #if @liquidPass == 0 || @liquidPass == 1
     vec4 transmitted = throughDrop(V, N, shapeUv.y, fresnel);
-    // The light reflected from the outer surface is not attenuated by
-    // transmission. The inner colour depends on path length in the medium.
-    color = mix(color, glint, transmitted.a * (0.49 + 0.33 * thickness) * (1.0 - fresnel));
+    // Refraction changes only where the background comes from.
     transmitted.rgb *= mix(vec3(1.0), tint.rgb, thickness * tint.a * 0.34);
 #endif
+    // Let the background through the body even without a scene colour
+    // sample. Keep highlights, opaque media and emission independently.
+    float transmission = (1.0 - fresnel) * (1.0 - opacity * opacity);
 #if @liquidPass == 0
-    if (shapeUv.x > 0.0)
-    {
-        float volume = shapeUv.x * (1.0 - fresnel) * (1.0 - opacity * opacity);
-        color += reflectLight * (0.09 + 0.33 * sky) * gloss * volume;
-        opacity *= 1.0 - 0.56 * volume * (1.0 - sheen);
-    }
+    // A pin-sized solar glint can fall between pixels. Keep one broader
+    // sky highlight on small, curved drops, tracking world up.
+    float top = max(0.0, elevation);
+    float lobe = mix(0.86 * top * top * top * top, 0.09 + 0.33 * sky, shapeUv.x);
+    color += reflectLight * lobe * gloss * transmission;
 #endif
+    float emission = clamp(max(optics.y, optics.z), 0.0, 1.0);
+    opacity *= 1.0 - 0.68 * transmission * (1.0 - sheen) * (1.0 - emission);
     opacity *= mix(0.38 + 0.38 * thickness, 1.0, max(opacity * opacity, sheen));
     opacity += (1.0 - opacity) * sheen * min(1.0, tint.a * 2.0);
 #endif
