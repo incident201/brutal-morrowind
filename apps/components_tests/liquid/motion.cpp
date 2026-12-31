@@ -417,4 +417,64 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, AFullSprayBudgetCanStillReturnOneBulkPortionPerTerminatingBlob)
+    {
+        MovingPlanes scene;
+        scene.mass = 50;
+        Simulation s;
+        s.options.push = true;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        auto spray = parcel(1, 1);
+        spray.shape = Shape::Cone;
+        for (int i = 0; i < 500; ++i)
+            s.emit(spray);
+        ASSERT_EQ(s.drops().size(), Limits::drops - Limits::primaryReserve);
+        const Id first = s.emit(parcel(8000, 12));
+        ASSERT_NE(first, 0);
+        for (unsigned i = 1; i < Limits::primaryReserve; ++i)
+            ASSERT_NE(s.emit(parcel(8000, 12)), 0);
+        ASSERT_EQ(s.drops().size(), Limits::drops);
+        s.advance(scene, .025f);
+        EXPECT_LE(s.drops().size(), Limits::drops);
+        EXPECT_LE(s.counters().peakDrops, Limits::drops);
+        ASSERT_EQ(s.contacts().size(), Limits::primaryReserve);
+        unsigned carried = 0;
+        Id previous = 0;
+        for (const auto& d : s.drops())
+        {
+            EXPECT_GT(d.id, previous);
+            previous = d.id;
+            if (d.emission >= first)
+            {
+                EXPECT_GT(d.volume, 7200);
+                EXPECT_EQ(d.kind, Kind::Drip);
+                EXPECT_EQ(d.generation, 1);
+                ++carried;
+            }
+        }
+        EXPECT_EQ(carried, Limits::primaryReserve);
+        EXPECT_NEAR(s.counters().emitted, s.flying() + s.counters().dispersed, .1);
+    }
+
+    TEST(LiquidMotion, LargeVolumesDoNotLoseLitresToAnUnresolvedFilmOrMist)
+    {
+        for (auto target : { Surface::Static, Surface::Prop, Surface::Actor })
+        {
+            MovingPlanes scene;
+            scene.mass = target == Surface::Prop ? 50 : 0;
+            scene.receiver = target;
+            Simulation s;
+            s.options.push = true;
+            s.beginFrame();
+            s.emit(parcel(10000, 12));
+            s.advance(scene, .025f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            const auto& c = s.counters();
+            EXPECT_LT(c.dispersed, 500);
+            EXPECT_GT(c.deposited + s.flying(), 9500);
+            EXPECT_NEAR(c.emitted, s.flying() + c.deposited + c.dispersed, .01);
+        }
+    }
+
 }

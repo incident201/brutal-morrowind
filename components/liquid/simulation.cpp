@@ -63,7 +63,9 @@ namespace Liquid
     Simulation::Simulation()
     {
         mSources.reserve(Limits::sources);
-        mDrops.reserve(Limits::drops);
+        // A terminal impact can trade its own slot for one returning
+        // portion. Keep the retiring parents stable until compaction.
+        mDrops.reserve(Limits::drops + Limits::primaryReserve);
         mBeads.reserve(Limits::beads);
         mReleases.reserve(Limits::beads);
         mLinks.reserve(Limits::links);
@@ -300,9 +302,11 @@ namespace Liquid
         }
     }
 
-    Drop* Simulation::add(const Emission& e, Id emission, Kind kind, unsigned generation)
+    Drop* Simulation::add(const Emission& e, Id emission, Kind kind, unsigned generation, bool replacesParent)
     {
-        const auto max = Limits::drops - (kind == Kind::Blob ? 0 : Limits::primaryReserve);
+        const auto max = replacesParent ? Limits::drops + Limits::primaryReserve
+            : kind == Kind::Blob        ? Limits::drops
+                                        : Limits::drops - Limits::primaryReserve;
         if (mDrops.size() >= max)
         {
             ++mCounters.dropLimit;
@@ -327,7 +331,10 @@ namespace Liquid
             if (kind == Kind::Blob && options.deformation)
                 d.stretch = std::min(3.f, targetStretch(d, speed));
         }
-        mCounters.peakDrops = std::max(mCounters.peakDrops, static_cast<unsigned>(mDrops.size()));
+        if (replacesParent)
+            ++mCounters.coalesced;
+        else
+            mCounters.peakDrops = std::max(mCounters.peakDrops, static_cast<unsigned>(mDrops.size()));
         return &d;
     }
 

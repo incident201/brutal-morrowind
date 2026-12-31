@@ -438,7 +438,7 @@ namespace Liquid
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
         unsigned dropLimit = 0, fineLimit = 0, mistLimit = 0;
         unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
-        unsigned splits = 0, broken = 0, invalid = 0;
+        unsigned splits = 0, broken = 0, invalid = 0, coalesced = 0;
         unsigned peakDrops = 0, peakFine = 0, peakMist = 0, peakLinks = 0, peakCrowns = 0;
         unsigned peakPatches = 0, peakMarks = 0, patchLimit = 0, markLimit = 0, depositLimit = 0;
         unsigned merged = 0, evicted = 0, skippedMarks = 0, support = 0, supportLimit = 0, flowLimit = 0;
@@ -499,7 +499,7 @@ namespace Liquid
     private:
         float detail(const Vec& position, float size) const;
         void updateSources(const Scene& scene, float dt);
-        Drop* add(const Emission& e, Id emission, Kind kind, unsigned generation);
+        Drop* add(const Emission& e, Id emission, Kind kind, unsigned generation, bool replacesParent = false);
         void link(Id first, const Drop& second, bool stream);
         void advanceLinks(const Scene& scene);
         void split(Drop& d);

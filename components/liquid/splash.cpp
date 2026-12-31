@@ -346,9 +346,18 @@ namespace Liquid
         // They are secondary, so they can wet the next surface without
         // applying another impulse or recursively producing more strands.
         const auto& m = *parent.material;
-        float volume = remaining * (1 - .24f * m.adhesion);
+        // Only a thin coating can cling to a moving receiver. Bound the
+        // unresolved film by the wetted hemisphere, at most 2 mm thick.
+        // When tipping a real pool its retained part stays on that pool.
+        const float r = parent.size / meter;
+        const float coating = parent.id ? std::min(.24f * remaining, circle * r * r * 2000.f) : .24f * remaining;
+        float volume = remaining - coating * m.adhesion;
         const bool deflect = parent.generation != 0;
-        const unsigned count = deflect
+        // At capacity, a retiring parent can still become one coherent
+        // strand, never a fan. A continuing portion owns its slot already.
+        const bool replace = parent.id && !c.passing && volume >= 20
+            && mDrops.size() + 2 * maxStrands > Limits::drops - Limits::primaryReserve;
+        const unsigned count = deflect || replace
             ? 1u
             : std::clamp(unsigned(std::lround((1 + 1.65f * std::cbrt(volume / 250)) * detail)), 1u, maxStrands);
         const float approach = std::max(0.f, -c.normal * c.velocity);
@@ -365,7 +374,7 @@ namespace Liquid
             const Vec outward = radial(side, up, angle);
             const Vec sideways = outward * rng.between(.19f, .51f) + c.normal * rng.between(.055f, .22f);
             const Vec slide = tangent * rng.between(.53f, .86f);
-            const float tail = !deflect && amount > 12 ? rng.between(.20f, .42f) : 0;
+            const float tail = !deflect && !replace && amount > 12 ? rng.between(.20f, .42f) : 0;
             Id head = 0;
             for (float part : { 1 - tail, tail })
             {
@@ -386,7 +395,7 @@ namespace Liquid
                 e.layer = parent.layer;
                 e.seed = mix(rng.state + (head ? 1 : 0));
                 e.volume = amount * part;
-                auto* d = add(e, c.emission, Kind::Drip, parent.generation + 1);
+                auto* d = add(e, c.emission, Kind::Drip, parent.generation + 1, replace);
                 if (!d)
                     return;
                 remaining -= e.volume;
@@ -479,7 +488,7 @@ namespace Liquid
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
             // the maximum number and size of fine drops have been reached.
-            const float sprayVolume = runoff ? std::min(c.volume * share, limit * max * 1.5f) : c.volume * share;
+            const float sprayVolume = std::min(c.volume * share, limit * max * 1.5f);
             const float mist = sprayVolume * .33f;
             float available = sprayVolume - mist;
             remaining -= mist;
