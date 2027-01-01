@@ -1,7 +1,10 @@
 #include "visibility.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+
+#include "projection.hpp"
 
 namespace Liquid
 {
@@ -37,6 +40,27 @@ namespace Liquid
             if (side * relative < -extent)
                 return false;
         return true;
+    }
+
+    bool Visibility::intersects(const WetBounds& bounds) const
+    {
+        if (!bounds.world.valid())
+            return false;
+
+        // A wide, thin sheet can be entirely behind the camera even when
+        // its bounding sphere contains the eye. Both boxes enclose every
+        // vertex. A single separating plane in either basis rejects the batch.
+        const auto inside = [](const auto& box, const osg::Vec3d& eye, const osg::Vec3d& n, double offset) {
+            const unsigned corner = (n.x() > 0) | ((n.y() > 0) << 1) | ((n.z() > 0) << 2);
+            return (osg::Vec3d(box.corner(corner)) - eye) * n >= offset;
+        };
+        const osg::Vec3d diagonalEye = WetBounds::rotate(mOrigin);
+        const auto visible = [&](const Vec& n, double offset) {
+            return inside(bounds.world, mOrigin, n, offset)
+                && inside(bounds.diagonal, diagonalEye, WetBounds::rotate(n), offset);
+        };
+        return visible(mForward, nearClip) && visible(-mForward, -mFar)
+            && std::ranges::all_of(mSides, [&](const Vec& n) { return visible(n, 0); });
     }
 
     LensBudget::LensBudget(const Options& options)

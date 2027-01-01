@@ -944,7 +944,8 @@ namespace
             EXPECT_EQ(projection.stats().projected, 0);
             const auto v = Vec(projection.vertices().front().position);
             EXPECT_LT((projection.vertices().front().normal - pose.rotation * Vec(0, 0, 1)).length(), .001f);
-            EXPECT_TRUE(projection.bounds().contains(v));
+            EXPECT_TRUE(projection.bounds().world.contains(v));
+            EXPECT_TRUE(projection.bounds().diagonal.contains(WetBounds::rotate(v)));
             EXPECT_LT((v - (pose.position + pose.rotation * (Vec(original) - scene.origin))).length(), .05);
             EXPECT_LT((projection.decals().front().centre - (pose.position + pose.rotation * (centre - scene.origin)))
                           .length(),

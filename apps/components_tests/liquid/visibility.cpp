@@ -1,4 +1,7 @@
+#include <components/liquid/projection.hpp>
 #include <components/liquid/visibility.hpp>
+
+#include <cmath>
 
 #include <gtest/gtest.h>
 
@@ -33,6 +36,35 @@ namespace
         EXPECT_FALSE(view.intersects(eye + Vec(-100, 60, 0), 1));
         EXPECT_TRUE(view.intersects(eye + Vec(-100, -130, 130), 1));
         EXPECT_FALSE(view.intersects(eye + Vec(-100, 0, -60), 1));
+    }
+
+    TEST(LiquidView, RejectsBroadFilmBehindTheEyeAndRetainsItsVisibleEdge)
+    {
+        const auto matrix = osg::Matrixd::perspective(69., 16. / 9., 1., 2000.);
+        const Vec eye(47304, -406692, 318);
+        const Vec centre(47540, -406684, 192);
+        WetBounds film;
+        const auto view = [&](float angle) {
+            const Vec right(-std::sin(angle), std::cos(angle), 0);
+            const Vec forward(.8577f * right.y(), -.8577f * right.x(), -.5141f);
+            return Visibility(eye, forward, right, matrix, 1080, 1, 2000);
+        };
+        EXPECT_FALSE(view(0).intersects(film));
+        for (const Vec offset : { Vec(210, 0, 8), Vec(-210, 0, -8), Vec(0, 220, 4), Vec(0, -220, -4) })
+            film.expandBy(centre + offset);
+        EXPECT_TRUE(view(0).intersects(film));
+        for (float sign : { -1.f, 1.f })
+        {
+            const auto back = view(sign * 2.51f);
+            EXPECT_TRUE(back.intersects(film.world.center(), film.world.radius()));
+            EXPECT_FALSE(back.intersects(film));
+            const auto edge = view(sign * 1.26f);
+            EXPECT_FALSE(edge.intersects(centre, 0));
+            EXPECT_TRUE(edge.intersects(centre + Vec(0, 220 * sign, 4 * sign), 0));
+            EXPECT_TRUE(edge.intersects(film));
+        }
+        film.init();
+        EXPECT_FALSE(view(0).intersects(film));
     }
 
     TEST(LiquidView, AThinOpticalPathDoesNotReserveTheWideFace)

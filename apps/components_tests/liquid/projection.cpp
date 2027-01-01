@@ -527,11 +527,13 @@ namespace
         ASSERT_EQ(p.decals().size(), 3);
         ASSERT_EQ(p.samples().size(), 3);
         const auto checkBounds = [&] {
-            osg::BoundingBox box;
+            WetBounds box;
             for (const auto& v : p.vertices())
                 box.expandBy(v.position);
-            EXPECT_EQ(p.bounds()._min, box._min);
-            EXPECT_EQ(p.bounds()._max, box._max);
+            EXPECT_EQ(p.bounds().world._min, box.world._min);
+            EXPECT_EQ(p.bounds().world._max, box.world._max);
+            EXPECT_EQ(p.bounds().diagonal._min, box.diagonal._min);
+            EXPECT_EQ(p.bounds().diagonal._max, box.diagonal._max);
         };
         checkBounds();
         for (unsigned i = 0; i < 3; ++i)
@@ -556,7 +558,8 @@ namespace
         ASSERT_EQ(p.decals().size(), 1);
         checkBounds();
         p.clear();
-        EXPECT_FALSE(p.bounds().valid());
+        EXPECT_FALSE(p.bounds().world.valid());
+        EXPECT_FALSE(p.bounds().diagonal.valid());
         EXPECT_TRUE(p.indices().empty());
     }
 

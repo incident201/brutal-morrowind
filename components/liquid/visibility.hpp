@@ -7,6 +7,8 @@
 
 namespace Liquid
 {
+    struct WetBounds;
+
     // Eye-space depth is positive in front of the camera. The four side
     // planes have unit normals and pass through the eye, so testing a sphere
     // takes dot products and no per-particle matrices or perspective divides.
@@ -19,6 +21,7 @@ namespace Liquid
         Vec relative(const osg::Vec3d& world) const { return world - mOrigin; }
         float depth(const Vec& p) const { return (p - mEye) * mForward; }
         bool intersects(const Vec& p, float extent) const;
+        bool intersects(const WetBounds& bounds) const;
         float pixels(float radius, float distance) const { return mFocal * radius / std::max(nearClip, distance); }
 
         const float nearClip;

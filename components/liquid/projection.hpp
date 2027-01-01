@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 
 #include <osg/BoundingBox>
 #include <osg/Plane>
@@ -157,6 +158,34 @@ namespace Liquid
         float phase() const { return float(wetting.spot.seed % 1024) * .006135923f; }
     };
 
+    // The projected sheet is often a large, rotated square on the floor.
+    // Keep an extra pair of horizontal support intervals at 45 degrees.
+    // Maintain both boxes on the same edits, never by walking a live mesh
+    // just because the camera moved.
+    struct WetBounds
+    {
+        osg::BoundingBox world;
+        osg::BoundingBoxd diagonal;
+
+        static osg::Vec3d rotate(const osg::Vec3d& p)
+        {
+            constexpr double c = std::numbers::sqrt2 / 2;
+            return { c * (p.x() + p.y()), c * (p.y() - p.x()), p.z() };
+        }
+
+        void init()
+        {
+            world.init();
+            diagonal.init();
+        }
+
+        void expandBy(const Vec& p)
+        {
+            world.expandBy(p);
+            diagonal.expandBy(rotate(p));
+        }
+    };
+
     struct DecalVertex
     {
         Vec position, normal;
@@ -201,7 +230,7 @@ namespace Liquid
         void resume(const Simulation& sim);
         void invalidate(const Simulation& sim);
         std::span<const Decal> decals() const { return mDecals; }
-        const osg::BoundingBox& bounds() const { return mBounds; }
+        const WetBounds& bounds() const { return mBounds; }
         std::span<const DecalVertex> vertices() const { return mVertices; }
         // Relative to the start of each stamp, so surviving ranges can move intact.
         std::span<const unsigned short> indices() const { return mIndices; }
@@ -231,7 +260,7 @@ namespace Liquid
         std::vector<Decal> mDecals;
         std::vector<unsigned> mPools;
         std::vector<DecalVertex> mVertices;
-        osg::BoundingBox mBounds;
+        WetBounds mBounds;
         std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;

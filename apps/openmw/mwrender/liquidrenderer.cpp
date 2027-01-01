@@ -901,7 +901,7 @@ namespace MWRender
             const Simulation& sim, const Projection& projection, const Visibility& view, LiquidRenderStats& stats)
         {
             const auto& bounds = projection.bounds();
-            if (!bounds.valid() || !view.intersects(bounds.center(), bounds.radius()))
+            if (!view.intersects(bounds))
             {
                 // Keep the last published revision. When the player turns
                 // back, pack only the latest state of a still flowing film.
@@ -925,7 +925,7 @@ namespace MWRender
             // Keep each detached array at its previous size until this point.
             const auto vertices = projection.vertices();
             const auto indices = projection.indices();
-            wet.bounds->box = bounds;
+            wet.bounds->box = bounds.world;
             wet.indices->resize(indices.size());
             wet.positions->resize(vertices.size());
             for (auto* values : { wet.offsets.get(), wet.axes.get(), wet.colors.get(), wet.props.get() })
