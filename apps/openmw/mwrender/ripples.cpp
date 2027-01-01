@@ -360,17 +360,18 @@ namespace MWRender
         return mTextures[0];
     }
 
-    void RipplesSurface::emit(const osg::Vec3f pos, float sizeInCellUnits)
+    bool RipplesSurface::emit(const osg::Vec3f pos, float sizeInCellUnits)
     {
         // Emitted positions are reset every frame, don't bother wrapping around when out of buffer space
         if (mPositionCount >= mPositions.size())
         {
-            return;
+            return false;
         }
 
         mPositions[mPositionCount] = osg::Vec3f(pos.x(), pos.y(), sizeInCellUnits);
 
         mPositionCount++;
+        return true;
     }
 
     void RipplesSurface::releaseGLObjects(osg::State* state) const
@@ -407,9 +408,9 @@ namespace MWRender
         return mRipples->getColorTexture();
     }
 
-    void Ripples::emit(const osg::Vec3f pos, float sizeInCellUnits)
+    bool Ripples::emit(const osg::Vec3f pos, float sizeInCellUnits)
     {
-        mRipples->emit(pos, sizeInCellUnits);
+        return mRipples->emit(pos, sizeInCellUnits);
     }
 
     void Ripples::clear()

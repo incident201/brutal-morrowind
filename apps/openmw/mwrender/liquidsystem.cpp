@@ -11,7 +11,6 @@
 #include <components/debug/debuglog.hpp>
 #include <components/esm/util.hpp>
 #include <components/liquid/splash.hpp>
-#include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
@@ -30,6 +29,7 @@
 #include "camera.hpp"
 #include "liquidcoating.hpp"
 #include "liquidcollector.hpp"
+#include "water.hpp"
 
 namespace MWRender
 {
@@ -246,6 +246,7 @@ namespace MWRender
     void LiquidSystem::clear()
     {
         mStep.reset();
+        mRipples = {};
         mTargets.forget();
         mExperiment.clear();
         mDiagnostics.reset();
@@ -297,6 +298,7 @@ namespace MWRender
             mDiagnostics.hide();
         if (args == "clear")
         {
+            mRipples = {};
             mTargets.forget();
             mDiagnostics.reset();
             mRecentCost = 0;
@@ -341,7 +343,51 @@ namespace MWRender
         }
     }
 
-    void LiquidSystem::afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport)
+    void LiquidSystem::disturbWater(Water& water, const Liquid::Visibility& visibility, LiquidCosts& costs)
+    {
+        const auto& sim = mExperiment.simulation();
+        if (!sim.options.render || !sim.options.surface || sim.contacts().empty() || !water.isVisible())
+            return;
+
+        for (const auto& c : sim.contacts())
+        {
+            // Secondary drops rejoining the pool must not each wake the
+            // 1024² water simulation. A detached bulk strand still can.
+            if (!c.waterEntry || (c.generation && c.volume < 20) || c.volume < .5f
+                || std::abs(c.point.z() - water.getHeight()) > .05f || !visibility.intersects(c.point, meter))
+                continue;
+            const float approach = -c.velocity.z() / meter;
+            if (approach < .35f)
+                continue;
+            const float size = std::clamp(radius(c.volume) * (1.55f + .15f * std::min(10.f, approach)), 3.75f, 18.f);
+            // Coalesce neighbouring contacts in game time. A large impact
+            // can still break through the smaller disturbance of a jet.
+            Ripple* slot = nullptr;
+            bool merged = false;
+            for (auto& r : mRipples)
+            {
+                if (r.until <= sim.time())
+                    slot = &r;
+                else if (size <= r.radius * 1.4f && (r.point - c.point).length2() < 4 * r.radius * r.radius)
+                {
+                    merged = true;
+                    break;
+                }
+            }
+            if (merged)
+                ++costs.rippleMerged;
+            else if (!slot || !water.emitRipple(c.point, size))
+                ++costs.rippleLimit;
+            else
+            {
+                *slot = { c.point, size, sim.time() + .16 };
+                ++costs.ripples;
+                costs.maxRippleRadius = std::max(costs.maxRippleRadius, size);
+            }
+        }
+    }
+
+    void LiquidSystem::afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport, Water& water)
     {
         if (!mStep)
             return;
@@ -371,9 +417,9 @@ namespace MWRender
         }
         const auto aim = view(camera, nearClip);
         auto& sim = mExperiment.simulation();
+        const Visibility visibility{ camera.getViewPosition(), aim.direction, aim.right, viewport.projection,
+            viewport.height, nearClip, viewport.farClip };
         {
-            const Visibility visibility{ camera.getViewPosition(), aim.direction, aim.right, viewport.projection,
-                viewport.height, nearClip, viewport.farClip };
             const WorldScene scene(world, player, mTargets, costs, visibility);
             const auto feedback = mExperiment.update(scene, aim, dt, mRecentCost);
             const double queries = sim.counters().queryMs;
@@ -403,6 +449,9 @@ namespace MWRender
         // or holding any Jolt read locks. This runs on the world thread.
         if (sim.options.push && sim.counters().pushes)
             pushItems(world, sim, costs);
+        disturbWater(water, visibility, costs);
+        if (mExperiment.idle())
+            mRipples = {};
         costs.total = elapsed(start);
         mRecentCost = std::lerp(mRecentCost, std::min(5., costs.total), .1);
         mDiagnostics.frame(frame, dt, false, world.getTimeManager()->getSimulationTimeScale(), aim, mExperiment,

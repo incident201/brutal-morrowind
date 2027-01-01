@@ -1,12 +1,14 @@
 #ifndef OPENMW_MWRENDER_LIQUIDSYSTEM_H
 #define OPENMW_MWRENDER_LIQUIDSYSTEM_H
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
 
 #include <components/liquid/experiment.hpp>
 #include <components/liquid/projection.hpp>
+#include <components/liquid/visibility.hpp>
 
 #include "liquiddiagnostics.hpp"
 #include "liquidrenderer.hpp"
@@ -15,6 +17,7 @@
 namespace MWRender
 {
     class Camera;
+    class Water;
 
     struct LiquidViewport
     {
@@ -33,7 +36,7 @@ namespace MWRender
         std::string command(std::string_view args, const Camera& camera, float nearClip);
         void repeat(int scan, const Camera& camera, float nearClip);
         void schedule(float dt, bool paused) { mStep = Step{ dt, paused }; }
-        void afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport);
+        void afterPose(unsigned frame, const Camera& camera, const LiquidViewport& viewport, Water& water);
 
     private:
         struct Step
@@ -42,6 +45,14 @@ namespace MWRender
             bool paused;
         };
         std::optional<Step> mStep;
+        struct Ripple
+        {
+            Liquid::Vec point;
+            float radius = 0;
+            double until = 0;
+        };
+        std::array<Ripple, Liquid::Limits::ripples> mRipples{};
+        void disturbWater(Water& water, const Liquid::Visibility& visibility, LiquidCosts& costs);
         Liquid::BufferUsage storage() const;
         LiquidDiagnostics mDiagnostics;
         Liquid::Experiment mExperiment;

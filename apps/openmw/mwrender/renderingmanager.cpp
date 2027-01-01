@@ -1028,7 +1028,8 @@ namespace MWRender
         if (mLiquid)
             mLiquid->afterPose(frameNumber, *mCamera,
                 { mViewer->getCamera()->getProjectionMatrix(), Settings::video().mResolutionY, mNearClip,
-                    mViewDistance });
+                    mViewDistance },
+                *mWater);
         if (mObjects)
             mObjects->updateDynamicRigidBatch(frameNumber);
     }

@@ -25,6 +25,8 @@ namespace MWRender
         unsigned poseNodes = 0, poseChecks = 0, poseCandidates = 0;
         unsigned sleepCulls = 0, boundsCulls = 0, restingParts = 0, crowdLimit = 0;
         unsigned itemQueries = 0, itemCandidates = 0, movingParts = 0, impulses = 0, impulseErrors = 0;
+        unsigned ripples = 0, rippleMerged = 0, rippleLimit = 0;
+        float maxRippleRadius = 0;
         double poseMs = 0;
     };
 

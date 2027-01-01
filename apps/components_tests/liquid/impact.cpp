@@ -157,7 +157,9 @@ namespace
                     EXPECT_EQ(hit.generation, 1);
                 }
                 if (sim.time() > .35)
+                {
                     EXPECT_TRUE(sim.crowns().empty());
+                }
             }
             EXPECT_TRUE(sim.empty());
             EXPECT_EQ(sim.counters().deposited, 0);

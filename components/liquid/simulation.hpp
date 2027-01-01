@@ -39,6 +39,7 @@ namespace Liquid
         static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
         static constexpr unsigned traces = 1536, debugLines = 4096;
         static constexpr unsigned lenses = 48, lensPixels = 128 * 1024;
+        static constexpr unsigned ripples = 8;
     };
 
     using Id = std::uint64_t;
