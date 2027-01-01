@@ -418,6 +418,7 @@ namespace Liquid
         Vec extension{};
         float dryTime = 0; // effective drying duration inherited from depositing drop
         float effectiveDryTime() const { return dryTime > 0 ? dryTime : material->dryTime; }
+        double expires(std::optional<Layer> layerOverride) const;
         float majorRadius() const;
         float radiusAlong(const Vec& unitDirection) const;
         float wetness(double now) const;
@@ -721,6 +722,7 @@ namespace Liquid
         Id mResume = 0;
         unsigned mSweepEnd = Limits::spheres;
         double mNextDry = 0;
+        std::optional<Layer> mExpiryLayer;
         Id mNextId = 1;
         double mTime = 0;
         Vec mEye;

@@ -17,13 +17,6 @@ namespace Liquid
         constexpr float lift = .075f;
         constexpr double minAlignment = .72;
 
-        double expiry(const WetSpot& p, std::optional<Layer> override = std::nullopt)
-        {
-            const Layer layer = override.value_or(p.layer);
-            const float dry = p.effectiveDryTime();
-            return p.wetted + (layer != Layer::None ? std::max(dry, p.material->layerLife) : dry);
-        }
-
         double earliestExpiry(const WetSpot& p)
         {
             return p.wetted + p.effectiveDryTime();
@@ -240,7 +233,7 @@ namespace Liquid
         clear();
         mMovedAt = sim.time();
         const auto queue = [&](const Wetting& e) {
-            if (expiry(e.spot, sim.options.layerOverride) > sim.time())
+            if (e.spot.expires(sim.options.layerOverride) > sim.time())
                 enqueue(e, sim.time());
         };
         for (const auto& p : sim.patches())
@@ -284,8 +277,9 @@ namespace Liquid
 
     void Projection::retire(const Simulation& sim)
     {
-        if (sim.time() < mNextExpiry && sim.retired() == mRetired)
+        if (sim.time() < mNextExpiry && sim.retired() == mRetired && mExpiryLayer == sim.options.layerOverride)
             return;
+        mExpiryLayer = sim.options.layerOverride;
         const bool changed = sim.retired() != mRetired;
         mRetired = sim.retired();
         // A rigid prop may return at a different transform with the same
@@ -296,8 +290,7 @@ namespace Liquid
                     area.used = -1;
         mNextExpiry = std::numeric_limits<double>::infinity();
         auto expired = [&](const Wetting& e) {
-            return expiry(e.spot, sim.options.layerOverride) <= sim.time()
-                || (changed && !sim.retained(e.spot.id, e.small));
+            return e.spot.expires(mExpiryLayer) <= sim.time() || (changed && !sim.retained(e.spot.id, e.small));
         };
         std::erase_if(mPending, [&](const Request& r) { return expired(r.event); });
         // Compact all dead ranges in a single forward pass. No vertex updates
@@ -313,7 +306,7 @@ namespace Liquid
                 continue;
             }
             destination = count;
-            mNextExpiry = std::min(mNextExpiry, expiry(decal.wetting.spot, sim.options.layerOverride));
+            mNextExpiry = std::min(mNextExpiry, decal.wetting.spot.expires(mExpiryLayer));
             if (decal.first != out)
             {
                 std::move(mVertices.begin() + decal.first, mVertices.begin() + decal.first + decal.count,
@@ -876,7 +869,7 @@ namespace Liquid
                 const auto& e = r.event;
                 if (e.small != small)
                     continue;
-                if (now - r.queued > Limits::maxSurfaceDelay || now >= expiry(e.spot, sim.options.layerOverride))
+                if (now - r.queued > Limits::maxSurfaceDelay || now >= e.spot.expires(sim.options.layerOverride))
                 {
                     ++mStats.stale;
                     r.queued = -1;

@@ -231,6 +231,7 @@ namespace Liquid
         std::array<ProjectionSample, Limits::projectPerFrame> mSamples;
         unsigned mSampleCount = 0;
         double mNextExpiry = 0;
+        std::optional<Layer> mExpiryLayer;
         double mMovedAt = -1;
         Id mRetired = 0, mRevision = 0;
 

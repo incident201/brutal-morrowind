@@ -115,10 +115,7 @@ namespace Liquid
         std::array<Id, Limits::filmBindings> splits;
         unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
-            const Layer layer = options.layerOverride.value_or(film.layer);
-            const float life = layer != Layer::None ? std::max(film.effectiveDryTime(), film.material->layerLife)
-                                                    : film.effectiveDryTime();
-            const bool dry = mTime + dt >= film.wetted + life;
+            const bool dry = mTime + dt >= film.expires(options.layerOverride);
             const float margin = std::min(.55f, .04f + 12.f * dt) * meter;
             const bool mesh
                 = options.decals && options.render && scene.visibleFilm(film.point, film.size * 2.4f + margin);

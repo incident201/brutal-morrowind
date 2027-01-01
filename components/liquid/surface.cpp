@@ -33,13 +33,6 @@ namespace Liquid
                 radius(float(volume)) * (small ? 2.85f : 5.4f) * (.93f + .28f * m.adhesion));
         }
 
-        double expires(const WetSpot& p, double last, std::optional<Layer> override)
-        {
-            const Layer layer = override.value_or(p.layer);
-            const float dry = p.effectiveDryTime();
-            return last + (layer != Layer::None ? std::max(dry, p.material->layerLife) : dry);
-        }
-
         double earliestExpiry(const WetSpot& p, double last)
         {
             return last + p.effectiveDryTime();
@@ -83,6 +76,12 @@ namespace Liquid
             if (p.reach < .01f * meter || p.mobile < .25f || m.flowSpeed <= 0)
                 stopFlow(p, FlowStop::Rest);
         }
+    }
+
+    double WetSpot::expires(std::optional<Layer> layerOverride) const
+    {
+        const float dry = effectiveDryTime();
+        return wetted + (layerOverride.value_or(layer) == Layer::None ? dry : std::max(dry, material->layerLife));
     }
 
     float WetSpot::majorRadius() const
@@ -703,11 +702,14 @@ namespace Liquid
             ++mRetired;
             return true;
         });
-        if (mTime >= mNextDry)
+        // Turning off a long-lived overlay can make a previously scheduled
+        // deadline obsolete, even if no new liquid has landed.
+        if (mTime >= mNextDry || mExpiryLayer != options.layerOverride)
         {
+            mExpiryLayer = options.layerOverride;
             mNextDry = std::numeric_limits<double>::infinity();
             const auto dry = [&](const WetSpot& p, double last) {
-                const double when = expires(p, last, options.layerOverride);
+                const double when = p.expires(mExpiryLayer) + (last - p.wetted);
                 if (when > mTime)
                 {
                     mNextDry = std::min(mNextDry, when);

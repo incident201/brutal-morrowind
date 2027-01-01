@@ -1474,4 +1474,38 @@ namespace
         EXPECT_EQ(view.decals()[1].wetting.spot.material, right.material);
     }
 
+    TEST(LiquidBoundary, SwitchingOffGlowReleasesAlreadyDryWater)
+    {
+        Course scene;
+        scene.face(-1, 0, 1, 0);
+        Simulation s;
+        s.options.secondary = false;
+        Projection draw;
+        auto e = scene.spill(0, 0);
+        e.dryTime = .5f;
+        e.layer = Layer::Glow;
+        auto mat = std::make_shared<Material>(*e.material);
+        mat->layerLife = 20;
+        e.material = mat;
+        s.options.layerOverride = Layer::Glow;
+        s.emit(e);
+        for (int i = 0; i < 80; ++i)
+        {
+            s.beginFrame();
+            tick(s, scene, .02f, &draw);
+        }
+        ASSERT_EQ(s.patches().size(), 1u);
+        ASSERT_EQ(draw.decals().size(), 1u);
+        s.options.layerOverride = Layer::None;
+        s.beginFrame();
+        tick(s, scene, .02f, &draw);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_TRUE(draw.decals().empty());
+        EXPECT_DOUBLE_EQ(s.counters().dried, 500);
+        s.options.layerOverride = Layer::Glow;
+        draw.resume(s);
+        s.beginFrame();
+        tick(s, scene, .02f, &draw);
+        EXPECT_TRUE(draw.decals().empty());
+    }
 }
