@@ -219,63 +219,70 @@ namespace
         auto material = std::make_shared<Material>();
         material->breakup = 0;
         for (int hz : { 15, 30, 60, 120 })
-            for (float rise : { 0.f, .63f })
-                for (bool secondary : { false, true })
-                {
-                    SCOPED_TRACE(hz);
-                    SCOPED_TRACE(rise);
-                    SCOPED_TRACE(secondary);
-                    ground.n = { 0, rise, std::sqrt(1 - rise * rise) };
-                    Simulation s;
-                    s.options.secondary = secondary;
-                    s.options.quality = Quality::High;
-                    Emission e{ { 0, 0, 2 * meter }, {}, 50000, material, 407 };
-                    e.dryTime = 27;
-                    ASSERT_TRUE(s.emit(e));
-                    float downstream = 0, farthest = 0;
-                    unsigned impacts = 0;
-                    for (int i = 0; i < 4 * hz; ++i)
+            for (float volume : { 50000.f, 100000.f, 200000.f })
+                for (float rise : { 0.f, .63f })
+                    for (bool secondary : { false, true })
                     {
-                        s.beginFrame();
-                        s.advance(ground, 1.f / hz);
-                        for (const auto& c : s.contacts())
+                        SCOPED_TRACE(hz);
+                        SCOPED_TRACE(rise);
+                        SCOPED_TRACE(volume);
+                        SCOPED_TRACE(secondary);
+                        ground.n = { 0, rise, std::sqrt(1 - rise * rise) };
+                        Simulation s;
+                        s.options.secondary = secondary;
+                        s.options.quality = Quality::High;
+                        Emission e{ { 0, 0, 2 * meter }, {}, volume, material, 407 };
+                        e.dryTime = 27;
+                        ASSERT_TRUE(s.emit(e));
+                        float downstream = 0, farthest = 0;
+                        Vec origin;
+                        unsigned impacts = 0;
+                        for (int i = 0; i < 4 * hz; ++i)
                         {
-                            EXPECT_EQ(c.surface, Surface::Terrain);
-                            if (impacts++ == 0)
+                            s.beginFrame();
+                            s.advance(ground, 1.f / hz);
+                            for (const auto& c : s.contacts())
                             {
-                                EXPECT_EQ(c.volume, e.volume);
+                                EXPECT_EQ(c.surface, Surface::Terrain);
+                                if (impacts++ == 0)
+                                {
+                                    EXPECT_EQ(c.volume, e.volume);
+                                    // A large sphere touches a slope uphill of
+                                    // its vertical axis. Start at the actual hit.
+                                    origin = c.point;
+                                }
+                                const Vec travel = c.point - origin;
+                                if (travel.y() > .6f * meter && travel.z() < -.3f * meter)
+                                    downstream += c.volume;
+                                farthest = std::max(farthest, travel.length());
                             }
-                            if (c.point.y() > .6f * meter && c.point.z() < -.3f * meter)
-                                downstream += c.volume;
-                            farthest = std::max(farthest, c.point.length());
+                            for (const auto& d : s.drops())
+                            {
+                                EXPECT_EQ(d.effectiveDryTime(), 27);
+                                EXPECT_EQ(d.material, material);
+                            }
+                            EXPECT_LE(s.drops().size(), Limits::children);
+                            const auto& counts = s.counters();
+                            EXPECT_LE(counts.spheres, Limits::spheres);
+                            EXPECT_LE(counts.rays, Limits::rays);
+                            EXPECT_NEAR(s.inventory().total() + counts.dispersed, e.volume, .001);
                         }
-                        for (const auto& d : s.drops())
+                        ASSERT_FALSE(s.patches().empty());
+                        EXPECT_GT(s.patches().front().size / meter, .5f);
+                        EXPECT_GT(s.inventory().surface(), .96f * volume);
+                        EXPECT_DOUBLE_EQ(s.counters().lost(Loss::Budget), 0);
+                        EXPECT_DOUBLE_EQ(s.flying(), 0);
+                        if (secondary && rise > 0)
                         {
-                            EXPECT_EQ(d.effectiveDryTime(), 27);
-                            EXPECT_EQ(d.material, material);
+                            EXPECT_GT(downstream, .10f * volume);
+                            EXPECT_GT(farthest, meter);
                         }
-                        EXPECT_LE(s.drops().size(), Limits::children);
-                        const auto& counts = s.counters();
-                        EXPECT_LE(counts.spheres, Limits::spheres);
-                        EXPECT_LE(counts.rays, Limits::rays);
-                        EXPECT_NEAR(s.inventory().total() + counts.dispersed, e.volume, .001);
+                        if (!secondary)
+                        {
+                            EXPECT_EQ(impacts, 1);
+                            EXPECT_GT(s.patches().front().size / meter, .92f);
+                        }
                     }
-                    ASSERT_FALSE(s.patches().empty());
-                    EXPECT_GT(s.patches().front().size / meter, .5f);
-                    EXPECT_GT(s.inventory().surface(), 48000);
-                    EXPECT_DOUBLE_EQ(s.counters().lost(Loss::Budget), 0);
-                    EXPECT_DOUBLE_EQ(s.flying(), 0);
-                    if (secondary && rise > 0)
-                    {
-                        EXPECT_GT(downstream, 5000);
-                        EXPECT_GT(farthest, meter);
-                    }
-                    if (!secondary)
-                    {
-                        EXPECT_EQ(impacts, 1);
-                        EXPECT_GT(s.patches().front().size / meter, .92f);
-                    }
-                }
     }
 
     TEST(LiquidImpact, OnlyTheSupportedVolumeLandsAndTheRestKeepsFalling)

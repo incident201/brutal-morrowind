@@ -385,7 +385,7 @@ namespace
                 });
             }
         };
-        for (const float volume : { 10000.f, 50000.f })
+        for (const float volume : { 10000.f, 50000.f, 100000.f, 200000.f })
         {
             SCOPED_TRACE(volume);
             Ridge ridge;

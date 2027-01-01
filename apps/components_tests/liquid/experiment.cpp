@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <string>
+
 #include <components/liquid/experiment.hpp>
 #include <components/misc/constants.hpp>
 
@@ -48,32 +51,34 @@ namespace
         }
     }
 
-    TEST(LiquidCommands, FiftyLitreBlobsRespectClearanceAndDoNotRaiseContinuousOrBurstLimits)
+    TEST(LiquidCommands, LargeBlobsRespectClearanceAndDoNotRaiseContinuousOrBurstLimits)
     {
         Room room;
-        for (const char* command : { "drop 50000 1.25", "throw 50000 8", "spawn 50000 1" })
-        {
-            SCOPED_TRACE(command);
-            Experiment x;
-            x.execute("seed 407", down);
-            x.execute("set breakup 0", down);
-            x.execute(command, down);
-            auto& s = x.simulation();
-            x.update(room, down, .005f, 0);
-            ASSERT_EQ(s.drops().size(), 1);
-            EXPECT_FLOAT_EQ(s.drops().front().size, radius(50000));
-            EXPECT_NEAR(2 * s.drops().front().size / meter, .45708f, .0001f);
-            EXPECT_DOUBLE_EQ(s.counters().emitted, 50000);
-            x.execute("clear", down);
-            x.execute("repeat", down);
-            x.update(room, down, .005f, 0);
-            EXPECT_DOUBLE_EQ(s.counters().emitted, 50000);
-        }
+        for (int litres : { 50, 100, 200 })
+            for (const auto& command : { "drop " + std::to_string(litres * 1000) + " 1.25",
+                     "throw " + std::to_string(litres * 1000) + " 8", "spawn " + std::to_string(litres * 1000) + " 1" })
+            {
+                SCOPED_TRACE(command);
+                Experiment x;
+                x.execute("seed 407", down);
+                x.execute("set breakup 0", down);
+                x.execute(command, down);
+                auto& s = x.simulation();
+                x.update(room, down, .005f, 0);
+                ASSERT_EQ(s.drops().size(), 1);
+                EXPECT_FLOAT_EQ(s.drops().front().size, radius(litres * 1000));
+                EXPECT_NEAR(2 * s.drops().front().size / meter, .45708f * std::cbrt(litres / 50.f), .0001f);
+                EXPECT_DOUBLE_EQ(s.counters().emitted, litres * 1000);
+                x.execute("clear", down);
+                x.execute("repeat", down);
+                x.update(room, down, .005f, 0);
+                EXPECT_DOUBLE_EQ(s.counters().emitted, litres * 1000);
+            }
         Experiment x;
         x.execute("drop 50000 .2", down);
         EXPECT_FALSE(x.update(room, down, .016f, 0).empty());
         EXPECT_EQ(x.simulation().counters().emitted, 0);
-        for (const char* command : { "drop 50001", "throw 50001 6", "spawn 50001", "burst 10001", "spray 10001",
+        for (const char* command : { "drop 200001", "throw 200001 6", "spawn 200001", "burst 10001", "spray 10001",
                  "stress 1 10001", "rain 3 10001", "stream 10001" })
         {
             EXPECT_THROW(x.execute(command, down), std::invalid_argument) << command;
@@ -86,7 +91,7 @@ namespace
         x.execute("seed 4294967295", straight);
         x.execute("stream 500", straight);
         const auto initial = x.execute("show", straight);
-        for (auto args : { "throw 1", "throw 1 4 extra", "throw 1 0", "drop 50001", "spray 3 6 181", "stress 101",
+        for (auto args : { "throw 1", "throw 1 4 extra", "throw 1 0", "drop 200001", "spray 3 6 181", "stress 101",
                  "stress -1", "stress 3.2", "spawn 1 inf", "rain nan", "rain 9999999999999999999", "set gravity 1,5",
                  "set drag -1", "set color 0 0 -1", "set color 0 0", "set fake 1", "set minRadius 21",
                  "set maxradius .01", "profile nope", "stop 1 extra", "clear extra", "layer glow extra",

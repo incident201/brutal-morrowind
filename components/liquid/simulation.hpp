@@ -268,7 +268,7 @@ namespace Liquid
 
     struct Emission
     {
-        static constexpr float maxVolume(Shape kind) { return kind == Shape::Blob ? 50000.f : 10000.f; }
+        static constexpr float maxVolume(Shape kind) { return kind == Shape::Blob ? 200000.f : 10000.f; }
         Vec position, velocity;
         float volume = 250.f; // ml/s for stream, ml per drop for rain
         std::shared_ptr<const Material> material;
