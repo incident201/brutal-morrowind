@@ -625,6 +625,8 @@ namespace Liquid
         tail.volume = neck.taken;
         tail.layer = d.layer;
         tail.material = d.material;
+        // The parent already includes the source's evaporation multiplier.
+        tail.dryTime = d.effectiveDryTime();
         tail.seed = mix(rng.state);
         tail.ignorePlayer = d.ignorePlayer;
         ++d.splits;

@@ -864,4 +864,51 @@ namespace
         EXPECT_GE(raised, 2);
         balanced(s);
     }
+
+    TEST(Liquid, FlightBreakupKeepsTheResolvedLifetimeAcrossRatesAndFrameSteps)
+    {
+        for (int hz : { 15, 30, 60, 120 })
+            for (float dry : { .6f, 55.f })
+            {
+                Simulation s;
+                s.options.secondary = false;
+                s.options.quality = Quality::High;
+                auto e = shot();
+                e.dryTime = dry * 2;
+                e.evaporationRate = 2;
+                const auto id = s.emit(e);
+                ASSERT_NE(id, 0);
+                for (int step = 0; step < hz / 3; ++step)
+                {
+                    s.beginFrame();
+                    s.advance(Plane{}, 1.f / hz);
+                    balanced(s);
+                    for (const auto& d : s.drops())
+                    {
+                        ASSERT_EQ(d.emission, id);
+                        ASSERT_FLOAT_EQ(d.effectiveDryTime(), dry);
+                    }
+                }
+                ASSERT_GT(s.counters().splits, 0u);
+                for (int step = 0; step < 2 * hz; ++step)
+                {
+                    s.beginFrame();
+                    s.advance(Plane{}, 1.f / hz);
+                    balanced(s);
+                }
+                if (dry < 1)
+                {
+                    EXPECT_TRUE(s.empty());
+                    EXPECT_NEAR(s.counters().dried, e.volume, .001);
+                }
+                else
+                {
+                    EXPECT_NEAR(s.inventory().surface(), e.volume, .001);
+                    for (const auto& p : s.patches())
+                        EXPECT_NEAR(p.effectiveDryTime(), dry, .0001f);
+                    for (const auto& m : s.marks())
+                        EXPECT_NEAR(m.effectiveDryTime(), dry, .0001f);
+                }
+            }
+    }
 }
