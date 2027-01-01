@@ -293,7 +293,7 @@ namespace Liquid
                 || e.evaporationRate > Material::maxEvaporationRate)
                 return false;
             return e.material && e.material->valid() && finite(e.position) && finite(e.velocity) && e.volume >= .1f
-                && e.volume <= 10000 && e.angle >= 0 && e.angle <= 180
+                && e.volume <= Emission::maxVolume(e.shape) && e.angle >= 0 && e.angle <= 180
                 && e.velocity.length2() < std::pow(100.f * Constants::UnitsPerMeter, 2);
         }
 

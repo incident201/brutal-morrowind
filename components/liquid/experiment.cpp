@@ -159,7 +159,10 @@ namespace Liquid
             for (const auto& p : parameters())
                 result += std::format("{} {}..{} {}\n", p.name, p.min, p.max, p.unit);
         }
-        result += "0.1..10000 ml, 0 < speed <= 40 m/s, 0.1..30 m, 0..180 deg. Use a decimal point.";
+        result += std::format(
+            "0.1..{} ml ({} for spawn/drop/throw), 0 < speed <= 40 m/s, 0.1..30 m, 0..180 deg. "
+            "Use a decimal point.",
+            Emission::maxVolume(Shape::Burst), Emission::maxVolume(Shape::Blob));
         return result;
     }
 
@@ -363,7 +366,7 @@ namespace Liquid
 
         Recipe recipe{};
         auto& e = recipe.emission;
-        const auto volume = [&] { return in.number(.1f, 10000.f, "ml"); };
+        const auto volume = [&] { return in.number(.1f, Emission::maxVolume(e.shape), "ml"); };
         const auto speed = [&](float fallback) {
             return in.text.empty() && fallback > 0 ? fallback : in.number(.001f, 40.f, "m/s");
         };
@@ -393,7 +396,7 @@ namespace Liquid
             {
                 recipe.action = Action::Stream;
                 e.shape = Shape::Stream;
-                e.volume = in.number(1.f, 10000.f, "ml/s");
+                e.volume = in.number(1.f, Emission::maxVolume(e.shape), "ml/s");
                 v = speed(6);
             }
             else
