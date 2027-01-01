@@ -899,6 +899,8 @@ namespace Liquid
                     }
                     c.waterEntry = h.surface == Surface::Water && from.z() > h.point.z();
                     mContacts.push_back(c);
+                    if (major)
+                        d.position = startPosition + (d.position - startPosition) * f;
                     impact(c, d, nullptr, &scene);
                     d.volume = 0;
                     return false;
@@ -992,6 +994,8 @@ namespace Liquid
                 c.normal = move->rotation * c.normal;
                 c.drift = move->rotation * c.drift;
                 c.axis = move->rotation * c.axis;
+                if (c.landing)
+                    c.landing->offset = move->rotation * c.landing->offset;
                 if (c.separation)
                 {
                     c.separation->lip = move->point(c.separation->lip);

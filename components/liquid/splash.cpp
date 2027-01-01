@@ -194,6 +194,23 @@ namespace Liquid
             return std::nullopt;
         const float t = age / collapse;
         const float free = 1 - t;
+        if (landing)
+        {
+            // Continue the upper surface down from its incident speed.
+            // The centre descends by half that distance because the
+            // bottom is pinned at the actual swept point.
+            const float press = t * std::lerp(landing->initialRate, 1.f, t);
+            const Vec normalExtent = normal * (landing->offset * normal);
+            Vec slide = drift * (age / .32f);
+            slide *= size / (size + slide.length());
+            const Vec centre = point + landing->offset - normalExtent * press + slide;
+            Drop body{ 0, 0, centre, drift, 0, size, material, seed, Kind::Blob, layer, false };
+            body.axis = axis;
+            body.stretch = stretch;
+            body.age = incomingAge + age;
+            const float fade = std::min(1.f, (1.f - press) * 3.2f);
+            return ImpactCap{ body, fade * fade * (3 - 2 * fade), normalExtent / size, press };
+        }
         // Start on the last swept sphere with its incident shape, phase
         // and highlight intact. As the foot spreads the remaining volume
         // sinks into the growing film, flattening along the contact normal.
@@ -613,7 +630,7 @@ namespace Liquid
                     if (lobe.drop == parent.id)
                     {
                         lobe.landing = c.point;
-                        landing = fixed && c.time - front.birth < .8f * front.life;
+                        landing = fixed && c.time - front.birth < front.life;
                     }
         Crown* sheet = nullptr;
         if (!landing && options.surface && (fixed || support || mobileCap || water)
@@ -634,6 +651,23 @@ namespace Liquid
                     crown.incomingAge = parent.age;
                     crown.collapse
                         = std::clamp(.015f + 2 * parent.size / approach, .030f, .063f) * (1 + .58f * m.viscosity);
+                    if (!mobileCap && !edge && parent.kind == Kind::Blob)
+                    {
+                        // The centre of a stretched body can be many
+                        // centimetres away from point + normal * radius.
+                        // Solve v*t + g*t²/2 = height for its trailing edge.
+                        const Vec offset = parent.position - osg::Vec3d(c.point);
+                        const float height = 2 * (offset * c.normal);
+                        if (height > .1f * parent.size)
+                        {
+                            const float g = Constants::GravityUnits * m.gravity * std::max(0.f, c.normal.z());
+                            const float endSpeed = std::sqrt(approach * approach + 2 * g * height);
+                            const float travel = 2 * height / (approach + endSpeed);
+                            crown.collapse = std::max(crown.collapse, std::min(travel, .5f));
+                            crown.landing
+                                = Crown::Landing{ offset, std::min(1.25f, approach * crown.collapse / height) };
+                        }
+                    }
                     crown.life = std::max(crown.life, 1.8f * crown.collapse + .02f);
                     if (mobileCap)
                     {

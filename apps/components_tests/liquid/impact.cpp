@@ -302,6 +302,61 @@ namespace
                     }
     }
 
+    TEST(LiquidImpact, ThickLandingStartsAtTheSweptCentreAndKeepsItsIncidentSpeed)
+    {
+        struct Floor final : Scene
+        {
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec& a, const Vec& b, float r, bool) const override
+            {
+                if (b.z() <= r && a.z() > b.z())
+                    return { Surface::Terrain, { b.x(), b.y(), 0 }, { 0, 0, 1 } };
+                return {};
+            }
+            SweepHit sweep(const Vec& a, const Vec& b, float r, bool, const Sweep& interval) const override
+            {
+                SweepHit hit;
+                intersectWater(hit, a, b, r, interval.shape, 0, -1);
+                if (hit.surface == Surface::Water)
+                    hit.surface = Surface::Terrain;
+                return hit;
+            }
+        } floor;
+        auto m = std::make_shared<Material>();
+        m->breakup = 0;
+        for (const int hz : { 30, 60, 120 })
+            for (float ml : { 50000.f, 100000.f, 200000.f, 1000000.f })
+            {
+                SCOPED_TRACE(hz);
+                SCOPED_TRACE(ml);
+                Simulation s;
+                ASSERT_TRUE(s.emit({ { 0, 0, 2 * meter }, {}, ml, m, 407 }));
+                for (int i = 0; i < hz && !s.drops().empty(); ++i)
+                {
+                    s.beginFrame();
+                    const auto prior = s.drops().front();
+                    const double time = s.time();
+                    s.advance(floor, 1.f / hz);
+                    if (s.contacts().empty())
+                        continue;
+                    ASSERT_EQ(s.crowns().size(), 1);
+                    const auto& c = s.crowns().front();
+                    const auto& hit = s.contacts().front();
+                    const float speed = -hit.velocity.z();
+                    const float expected = prior.position.z() + (hit.time - time) * (prior.velocity.z() - speed) * .5;
+                    const auto first = c.cap(c.birth);
+                    const auto next = c.cap(c.birth + .01);
+                    ASSERT_TRUE(first && next);
+                    EXPECT_NEAR(first->drop.position.z(), expected, .003f * meter);
+                    EXPECT_NEAR(2 * (first->drop.position.z() - next->drop.position.z()), speed * .01f, .005f * meter);
+                    EXPECT_GE(c.collapse, 1.25f * expected / speed);
+                    EXPECT_GT(next->coverage, .98f);
+                    break;
+                }
+                EXPECT_FALSE(s.crowns().empty());
+            }
+    }
+
     TEST(LiquidImpact, OnlyTheSupportedVolumeLandsAndTheRestKeepsFalling)
     {
         for (auto type : { Surface::Static, Surface::Prop })

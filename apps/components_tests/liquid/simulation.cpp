@@ -836,20 +836,33 @@ namespace
             EXPECT_NEAR(initial->drop.age, c.birth, .00001);
             EXPECT_NEAR(initial->drop.position.z(), prior.size, .00001);
             EXPECT_EQ(initial->coverage, 1);
+            EXPECT_EQ(initial->compression, 0);
+            EXPECT_NEAR(initial->support.z(), 1, .00001);
             ASSERT_FALSE(s.patches().empty());
             const float width = prior.size / std::sqrt(prior.stretch);
-            float top = float(initial->drop.position.z()) + prior.size * prior.stretch;
+            float top = 2 * float(initial->drop.position.z());
+            float priorPress = 0;
             for (int i = 1; i < 10; ++i)
             {
                 const auto cap = c.cap(c.birth + c.collapse * (i * .1f));
                 ASSERT_TRUE(cap);
                 const auto& d = cap->drop;
-                EXPECT_LT(d.position.z() + d.size * d.stretch, top);
-                EXPECT_GT(d.size / std::sqrt(d.stretch), width);
+                // The incident mesh stays intact. The instance carries
+                // the continuous stroke and surface for the vertex shader.
+                const float press = cap->compression;
+                EXPECT_GT(press, priorPress);
+                EXPECT_LE(press, 1);
+                EXPECT_FLOAT_EQ(d.stretch, prior.stretch);
+                const float half = d.size * cap->support.z() * (1 - press);
+                EXPECT_NEAR(d.position.z() - half, 0, .00001);
+                EXPECT_LT(d.position.z() + half, top);
+                const float middle = 1 + .32f * press * (2 - press);
+                EXPECT_GT(middle * d.size / std::sqrt(d.stretch), width);
                 EXPECT_NEAR(d.axis.length(), 1, 1e-5);
                 EXPECT_GT(cap->coverage, 0);
                 EXPECT_EQ(d.volume, 0);
-                top = float(d.position.z()) + d.size * d.stretch;
+                top = float(d.position.z()) + half;
+                priorPress = press;
             }
             EXPECT_LT(top, .25f * prior.size);
             EXPECT_FALSE(c.cap(c.birth + c.collapse * 1.01f));

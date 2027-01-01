@@ -390,6 +390,11 @@ namespace Liquid
     {
         Drop drop;
         float coverage;
+        // Receiver normal times the initial half-height in mesh radii.
+        // The shader presses the lower vertices first, leaving the crown
+        // and the uncompressed top free to follow separate trajectories.
+        Vec support{};
+        float compression = 0;
     };
 
     struct Crown
@@ -404,6 +409,12 @@ namespace Liquid
         std::optional<SupportPose> pose{};
         Vec axis{};
         float stretch = 1, incomingAge = 0, collapse = 0;
+        struct Landing
+        {
+            Vec offset; // swept centre relative to contact, including oblique support
+            float initialRate;
+        };
+        std::optional<Landing> landing{};
 
         // The departing lobe shares the incoming silhouette briefly while
         // its swept sphere is already clear of the obstacle.

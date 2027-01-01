@@ -565,6 +565,7 @@ namespace MWRender
         osg::ref_ptr<osg::Group> root = new osg::Group;
         Batch drops, sheet, spray, wet;
         std::unique_ptr<Batch> debug;
+        osg::ref_ptr<osg::Vec4Array> impacts = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> ageing = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> joins = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> channel = new osg::Vec4Array;
@@ -606,8 +607,11 @@ namespace MWRender
             {
                 drops.sphere();
                 spray.quad();
+                impacts->reserve(Limits::drops);
+                drops.mesh->setVertexAttribArray(10, impacts, osg::Array::BIND_PER_VERTEX);
+                drops.mesh->getOrCreateStateSet()->setAttribute(new osg::VertexAttribDivisor(10, 1));
             }
-            drops.reserveBuffers(6 * Limits::drops);
+            drops.reserveBuffers(6 * Limits::drops, drops.instanced ? 1 : 0);
             spray.reserveBuffers(6 * (Limits::fine + Limits::mist));
             sheet.reserveBuffers(6 * sheetCapacity);
             auto* state = spray.mesh->getOrCreateStateSet();
@@ -658,6 +662,7 @@ namespace MWRender
         {
             ordered.clear();
             drops.begin();
+            impacts->clear();
             const auto all = sim.drops();
             const auto beads = sim.beads();
             // Pendant and collapsing volumes are visual samples of the
@@ -739,6 +744,16 @@ namespace MWRender
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
                 largest = std::max(largest, view.pixels(radius * thickness, entry.depth));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
+                if (drops.instanced)
+                {
+                    if (entry.index >= firstCap)
+                    {
+                        const auto& cap = *caps[entry.index - firstCap];
+                        impacts->push_back(osg::Vec4f(cap.support, cap.compression));
+                    }
+                    else
+                        impacts->push_back({});
+                }
                 // Stretch is positive. Its sign on the GPU selects the lens
                 // path without an extra attribute or a second draw.
                 const osg::Vec4f axis = drops.instanced
@@ -750,6 +765,11 @@ namespace MWRender
             stats.drops = ordered.size();
             drops.selectSphere(largest, level);
             stats.dropBytes = drops.finish(stats);
+            if (!impacts->empty())
+            {
+                impacts->dirty();
+                stats.dropBytes += impacts->size() * sizeof(osg::Vec4f);
+            }
         }
 
         void fillSpray(const Simulation& sim, const Visibility& view, LiquidRenderStats& stats)
@@ -1206,6 +1226,7 @@ namespace MWRender
         layout->addBindAttribLocation("liquidColor", 7);
         layout->addBindAttribLocation("liquidAxis", 8);
         layout->addBindAttribLocation("liquidMaterial", 9);
+        layout->addBindAttribLocation("liquidImpact", 10);
         layout->addBindAttribLocation("liquidAgeing", 10);
         layout->addBindAttribLocation("liquidCoverA", 11);
         layout->addBindAttribLocation("liquidCoverB", 12);
@@ -1255,6 +1276,7 @@ namespace MWRender
                     b->measure(bytes, live);
             for (const auto* attribute : f->filmAttributes())
                 bytes.add(live && f->wet.mesh->getNodeMask(), *attribute);
+            bytes.add(live && f->drops.mesh->getNodeMask(), *f->impacts);
             bytes.reserved += f->profileData->getTotalSizeInBytes();
             if (live && f->wet.mesh->getNodeMask())
                 bytes.active += f->profiles * f->profileData->getRowSizeInBytes();

@@ -8,6 +8,9 @@ attribute vec4 liquidOffset;
 attribute vec4 liquidColor;
 attribute vec4 liquidAxis;
 attribute vec4 liquidMaterial;
+#if @liquidPass == 0
+attribute vec4 liquidImpact;
+#endif
 
 varying vec4 tint;
 varying vec4 optics;
@@ -140,6 +143,30 @@ void main()
         p += axis * (h * sin(u) * cos(v));
         normal -= (h * dot(axis, normal))
             * (side * (5.3 * cos(u) * cos(v)) - up * (4.7 * sin(u) * sin(v)));
+    }
+    if (liquidImpact.w > 0.0)
+    {
+        // Continue the same 3D mesh through impact. At first contact each
+        // slice has the incident velocity. The bottom comes to rest first
+        // and spreads sideways while the top continues down the full stroke.
+        float press = liquidImpact.w;
+        float h = length(liquidImpact.xyz);
+        vec3 plane = liquidImpact.xyz / h;
+        float z = dot(p, plane);
+        vec3 lateral = p - plane * z;
+        float q = max(0.0, 0.5 + 0.5 * z / h);
+        float rest = 1.0 - press;
+        float k = rest * q / max(0.0001, press + rest * q);
+        float low = max(0.0, 1.0 - q);
+        float bulge = 1.28 * press * (2.0 - press);
+        float spread = 1.0 + bulge * low * low;
+        p = lateral * spread + plane * (h * (2.0 * q * k - rest));
+        // Inverse transpose of the squeeze and the height-dependent flare.
+        float normalZ = dot(normal, plane);
+        vec3 across = (normal - plane * normalZ) / spread;
+        normalZ += dot(across, lateral) * bulge * low / h;
+        normal = across + plane * (normalZ / max(0.012, k * (2.0 - k)));
+        shapeUv.y *= rest;
     }
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;
