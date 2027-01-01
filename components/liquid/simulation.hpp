@@ -748,7 +748,7 @@ namespace Liquid
         void mixIn(SurfacePatch& p, const Deposit& d);
         Hit supportRay(const Scene& scene, const Vec& from, const Vec& to);
         FlowStop supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip = 0,
-            const Crease* crease = nullptr);
+            const Crease* crease = nullptr, bool knownEnd = false);
         struct Bend
         {
             Hit face;

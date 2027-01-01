@@ -169,12 +169,13 @@ namespace Liquid
         return std::ranges::find(mPatches, id, &WetSpot::id) != mPatches.end();
     }
 
-    FlowStop Simulation::supported(
-        const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip, const Crease* crease)
+    FlowStop Simulation::supported(const Scene& scene, const Hit& surface, const Vec& target, Hit& result, float tip,
+        const Crease* crease, bool knownEnd)
     {
-        // Both the gap between samples and the arrival point need support.
-        // Check for a lip in the path too. Never search for a detached floor below.
-        if (mCounters.support + 3 > Limits::supportRays || mCounters.rays + 3 > Limits::rays)
+        // A fresh hit on the same fixed surface already confirms the
+        // endpoint. Still check lateral clearance and the intervening gap.
+        const unsigned needed = knownEnd ? 2 : 3;
+        if (mCounters.support + needed > Limits::supportRays || mCounters.rays + needed > Limits::rays)
         {
             ++mCounters.supportLimit;
             return FlowStop::Limit;
@@ -220,6 +221,8 @@ namespace Liquid
                 || result.normal * surface.normal < .93f || !scene.active(result.point)
                 || (result.point - p).length2() > (.018f * meter) * (.018f * meter))
                 return FlowStop::Edge;
+            if (knownEnd)
+                break;
         }
         return FlowStop::Moving;
     }
@@ -331,6 +334,11 @@ namespace Liquid
             return;
         }
 
+        // Moving the centre requires six probes. When many full-width
+        // impacts arrive at once, refill stationary cores first so later
+        // impacts can still test their support within the same ray budget.
+        const bool packed = !d.small && mDeposits.size() * 6 > Limits::supportRays && size >= filmRadiusMetres * meter
+            && c.normal.z() >= .99f && (c.surface == Surface::Terrain || c.surface == Surface::Static);
         const auto merge = [&](WetSpot& p, SurfacePatch* pool) {
             // The trail or its light can outlive the liquid at this point.
             if (p.volume <= 0 || c.time >= p.expires(Layer::None))
@@ -361,7 +369,7 @@ namespace Liquid
                 return false;
             Hit check;
             if (delta.length2() > .001f
-                && (!options.collision || supported(scene, p, c.point, check) != FlowStop::Moving))
+                && (!options.collision || supported(scene, p, c.point, check, 0, nullptr, packed) != FlowStop::Moving))
                 return false;
 
             // Re-wet only the root. Existing downstream samples keep their age.
@@ -387,7 +395,7 @@ namespace Liquid
 
         for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it)
         {
-            if (!d.small && coalesce(scene, *it, d, size))
+            if (!d.small && !packed && coalesce(scene, *it, d, size))
                 return;
             if (merge(*it, &*it))
             {

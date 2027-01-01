@@ -515,10 +515,54 @@ namespace
             s.beginFrame();
         }
         EXPECT_DOUBLE_EQ(s.inventory().pools, 720'000);
+        // The large, dense grid must not spend all support rays on
+        // recentering the first few deposits, then stamp every other one.
+        EXPECT_LE(s.patches().size(), 32u);
         EXPECT_GT(reuse, 0u);
         EXPECT_EQ(p.stats().queued, 0);
         EXPECT_EQ(p.stats().stale, 0);
         EXPECT_EQ(p.decals().size(), s.patches().size());
+    }
+
+    TEST(LiquidDecals, DenseLandingsStillCheckBothTheObstacleAndTheGap)
+    {
+        struct Partition final : Receiver
+        {
+            enum class Kind
+            {
+                Open,
+                Wall,
+                Gap
+            } kind = Kind::Open;
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+            {
+                if (kind == Kind::Wall && from.x() * to.x() < 0 && from.z() > 0 && to.z() > 0)
+                    return { Surface::Static, (from + to) * .5f, { -1, 0, 0 }, 2 };
+                if (kind == Kind::Gap && std::abs(from.x()) < .02f * meter && to.z() < 0)
+                    return {};
+                return Receiver::cast(from, to, size, ignore);
+            }
+        } floor;
+        for (auto kind : { Partition::Kind::Open, Partition::Kind::Wall, Partition::Kind::Gap })
+        {
+            SCOPED_TRACE(int(kind));
+            floor.kind = kind;
+            Simulation s;
+            s.options.secondary = false;
+            s.beginFrame();
+            for (int i = 0; i < 9; ++i)
+                for (float sign : { -1.f, 1.f })
+                {
+                    auto e = floor.burst(sign * .14f * meter);
+                    e.volume = 10'000;
+                    e.target.point.y() = i * 2 * meter;
+                    ASSERT_TRUE(s.emit(e, &floor));
+                }
+            s.advance(floor, .02f);
+            EXPECT_EQ(s.patches().size(), kind == Partition::Kind::Open ? 9 : 18);
+            EXPECT_DOUBLE_EQ(s.inventory().pools, 180'000);
+            EXPECT_LE(s.counters().support, Limits::supportRays);
+        }
     }
 
     TEST(LiquidDecals, ClipAndReuse)
