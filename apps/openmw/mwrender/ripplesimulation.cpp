@@ -288,7 +288,7 @@ namespace MWRender
                 {
                     // Sized visual contacts must not advance the game RNG.
                     const float scale = radius / defaultRadius;
-                    p->setSizeRange(osgParticle::rangef(15 * scale, 180 * scale));
+                    p->setSizeRange(osgParticle::rangef(15 * scale, 180 * std::min(scale, 2.25f)));
                 }
                 else
                     p->setAngle(osg::Vec3f(0, 0, Misc::Rng::rollProbability() * osg::PIf * 2 - osg::PIf));

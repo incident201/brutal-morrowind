@@ -359,7 +359,10 @@ namespace MWRender
             const float approach = -c.velocity.z() / meter;
             if (approach < .35f)
                 continue;
-            const float size = std::clamp(radius(c.volume) * (1.55f + .15f * std::min(10.f, approach)), 3.75f, 18.f);
+            const float incoming = radius(c.volume);
+            // A large body's first ring must clear its own footprint.
+            const float limit = std::clamp(1.3f * incoming, 18.f, 60.f);
+            const float size = std::clamp(incoming * (1.55f + .15f * std::min(10.f, approach)), 3.75f, limit);
             // Coalesce neighbouring contacts in game time. A large impact
             // can still break through the smaller disturbance of a jet.
             Ripple* slot = nullptr;
