@@ -9,6 +9,11 @@ namespace Liquid
 {
     float milliliters(float radiusMm);
 
+    // A slowly fed patch stays local. A single deep impact can exceed
+    // this footprint, both by spreading and by ejecting coherent lobes.
+    constexpr float filmRadiusMetres = .45f;
+    float filmCapacity(const Material& material);
+
     // Clip a scenery sweep to the first free surface. The fraction refers
     // to the centre of the moving body, the contact lies on the receiver.
     void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,

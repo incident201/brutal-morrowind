@@ -137,6 +137,7 @@ namespace Liquid
         std::array<Id, Area::maxNeighbours> neighbours{};
         Barriers barriers{};
         bool continued = false;
+        bool reproject = false;
         // A moving prop can travel in sub-pixel steps at a large world
         // origin. Keep the centre relative to its pivot between updates.
         std::optional<Vec> pivotOffset{};

@@ -311,6 +311,60 @@ namespace
         }
     }
 
+    TEST(LiquidDecals, BulkRefillReplacesOneSmallMeshAndKeepsItsOwner)
+    {
+        struct Land final : Receiver
+        {
+            Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+            {
+                if (from.z() > 0 && to.z() <= size)
+                    return { Surface::Terrain, { from.x(), from.y(), 0 }, { 0, 0, 1 } };
+                return {};
+            }
+            void collect(Area& area) override
+            {
+                ++calls;
+                collectTerrain(area, 128, [](const Vec&) -> std::optional<float> { return 0; });
+            }
+        } floor;
+        Simulation sim;
+        Projection p;
+        sim.options.secondary = false;
+        auto e = floor.burst();
+        e.target.surface = Surface::Terrain;
+        e.target.receiver = 0;
+        ASSERT_TRUE(sim.emit(e));
+        sim.advance(floor, .01f);
+        p.update(sim, floor);
+        ASSERT_EQ(p.decals().size(), 1);
+        const auto id = p.decals()[0].wetting.spot.id;
+        sim.beginFrame();
+        e.shape = Shape::Blob;
+        e.position.z() = .32f * meter;
+        e.velocity.z() = -4 * meter;
+        e.volume = 50000;
+        ASSERT_TRUE(sim.emit(e));
+        sim.advance(floor, .05f);
+        p.update(sim, floor);
+        ASSERT_EQ(sim.patches().size(), 1);
+        ASSERT_EQ(p.decals().size(), 1);
+        EXPECT_EQ(p.decals()[0].wetting.spot.id, id);
+        EXPECT_GT(p.decals()[0].radius(), .92f * meter);
+        EXPECT_EQ(p.decals()[0].radius(), sim.patches()[0].size);
+        EXPECT_EQ(sim.inventory().pools, 50250);
+        EXPECT_EQ(floor.calls, 2);
+        const auto version = p.revision();
+        for (int i = 0; i < 80; ++i)
+        {
+            sim.beginFrame();
+            sim.advance(floor, .016f);
+            p.update(sim, floor);
+        }
+        EXPECT_EQ(p.revision(), version);
+        EXPECT_EQ(floor.calls, 2);
+        EXPECT_EQ(p.stats().queued, 0);
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;

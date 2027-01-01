@@ -1,4 +1,5 @@
 #include "simulation.hpp"
+#include "splash.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,7 @@ namespace Liquid
         {
             // A footprint is wider than its spherical source. It saturates
             // under a continuous jet so the projection remains local.
-            return std::min((small ? .076f : .45f) * meter,
+            return std::min((small ? .076f : filmRadiusMetres) * meter,
                 radius(float(volume)) * (small ? 2.85f : 5.4f) * (.93f + .28f * m.adhesion));
         }
 
@@ -87,7 +88,7 @@ namespace Liquid
 
     float WetSpot::majorRadius() const
     {
-        return std::min(.45f * meter, size + extension.length());
+        return std::max(size, std::min(filmRadiusMetres * meter, size + extension.length()));
     }
 
     float WetSpot::radiusAlong(const Vec& unitDirection) const
@@ -277,7 +278,7 @@ namespace Liquid
         p.localOrigin = p.pose.rotation.inverse() * (p.point - p.pose.position);
         mixIn(p, d);
         p.volume += c.volume;
-        p.size = sizeFor(p.volume, *p.material, false);
+        p.size = std::max({ p.size, size, sizeFor(p.volume, *p.material, false) });
         p.extension = axis * (.42f * distance * std::sqrt(fraction * (1.f - fraction)));
         p.wetted = std::max(p.wetted, c.time);
         p.searched = 0;
@@ -293,7 +294,11 @@ namespace Liquid
     {
         const auto& c = d.contact;
         const auto& m = *d.material;
-        const float size = sizeFor(c.volume, m, d.small);
+        float size = sizeFor(c.volume, m, d.small);
+        // Scale area by the single impact, not by the duration of a jet.
+        // At the maximum blob size this still fits the local LAND grid.
+        if (!d.small && c.volume > filmCapacity(m))
+            size = filmRadiusMetres * meter * std::sqrt(c.volume / filmCapacity(m));
         const auto discard = [&](double amount, Loss reason = Loss::Budget) {
             mCounters.deposited -= amount;
             mCounters.disperse(amount, reason);
@@ -360,7 +365,7 @@ namespace Liquid
                 mNextDry = std::min(mNextDry, earliestExpiry(p, p.wetted));
             }
             p.volume += c.volume;
-            p.size = sizeFor(p.volume, *p.material, mark);
+            p.size = std::max({ p.size, size, sizeFor(p.volume, *p.material, mark) });
             if (mark)
                 mWettings.push_back({ p, p.point, p.birth, 0, true, true });
             ++mCounters.merged;

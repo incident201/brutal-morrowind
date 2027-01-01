@@ -13,6 +13,14 @@ namespace Liquid
         return (4.f * std::numbers::pi_v<float> / 3000.f) * radiusMm * radiusMm * radiusMm;
     }
 
+    float filmCapacity(const Material& material)
+    {
+        // Nominal millilitres at a depth of 16 mm before the thick
+        // sheet spreads. A more viscous material stays deeper.
+        return std::numbers::pi_v<float> * filmRadiusMetres * filmRadiusMetres * 16000.f
+            * (1 + .8f * material.viscosity);
+    }
+
     void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,
         float solidFraction)
     {
@@ -497,6 +505,61 @@ namespace Liquid
         }
     }
 
+    unsigned Simulation::spreadBulk(
+        const Contact& c, const Drop& parent, float approach, const Vec& tangent, float& remaining)
+    {
+        const auto& m = *parent.material;
+        const float excess = c.volume - filmCapacity(m);
+        if (excess <= 0 || c.normal.z() <= 0 || approach <= meter || parent.kind != Kind::Blob || !parent.id)
+            return 0;
+        // A deep sheet has enough inertia to carry coherent portions beyond
+        // the pinned film. Launch them low, in the local contact frame. On
+        // an incline the incoming tangent already points downhill.
+        const float grade = std::sqrt(std::max(0.f, 1 - c.normal.z() * c.normal.z()));
+        const float release = std::clamp((approach / meter - 1) / 3.f, 0.f, 1.f);
+        float mobile = excess * release * (.52f + .44f * grade) * m.splash * (1 - .5f * m.viscosity);
+        if (mobile < 100)
+            return 0;
+        const unsigned count = std::clamp(unsigned(std::ceil(mobile / 3900)), 2u, 8u);
+        Random rng{ mix(parent.seed ^ 0x916a3cbu) };
+        const float phase = rng.unit() * circle;
+        const float speed = std::min(approach, 7 * meter) * (1 - .6f * m.viscosity);
+        const Vec side = perpendicular(c.normal), up = c.normal ^ side;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const float amount = i + 1 == count ? mobile : mobile * rng.between(.65f, 1.35f) / (count - i);
+            const Portion part(remaining, amount);
+            const float angle = phase + (i + rng.between(-.26f, .26f)) * (circle / count);
+            const Vec outward = radial(side, up, angle);
+            Emission e;
+            e.volume = part.taken;
+            e.position = c.point + c.normal * (radius(e.volume) + .001f * meter);
+            const float slide = rng.between(.65f, .87f);
+            const float spread = speed * rng.between(.40f, .62f);
+            const float lift = speed * rng.between(.18f, .25f);
+            e.velocity = tangent * slide + outward * spread + c.normal * lift;
+            e.material = parent.material;
+            e.layer = parent.layer;
+            e.dryTime = parent.effectiveDryTime();
+            e.seed = mix(parent.seed + i + 109);
+            // These are terminal lobes of the original sheet. Reuse the
+            // large-drip sweep and do not spawn another fan on landing.
+            auto* d = add(e, c.emission, Kind::Drip, Limits::generations);
+            if (!d)
+                return i;
+            remaining = part.remaining;
+            mobile -= part.taken;
+            d->age = parent.age;
+            if (options.deformation)
+            {
+                d->pull = m.deformation * Random{ e.seed }.between(.92f, 1.53f);
+                d->stretch = 1 + d->pull;
+                d->pullTime = .16f;
+            }
+        }
+        return count;
+    }
+
     void Simulation::impact(const Contact& contact, const Drop& parent, const Overhang* edge, const Scene* scene)
     {
         const auto& m = *parent.material;
@@ -583,11 +646,12 @@ namespace Liquid
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : water ? energy * .18f : energy * (1.f - .5f * m.adhesion) * .67f;
-            const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0);
+            const unsigned bulk = fixed && !edge ? spreadBulk(c, parent, approach, tangent, remaining) : 0;
+            const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0) - bulk;
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
             // the maximum number and size of fine drops have been reached.
-            const float sprayVolume = std::min(c.volume * share, limit * max * 1.5f);
+            const float sprayVolume = std::min(remaining * share, limit * max * 1.5f);
             const Portion mist(remaining, sprayVolume * .33f);
             float available = sprayVolume - mist.taken;
             remaining = mist.remaining;

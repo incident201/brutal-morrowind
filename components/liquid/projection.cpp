@@ -306,7 +306,7 @@ namespace Liquid
         for (auto& decal : mDecals)
         {
             auto& destination = moved[&decal - mDecals.data()];
-            if (expired(decal.wetting))
+            if (decal.reproject || expired(decal.wetting))
             {
                 destination = Decal::none;
                 continue;
@@ -427,6 +427,14 @@ namespace Liquid
             for (auto& d : mDecals)
                 if (same(d.wetting, e))
                 {
+                    if (d.pool() && e.spot.size > d.scale * .82f)
+                    {
+                        // A new bulk landing on a small wet spot can exceed
+                        // the original mesh. Keep its owner and local clocks.
+                        d.reproject = true;
+                        mNextExpiry = 0;
+                        break;
+                    }
                     const bool mixed = e.spot.material != d.wetting.spot.material
                         || std::abs(e.spot.effectiveDryTime() - d.wetting.spot.effectiveDryTime()) > .01f;
                     if (mixed
@@ -866,6 +874,8 @@ namespace Liquid
         }
         for (const auto& e : sim.wettings())
             enqueue(e, now);
+        if (mNextExpiry <= now)
+            retire(sim);
 
         unsigned work = 0;
         for (bool small : { false, true })
@@ -893,7 +903,8 @@ namespace Liquid
                 }
                 // Reserve growth for roots. A long-running stream can keep
                 // using one projection even when it started as a tiny parcel.
-                const float scale = !e.index && !small ? .56f * meter : e.spot.size * 1.55f;
+                const float scale
+                    = !e.index && !small ? std::max(.56f * meter, 1.23f * e.spot.size) : e.spot.size * 1.55f;
                 const auto* regionData = region(
                     { e.spot.surface, centre, e.spot.normal, e.spot.receiver }, scale + halfLength, now, collector);
                 if (!regionData)

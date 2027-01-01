@@ -689,6 +689,8 @@ namespace Liquid
         void impact(
             const Contact& contact, const Drop& parent, const Overhang* edge = nullptr, const Scene* scene = nullptr);
         void shed(const Contact& contact, const Drop& parent, float detail, float& remaining, bool coated = false);
+        unsigned spreadBulk(
+            const Contact& contact, const Drop& parent, float approach, const Vec& tangent, float& remaining);
         bool coat(const Scene& scene, const Contact& contact, const Drop& parent, float& remaining);
         void followCoatings(const Scene& scene, float dt);
         void dryCoating(Coating& film, double now);
