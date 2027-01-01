@@ -26,12 +26,26 @@ namespace Liquid
             return length > speed ? v * (speed / length) : v;
         }
 
-        float sizeFor(double volume, const Material& m, bool small)
+        float sizeFor(double volume, const Material& m, bool small, bool singleImpact)
         {
             // A footprint is wider than its spherical source. It saturates
-            // under a continuous jet so the projection remains local.
+            // under a continuous jet so the projection remains local. A
+            // single deep landing (including its returning lobes) can grow
+            // to the area of that pulse, never beyond the largest source.
+            if (singleImpact && !small && volume > filmCapacity(m))
+            {
+                const float ml = std::min(float(volume), Emission::maxVolume(Shape::Blob));
+                return filmRadiusMetres * meter * std::sqrt(ml / filmCapacity(m));
+            }
             return std::min((small ? .076f : filmRadiusMetres) * meter,
                 radius(float(volume)) * (small ? 2.85f : 5.4f) * (.93f + .28f * m.adhesion));
+        }
+
+        void addVolume(WetSpot& p, const Contact& hit, float size, bool mark)
+        {
+            const bool returning = hit.generation && p.emission == hit.emission && p.size > filmRadiusMetres * meter;
+            p.volume += hit.volume;
+            p.size = std::max({ p.size, size, sizeFor(p.volume, *p.material, mark, returning) });
         }
 
         double earliestExpiry(const WetSpot& p, double last)
@@ -277,8 +291,7 @@ namespace Liquid
         p.point = check.point;
         p.localOrigin = p.pose.rotation.inverse() * (p.point - p.pose.position);
         mixIn(p, d);
-        p.volume += c.volume;
-        p.size = std::max({ p.size, size, sizeFor(p.volume, *p.material, false) });
+        addVolume(p, c, size, false);
         p.extension = axis * (.42f * distance * std::sqrt(fraction * (1.f - fraction)));
         p.wetted = std::max(p.wetted, c.time);
         p.searched = 0;
@@ -294,11 +307,7 @@ namespace Liquid
     {
         const auto& c = d.contact;
         const auto& m = *d.material;
-        float size = sizeFor(c.volume, m, d.small);
-        // Scale area by the single impact, not by the duration of a jet.
-        // At the maximum blob size this still fits the local LAND grid.
-        if (!d.small && c.volume > filmCapacity(m))
-            size = filmRadiusMetres * meter * std::sqrt(c.volume / filmCapacity(m));
+        const float size = sizeFor(c.volume, m, d.small, true);
         const auto discard = [&](double amount, Loss reason = Loss::Budget) {
             mCounters.deposited -= amount;
             mCounters.disperse(amount, reason);
@@ -364,8 +373,7 @@ namespace Liquid
                 p.dryTime = blendDryTime(p.effectiveDryTime(), p.volume, incomingDry, c.volume);
                 mNextDry = std::min(mNextDry, earliestExpiry(p, p.wetted));
             }
-            p.volume += c.volume;
-            p.size = std::max({ p.size, size, sizeFor(p.volume, *p.material, mark) });
+            addVolume(p, c, size, mark);
             if (mark)
                 mWettings.push_back({ p, p.point, p.birth, 0, true, true });
             ++mCounters.merged;

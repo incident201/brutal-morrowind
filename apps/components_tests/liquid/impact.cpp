@@ -272,6 +272,15 @@ namespace
                         EXPECT_GT(s.inventory().surface(), .96f * volume);
                         EXPECT_DOUBLE_EQ(s.counters().lost(Loss::Budget), 0);
                         EXPECT_DOUBLE_EQ(s.flying(), 0);
+                        if (rise == 0)
+                        {
+                            // Reuniting the moving parts with the footprint
+                            // must also restore its nominal area. A larger
+                            // spill cannot hide mass in the first small disk.
+                            const auto& pool = s.patches().front();
+                            const double depth = pool.volume * 1e-6 * meter * meter / (osg::PI * pool.size * pool.size);
+                            EXPECT_LE(depth, .018);
+                        }
                         if (secondary && rise > 0)
                         {
                             EXPECT_GT(downstream, .10f * volume);
