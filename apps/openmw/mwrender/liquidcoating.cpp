@@ -277,6 +277,7 @@ namespace MWRender
             {
                 std::string bone;
                 osg::Vec3d local;
+                Vec localNormal;
                 float weight;
             };
             std::vector<WetAnchor> mWetAnchors;
@@ -640,15 +641,16 @@ namespace MWRender
                     const Vec target = area.moment / area.weight;
                     for (unsigned i = part->first; i < part->first + part->count; ++i)
                         anchor.consider(target, mFaces[i].uvw, i);
-                    const Vec point = locate(anchor).point;
+                    const Hit wet = locate(anchor);
                     const auto& actor = *mActor.get();
-                    auto bone = boneAt(actor, rig, mFaces[anchor.triangle], matrix, point);
+                    auto bone = boneAt(actor, rig, mFaces[anchor.triangle], matrix, wet.point);
                     if (bone.empty() || bone == mBone)
                         return;
                     const auto transform = actor.tryGetBoneWorldMatrixReadOnly(bone);
                     osg::Matrixd inverse;
                     if (transform && inverse.invert(osg::Matrixd(*transform)))
-                        mWetAnchors.push_back({ std::move(bone), osg::Vec3d(point) * inverse, area.weight });
+                        mWetAnchors.push_back({ std::move(bone), osg::Vec3d(wet.point) * inverse,
+                            osg::Matrixd::transform3x3(wet.normal, inverse), area.weight });
                 }
             }
 
@@ -683,9 +685,13 @@ namespace MWRender
                     const auto region = regions.at(paths.front());
                     if (region == mRegion || regions.previous(region, mNewCuts) != regions.previous(mRegion, mNewCuts))
                         continue;
-                    const Vec point = anchor.local * SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                    const auto matrix = SceneUtil::computeLocalToWorldUnmasked(paths.front());
+                    const Vec point = anchor.local * matrix;
                     if (std::isfinite(point.length2()))
+                    {
                         best = { region, point, anchor.weight / mCoveredArea };
+                        best.normal = osg::Matrixd::transform3x3(anchor.localNormal, matrix);
+                    }
                 }
                 return best;
             }

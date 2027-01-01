@@ -1042,6 +1042,57 @@ namespace
                 }
     }
 
+    TEST(LiquidMotion, ADetachedAnchorCarriesItsSurfaceNormalAndKeepsABoundedFallback)
+    {
+        struct TurningTarget final : WetTarget
+        {
+            std::shared_ptr<Skin> separated = std::make_shared<Skin>();
+            mutable unsigned attempts = 0;
+            Vec expected;
+
+            std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float) const override
+            {
+                if (!hit.region)
+                    return skin;
+                ++attempts;
+                if (hit.region != 16 || (hit.normal - expected).length2() > 1.e-6f)
+                    return {};
+                return separated;
+            }
+        };
+        for (const bool rotated : { false, true })
+        {
+            TurningTarget target;
+            Simulation s;
+            s.options.secondary = false;
+            auto e = parcel(2000, 12);
+            e.dryTime = 3;
+            s.emit(e);
+            s.advance(target, .04f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            const auto prior = s.coatings().front();
+            target.skin->revision = 1;
+            target.separated->region = 16;
+            target.separated->offset.y() = .15f * meter;
+            target.expected = rotated ? Vec(0, 1, 0) : prior.normal;
+            auto& piece = target.skin->piece;
+            piece = { 16, prior.point + target.separated->offset, .15f };
+            piece.normal = Vec(0, 1, 0);
+            s.beginFrame();
+            s.advance(target, .01f);
+            EXPECT_EQ(target.attempts, rotated ? 1u : 2u);
+            EXPECT_EQ(s.counters().bindings, target.attempts);
+            EXPECT_NEAR(s.inventory().skins, prior.volume, 1.e-6);
+            ASSERT_EQ(s.coatings().size(), 2u);
+            const auto& child = s.coatings().back();
+            EXPECT_EQ(child.region, 16u);
+            EXPECT_EQ(child.normal, target.expected);
+            EXPECT_EQ(child.wetted, prior.wetted);
+            EXPECT_EQ(child.effectiveDryTime(), prior.effectiveDryTime());
+            EXPECT_DOUBLE_EQ(child.volume, prior.volume * piece.share);
+        }
+    }
+
     TEST(LiquidMotion, AStaleAnchorCanRetryOnlyOnTheSameVisiblePiece)
     {
         enum class Case

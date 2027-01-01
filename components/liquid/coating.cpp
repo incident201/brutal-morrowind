@@ -222,9 +222,9 @@ namespace Liquid
             const float size = parent->size * std::sqrt(piece.share);
             std::shared_ptr<FilmBinding> binding;
             std::optional<FilmPose> pose;
-            const auto attach = [&](const Vec& point) {
-                if (!std::isfinite(point.length2()) || !scene.active(point)
-                    || (point - parent->point).length2() > 2.25f * parent->size * parent->size)
+            const auto attach = [&](const Vec& point, Vec normal) {
+                if (!std::isfinite(point.length2()) || !std::isfinite(normal.length2()) || normal.normalize() < 1.e-5f
+                    || !scene.active(point) || (point - parent->point).length2() > 2.25f * parent->size * parent->size)
                     return false;
                 if (mCounters.bindings >= Limits::filmBindings)
                 {
@@ -232,20 +232,29 @@ namespace Liquid
                     return false;
                 }
                 hit.point = point;
+                hit.normal = normal;
                 ++mCounters.bindings;
                 binding = scene.bindFilm(hit, size);
                 pose = binding ? binding->sample() : std::nullopt;
                 return pose && valid(*pose) && pose->region == hit.region && scene.active(pose->centre)
                     && (pose->centre - point).length2() <= .16f * size * size;
             };
-            if (!attach(piece.point) && (!piece.meshPoint || !attach(*piece.meshPoint)))
-                continue;
+            // Project onto the side that was actually wet before the cut.
+            // If that fails, the original projection can still reach a live
+            // triangle on this piece or the same anchor from the other side.
+            if (!attach(piece.point, piece.normal.value_or(parent->normal)))
+            {
+                if ((!piece.meshPoint && !piece.normal)
+                    || !attach(piece.meshPoint.value_or(piece.point), parent->normal))
+                    continue;
+            }
             Coating child;
             static_cast<WetSpot&>(child) = *parent;
             child.id = reserveId();
             child.binding = std::move(binding);
             child.pose = *pose;
             child.region = hit.region;
+            child.normal = hit.normal;
             child.point = pose->centre;
             child.size = size;
             child.seed = mix(parent->seed ^ piece.region ^ 0x876b9321u);

@@ -108,6 +108,9 @@ namespace Liquid
         // A second point on this same piece, sampled from its current
         // geometry in case the transported anchor is no longer on it.
         std::optional<Vec> meshPoint{};
+        // Surface orientation transported with the primary anchor. A new
+        // fragment can rotate away from the original impact direction.
+        std::optional<Vec> normal{};
     };
 
     struct FilmPose
