@@ -267,23 +267,41 @@ namespace MWRender
         // never substitutes for the visible mesh or its welded topology.
         if (hit.surface != Surface::Prop && area.reach > .5f * Constants::UnitsPerMeter && area.covers(hit.point, 2.5f))
         {
-            const Vec u = perpendicular(hit.normal) * (.48f * Constants::UnitsPerMeter);
+            // The usual probes cover a small, slowly fed footprint. A
+            // single deep landing can reach a partition several metres
+            // away. Use the same eight queries across its actual extent.
+            const bool wide = area.reach > .71f * Constants::UnitsPerMeter;
+            const float length = wide ? area.reach : .48f * Constants::UnitsPerMeter;
+            const Vec u = perpendicular(hit.normal) * length;
             const Vec v = hit.normal ^ u;
             const Vec from = hit.point + hit.normal * 1.25f;
+            // The height field is already part of a terrain projection.
+            // Intersecting its next facet would hide the wall behind it.
+            int mask = MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP;
+            if (wide)
+            {
+                mask |= MWPhysics::Layers::DOOR;
+                if (hit.surface == Surface::Terrain)
+                    mask &= ~MWPhysics::Layers::HEIGHTMAP;
+            }
             unsigned count = 0;
             for (const Vec& offset : { u, -u, v, -v, u + v, u - v, v - u, -u - v })
             {
-                const Vec to = hit.point + offset - hit.normal * .25f;
+                const Vec to = hit.point + offset - hit.normal * (wide ? 0.f : .25f);
                 if (!mScene.active(to))
                     continue;
                 if (!mBudget.claim(0))
                     break;
                 ++jointRays;
-                const auto raw = world->getRayCasting()->castRay(
-                    from, to, MWPhysics::Layers::WORLD | MWPhysics::Layers::HEIGHTMAP);
+                const auto raw = world->getRayCasting()->castRay(from, to, mask);
                 if (!raw.mHit || raw.mCollisionGroup == MWPhysics::Layers::PROP)
                     continue;
                 const auto next = liquidSceneryContact(raw, *world);
+                if (wide && next.surface == Surface::Door)
+                {
+                    area.barriers.add(hit, next);
+                    continue;
+                }
                 if (next.surface != Surface::Static && next.surface != Surface::Terrain)
                     continue;
                 if (next.normal * hit.normal < .999f)
