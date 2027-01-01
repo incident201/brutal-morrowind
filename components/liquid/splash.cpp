@@ -21,6 +21,26 @@ namespace Liquid
             * (1 + .8f * material.viscosity);
     }
 
+    void depart(Drop& d, float age, const Contact& c)
+    {
+        d.age = age;
+        if (c.transient && c.receiver)
+        {
+            // A broad strand still overlaps a sleeve after the usual
+            // spray delay. Allow about one diameter of relative travel.
+            // Other blockers, including neighbouring actors, stay solid.
+            float delay = .055f;
+            if (d.largeDrip())
+            {
+                const float speed = (Vec(d.velocity) - c.surfaceVelocity).length();
+                delay = std::clamp(2.f * d.size / std::max(speed, 2.f * Constants::UnitsPerMeter), delay, .22f);
+            }
+            d.displaced[0] = c.receiver;
+            d.displacedCount = 1;
+            d.clearUntil = age + delay;
+        }
+    }
+
     void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,
         float solidFraction)
     {
@@ -105,19 +125,6 @@ namespace Liquid
         }
 
         constexpr unsigned maxStrands = 6;
-
-        void depart(Drop& d, const Drop& parent, const Contact& c)
-        {
-            d.age = parent.age;
-            if (c.transient && c.receiver)
-            {
-                // Clear only the source of the splash. A nearby wall or a
-                // second object must still stop outgoing liquid immediately.
-                d.displaced[0] = c.receiver;
-                d.displacedCount = 1;
-                d.clearUntil = d.age + .055f;
-            }
-        }
 
         float intensity(const Contact& c, const Material& m)
         {
@@ -518,7 +525,7 @@ namespace Liquid
                 if (!d)
                     return;
                 remaining = strand.remaining;
-                depart(*d, parent, c);
+                depart(*d, parent.age, c);
                 if (options.deformation)
                 {
                     // The separated tips are still fed by a narrowing neck.
@@ -770,7 +777,7 @@ namespace Liquid
                 auto* d = add(part, c.emission, Kind::Free, parent.generation + 1);
                 if (!d)
                     break;
-                depart(*d, parent, c);
+                depart(*d, parent.age, c);
                 d->stretch = 1.f + .67f * m.deformation;
                 remaining = drop.remaining;
                 available -= part.volume;

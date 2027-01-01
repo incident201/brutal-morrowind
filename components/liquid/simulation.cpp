@@ -897,6 +897,25 @@ namespace Liquid
                             ++i;
                         continue;
                     }
+                    if (c.transient && c.receiver && d.largeDrip() && d.generation == Limits::generations
+                        && d.cuts < Limits::turns)
+                    {
+                        // Keep the terminal portion intact when it grazes
+                        // another moving surface. No new fan, impulse or
+                        // sweep this frame. Even zero-time overlaps age.
+                        const Vec relative = c.velocity - c.surfaceVelocity;
+                        const float normal = relative * c.normal;
+                        const float lift = .24f * std::sqrt(Constants::GravityUnits * d.material->gravity * d.size);
+                        d.position = startPosition + (d.position - startPosition) * f;
+                        d.velocity = c.surfaceVelocity + (relative - c.normal * normal) * .78f
+                            + c.normal * std::max(lift, std::abs(normal) * .18f);
+                        ++d.cuts;
+                        depart(d, d.age + (span - elapsed), c);
+                        c.passing = d.volume;
+                        c.volume = 0;
+                        mContacts.push_back(c);
+                        return true;
+                    }
                     c.waterEntry = h.surface == Surface::Water && from.z() > h.point.z();
                     mContacts.push_back(c);
                     if (major)

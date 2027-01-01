@@ -14,6 +14,9 @@ namespace Liquid
     constexpr float filmRadiusMetres = .45f;
     float filmCapacity(const Material& material);
 
+    // Keep an outgoing portion clear of its own temporary receiver.
+    void depart(Drop& drop, float age, const Contact& contact);
+
     // Clip a scenery sweep to the first free surface. The fraction refers
     // to the centre of the moving body, the contact lies on the receiver.
     void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,

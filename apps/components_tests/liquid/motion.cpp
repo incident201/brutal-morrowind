@@ -478,6 +478,51 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, TerminalStrandsCanSlidePastMoreThanOneMovingSurface)
+    {
+        struct Crowd : Scene
+        {
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec&, const Vec&, float, bool) const override { return {}; }
+
+            // Script successive contacts with three moving surfaces before
+            // the floor. Ignoring the last receiver must leave the next one
+            // solid. Ordinary spray is outside this chain.
+            SweepHit sweep(const Vec& a, const Vec& b, float r, bool, const Sweep& sweep) const override
+            {
+                if (!r)
+                    return {};
+                const Id last = sweep.ignored.empty() ? 0 : sweep.ignored.front();
+                const Surface type = last == 3 ? Surface::Static : last == 2 ? Surface::Ragdoll : Surface::Actor;
+                const Vec n = last == 0 ? Vec(-1, 0, 0) : Vec(0, 0, 1);
+                return { { type, (a + b) * .5f - n * r, n, last + 1 }, {}, 0, .5f };
+            }
+        } scene;
+        Simulation s;
+        const auto e = parcel(1'000'000, 10);
+        s.beginFrame();
+        ASSERT_NE(s.emit(e), 0);
+        unsigned last = 0;
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            if (i)
+                s.beginFrame();
+            s.advance(scene, .025f);
+            for (const auto& hit : s.contacts())
+            {
+                EXPECT_EQ(hit.impulse.length2(), 0);
+                if (hit.volume + hit.passing > 100)
+                    last = std::max(last, unsigned(hit.receiver));
+            }
+            for (const auto& drop : s.drops())
+                EXPECT_LE(drop.generation, Limits::generations);
+            EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, e.volume, .005);
+        }
+        EXPECT_EQ(last, 4);
+        EXPECT_GT(s.counters().deposited, .98 * e.volume);
+        EXPECT_LT(s.counters().dispersed, .02 * e.volume);
+    }
+
     TEST(LiquidMotion, APerfectlySheddingTargetCannotCreateAResidualOrNegativeLoss)
     {
         MovingPlanes scene;
