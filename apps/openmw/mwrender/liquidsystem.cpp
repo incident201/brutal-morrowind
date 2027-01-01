@@ -90,7 +90,7 @@ namespace MWRender
                 // them, without allowing the test to skip the wall behind.
                 std::span<const MWWorld::ConstPtr> items;
                 MWWorld::ConstPtr departing;
-                if (interval.dt > 0)
+                if (interval.dt > 0 || interval.pickItems)
                 {
                     const auto start = std::chrono::steady_clock::now();
                     items = mTargets.looseItems(

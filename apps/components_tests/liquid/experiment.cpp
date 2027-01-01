@@ -452,4 +452,36 @@ namespace
                 EXPECT_NEAR(s.inventory().total() + s.counters().dried + s.counters().dispersed, 2000., .001);
             }
     }
+
+    TEST(LiquidCommands, PointBurstPicksVisibleItemBeforeWallWithoutEnablingPush)
+    {
+        struct Partition final : Scene
+        {
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec&, const Vec&, float, bool) const override
+            {
+                return { Surface::Static, { 0, 4 * meter, 2 * meter }, { 0, -1, 0 }, 9 };
+            }
+            SweepHit sweep(const Vec& from, const Vec& to, float r, bool ignore, const Sweep& s) const override
+            {
+                EXPECT_TRUE(ignore);
+                EXPECT_TRUE(s.pickItems);
+                EXPECT_FALSE(s.push);
+                EXPECT_EQ(s.dt, 0);
+                EXPECT_EQ(r, 0);
+                EXPECT_NEAR(to.y(), 4 * meter, .2f);
+                return { { Surface::Prop, { 0, 2 * meter, 2 * meter }, { 0, -1, 0 }, 6 } };
+            }
+        } room;
+        Experiment x;
+        x.execute("secondary off", straight);
+        x.execute("burst 250", straight);
+        EXPECT_TRUE(x.update(room, straight, .01f, 0).empty());
+        auto& sim = x.simulation();
+        ASSERT_EQ(sim.contacts().size(), 1u);
+        EXPECT_EQ(sim.contacts().front().receiver, 6u);
+        EXPECT_EQ(sim.counters().pushes, 0u);
+        EXPECT_EQ(sim.counters().rays, 2u);
+        EXPECT_TRUE(sim.patches().empty());
+    }
 }

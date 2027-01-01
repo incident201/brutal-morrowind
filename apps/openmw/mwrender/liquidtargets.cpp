@@ -173,7 +173,7 @@ namespace MWRender
 
         // Most inventory items have no Jolt body until the first impulse.
         // Restrict the read-only search to cells along the bulk trajectory.
-        // Rays, secondary spray and film probes never perform this search.
+        // Only bulk sweeps and the explicit point-burst pick request it.
         ++costs.itemQueries;
         const Vec margin = Vec(1, 1, 1) * (.35f * meter);
         const osg::BoundingBox region(box._min - margin, box._max + margin);
@@ -565,7 +565,7 @@ namespace MWRender
         bool collided = false;
         for (auto& target : std::span(mTargets).first(mTargetCount))
         {
-            if ((target.player && ignorePlayer) || (target.type == Surface::Prop && !moving)
+            if ((target.player && ignorePlayer) || (target.type == Surface::Prop && !moving && !sweep.pickItems)
                 || std::ranges::find(sweep.ignored, target.id) != sweep.ignored.end())
                 continue;
             const bool resting = target.sleeping != nullptr;

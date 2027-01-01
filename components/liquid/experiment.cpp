@@ -534,7 +534,9 @@ namespace Liquid
         if (r.action == Action::Burst || r.action == Action::Stress || r.action == Action::Drop
             || r.action == Action::Rain)
         {
-            const auto hit = mSimulation.cast(scene, aim.eye, aim.eye + aim.direction * (30 * meter), 0, true);
+            const auto end = aim.eye + aim.direction * (30 * meter);
+            const auto hit = r.action == Action::Burst ? mSimulation.pick(scene, aim.eye, end)
+                                                       : mSimulation.cast(scene, aim.eye, end, 0, true);
             if (!settable(hit) || !scene.active(hit.point))
                 return "No dry physical surface under the crosshair within 30 m";
             if (r.action == Action::Stress)

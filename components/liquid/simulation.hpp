@@ -152,6 +152,7 @@ namespace Liquid
         std::span<const Id> ignored{};
         bool push = false;
         Spheroid shape{};
+        bool pickItems = false;
     };
 
     struct SweepHit : Hit
@@ -635,6 +636,7 @@ namespace Liquid
         // beginFrame -> optional queries/emissions -> advance, once per positive game dt.
         void beginFrame(const Vec& eye = {}, double recentCostMs = 0);
         Hit cast(const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer);
+        Hit pick(const Scene& scene, const Vec& from, const Vec& to);
         // A targeted Burst resolves immediately. Pass the current scene to
         // bind its film to a moving receiver. No scene pointers are stored.
         Id emit(const Emission& request, const Scene* scene = nullptr);

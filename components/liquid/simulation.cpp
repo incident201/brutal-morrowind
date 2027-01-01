@@ -223,13 +223,28 @@ namespace Liquid
         return query(scene, from, to, size, ignorePlayer, {});
     }
 
+    Hit Simulation::pick(const Scene& scene, const Vec& from, const Vec& to)
+    {
+        // The ordinary aim ray clips the local item search to the visible
+        // stretch of the ray. Both passes spend the shared query budget.
+        const Hit stop = cast(scene, from, to, 0, true);
+        if (stop.surface == Surface::Invalid || stop.surface == Surface::Budget)
+            return stop;
+        Vec direction = to - from;
+        direction.normalize();
+        const Vec end = stop.surface == Surface::None ? to : stop.point + direction * .1f;
+        Sweep pick;
+        pick.pickItems = true;
+        return query(scene, from, end, 0, true, pick);
+    }
+
     SweepHit Simulation::query(
         const Scene& scene, const Vec& from, const Vec& to, float size, bool ignorePlayer, const Sweep& sweep)
     {
         if (!mCounters.claim(size))
             return { { Surface::Budget, {}, {} } };
         const auto start = Clock::now();
-        auto h = sweep.dt > 0 || !sweep.ignored.empty() || !sweep.shape.round()
+        auto h = sweep.dt > 0 || sweep.pickItems || !sweep.ignored.empty() || !sweep.shape.round()
             ? scene.sweep(from, to, size, ignorePlayer, sweep)
             : SweepHit{ scene.cast(from, to, size, ignorePlayer) };
         mCounters.queryMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
