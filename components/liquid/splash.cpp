@@ -222,14 +222,16 @@ namespace Liquid
             if (!same(top) || top.normal.z() < .94f || std::abs((top.point - c.point) * top.normal) > .05f * r)
                 return {};
         }
-        const Vec n = top.normal;
+        const Vec& n = top.normal;
         const float approach = -c.velocity * n;
         if (approach < .4f * c.velocity.length())
             return {};
-        const Vec along = c.velocity / approach;
-        const Vec footprint = centre + along * ((centre - top.point) * n);
-        const Vec lift = n * (.085f * r);
-        const auto probe = [&](const Vec& p) { return supportRay(scene, p + lift, p - lift); };
+        Vec along = c.velocity / approach;
+        Vec footprint = centre + along * ((centre - top.point) * n);
+        const auto probe = [&](const Vec& p) {
+            const Vec lift = n * (.085f * r);
+            return supportRay(scene, p + lift, p - lift);
+        };
 
         // Map a cut in the receiving plane back to the unit ball. The
         // support vector includes both axial strain and oblique incidence.
@@ -249,6 +251,7 @@ namespace Liquid
             Vec u = perpendicular(n);
             const Vec v = n ^ u;
             Vec open;
+            Vec face = n;
             out.set(0, 0, 0);
             for (const Vec& dir : { u, -u, v, -v })
             {
@@ -261,9 +264,26 @@ namespace Liquid
                     open = q;
                     out += dir;
                 }
+                else if (same(h) && h.normal * n > .995f && std::abs((h.point - c.point) * h.normal) < .05f * r)
+                    face = h.normal;
             }
             if (out.normalize() < .5f)
                 return {};
+            // A sweep against the rim may report a near-vertical separation
+            // normal. Use the actual face from a support ray for the longer
+            // probes and the clearance sweep. Reproject the ring onto that face.
+            if (face != n)
+            {
+                const float speed = -c.velocity * face;
+                if (speed < .4f * c.velocity.length())
+                    return {};
+                top.normal = face;
+                along = c.velocity / speed;
+                footprint = centre + along * ((centre - top.point) * n);
+                open -= n * ((open - top.point) * n);
+                out -= n * (out * n);
+                out.normalize();
+            }
             Vec reach = open - top.point;
             const float span = reach.normalize();
             if (const auto joint = bend(scene, top, reach, span, FlowStop::Edge, {}))
@@ -328,7 +348,11 @@ namespace Liquid
         if (options.deformation)
             clearance.shape = d.spheroid();
         const float side = size * std::max(1.f, clearance.shape.fromSphere(out).length());
-        const Vec exit = centre + shift + out * std::max(0.f, (edge - centre - shift) * out + side + .0015f * meter);
+        // The centre and its projection need not be equally far from the
+        // lip. Even a small tilt in the contact normal can put the lower
+        // end of the clearance sweep back inside the supporting face.
+        const float gap = std::min((centre - edge) * out, (footprint - edge) * out) + shift * out;
+        const Vec exit = centre + shift + out * std::max(0.f, side + .0015f * meter - gap);
         // A thin falling lobe can be closer to a rim than the radius of
         // its equal-volume sphere. Sweep away using its real profile,
         // allowing only a small contact tolerance at the starting plane.

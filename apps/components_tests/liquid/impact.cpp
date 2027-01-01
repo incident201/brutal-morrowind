@@ -172,24 +172,59 @@ namespace
     {
         struct Rim final : Shelf
         {
+            Vec separation;
+
             Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
             {
                 Hit h = Shelf::cast(from, to, size, ignore);
                 if (size > 0 && h.receiver == 1)
                 {
                     h.point.x() = 0;
-                    h.normal = { -.0015f, -.0274f, .99962f };
+                    h.normal = separation;
                 }
+                return h;
+            }
+        } scene;
+        // The swept shape can return an edge normal pointing along, just
+        // inside, or just outside the supporting plane. Point probes still
+        // return its actual normal. The volume cut depends on the latter.
+        const auto check = [&](const Vec& normal, float x, float volume) {
+            SCOPED_TRACE(x);
+            scene.separation = normal;
+            Simulation sim;
+            sim.options.secondary = false;
+            sim.emit(fall(x * radius(volume), volume));
+            sim.beginFrame();
+            sim.advance(scene, .14f);
+            const float caught = volume * (.5f - .75f * x + .25f * x * x * x);
+            EXPECT_NEAR(sim.flying(), volume - caught, .01f * volume);
+            EXPECT_NEAR(sim.counters().deposited, caught, .01f * volume);
+        };
+        check({ -.0015f, -.0274f, .99962f }, 0, 1000);
+        check({ -.02448961f, -.02737882f, .99932516f }, 0, 1400);
+        check({ .06329f, -.0274f, .99762f }, .05f, 1400);
+    }
+
+    TEST(LiquidImpact, ClearanceAccountsForTheProjectionOntoARisingShelf)
+    {
+        struct Ramp final : Shelf
+        {
+            Hit cast(const Vec& from, const Vec& to, float size, bool ignore) const override
+            {
+                const osg::Quat tilt(-.06, Vec(0, 1, 0));
+                Hit h = Shelf::cast(tilt.inverse() * from, tilt.inverse() * to, size, ignore);
+                h.point = tilt * h.point;
+                h.normal = tilt * h.normal;
                 return h;
             }
         };
         Simulation sim;
-        sim.options.secondary = false;
-        sim.emit(fall());
+        sim.options.deformation = sim.options.secondary = false;
+        sim.emit(fall(0, 1400));
         sim.beginFrame();
-        sim.advance(Rim{}, .14f);
-        EXPECT_NEAR(sim.flying(), 500, 10);
-        EXPECT_NEAR(sim.counters().deposited, 500, 10);
+        sim.advance(Ramp{}, .14f);
+        EXPECT_NEAR(sim.flying(), 700, 14);
+        EXPECT_NEAR(sim.counters().deposited, 700, 14);
     }
 
     TEST(LiquidImpact, TheFreeLobeStretchesAlongFlightWhileSeparatingFromTheShelf)
