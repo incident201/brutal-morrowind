@@ -1041,4 +1041,67 @@ namespace
                         s.counters().emitted, .001);
                 }
     }
+
+    TEST(LiquidMotion, AStaleAnchorCanRetryOnlyOnTheSameVisiblePiece)
+    {
+        enum class Case
+        {
+            Bound,
+            Moved,
+            OtherPiece,
+            Missing,
+            TooFar
+        };
+        for (auto mode : { Case::Bound, Case::Moved, Case::OtherPiece, Case::Missing, Case::TooFar })
+        {
+            struct SplitTarget : WetTarget
+            {
+                std::shared_ptr<Skin> separated = std::make_shared<Skin>();
+                mutable unsigned attempts = 0;
+                std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float) const override
+                {
+                    if (!hit.region)
+                        return skin;
+                    ++attempts;
+                    return separated;
+                }
+            } target;
+            Simulation s;
+            s.options.secondary = false;
+            auto e = parcel(2000, 12);
+            e.dryTime = 3;
+            s.emit(e);
+            s.advance(target, .04f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            const auto prior = s.coatings().front();
+            target.skin->revision = 1;
+            target.separated->region = mode == Case::OtherPiece ? 4 : 8;
+            target.separated->offset.y() = .18f * meter;
+            const Vec confirmed = prior.point + target.separated->offset;
+            auto& piece = target.skin->piece;
+            piece = { 8, confirmed, .32f };
+            if (mode != Case::Bound)
+                piece.point.x() += .30f * prior.size;
+            if (mode != Case::Missing)
+                piece.meshPoint = mode == Case::TooFar ? confirmed + Vec(0, 0, 2 * meter) : confirmed;
+            s.beginFrame();
+            s.advance(target, .01f);
+            EXPECT_DOUBLE_EQ(s.inventory().skins, prior.volume);
+            if (mode != Case::Bound && mode != Case::Moved)
+            {
+                EXPECT_EQ(s.coatings().size(), 1u);
+                EXPECT_EQ(target.attempts, mode == Case::OtherPiece ? 2u : 1u);
+                continue;
+            }
+            ASSERT_EQ(s.coatings().size(), 2u);
+            const auto& child = s.coatings().back();
+            EXPECT_EQ(child.point, confirmed);
+            EXPECT_EQ(child.region, 8u);
+            EXPECT_EQ(child.wetted, prior.wetted);
+            EXPECT_EQ(child.effectiveDryTime(), prior.effectiveDryTime());
+            EXPECT_DOUBLE_EQ(child.volume, prior.volume * piece.share);
+            EXPECT_EQ(target.attempts, mode == Case::Moved ? 2u : 1u);
+            EXPECT_EQ(s.counters().bindings, target.attempts);
+        }
+    }
 }

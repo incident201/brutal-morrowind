@@ -941,9 +941,17 @@ namespace MWRender
                         if (mNewCuts)
                         {
                             separated = separatedFootprint();
-                            const auto prior = priorFootprint(*actor);
+                            auto prior = priorFootprint(*actor);
                             if (prior.share > separated.share)
+                            {
+                                // The larger pre-cut footprint can follow a
+                                // rapidly moving piece outside the old projection.
+                                // Keep the live triangle as a fallback only for
+                                // the same piece, never for a neighbouring limb.
+                                if (separated.share > 0 && prior.region == separated.region)
+                                    prior.meshPoint = separated.point;
                                 separated = prior;
+                            }
                         }
                         std::erase_if(mFaces, [&](const Face& f) { return mParts[f.part].region != mRegion; });
                     }

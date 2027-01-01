@@ -105,6 +105,9 @@ namespace Liquid
         unsigned region = 0;
         Vec point;
         float share = 0;
+        // A second point on this same piece, sampled from its current
+        // geometry in case the transported anchor is no longer on it.
+        std::optional<Vec> meshPoint{};
     };
 
     struct FilmPose

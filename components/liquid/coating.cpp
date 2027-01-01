@@ -217,18 +217,28 @@ namespace Liquid
                 ++mCounters.filmLimit;
                 continue;
             }
-            if (!std::isfinite(piece.point.length2()) || !scene.active(piece.point)
-                || (piece.point - parent->point).length2() > 2.25f * parent->size * parent->size)
-                continue;
             Hit hit = *parent;
-            hit.point = piece.point;
             hit.region = piece.region;
             const float size = parent->size * std::sqrt(piece.share);
-            ++mCounters.bindings;
-            auto binding = scene.bindFilm(hit, size);
-            const auto pose = binding ? binding->sample() : std::nullopt;
-            if (!pose || !valid(*pose) || pose->region != hit.region || !scene.active(pose->centre)
-                || (pose->centre - hit.point).length2() > .16f * size * size)
+            std::shared_ptr<FilmBinding> binding;
+            std::optional<FilmPose> pose;
+            const auto attach = [&](const Vec& point) {
+                if (!std::isfinite(point.length2()) || !scene.active(point)
+                    || (point - parent->point).length2() > 2.25f * parent->size * parent->size)
+                    return false;
+                if (mCounters.bindings >= Limits::filmBindings)
+                {
+                    ++mCounters.filmLimit;
+                    return false;
+                }
+                hit.point = point;
+                ++mCounters.bindings;
+                binding = scene.bindFilm(hit, size);
+                pose = binding ? binding->sample() : std::nullopt;
+                return pose && valid(*pose) && pose->region == hit.region && scene.active(pose->centre)
+                    && (pose->centre - point).length2() <= .16f * size * size;
+            };
+            if (!attach(piece.point) && (!piece.meshPoint || !attach(*piece.meshPoint)))
                 continue;
             Coating child;
             static_cast<WetSpot&>(child) = *parent;
