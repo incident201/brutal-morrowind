@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include <components/liquid/simulation.hpp>
+#include <components/liquid/splash.hpp>
 #include <components/misc/constants.hpp>
 
 namespace
@@ -73,6 +74,40 @@ namespace
         auto m = std::make_shared<Material>();
         m->drag = m->gravity = m->breakup = 0;
         return { { x, 0, .35f * meter }, { 0, 0, -3 * meter }, volume, m };
+    }
+
+    TEST(LiquidImpact, FreeSurfaceMeetsTheLowerTipBeforeTheCentreOrShallowBed)
+    {
+        const Vec a{ 0, 0, 10 }, b{ 8, 0, 2 };
+        SweepHit first;
+        intersectWater(first, a, b, 3, {}, 1, -1);
+        ASSERT_EQ(first.surface, Surface::Water);
+        EXPECT_FLOAT_EQ(first.fraction, .75f);
+        EXPECT_EQ(first.point, Vec(6, 0, 1));
+
+        // A tilted ellipsoid touches to one side of the centre line.
+        // Its support is A² n / |A n|, where A scales the unit sphere.
+        const Spheroid tilted{ { .6f, 0, .8f }, 2.f, std::sqrt(.5f) };
+        const float reach = 2 * std::sqrt(2.74f);
+        SweepHit bed{ { Surface::Terrain, { 6, 0, .75f }, { 0, 0, 1 } } };
+        intersectWater(bed, a, b, 2, tilted, 1, .85f);
+        ASSERT_EQ(bed.surface, Surface::Water);
+        EXPECT_NEAR(bed.fraction, (9 - reach) / 8, 1e-6);
+        EXPECT_NEAR(bed.point.x(), 9 - reach - 6.72f / reach, 1e-5);
+        EXPECT_FLOAT_EQ(bed.point.z(), 1);
+
+        SweepHit pier{ { Surface::Static, { 3, 0, 5 }, { 0, 0, 1 } } };
+        intersectWater(pier, a, { 8, 0, -2 }, 2, tilted, 1, .25f);
+        EXPECT_EQ(pier.surface, Surface::Static);
+        SweepHit ray;
+        intersectWater(ray, { 0, 0, 4 }, { 4, 0, -4 }, 0, {}, -1, -1);
+        EXPECT_FLOAT_EQ(ray.fraction, .625f);
+        EXPECT_EQ(ray.point, Vec(2.5f, 0, -1));
+        SweepHit submerged;
+        intersectWater(submerged, { 0, 0, -5 }, b, 1, {}, 0, -1);
+        EXPECT_EQ(submerged.surface, Surface::Water);
+        EXPECT_FLOAT_EQ(submerged.point.z(), -5);
+        EXPECT_FLOAT_EQ(submerged.fraction, 0);
     }
 
     TEST(LiquidImpact, OpenWaterThrowsAShortCrownAndSprayWithoutAnyDeposits)

@@ -9,6 +9,11 @@ namespace Liquid
 {
     float milliliters(float radiusMm);
 
+    // Clip a scenery sweep to the first free surface. The fraction refers
+    // to the centre of the moving body, the contact lies on the receiver.
+    void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,
+        float solidFraction);
+
     // Amounts stored on drops are floats. Compute the smaller part as
     // the difference of two nearby representable values so both stored
     // portions sum to the original, even after many successive splits.

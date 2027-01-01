@@ -13,6 +13,39 @@ namespace Liquid
         return (4.f * std::numbers::pi_v<float> / 3000.f) * radiusMm * radiusMm * radiusMm;
     }
 
+    void intersectWater(SweepHit& hit, const Vec& from, const Vec& to, float size, const Spheroid& shape, float level,
+        float solidFraction)
+    {
+        if (std::min(from.z(), to.z()) > level + size * shape.bound())
+            return;
+        const Vec up(0, 0, 1);
+        if (from.z() < level)
+        {
+            hit = { { Surface::Water, from, up }, {}, 0, 0 };
+            return;
+        }
+        Vec tip = up * size;
+        if (size > 0 && !shape.round())
+        {
+            // Transform the plane normal into the unit sphere, then
+            // transform its support point back into the swept spheroid.
+            Vec normal = shape.fromSphere(up);
+            normal.normalize();
+            tip = shape.fromSphere(normal) * size;
+        }
+        const float gap = from.z() - level - tip.z();
+        if (gap > 0 && to.z() - level > tip.z())
+            return;
+        const float t = gap > 0 ? std::min(1.f, gap / (from.z() - to.z())) : 0.f;
+        // A bank can catch the flank before the tip reaches the plane.
+        // Reject submerged bottoms even for shallow, grazing casts.
+        if (hit.surface != Surface::None && hit.point.z() >= level && (solidFraction < 0 || solidFraction <= t))
+            return;
+        Vec point = from + (to - from) * t - tip;
+        point.z() = level;
+        hit = { { Surface::Water, point, up }, {}, 0, t };
+    }
+
     namespace
     {
         constexpr float meter = Constants::UnitsPerMeter;

@@ -10,6 +10,7 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm/util.hpp>
+#include <components/liquid/splash.hpp>
 #include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/strings/algorithm.hpp>
@@ -145,16 +146,7 @@ namespace MWRender
                     hit.fraction = raw.mFraction;
                 const auto* store = cell(from);
                 if (store && store->getCell()->hasWater())
-                {
-                    const float z = store->getWaterLevel();
-                    if (from.z() < z)
-                        return { { Surface::Water, from, { 0, 0, 1 } } };
-                    if (to.z() <= z && (!raw.mHit || raw.mHitPos.z() < z))
-                    {
-                        const float t = from.z() > z ? (from.z() - z) / (from.z() - to.z()) : 0.f;
-                        hit = { { Surface::Water, from + (to - from) * t, { 0, 0, 1 } } };
-                    }
-                }
+                    intersectWater(hit, from, to, size, interval.shape, store->getWaterLevel(), raw.mFraction);
                 const auto start = std::chrono::steady_clock::now();
                 mTargets.intersect(mCasts, mPlayer, from, to, size, ignorePlayer, interval, hit, mCosts);
                 if (size > 0 && hit.surface == Surface::Prop && hit.receiver)
