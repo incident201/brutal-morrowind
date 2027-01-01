@@ -33,6 +33,7 @@ namespace MWRender
     {
         using namespace Liquid;
         constexpr float meter = Constants::UnitsPerMeter;
+        constexpr unsigned cachedVertices = 16384;
 
         Id receiver(const MWWorld::ConstPtr& ptr)
         {
@@ -75,11 +76,18 @@ namespace MWRender
             std::size_t vertexCount;
             std::vector<Triangle>* output;
             unsigned limit;
+            const osg::Matrixf* transform = nullptr;
             void operator()(unsigned a, unsigned b, unsigned c)
             {
                 if (output->size() == limit || a >= vertexCount || b >= vertexCount || c >= vertexCount)
                     return;
-                output->push_back({ vertices[a], vertices[b], vertices[c] });
+                if (transform)
+                {
+                    const auto& m = *transform;
+                    output->push_back({ vertices[a] * m, vertices[b] * m, vertices[c] * m });
+                }
+                else
+                    output->push_back({ vertices[a], vertices[b], vertices[c] });
             }
         };
 
@@ -100,8 +108,8 @@ namespace MWRender
         mHistory.reserve(maxParts);
         mOldFaces.reserve(maxFaces);
         mOldBlocks.reserve(maxFaces / trianglesPerBlock + maxParts);
-        mVertexScratch.reserve(16384);
-        mSkinScratch.reserve(16384);
+        mVertexScratch.reserve(cachedVertices);
+        mSkinScratch.reserve(cachedVertices);
         mPath.reserve(64);
     }
 
@@ -447,6 +455,7 @@ namespace MWRender
         if (!geometry)
             return;
         unsigned remaining = maxFaces - mFaces.size();
+        unsigned indices = 0;
         if (geometry->getNumPrimitiveSets() > 64)
         {
             ++costs.poseLimit;
@@ -461,6 +470,7 @@ namespace MWRender
                 return;
             }
             remaining -= upper;
+            indices += set->getNumIndices();
         }
         part.first = mFaces.size();
         bool gathered = false;
@@ -472,7 +482,17 @@ namespace MWRender
             SceneUtil::BatchReadGuard guard;
             bool ok = false;
             if (rig)
+            {
+                // Re-evaluating an expired skin stream can require the entire
+                // source array. Rig influence indices are 16-bit.
+                const auto* source = geometry->getVertexArray();
+                if (source && source->getNumElements() > 65536)
+                {
+                    ++costs.poseLimit;
+                    return;
+                }
                 ok = rig->readSkinnedPositions(vertsPtr, vertCount, localToRig, mSkinScratch, guard);
+            }
             else if (const auto* arr = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
                 arr && !arr->empty())
             {
@@ -482,23 +502,36 @@ namespace MWRender
             }
             if (ok && vertsPtr && vertCount)
             {
-                mVertexScratch.resize(vertCount);
-                if (localToRig.isIdentity())
+                // A few faces may use high indices in a large shared array.
+                // In that case transform only the referenced corners. Neither
+                // the allocation nor the work should scale with unused vertices.
+                const bool cache = vertCount <= std::min(cachedVertices, indices);
+                osg::TriangleIndexFunctor<IndexedFaces> sink;
+                osg::Matrixf transform(part.matrix);
+                transform.setTrans(0.f, 0.f, 0.f);
+                const bool local = !localToRig.isIdentity();
+                if (local)
+                    transform.preMult(localToRig);
+                if (cache)
                 {
-                    const osg::Matrixf rotScale(part.matrix);
-                    for (std::size_t i = 0; i < vertCount; ++i)
-                        mVertexScratch[i] = osg::Matrixf::transform3x3(vertsPtr[i], rotScale);
+                    mVertexScratch.resize(vertCount);
+                    if (!local)
+                    {
+                        for (std::size_t i = 0; i < vertCount; ++i)
+                            mVertexScratch[i] = osg::Matrixf::transform3x3(vertsPtr[i], transform);
+                    }
+                    else
+                    {
+                        for (std::size_t i = 0; i < vertCount; ++i)
+                            mVertexScratch[i] = vertsPtr[i] * transform;
+                    }
+                    sink.vertices = mVertexScratch.data();
                 }
                 else
                 {
-                    osg::Matrixf rotOnly(part.matrix);
-                    rotOnly.setTrans(0.f, 0.f, 0.f);
-                    const osg::Matrixf combined = localToRig * rotOnly;
-                    for (std::size_t i = 0; i < vertCount; ++i)
-                        mVertexScratch[i] = vertsPtr[i] * combined;
+                    sink.vertices = vertsPtr;
+                    sink.transform = &transform;
                 }
-                osg::TriangleIndexFunctor<IndexedFaces> sink;
-                sink.vertices = mVertexScratch.data();
                 sink.vertexCount = vertCount;
                 sink.output = &mFaces;
                 sink.limit = maxFaces;
