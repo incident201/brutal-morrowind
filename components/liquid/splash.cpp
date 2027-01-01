@@ -125,6 +125,10 @@ namespace Liquid
         }
 
         constexpr unsigned maxStrands = 6;
+        // Each strand has a head and an optional tail. Even if every
+        // piece lands together they share one normal secondary fan.
+        constexpr unsigned strandChildren = Limits::children / (2 * maxStrands);
+        static_assert(strandChildren > 0 && strandChildren <= Limits::lobes);
 
         float intensity(const Contact& c, const Material& m)
         {
@@ -587,8 +591,8 @@ namespace Liquid
 
         // A deep landing can exceed the whole lid, even if the centre of
         // the incident volume is supported. Estimate the unsupported area
-        // in eight sectors. Adjacent level receivers close a seam.
-        constexpr unsigned sectors = Limits::lobes;
+        // in radial sectors. Adjacent level receivers close a seam.
+        const unsigned sectors = parent.generation ? strandChildren : Limits::lobes;
         const unsigned available = std::min(Limits::supportRays - mCounters.support, Limits::rays - mCounters.rays);
         if (available < 2 * sectors)
             return 0;
@@ -819,7 +823,7 @@ namespace Liquid
         // material. An unavailable child stays in the local deposit.
         float remaining = c.volume;
         const auto limitBefore = mCounters.dropLimit;
-        const bool canSplit = options.secondary && parent.generation < Limits::generations;
+        const bool canSplit = options.secondary && !parent.terminalSpray && parent.generation < Limits::generations;
         // A stream already consists of closely spaced parcels. Releasing
         // a second stream from each hit would multiply the work every frame.
         const bool runoff = c.transient && parent.kind != Kind::Stream && canSplit && c.volume >= 5;
@@ -831,7 +835,9 @@ namespace Liquid
                 bulk = spillOver(*scene, c, parent, remaining, sheet);
             if (!bulk && fixed && !edge)
                 bulk = spreadBulk(c, parent, approach, tangent, remaining, sheet);
-            const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0) - bulk;
+            const bool strand = parent.generation && parent.largeDrip();
+            const unsigned budget = strand ? strandChildren : Limits::children - (runoff ? 2 * maxStrands : 0);
+            const unsigned limit = budget - bulk;
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
             // the maximum number and size of fine drops have been reached.
@@ -849,7 +855,9 @@ namespace Liquid
                 : 0.f;
             // Jet packets touch a continuous surface at a very high rate.
             // Keep their spray local rather than multiplying whole jets.
-            const float coverage = water ? density * (parent.kind == Kind::Stream ? .18f : .65f) : density;
+            const float coverage = strand ? density / maxStrands
+                : water                   ? density * (parent.kind == Kind::Stream ? .18f : .65f)
+                                          : density;
             const float jet = (bulk || water) && parent.kind == Kind::Blob
                 ? (1 - m.viscosity) * std::clamp((parent.size / meter - .14f) / .32f, 0.f, 1.f)
                 : 0.f;
@@ -878,9 +886,12 @@ namespace Liquid
                 part.layer = parent.layer;
                 part.seed = mix(parent.seed + i + 37);
                 part.dryTime = parent.effectiveDryTime();
+                // When a moving receiver sheds strands, they own the
+                // next splash. Its accompanying flecks end on contact.
                 auto* d = add(part, c.emission, Kind::Free, parent.generation + 1);
                 if (!d)
                     break;
+                d->terminalSpray = runoff;
                 depart(*d, parent.age, c);
                 d->stretch = 1.f + .67f * m.deformation;
                 remaining = drop.remaining;

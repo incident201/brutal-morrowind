@@ -478,6 +478,39 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, ShedStrandsShareTheirSecondarySplashBudget)
+    {
+        struct Landing final : Scene
+        {
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec&, const Vec&, float, bool) const override { return {}; }
+
+            // All the strands shed from a single moving receiver reach
+            // different solid faces during the following frame.
+            SweepHit sweep(const Vec& a, const Vec& b, float r, bool, const Sweep& sweep) const override
+            {
+                Vec normal = a - b;
+                normal.normalize();
+                const Vec hit = (a + b) * .5f - normal * r;
+                return { { sweep.dt ? Surface::Actor : Surface::Terrain, hit, normal, 7 }, {}, 0, .5f };
+            }
+        } scene;
+        Simulation s;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        ASSERT_NE(s.emit(parcel(1'000'000, 12)), 0);
+        s.advance(scene, .025f);
+        EXPECT_LE(s.drops().size(), Limits::children);
+        ASSERT_GT(std::ranges::count_if(s.drops(), &Drop::largeDrip), 4);
+        const auto initialFine = s.fine().size();
+        s.beginFrame();
+        s.advance(scene, .025f);
+        EXPECT_LE(s.drops().size(), Limits::children);
+        EXPECT_LE(s.fine().size(), initialFine + 250);
+        EXPECT_GT(s.counters().deposited, 950'000);
+        EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, 1'000'000, .005);
+    }
+
     TEST(LiquidMotion, TerminalStrandsCanSlidePastMoreThanOneMovingSurface)
     {
         struct Crowd : Scene

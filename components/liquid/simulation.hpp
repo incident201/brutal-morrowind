@@ -358,6 +358,7 @@ namespace Liquid
         float clearUntil = 0; // secondary only, age in seconds
         float deferred = 0; // unchecked flight time, primary only
         float dryTime = 0; // effective drying duration inherited from emission
+        bool terminalSpray = false; // the associated strands carry the next impact
 
         float effectiveDryTime() const { return dryTime > 0 ? dryTime : material->dryTime; }
         bool largeDrip() const { return kind == Kind::Drip && volume >= 20; }
