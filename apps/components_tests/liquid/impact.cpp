@@ -255,6 +255,7 @@ namespace
                         }
                         e.dryTime = 27;
                         ASSERT_NE(s.emit(e), 0);
+                        bool overflow = false;
                         for (int frame = 0; frame < 3 * hz; ++frame)
                         {
                             s.beginFrame();
@@ -263,9 +264,19 @@ namespace
                             ASSERT_LE(c.support, Limits::supportRays);
                             ASSERT_LE(c.rays, Limits::rays);
                             ASSERT_NEAR(s.inventory().total() + c.dried + c.dispersed, ml, .005);
+                            for (const auto& sheet : s.crowns())
+                            {
+                                if (!sheet.overflow)
+                                    continue;
+                                overflow = true;
+                                EXPECT_GT(sheet.rimSpray, 0);
+                                EXPECT_GT(sheet.lobeCount, 0u);
+                                EXPECT_LE(sheet.lobeCount, Limits::lobes);
+                            }
                             for (const auto& d : s.drops())
                                 EXPECT_FLOAT_EQ(d.effectiveDryTime(), 27);
                         }
+                        EXPECT_EQ(overflow, !scene.adjoining);
                         double below = 0;
                         for (const auto& p : s.patches())
                             if (p.surface == Surface::Terrain)

@@ -428,13 +428,15 @@ namespace Liquid
         std::optional<Separation> separation{};
         // A short-lived volume on a mobile receiver has no anchored sheet.
         std::optional<Vec> carrierVelocity{};
-        bool water = false;
+        bool water = false, overflow = false;
+        float rimSpray = 0;
         // The rim follows live ballistic portions until it tears. Retain
         // their landing points through the short collapse, never their mass.
         struct Lobe
         {
             Id drop;
             Vec landing;
+            float impactAge = -1;
         };
         std::array<Lobe, Limits::lobes> lobes{};
         unsigned lobeCount = 0;

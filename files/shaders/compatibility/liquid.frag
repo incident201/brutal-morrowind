@@ -742,6 +742,21 @@ void main()
         gl_FragData[0] = movingFilm(V);
         return;
     }
+    float coverage = shapeUv.x;
+    if (optics.w < -1.125)
+    {
+        // A falling section of a broad sheet carries its own local
+        // coordinates in the same attributes as the moving film. Curl
+        // its edge inside the coarse supporting triangles.
+        float u = coatingCoords.x, v = coatingCoords.y;
+        float bend = sin(coatingCoords.z + 3.8 * v - 2.7 * u);
+        float x = u + .075 * bend;
+        float y = (v - .56) * 2.25 + .09 * sin(4.5 * u - coatingCoords.z);
+        float radius = x * x * (1.51 - .39 * v) + y * y;
+        coverage *= (1.0 - smoothstep(.57, 1., radius)) * (.31 + .56 * v + .12 * bend);
+        if (coverage < .003)
+            discard;
+    }
     // Closed liquid necks need one interface. The open crown is two sided.
     if (optics.w > 0.5 && !gl_FrontFacing)
         discard;
@@ -805,7 +820,7 @@ void main()
 #endif
     vec4 lit = applyFogAtPos(vec4(color, opacity), viewPos, near, far);
 #if @liquidPass == 1
-    lit.a *= shapeUv.x;
+    lit.a *= coverage;
 #endif
 #if @liquidPass == 0 || @liquidPass == 1
     // Opaque scene pixels already include fog. Preserve unfilled coverage

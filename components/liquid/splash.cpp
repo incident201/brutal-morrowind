@@ -748,14 +748,16 @@ namespace Liquid
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
         const Id support = !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
-        bool landing = false;
+        bool landing = false, shedLip = false;
         if (parent.largeDrip() && parent.generation == Limits::generations)
             for (auto& front : mCrowns)
                 for (auto& lobe : std::span(front.lobes).first(front.lobeCount))
                     if (lobe.drop == parent.id)
                     {
                         lobe.landing = c.point;
-                        landing = fixed && c.time - front.birth < front.life;
+                        lobe.impactAge = float(c.time - front.birth);
+                        shedLip = front.overflow && lobe.impactAge < .93f * front.life;
+                        landing = (fixed || support) && lobe.impactAge < (front.overflow ? .35f : 1.f) * front.life;
                     }
         Crown* sheet = nullptr;
         if (!landing && options.surface && (fixed || support || mobileCap || water)
@@ -767,7 +769,7 @@ namespace Liquid
                 mCrowns.push_back({ c.point, c.normal, tangent * .32f, parent.size,
                     std::min(approach, 16.f * meter) * (.07f + .25f * energy), .083f + .062f * m.viscosity, parent.seed,
                     c.time, parent.material, parent.layer, support });
-                if (parent.id && options.deformation)
+                if (parent.id && options.deformation && !shedLip)
                 {
                     // A point burst has no incoming volume to flatten.
                     auto& crown = mCrowns.back();
@@ -824,6 +826,8 @@ namespace Liquid
         float remaining = c.volume;
         const auto limitBefore = mCounters.dropLimit;
         const bool canSplit = options.secondary && !parent.terminalSpray && parent.generation < Limits::generations;
+        if (shedLip && energy > .006f && options.secondary)
+            spray(c, parent, energy, density / Limits::lobes, 0, 0);
         // A stream already consists of closely spaced parcels. Releasing
         // a second stream from each hit would multiply the work every frame.
         const bool runoff = c.transient && parent.kind != Kind::Stream && canSplit && c.volume >= 5;
@@ -833,6 +837,14 @@ namespace Liquid
             unsigned bulk = 0;
             if (scene && (c.surface == Surface::Static || support) && c.volume > filmCapacity(m))
                 bulk = spillOver(*scene, c, parent, remaining, sheet);
+            if (sheet && bulk)
+            {
+                sheet->overflow = true;
+                // Keep the falling lip together for roughly one metre of
+                // free fall. The resolved parts can outlive it at a cliff.
+                const float fall = std::sqrt(2 * meter / (Constants::GravityUnits * m.gravity));
+                sheet->life = std::max(sheet->life, std::min(.95f, .31f + fall));
+            }
             if (!bulk && fixed && !edge)
                 bulk = spreadBulk(c, parent, approach, tangent, remaining, sheet);
             const bool strand = parent.generation && parent.largeDrip();
@@ -861,7 +873,12 @@ namespace Liquid
             const float jet = (bulk || water) && parent.kind == Kind::Blob
                 ? (1 - m.viscosity) * std::clamp((parent.size / meter - .14f) / .32f, 0.f, 1.f)
                 : 0.f;
-            spray(c, parent, energy, coverage * (1 + .16f * bulk), rim, jet);
+            // Part of the fine spray tears off the travelling lip. Keep
+            // that share in the original fan when the sheet is disabled.
+            if (sheet && sheet->overflow)
+                sheet->rimSpray = .16f * energy * coverage;
+            const float delayed = sheet ? sheet->rimSpray : 0;
+            spray(c, parent, energy, coverage * (delayed > 0 ? 1.f : 1 + .16f * bulk), rim, jet);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.

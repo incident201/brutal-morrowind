@@ -994,6 +994,28 @@ namespace Liquid
         const auto expired = [this](const auto& particle) { return mTime >= particle.birth + particle.life; };
         for (auto& c : mCrowns)
         {
+            if (c.rimSpray > 0 && options.secondary && !expired(c))
+            {
+                // Emit once per live portion, from its actual position.
+                // A wall that already caught it must also stop the spray.
+                for (unsigned i = 0; i < c.lobeCount; ++i)
+                {
+                    const double release = c.birth + c.life * (.22 + .45 * (mix(c.seed + i) & 255) / 255.);
+                    if (release > mTime || release <= mTime - dt)
+                        continue;
+                    if (const auto* d = find(c.lobes[i].drop))
+                    {
+                        Contact part{};
+                        part.point = Vec(d->position);
+                        part.normal = c.normal;
+                        part.volume = d->volume;
+                        part.time = mTime;
+                        part.velocity = Vec(d->velocity);
+                        part.surfaceVelocity = part.velocity * .35f;
+                        spray(part, *d, c.rimSpray, 1, 0, 0);
+                    }
+                }
+            }
             if (!c.support || expired(c))
                 continue;
             const auto pose = scene.supportPose({ Surface::Prop, c.point, c.normal, c.support });

@@ -267,10 +267,10 @@ namespace MWRender
             }
 
             void vertex(const Vec& p, const Vec& normal, const osg::Vec4f& color, const osg::Vec4f& material,
-                float radius = 0, float coverage = 1)
+                float radius = 0, float coverage = 1, const Vec& coordinates = {})
             {
                 positions->push_back(p);
-                offsets->push_back({ 0, 0, 0, coverage });
+                offsets->push_back(osg::Vec4f(coordinates, coverage));
                 axes->push_back(osg::Vec4f(normal, radius));
                 colors->push_back(color);
                 props->push_back(material);
@@ -375,10 +375,102 @@ namespace MWRender
             return std::clamp(3.f * necking - .8f, 0.f, 1.f);
         }
 
+        // Use the ordinary crown budget for a spill in free fall. Each
+        // swept portion carries a curved strip of the sheet. Its leading
+        // edge follows the actual trajectory and falls to the actual hit.
+        void overflow(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view,
+            std::array<float, Limits::drops>& connections, float age)
+        {
+            constexpr unsigned across = petals / Limits::lobes;
+            static_assert(across >= 4);
+            const auto ease = [](float x) {
+                const float f = std::clamp(x, 0.f, 1.f);
+                return f * f * (3.f - 2.f * f);
+            };
+            const auto& m = *c.material;
+            const auto props = optics(sim, m, c.layer, age, -1.25f);
+            const float feed = ease(age / std::max(.08f, .63f * c.collapse));
+            const float detach = ease((age - .48f * c.collapse) / std::max(.15f, c.life - c.collapse));
+            const float t = age / c.life;
+            const float free = ease((t - .77f) / .23f);
+            const float expansion = std::sqrt(feed);
+            const float mean = c.size / std::cbrt(float(c.lobeCount));
+            const osg::Vec4f tint(m.color, m.opacity);
+            constexpr std::array<float, crownRings> path{ 0.f, .34f, .72f, .94f, 1.f };
+            for (unsigned i = 0; i < c.lobeCount; ++i)
+            {
+                const auto& lobe = c.lobes[i];
+                const auto* d = sim.find(lobe.drop);
+                if (d)
+                    connections[d - sim.drops().data()] = 2.f - free;
+                else if (lobe.impactAge < 0 || age > lobe.impactAge + .09f)
+                    continue;
+                const Vec front = d ? Vec(d->position - osg::Vec3d(c.point)) : lobe.landing - c.point;
+                const float fade = (1.f - free) * (d ? 1.f : 1.f - ease((age - lobe.impactAge) / .09f));
+                const float r = d ? d->size : mean;
+                const float flight = d ? age : lobe.impactAge;
+                const float head = .5f * Constants::GravityUnits * m.gravity * flight * flight;
+                // Include transverse curl and the top of the falling arc.
+                if (!view.intersects(c.point, 1.4f * front.length() + 2.4f * r + .25f * head))
+                    continue;
+                const float z = front * c.normal;
+                Vec dir = front - c.normal * z;
+                const float distance = dir.normalize();
+                if (distance < .001f)
+                    continue;
+                const Vec side = c.normal ^ dir;
+                const float phase = float(mix(i + c.seed) & 255) * (2 * pi / 256);
+                const float breadth = std::min(r * 3.2f, .57f * distance + .35f * r);
+                const float lip = z - (d ? .60f * r : 0);
+                const float strength = fade * ease(3 * feed);
+                const unsigned start = b.positions->size();
+                std::array<std::array<Vec, crownRings>, across> points;
+                for (unsigned j = 0; j < across; ++j)
+                {
+                    const float u = 2.f * j / (across - 1) - 1;
+                    const float bend = std::sin(phase + 2.4f * u - 1.7f * t);
+                    const float length = 1.02f - .08f * u * u + .13f * bend;
+                    const float span = .08f + (.53f + .18f * bend) * detach;
+                    for (unsigned k = 0; k < crownRings; ++k)
+                    {
+                        const float q = std::lerp(span, 1.f, path[k]);
+                        const float roll = std::sin(phase + 2.2f * u - 4.1f * q + 2.1f * t);
+                        const float width = breadth * (.26f + q * .83f) * (1.f + .14f * roll);
+                        const float curl = .35f * bend + .26f * roll - .29f * u * u + (k == 3 ? .12f : 0.f);
+                        const float height = q * (lip + head * (1.f - q)) + r * curl * q;
+                        points[j][k]
+                            = (dir * (distance * q * length) + side * (width * u) + c.normal * height) * expansion;
+                    }
+                }
+                for (unsigned j = 0; j < across; ++j)
+                {
+                    const auto& strip = points[j];
+                    const float u = 2.f * j / (across - 1) - 1;
+                    for (unsigned k = 0; k < crownRings; ++k)
+                    {
+                        const Vec along = strip[std::min(k + 1, crownRings - 1)] - strip[k ? k - 1 : 0];
+                        const Vec width = points[std::min(j + 1, across - 1)][k] - points[j ? j - 1 : 0][k];
+                        Vec normal = along ^ width;
+                        if (normal.normalize() == 0)
+                            normal = c.normal;
+                        b.vertex(c.point + strip[k], normal, tint, props, 0, strength, { u, path[k], phase + t });
+                        if (j && k)
+                        {
+                            const unsigned n = start + j * crownRings + k;
+                            b.triangle(n - crownRings - 1, n - crownRings, n);
+                            b.triangle(n - crownRings - 1, n, n - 1);
+                        }
+                    }
+                }
+            }
+        }
+
         void crown(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view,
             std::array<float, Limits::drops>& connections)
         {
             const float age = std::clamp(float(sim.time() - c.birth), 0.f, c.life);
+            if (c.overflow)
+                return overflow(b, sim, c, view, connections, age);
             const float t = age / c.life;
             const float wave = std::sin(t * pi);
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
