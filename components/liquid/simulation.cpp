@@ -226,7 +226,7 @@ namespace Liquid
     Hit Simulation::pick(const Scene& scene, const Vec& from, const Vec& to)
     {
         // The ordinary aim ray clips the local item search to the visible
-        // stretch of the ray. Both passes spend the shared query budget.
+        // stretch of the ray. Every pass spends the shared query budget.
         const Hit stop = cast(scene, from, to, 0, true);
         if (stop.surface == Surface::Invalid || stop.surface == Surface::Budget)
             return stop;
@@ -235,7 +235,14 @@ namespace Liquid
         const Vec end = stop.surface == Surface::None ? to : stop.point + direction * .1f;
         Sweep pick;
         pick.pickItems = true;
-        return query(scene, from, end, 0, true, pick);
+        const auto hit = query(scene, from, end, 0, true, pick);
+        // The first pass may have stopped on the outside of an item's
+        // physics proxy. Once its mesh replaces that proxy, the visible
+        // face (or the wall through a gap) can be beyond the short ray.
+        // Recast from the eye so every intervening blocker is still tested.
+        if (hit.surface == Surface::None && stop.surface == Surface::Prop && (to - end) * direction > 0)
+            return query(scene, from, to, 0, true, pick);
+        return hit;
     }
 
     SweepHit Simulation::query(

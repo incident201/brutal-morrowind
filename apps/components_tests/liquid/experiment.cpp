@@ -486,4 +486,45 @@ namespace
         EXPECT_EQ(sim.counters().rays, 2u);
         EXPECT_TRUE(sim.patches().empty());
     }
+
+    TEST(LiquidCommands, ALooseProxyCannotShortenThePickBeforeTheVisibleMesh)
+    {
+        struct Proxy final : Scene
+        {
+            bool open = false;
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec&, const Vec&, float, bool) const override
+            {
+                return { Surface::Prop, { 0, 100, 0 }, { 0, -1, 0 }, 3 };
+            }
+            SweepHit sweep(const Vec&, const Vec& to, float size, bool ignore, const Sweep& s) const override
+            {
+                EXPECT_TRUE(ignore);
+                EXPECT_TRUE(s.pickItems);
+                EXPECT_FALSE(s.push);
+                EXPECT_EQ(s.dt, 0);
+                EXPECT_EQ(size, 0);
+                const float y = open ? 210 : 104;
+                if (to.y() < y)
+                    return {};
+                return { { open ? Surface::Static : Surface::Prop, { 0, y, 0 }, { 0, -1, 0 }, open ? 4u : 3u } };
+            }
+        } scene;
+        Simulation s;
+        for (const bool open : { false, true })
+        {
+            scene.open = open;
+            s.beginFrame();
+            const auto hit = s.pick(scene, {}, { 0, 450, 0 });
+            EXPECT_EQ(hit.surface, open ? Surface::Static : Surface::Prop);
+            EXPECT_EQ(hit.receiver, open ? 4u : 3u);
+            EXPECT_EQ(s.counters().rays, 3u);
+        }
+        // No additional intersection may escape the shared per-frame cap.
+        s.beginFrame();
+        for (unsigned i = 0; i < Limits::rays - 2; ++i)
+            s.cast(scene, {}, { 0, 1, 0 }, 0, true);
+        EXPECT_EQ(s.pick(scene, {}, { 0, 450, 0 }).surface, Surface::Budget);
+        EXPECT_EQ(s.counters().rays, Limits::rays);
+    }
 }
