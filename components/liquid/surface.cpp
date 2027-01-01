@@ -81,7 +81,8 @@ namespace Liquid
     double WetSpot::expires(std::optional<Layer> layerOverride) const
     {
         const float dry = effectiveDryTime();
-        return wetted + (layerOverride.value_or(layer) == Layer::None ? dry : std::max(dry, material->layerLife));
+        const bool glow = layerOverride.value_or(layer) == Layer::Glow && material->layerIntensity > 0;
+        return wetted + (glow ? std::max(dry, material->layerLife) : dry);
     }
 
     float WetSpot::majorRadius() const
@@ -119,7 +120,7 @@ namespace Liquid
     double SurfacePatch::lastExpiry(std::optional<Layer> layerOverride) const
     {
         double endTime = expires(layerOverride);
-        const bool extraLayer = layerOverride.value_or(layer) != Layer::None;
+        const bool extraLayer = layerOverride.value_or(layer) == Layer::Glow && material->layerIntensity > 0;
         for (unsigned i = 0; i <= branches; ++i)
         {
             const auto& f = path(i);
@@ -232,8 +233,9 @@ namespace Liquid
         // stream or pendant must never teleport to a new support.
         const auto& c = d.contact;
         if (!options.collision || p.count || p.turns || p.heading.length2() > 0 || p.outlet.lip.surface != Surface::None
-            || p.normal.z() < .99f || c.normal * p.normal < .999f || c.surface != p.surface || c.receiver != p.receiver
-            || d.layer != p.layer || c.volume < .16 * p.volume || p.volume < .16 * c.volume)
+            || c.time >= p.expires(Layer::None) || p.normal.z() < .99f || c.normal * p.normal < .999f
+            || c.surface != p.surface || c.receiver != p.receiver || d.layer != p.layer || c.volume < .16 * p.volume
+            || p.volume < .16 * c.volume)
             return false;
         const Vec delta = c.point - p.point;
         const float separation2 = delta.length2();
@@ -316,6 +318,9 @@ namespace Liquid
         }
 
         const auto merge = [&](WetSpot& p, SurfacePatch* pool) {
+            // The trail or its light can outlive the liquid at this point.
+            if (p.volume <= 0 || c.time >= p.expires(Layer::None))
+                return false;
             const bool mark = pool == nullptr;
             if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
                 return false;
@@ -418,9 +423,9 @@ namespace Liquid
             ++mCounters.patchLimit;
             // A landing drop must not evict the film holding the next one.
             auto oldest = std::ranges::min_element(mPatches, {}, [](const SurfacePatch& patch) {
-                return std::pair{ patch.draining(), patch.lastWet() };
+                return std::pair{ patch.draining(), patch.volume <= 0 ? -1. : patch.lastWet() };
             });
-            if (oldest->draining() || mTime - oldest->lastWet() < .25)
+            if (oldest->draining() || (oldest->volume > 0 && mTime - oldest->lastWet() < .25))
             {
                 discard(c.volume);
                 return;
@@ -694,6 +699,38 @@ namespace Liquid
         return SupportMotion{ receiver, old.position, next->position, rotation };
     }
 
+    void Simulation::expireSurfaces()
+    {
+        mExpiryLayer = options.layerOverride;
+        mNextDry = std::numeric_limits<double>::infinity();
+        // Keep the footprint until the light fades, but release all of the
+        // physical volume on its own clock. A refill cannot recover it.
+        const auto retire = [&](WetSpot& p, double waterEnd, double visibleEnd) {
+            if (mTime >= waterEnd && p.volume > 0)
+                mCounters.dry(p);
+            if (mTime >= visibleEnd)
+            {
+                ++mRetired;
+                return true;
+            }
+            mNextDry = std::min(mNextDry, p.volume > 0 ? waterEnd : visibleEnd);
+            return false;
+        };
+        std::erase_if(mPatches, [&](SurfacePatch& p) {
+            if (retire(p, p.lastExpiry(Layer::None), p.lastExpiry(mExpiryLayer)))
+                return true;
+            if (p.volume <= 0)
+                for (unsigned i = 0; i <= p.branches; ++i)
+                {
+                    auto& f = p.path(i);
+                    f.outlet = {};
+                    stopFlow(f, FlowStop::Spent);
+                }
+            return false;
+        });
+        std::erase_if(mMarks, [&](WetSpot& p) { return retire(p, p.expires(Layer::None), p.expires(mExpiryLayer)); });
+    }
+
     void Simulation::updateSurfaces(const Scene& scene, float dt)
     {
         mWettings.clear();
@@ -722,33 +759,23 @@ namespace Liquid
         // Turning off a long-lived overlay can make a previously scheduled
         // deadline obsolete, even if no new liquid has landed.
         if (mTime >= mNextDry || mExpiryLayer != options.layerOverride)
-        {
-            mExpiryLayer = options.layerOverride;
-            mNextDry = std::numeric_limits<double>::infinity();
-            const auto dry = [&](const WetSpot& p, double when) {
-                if (when > mTime)
-                {
-                    mNextDry = std::min(mNextDry, when);
-                    return false;
-                }
-                mCounters.deposited -= p.volume;
-                mCounters.dried += p.volume;
-                ++mRetired;
-                return true;
-            };
-            std::erase_if(mPatches, [&](const SurfacePatch& p) { return dry(p, p.lastExpiry(mExpiryLayer)); });
-            std::erase_if(mMarks, [&](const WetSpot& p) { return dry(p, p.expires(mExpiryLayer)); });
-        }
+            expireSurfaces();
         // Fresh primary deposits take precedence over specks.
         for (bool small : { false, true })
             for (const auto& d : mDeposits)
                 if (d.small == small)
                     deposit(scene, d);
         mDeposits.clear();
+        // A newly arrived short-lived splash can already have dried
+        // during a long frame or when advancing a replay.
+        if (mTime >= mNextDry)
+            expireSurfaces();
         mBeads.clear();
         for (auto& p : mPatches)
         {
             p.mixture.reset();
+            if (p.volume <= 0)
+                continue;
             if (p.heading.length2() > 0 && p.normal.z() > .975f && p.size > p.searched * 1.15f)
             {
                 if (spread(scene, p) || mTime - p.wetted > Limits::maxSurfaceDelay)

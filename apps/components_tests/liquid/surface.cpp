@@ -359,4 +359,88 @@ namespace
         EXPECT_EQ(s.patches().front().material, water);
         EXPECT_NEAR(s.patches().front().effectiveDryTime(), (beforeDry + 2.f) * .5f, .05f);
     }
+
+    TEST(LiquidSurfaces, ClampExtremeEvaporationOnceAndFreezeOnPause)
+    {
+        Slope floor;
+        floor.normal.set(0, 0, 1);
+        auto water = std::make_shared<Material>();
+        water->flowSpeed = 0;
+        Simulation s;
+        s.options.secondary = false;
+        auto e = floor.burst(0, "water");
+        e.material = water;
+        e.dryTime = Material::minDryTime;
+        e.evaporationRate = Material::maxEvaporationRate;
+        EXPECT_FLOAT_EQ(e.resolvedDryTime(), Material::minDryTime);
+        ASSERT_TRUE(s.emit(e));
+        update(s, floor, 9, .01f);
+        ASSERT_EQ(s.patches().size(), 1u);
+        const auto freeze = s.time();
+        update(s, floor, 60, 0);
+        ASSERT_EQ(s.time(), freeze);
+        EXPECT_NEAR(s.inventory().pools, e.volume, .001);
+        update(s, floor, 2, .01f);
+        ASSERT_TRUE(s.patches().empty());
+        e.dryTime = Material::maxDryTime;
+        e.evaporationRate = Material::minEvaporationRate;
+        EXPECT_FLOAT_EQ(e.resolvedDryTime(), Material::maxDryTime);
+        ASSERT_TRUE(s.emit(e));
+        update(s, floor, 4799, .125f);
+        EXPECT_EQ(s.patches().size(), 1u);
+        update(s, floor, 1, .125f);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_NEAR(s.counters().dried, 2 * e.volume, .001);
+    }
+
+    TEST(LiquidSurfaces, ResidualLightCannotRehydrateOrDiluteFreshWater)
+    {
+        for (auto layer : { Layer::None, Layer::Glow })
+        {
+            Slope floor;
+            floor.normal.set(0, 0, 1);
+            Simulation s;
+            s.options.secondary = false;
+            auto water = std::make_shared<Material>();
+            water->flowSpeed = 0;
+            water->layerLife = 20;
+            auto e = floor.burst(0, "water");
+            e.material = water;
+            e.layer = layer;
+            e.dryTime = .5f;
+            e.volume = 250;
+            ASSERT_TRUE(s.emit(e));
+            update(s, floor, 12, .125f);
+            EXPECT_EQ(s.patches().size(), layer == Layer::Glow ? 1u : 0u);
+            EXPECT_DOUBLE_EQ(s.counters().dried, 250);
+            EXPECT_DOUBLE_EQ(s.inventory().pools, 0);
+            e.dryTime = 4;
+            e.volume = 50;
+            ASSERT_TRUE(s.emit(e));
+            update(s, floor, 2, .125f);
+            EXPECT_DOUBLE_EQ(s.inventory().pools, 50);
+            ASSERT_FALSE(s.patches().empty());
+            EXPECT_FLOAT_EQ(s.patches().back().effectiveDryTime(), 4);
+            s.options.layerOverride = Layer::None;
+            update(s, floor, 29, .125f);
+            EXPECT_DOUBLE_EQ(s.inventory().pools, 50);
+            update(s, floor, 1, .125f);
+            EXPECT_TRUE(s.patches().empty());
+            EXPECT_DOUBLE_EQ(s.counters().dried, 300);
+        }
+    }
+
+    TEST(LiquidSurfaces, NoOneFramePuddleWhenAWholeDryingIntervalHasPassed)
+    {
+        Slope floor;
+        floor.normal.set(0, 0, 1);
+        Simulation s;
+        s.options.secondary = false;
+        auto e = floor.burst(0, "water");
+        e.dryTime = .1f;
+        s.emit(e);
+        update(s, floor, 1, .125f);
+        EXPECT_TRUE(s.patches().empty());
+        EXPECT_DOUBLE_EQ(s.counters().dried, e.volume);
+    }
 }

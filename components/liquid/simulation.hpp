@@ -584,6 +584,12 @@ namespace Liquid
             losses[static_cast<unsigned>(reason)] += volume;
         }
         double lost(Loss reason) const { return losses[static_cast<unsigned>(reason)]; }
+        void dry(WetSpot& spot)
+        {
+            deposited -= spot.volume;
+            dried += spot.volume;
+            spot.volume = 0;
+        }
         std::array<unsigned, static_cast<unsigned>(Surface::Count)> hits{};
         unsigned dropLimit = 0, fineLimit = 0, mistLimit = 0;
         unsigned sourceLimit = 0, portionLimit = 0, linkLimit = 0, crownLimit = 0;
@@ -712,6 +718,7 @@ namespace Liquid
         void advanceFilm(const SurfacePatch& pool, FlowPath& p, const Hit& next, float length, float width);
         void turn(const SurfacePatch& pool, FlowPath& p, const Bend& bend, float width);
         void flow(const Scene& scene, const SurfacePatch& pool, FlowPath& path, float dt);
+        void expireSurfaces();
         void updateSurfaces(const Scene& scene, float dt);
 
         Counters mCounters;
