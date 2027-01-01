@@ -253,6 +253,7 @@ namespace MWRender
             float mWidth;
             Vec mSide, mDown;
             static constexpr unsigned maxParts = 64;
+            static constexpr float maxRebindDistance2 = .25f * .25f; // relative to the wet radius
             std::array<Part, maxParts> mParts;
             std::optional<LiquidRegions> mRegions;
             CutReader mCut;
@@ -644,6 +645,20 @@ namespace MWRender
                 }
             }
 
+            unsigned detachedAnchor(const ActorAnimation& actor) const
+            {
+                if (!mNewCuts || mBone.empty() || !mContactMaterial.valid())
+                    return 0;
+                const auto* node = actor.getNode(mBone);
+                if (!node)
+                    return 0;
+                const auto paths = node->getParentalNodePaths();
+                if (paths.empty())
+                    return 0;
+                const auto region = LiquidRegions(&actor).at(paths.front());
+                return (region & mNewCuts) ? region : 0;
+            }
+
             FilmPiece priorFootprint(const ActorAnimation& actor) const
             {
                 FilmPiece best;
@@ -892,9 +907,27 @@ namespace MWRender
                     {
                         // A single reservoir, its outlets and every triangle
                         // in the draw must belong to the same physical piece.
+                        // At separation both cut surfaces can be closer to
+                        // the old impact than the cloth that was actually hit.
+                        // Follow the original bone only on a nearby, visible
+                        // descendant that still has the contact material.
+                        const auto attached = detachedAnchor(*actor);
                         Anchor closest;
                         for (unsigned i = 0; i < mFaces.size(); ++i)
                             closest.consider({}, mFaces[i].uvw, i);
+                        if (attached && mParts[mFaces[closest.triangle].part].region != attached)
+                        {
+                            Anchor anchored;
+                            for (unsigned i = 0; i < mFaces.size(); ++i)
+                            {
+                                const auto& face = mFaces[i];
+                                const auto& part = mParts[face.part];
+                                if (part.region == attached && part.material.get() == mContactMaterial.get())
+                                    anchored.consider({}, face.uvw, i);
+                            }
+                            if (anchored.distance <= maxRebindDistance2)
+                                closest = anchored;
+                        }
                         if (closest.distance > .16f)
                             return {};
                         mRegion = mParts[mFaces[closest.triangle].part].region;
@@ -922,7 +955,7 @@ namespace MWRender
                         for (unsigned j = 0; j < target.size(); ++j)
                             mTips[j].consider(target[j], f.uvw, i);
                     }
-                    if (mCentre.distance > (changed ? .0625f : .16f))
+                    if (mCentre.distance > (changed ? maxRebindDistance2 : .16f))
                         return {};
                     const auto& material = mParts[mFaces[mCentre.triangle].part].material;
                     if (rebuilt && (!mContactMaterial.valid() || mContactMaterial.get() != material.get()))
