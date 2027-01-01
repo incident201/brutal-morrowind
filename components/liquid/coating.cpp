@@ -26,11 +26,15 @@ namespace Liquid
         return std::numbers::pi_v<float> * r * r * pose.coveredFraction * (340 + 640 * material->adhesion);
     }
 
+    float Coating::coverage() const
+    {
+        return volume > 0 ? std::sqrt(std::min(1.f, float(volume) / capacity())) : residueCoverage;
+    }
+
     float Coating::moisture(double time) const
     {
         const float t = std::clamp(float(time - wetted) / effectiveDryTime(), 0.f, 1.f);
-        const float fill = std::min(1.f, float(volume) / capacity());
-        return material->wetness * std::sqrt(fill) * (1 - t * t * (3 - 2 * t));
+        return 1 - t * t * (3 - 2 * t);
     }
 
     bool Simulation::coat(const Scene& scene, const Contact& c, const Drop& d, float& remaining)
@@ -38,13 +42,21 @@ namespace Liquid
         if (!c.receiver || remaining < .25f || (d.kind == Kind::Blob && c.volume < 5))
             return false;
         Coating* film = nullptr;
+        Coating* residue = nullptr;
         unsigned existing = 0;
         float best = 1.f;
         for (auto& f : mCoatings)
         {
-            if (f.receiver != c.receiver)
+            const bool same = f.receiver == c.receiver;
+            existing += same;
+            if (f.volume <= 0)
+            {
+                if (!residue || same)
+                    residue = &f;
                 continue;
-            ++existing;
+            }
+            if (!same)
+                continue;
             if (f.pose.region != c.region)
                 continue;
             if (f.layer != d.layer || (f.material != d.material && *f.material != *d.material))
@@ -58,7 +70,9 @@ namespace Liquid
         }
         if (!film)
         {
-            if (existing >= 3 || mCoatings.size() >= Limits::films || mCounters.bindings >= Limits::filmBindings)
+            const bool full = existing >= 3 || mCoatings.size() >= Limits::films;
+            if ((full && (!residue || (existing >= 3 && residue->receiver != c.receiver)))
+                || mCounters.bindings >= Limits::filmBindings)
             {
                 ++mCounters.filmLimit;
                 return false;
@@ -83,7 +97,15 @@ namespace Liquid
             const auto pose = binding->sample();
             if (!pose || !valid(*pose) || !scene.active(pose->centre))
                 return false;
-            film = &mCoatings.emplace_back();
+            // A dried layer must not block a fresh deposit or lend it an
+            // old binding, size, drying time, or pending droplet.
+            if (full)
+            {
+                film = residue;
+                *film = {};
+            }
+            else
+                film = &mCoatings.emplace_back();
             static_cast<WetSpot&>(*film)
                 = { c, reserveId(), c.emission, d.material, d.layer, d.seed, c.time, c.time, 0, width };
             film->dryTime = d.effectiveDryTime();
@@ -116,19 +138,24 @@ namespace Liquid
         std::array<Id, Limits::filmBindings> splits;
         unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
-            const bool dry = mTime + dt >= film.expires(options.layerOverride);
+            if (film.volume > 0 && mTime + dt >= film.expires(Layer::None))
+            {
+                film.residueCoverage = film.coverage();
+                mCounters.dry(film);
+                film.draining = film.portion = 0;
+                film.lastDrop = 0;
+            }
+            if (mTime + dt >= film.expires(options.layerOverride))
+                return true;
             const float margin = std::min(.55f, .04f + 12.f * dt) * meter;
             const bool mesh
                 = options.decals && options.render && scene.visibleFilm(film.point, film.size * 2.4f + margin);
-            const auto pose = dry ? std::nullopt : film.binding->sample(mesh);
+            const auto pose = film.binding->sample(mesh);
             if (!pose || !valid(*pose) || !scene.active(pose->centre)
                 || (pose->centre - film.point).length2() > std::pow(meter * std::min(2.f, .16f + dt * 32.f), 2))
             {
                 mCounters.deposited -= film.volume;
-                if (dry)
-                    mCounters.dried += film.volume;
-                else
-                    mCounters.disperse(film.volume, Loss::Removed);
+                mCounters.disperse(film.volume, Loss::Removed);
                 return true;
             }
             const bool replaced = pose->revision != film.pose.revision;

@@ -460,8 +460,7 @@ namespace MWRender
         {
             for (const auto& film : sim.coatings())
             {
-                const float wet = film.moisture(sim.time());
-                if (wet <= .005f || !view.intersects(film.point, film.size * 2.4f)
+                if (!view.intersects(film.point, film.size * 2.4f)
                     || view.pixels(film.size, view.depth(film.point)) < 2)
                     continue;
                 const auto vertices = film.binding->vertices();
@@ -472,12 +471,20 @@ namespace MWRender
                 const auto& m = *film.material;
                 const float phase = (mix(film.seed) >> 8) * (2 * pi / 16777216.f);
                 const float age = float(sim.time() - film.birth) / (1 + 1.8f * m.viscosity);
-                const auto state = optics(sim, m, film.layer, float(sim.time() - film.wetted), -2 - phase);
+                auto state = optics(sim, m, film.layer, float(sim.time() - film.wetted), -2 - phase);
+                // Pigment survives a matte finish. The independent layer
+                // may stay visible after the wet highlight has dried.
+                const float wet = film.moisture(sim.time());
+                const float coverage = film.coverage() * std::max(wet * (.75f + .15f * m.wetness), state.z());
+                if (coverage <= .005f)
+                    continue;
+                state.x() *= m.wetness * wet;
+                state.y() *= wet;
                 const osg::Vec4f tint(m.color, m.opacity);
                 const unsigned base = b.positions->size();
                 for (const auto& v : vertices)
                 {
-                    b.vertex(v.position, v.normal, tint, state, wet);
+                    b.vertex(v.position, v.normal, tint, state, coverage);
                     // The common culling bound is in world space. Keep the
                     // translation out of the float vertex transform so that
                     // the visible mesh and its film agree in distant cells.

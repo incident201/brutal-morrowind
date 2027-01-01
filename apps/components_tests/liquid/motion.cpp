@@ -922,4 +922,54 @@ namespace
             EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, e.volume, .001);
         }
     }
+
+    TEST(LiquidMotion, ACoatingCanLeaveLightWithoutLeavingAnyWater)
+    {
+        for (auto kind : { Surface::Actor, Surface::Ragdoll, Surface::Prop, Surface::Door })
+        {
+            WetTarget target;
+            target.receiver = kind;
+            Simulation s;
+            s.options.secondary = false;
+            auto e = parcel(2000, 12);
+            auto m = std::make_shared<Material>();
+            m->breakup = 0;
+            m->wetness = 0;
+            m->layerLife = 3;
+            e.material = m;
+            e.layer = Layer::Glow;
+            e.dryTime = .2f;
+            s.emit(e);
+            s.advance(target, .04f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            const auto prior = s.inventory().skins;
+            ASSERT_GT(prior, 0);
+            EXPECT_GT(s.coatings().front().moisture(s.time()), .5f);
+            for (int i = 0; i < 10; ++i)
+            {
+                s.beginFrame();
+                s.advance(target, .05f);
+            }
+            ASSERT_EQ(s.coatings().size(), 1u);
+            EXPECT_DOUBLE_EQ(s.inventory().skins, 0);
+            EXPECT_DOUBLE_EQ(s.counters().dried, prior);
+            EXPECT_TRUE(s.beads().empty());
+            EXPECT_FLOAT_EQ(s.coatings().front().moisture(s.time()), 0);
+            s.beginFrame();
+            e.dryTime = 4;
+            e.volume = 500;
+            ASSERT_TRUE(s.emit(e));
+            s.advance(target, .04f);
+            EXPECT_GT(s.inventory().skins, 0);
+            ASSERT_FALSE(s.coatings().empty());
+            EXPECT_FLOAT_EQ(s.coatings().back().effectiveDryTime(), 4);
+            s.options.layerOverride = Layer::None;
+            s.beginFrame();
+            s.advance(target, .04f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            EXPECT_DOUBLE_EQ(s.counters().dried, prior);
+            EXPECT_NEAR(
+                s.inventory().total() + s.counters().dried + s.counters().dispersed, s.counters().emitted, .001);
+        }
+    }
 }

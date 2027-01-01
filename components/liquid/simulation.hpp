@@ -434,10 +434,12 @@ namespace Liquid
         std::array<Vec, Limits::outlets> velocities{};
         double start = 0;
         float interval = 0, portion = 0, draining = 0;
+        float residueCoverage = 0;
         unsigned serial = 0;
         Id lastDrop = 0;
         unsigned lastTip = 0;
         float capacity() const;
+        float coverage() const;
         float moisture(double time) const;
     };
 
