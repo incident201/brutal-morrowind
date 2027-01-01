@@ -167,7 +167,7 @@ namespace MWRender
             const auto& o = s.options;
             const unsigned flags = o.collision | (o.deformation << 1) | (o.secondary << 2) | (o.surface << 3)
                 | (o.decals << 4) | (o.render << 5) | ((o.layerOverride == Liquid::Layer::Glow) << 6)
-                | (o.refraction << 7) | (o.push << 8);
+                | (o.refraction << 7) | (o.push << 8) | (o.reflection << 9);
             unsigned k[4]{}, generation[3]{}, moving = 0, samples = 0, tracked = 0, paths = 0;
             double oldest = 0, strands = 0;
             for (const auto& d : s.drops())

@@ -27,7 +27,8 @@ namespace Liquid
         };
         constexpr Switch switches[]{ { "collision", &Options::collision }, { "deformation", &Options::deformation },
             { "secondary", &Options::secondary }, { "surface", &Options::surface }, { "decals", &Options::decals },
-            { "render", &Options::render }, { "refraction", &Options::refraction }, { "push", &Options::push } };
+            { "render", &Options::render }, { "refraction", &Options::refraction },
+            { "reflection", &Options::reflection }, { "push", &Options::push } };
 
         struct Usage
         {

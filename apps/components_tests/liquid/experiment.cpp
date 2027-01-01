@@ -85,6 +85,23 @@ namespace
         }
     }
 
+    TEST(LiquidCommands, FilmReflectionAndTransmissionAreIndependent)
+    {
+        Experiment e;
+        const auto& options = e.simulation().options;
+        EXPECT_TRUE(options.reflection && options.refraction);
+        EXPECT_NE(Experiment::help("reflection").find("reflection on|off"), std::string::npos);
+        e.execute("reflection off", down);
+        EXPECT_FALSE(options.reflection);
+        EXPECT_TRUE(options.refraction);
+        e.execute("refraction off", down);
+        e.execute("reflection on", down);
+        EXPECT_TRUE(options.reflection);
+        EXPECT_FALSE(options.refraction);
+        EXPECT_THROW(e.execute("reflection off extra", down), std::invalid_argument);
+        EXPECT_TRUE(options.reflection);
+    }
+
     TEST(LiquidCommands, StrictInput)
     {
         Experiment x;

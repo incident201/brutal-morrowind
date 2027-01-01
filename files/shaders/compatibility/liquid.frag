@@ -123,6 +123,82 @@ varying vec4 runoff;
 varying vec4 course;
 uniform sampler2D liquidSections;
 uniform vec2 sectionCoords;
+uniform bool liquidReflection;
+
+// Trace a short segment only for visible, glossy film. q is travelled
+// distance divided by view depth, so the samples form a straight line
+// on screen even at shallow incidence. No extra scene pass or history.
+vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet)
+{
+    float facing = dot(plane, V);
+    if (!liquidReflection || isReflection || pixels < 42.0 || footprint.y < 0.17
+        || wet < 0.08 || facing > 0.92 || facing < 0.025 || plane.z < -0.02)
+        return vec4(0.0);
+    float confidence = smoothstep(42.0, 80.0, pixels) * smoothstep(0.17, 0.30, footprint.y)
+        * (1.0 - smoothstep(0.75, 0.92, facing)) * smoothstep(0.025, 0.09, facing);
+    if (confidence < 0.01)
+        return vec4(0.0);
+    vec3 R = reflect(-V, normalize(mix(plane, N, 0.36)));
+    float incidence = dot(plane, R);
+    if (incidence < 0.025)
+        return vec4(0.0);
+    vec2 uv = gl_FragCoord.xy / screenRes;
+    vec2 slope = 0.5 * vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * R.xy + (uv - 0.5) * R.z;
+    vec2 border = mix(uv, 1.0 - uv, step(vec2(0.0), slope)) - 1.0 / screenRes;
+    vec2 last = border / max(vec2(0.0001), abs(slope));
+    float depth = -viewPos.z;
+    const float limit = 700.0; // world units
+    float end = min(min(last.x, last.y), limit / max(near, depth - limit * R.z));
+    if (end < 0.01)
+        return vec4(0.0);
+    float previous = 0.0;
+    for (int i = 1; i <= 6; ++i)
+    {
+        float u = float(i) / 6.0;
+        float q = end * u * (0.50 + 0.50 * u);
+        float z = depth / (1.0 + q * R.z);
+        if (z <= near)
+            break;
+        float opaque = linearizeDepth(sampleOpaqueDepthTex(uv + slope * q).r, near, far);
+        if (opaque <= z)
+        {
+            // A long step can see the torso across the silhouette of a
+            // nearer leg. Spend one extra depth tap only at a crossing.
+            float mid = 0.5 * (previous + q);
+            float centre = depth / (1.0 + mid * R.z);
+            float value = linearizeDepth(sampleOpaqueDepthTex(uv + slope * mid).r, near, far);
+            if (value <= centre)
+            {
+                q = mid;
+                z = centre;
+                opaque = value;
+            }
+            // Refine against a locally upright surface such as a post or
+            // an actor. A foreground occluder cannot seed a distant hit.
+            vec3 tangent = R - incidence * plane;
+            float along = dot(viewPos, tangent) / max(0.001, dot(tangent, tangent));
+            float distance = (opaque / z - 1.0) * along + q * opaque;
+            float hit = distance / max(near, depth - R.z * distance);
+            if (hit <= 0.0 || hit < previous - 0.04 || hit > end)
+                return vec4(0.0);
+            vec2 pixel = (uv + slope * hit) * screenRes;
+            vec2 room = min(pixel, screenRes - pixel);
+            confidence *= smoothstep(1.0, 22.0, min(room.x, room.y));
+            vec2 sampleUv = (floor(pixel) + 0.5) / screenRes;
+            float scene = linearizeDepth(sampleOpaqueDepthTex(sampleUv).r, near, far);
+            float ray = depth - R.z * distance;
+            float error = abs(scene - ray);
+            confidence *= 1.0 - smoothstep(0.5 + 0.006 * ray, 1.0 + 0.037 * ray, error);
+            confidence *= smoothstep(0.3, 3.0, incidence * distance)
+                * (1.0 - smoothstep(0.65 * limit, limit, distance));
+            if (confidence < 0.01)
+                return vec4(0.0);
+            return vec4(sampleOpaqueColorTex(sampleUv).rgb, confidence * wet);
+        }
+        previous = q;
+    }
+    return vec4(0.0);
+}
 
 // Always fetch at texel centres. A colour filtered across a depth edge
 // could otherwise bring part of a nearby actor into the wet surface.
@@ -745,6 +821,15 @@ void main()
     // pixels. Thin runoff, distant pools and edge-on surfaces need no taps.
     float pixels = trail ? 0.0 : reach * inversesqrt(max(1.e-10, max(dot(st1, st1), dot(st2, st2))));
     lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density, pixels);
+    vec4 mirror = filmReflection(V, N, plane, pixels, moisture * optics.x * (1.0 - runoff.w));
+    if (mirror.a > 0.0)
+    {
+        // The reflection replaces part of the light from both the liquid
+        // and the transmitted floor. Preserve feathered edges and overlaps.
+        float weight = mirror.a * (0.28 + 0.37 * fresnel) * smoothstep(0.0, 0.38, lit.a);
+        float alpha = lit.a + weight * (1.0 - lit.a);
+        lit = vec4(mix(lit.rgb * lit.a, mirror.rgb, weight) / max(0.001, alpha), alpha);
+    }
     lit.a *= exposedFilm();
 #endif
     gl_FragData[0] = lit;

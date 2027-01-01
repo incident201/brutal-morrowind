@@ -587,6 +587,7 @@ namespace MWRender
         osg::ref_ptr<osg::Uniform> time = new osg::Uniform("liquidTime", 0.f);
         osg::ref_ptr<osg::Uniform> layer = new osg::Uniform("liquidLayer", -1.f);
         osg::ref_ptr<osg::Uniform> refraction = new osg::Uniform("liquidRefraction", true);
+        osg::ref_ptr<osg::Uniform> reflection = new osg::Uniform("liquidReflection", true);
         Id wetRevision = 0;
         std::vector<Order> ordered;
         std::vector<Vec> sprayPoints;
@@ -638,6 +639,7 @@ namespace MWRender
             }
             wet.reserveBuffers(Projection::maxIndices, filmAttributes().size());
             auto* surface = wet.mesh->getOrCreateStateSet();
+            surface->addUniform(reflection);
             // A shared row per draining impact. This is measured path data,
             // sampled along one axis only, with no colour or normals baked in.
             profileData->allocateImage(FlowProfile::samples, Limits::patches, 1, GL_RGBA, GL_FLOAT);
@@ -1155,6 +1157,7 @@ namespace MWRender
         {
             auto start = Clock::now();
             refraction->set(sim.options.refraction && sim.options.quality != Quality::Low);
+            reflection->set(sim.options.reflection && sim.options.quality != Quality::Low);
             LensBudget lenses(sim.options);
             fillWet(sim, projection, view, stats);
             stats.wetMs = elapsed(start);
