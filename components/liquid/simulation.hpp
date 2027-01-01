@@ -36,6 +36,10 @@ namespace Liquid
         static constexpr double maxSurfaceDelay = .14;
         static constexpr unsigned projections = 128, projectPerFrame = 12, areasPerFrame = 4, cachedAreas = 16;
         static constexpr unsigned areaNodes = 96, areaIndices = 6144, areaTriangles = 128, projectTriangles = 32;
+        // A wide LAND projection borrows several ordinary slots. The
+        // number of triangles and height queries per frame stays bounded.
+        static constexpr unsigned wideProjection = 3, wideArea = 2;
+        static constexpr unsigned maxProjectTriangles = projectTriangles * wideProjection;
         static constexpr unsigned projectionScratchBytes = 24 * 1024;
         static constexpr unsigned decals = 2048, decalVertices = 24576, verticesPerStamp = 288;
         static constexpr unsigned traces = 1536, debugLines = 4096;
@@ -268,7 +272,7 @@ namespace Liquid
 
     struct Emission
     {
-        static constexpr float maxVolume(Shape kind) { return kind == Shape::Blob ? 200000.f : 10000.f; }
+        static constexpr float maxVolume(Shape kind) { return kind == Shape::Blob ? 1'000'000.f : 10'000.f; }
         Vec position, velocity;
         float volume = 250.f; // ml/s for stream, ml per drop for rain
         std::shared_ptr<const Material> material;

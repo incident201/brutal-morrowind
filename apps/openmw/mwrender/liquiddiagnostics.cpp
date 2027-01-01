@@ -63,7 +63,7 @@ namespace MWRender
             "moving_parts,impulses,impulse_errors,support_moves,strands_ml,tipped_ml,coalesced,pools_ml,marks_ml,"
             "pending_ml,attached_ml,mist_ml,budget_ml,removed_ml,residue_ml,skins,skin_ml,skin_bindings,"
             "skin_vertices,skin_drips,skin_dripped_ml,skin_limit,skin_rebinds,sleep_culls,bounds_culls,paths,resting_"
-            "parts,crowd_limit,immersed_ml,ripples,ripple_merged,ripple_limit,ripple_radius");
+            "parts,crowd_limit,immersed_ml,ripples,ripple_merged,ripple_limit,ripple_radius,area_work,projection_work");
         trace(mEvents, "BRUTAL_LIQUID_EVENTS",
             "frame,time,event,emission,id,index,surface,receiver,x,y,z,nx,ny,nz,amount_ml,vx,vy,vz,mode,region,"
             "candidates,vertices,distance,alignment,passing_ml,surface_vx,surface_vy,surface_vz,body_kg,jx,jy,jz");
@@ -220,7 +220,7 @@ namespace MWRender
                 tick ? c.bindings : 0, r.skinVertices, c.filmDrips, c.filmDripped, c.filmLimit, c.rebindings,
                 costs.sleepCulls, costs.boundsCulls, paths, costs.restingParts, costs.crowdLimit,
                 c.lost(Liquid::Loss::Immersed), costs.ripples, costs.rippleMerged, costs.rippleLimit,
-                costs.maxRippleRadius);
+                costs.maxRippleRadius, tick ? p.areaWork : 0, tick ? p.projectionWork : 0);
         }
         if (mEvents.is_open() && !paused && costs.total > 0)
         {

@@ -219,7 +219,7 @@ namespace
         auto material = std::make_shared<Material>();
         material->breakup = 0;
         for (int hz : { 15, 30, 60, 120 })
-            for (float volume : { 50000.f, 100000.f, 200000.f })
+            for (float volume : { 50000.f, 100000.f, 200000.f, 1000000.f })
                 for (float rise : { 0.f, .63f })
                     for (bool secondary : { false, true })
                     {

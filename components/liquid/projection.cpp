@@ -17,6 +17,11 @@ namespace Liquid
         constexpr float lift = .075f;
         constexpr double minAlignment = .72;
 
+        bool wideTerrain(const Hit& hit, float extent)
+        {
+            return hit.surface == Surface::Terrain && extent > 2.f * meter;
+        }
+
         double earliestExpiry(const WetSpot& p)
         {
             return p.wetted + p.effectiveDryTime();
@@ -203,8 +208,8 @@ namespace Liquid
         mIndices.reserve(maxIndices);
         for (auto& region : mAreas)
             region.triangles.reserve(Limits::areaTriangles);
-        mPositions.reserve(Limits::projectTriangles * 3);
-        mTriangles.reserve(Limits::projectTriangles);
+        mPositions.reserve(Limits::maxProjectTriangles * 3);
+        mTriangles.reserve(Limits::maxProjectTriangles);
     }
 
     void Projection::measure(BufferUsage& bytes) const
@@ -520,11 +525,13 @@ namespace Liquid
             a.used = now;
             return &a;
         }
-        if (mStats.areas == Limits::areasPerFrame)
+        const unsigned slots = wideTerrain(hit, size) ? Limits::wideArea : 1;
+        if (mStats.areaWork + slots > Limits::areasPerFrame)
         {
             ++mStats.areaLimit;
             return nullptr;
         }
+        mStats.areaWork += slots;
         ++mStats.areas;
         oldest->hit = hit;
         oldest->type = Area::Type::Mesh;
@@ -593,7 +600,8 @@ namespace Liquid
         }
     }
 
-    void Projection::project(const Area& area, const Wetting& e, const Vec& centre, float scale, float halfLength)
+    void Projection::project(
+        const Area& area, const Wetting& e, const Vec& centre, float scale, float halfLength, unsigned slots)
     {
         const auto& spot = e.spot;
         if (mDecals.size() >= Limits::decals)
@@ -607,7 +615,7 @@ namespace Liquid
         mTriangles.clear();
         const auto skin = spot.surface != Surface::Terrain ? facing(area.primary(), centre, spot.normal) : std::nullopt;
         const auto contact = skin.value_or(osg::Vec3d(centre));
-        std::array<unsigned, Limits::projectTriangles> owners;
+        std::array<unsigned, Limits::maxProjectTriangles> owners;
         unsigned part = 0;
         const bool terrainPool = spot.surface == Surface::Terrain && !e.index && !e.small;
         const float reach2
@@ -625,7 +633,7 @@ namespace Liquid
                 continue;
             if (squaredDistance(t, contact) > reach2)
                 continue;
-            if (mTriangles.size() == Limits::projectTriangles)
+            if (mTriangles.size() == Limits::projectTriangles * slots)
             {
                 ++mStats.triangleLimit;
                 break;
@@ -685,7 +693,7 @@ namespace Liquid
         }
         const float extent = scale + halfLength;
         // Recycle the same arena for each stamp. Its capacity covers a
-        // 32-face patch including both extra boundary planes. Larger STL
+        // widest patch including both extra boundary planes. Larger STL
         // nodes can fall back to the default resource.
         std::pmr::monotonic_buffer_resource scratch(mScratch.data(), mScratch.size());
         // A sphere on a lip can see both the top and the end face at
@@ -710,7 +718,7 @@ namespace Liquid
         axis.normalize();
         const osg::Vec2f offsetUV(shift * axis, shift * (Vec(clip.normal) ^ axis));
         const unsigned first = mVertices.size(), firstIndex = mIndices.size();
-        if (clip.vertices.size() > Limits::verticesPerStamp || firstIndex + clip.vertices.size() > maxIndices)
+        if (clip.vertices.size() > Limits::verticesPerStamp * slots || firstIndex + clip.vertices.size() > maxIndices)
         {
             ++mStats.vertexLimit;
             return;
@@ -718,7 +726,7 @@ namespace Liquid
         // The clipped fan for each receiver face is contiguous. Accumulate
         // that face only once at a shared vertex, irrespective of how many
         // triangles the clipper produced. Never weld a sharp corner.
-        std::array<unsigned, Limits::verticesPerStamp> lastFace;
+        std::array<unsigned, Limits::verticesPerStamp * Limits::wideProjection> lastFace;
         std::array<Id, Area::maxNeighbours> reached{};
         for (const auto& v : clip.vertices)
         {
@@ -880,6 +888,7 @@ namespace Liquid
     void Projection::update(const Simulation& sim, Collector& collector)
     {
         mStats.areas = mStats.cached = mStats.collected = mStats.projected = 0;
+        mStats.areaWork = mStats.projectionWork = 0;
         mSampleCount = 0;
         const double now = sim.time();
         retire(sim);
@@ -893,7 +902,6 @@ namespace Liquid
         if (mNextExpiry <= now)
             retire(sim);
 
-        unsigned work = 0;
         for (bool small : { false, true })
         {
             for (auto& r : mPending)
@@ -907,7 +915,7 @@ namespace Liquid
                     r.queued = -1;
                     continue;
                 }
-                if (work == Limits::projectPerFrame)
+                if (mStats.projectionWork == Limits::projectPerFrame)
                     continue;
                 Vec centre = (e.spot.point + e.from) * .5f;
                 const float halfLength = e.index ? (e.spot.point - e.from).length() * .5f : 0;
@@ -921,12 +929,15 @@ namespace Liquid
                 // using one projection even when it started as a tiny parcel.
                 const float scale
                     = !e.index && !small ? std::max(.56f * meter, 1.23f * e.spot.size) : e.spot.size * 1.55f;
+                const unsigned slots = wideTerrain(e.spot, scale + halfLength) ? Limits::wideProjection : 1;
+                if (mStats.projectionWork + slots > Limits::projectPerFrame)
+                    continue;
                 const auto* regionData = region(
                     { e.spot.surface, centre, e.spot.normal, e.spot.receiver }, scale + halfLength, now, collector);
                 if (!regionData)
                     continue;
-                ++work;
-                project(*regionData, e, centre, scale, halfLength);
+                mStats.projectionWork += slots;
+                project(*regionData, e, centre, scale, halfLength, slots);
                 r.queued = -1;
             }
         }

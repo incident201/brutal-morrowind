@@ -68,20 +68,21 @@ namespace Liquid
     void collectTerrain(Area& area, float spacing, Sample sample)
     {
         area.type = Area::Type::Terrain;
-        // A deep spill can reach the second LAND interval. Still sample
-        // only the rectangle touched by this request, up to 6 x 6 heights.
-        if (!(spacing > 0) || !(area.reach > 0) || area.reach > 2 * spacing)
+        // Keep only the usable cache margin. The largest single spill
+        // still needs at most three LAND intervals in each direction.
+        if (!(spacing > 0) || !(area.reach > 0))
             return;
+        area.reach = std::min(area.reach, 3 * spacing);
         const auto& p = area.hit.point;
         const int x0 = std::floor((p.x() - area.reach) / spacing);
         const int y0 = std::floor((p.y() - area.reach) / spacing);
         const int width = 1 + int(std::ceil((p.x() + area.reach) / spacing)) - x0;
         const int height = 1 + int(std::ceil((p.y() + area.reach) / spacing)) - y0;
-        if (width < 2 || width > 6 || height < 2 || height > 6)
+        if (width < 2 || width > 8 || height < 2 || height > 8)
             return;
 
-        std::array<Vec, 36> vertices;
-        std::array<bool, 36> valid{};
+        std::array<Vec, 64> vertices;
+        std::array<bool, 64> valid{};
         for (int j = 0; j < height; ++j)
             for (int i = 0; i < width; ++i)
             {
@@ -182,6 +183,7 @@ namespace Liquid
     struct ProjectionStats
     {
         unsigned areas = 0, cached = 0, collected = 0, projected = 0, queued = 0, peakQueued = 0;
+        unsigned areaWork = 0, projectionWork = 0;
         unsigned peakVertices = 0, peakIndices = 0, peakDecals = 0;
         unsigned queueLimit = 0, triangleLimit = 0, vertexLimit = 0, decalLimit = 0, areaLimit = 0;
         unsigned skipped = 0, stale = 0, merged = 0;
@@ -233,7 +235,7 @@ namespace Liquid
         std::vector<unsigned short> mIndices;
         std::vector<osg::Vec3d> mPositions;
         std::vector<std::array<unsigned, 3>> mTriangles;
-        std::array<std::byte, Limits::projectionScratchBytes> mScratch;
+        std::array<std::byte, Limits::projectionScratchBytes * Limits::wideProjection> mScratch;
         ProjectionStats mStats;
         std::array<ProjectionSample, Limits::projectPerFrame> mSamples;
         unsigned mSampleCount = 0;
@@ -248,7 +250,8 @@ namespace Liquid
         void retire(const Simulation& sim);
         void carryFilm(std::span<const SupportMotion> motions);
         Area* region(const Hit& hit, float size, double now, Collector& collector);
-        void project(const Area& area, const Wetting& event, const Vec& centre, float scale, float halfLength);
+        void project(
+            const Area& area, const Wetting& event, const Vec& centre, float scale, float halfLength, unsigned slots);
     };
 }
 #endif

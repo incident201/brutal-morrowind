@@ -385,7 +385,7 @@ namespace
                 });
             }
         };
-        for (const float volume : { 10000.f, 50000.f, 100000.f, 200000.f })
+        for (const float volume : { 10000.f, 50000.f, 100000.f, 200000.f, 1000000.f })
         {
             SCOPED_TRACE(volume);
             Ridge ridge;
@@ -398,7 +398,7 @@ namespace
             e.shape = Shape::Blob;
             e.volume = volume;
             e.material = material;
-            e.position = { 12, 49, .6f * meter };
+            e.position = { 12, 49, radius(volume) + .28f * meter };
             e.velocity.z() = -4 * meter;
             ASSERT_TRUE(s.emit(e));
             s.advance(ridge, .13f);
@@ -414,9 +414,59 @@ namespace
                 EXPECT_NEAR(v.uv.length(), (v.position - d.centre).length(), .01f);
             }
             EXPECT_LT(left, -.55f * d.radius());
-            EXPECT_LE(ridge.samples, 36u);
+            EXPECT_LE(ridge.samples, 36u * p.stats().areaWork);
+            EXPECT_LE(p.stats().areaWork, Limits::areasPerFrame);
+            EXPECT_LE(p.stats().projectionWork, Limits::projectPerFrame);
             EXPECT_EQ(p.stats().triangleLimit, 0);
             EXPECT_EQ(p.stats().vertexLimit, 0);
+        }
+    }
+
+    TEST(LiquidDecals, SimultaneousWideSpillsShareTheExistingPerFrameLimits)
+    {
+        struct Land final : Receiver
+        {
+            unsigned samples = 0;
+            Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+            {
+                if (from.z() > 0 && to.z() <= size)
+                    return { Surface::Terrain, { from.x(), from.y(), 0 }, { 0, 0, 1 } };
+                return {};
+            }
+            void collect(Area& area) override
+            {
+                collectTerrain(area, 128, [&](const Vec&) -> std::optional<float> {
+                    ++samples;
+                    return 0;
+                });
+            }
+        } floor;
+        auto m = std::make_shared<Material>();
+        m->viscosity = m->breakup = 0;
+        for (const Vec& offset : { Vec(), Vec(64, 64, 0), Vec(-513, 255, 0), Vec(47001, -406625, 0) })
+        {
+            Simulation s;
+            Projection p;
+            s.options.secondary = false;
+            for (int i = 0; i < 6; ++i)
+                ASSERT_TRUE(s.emit({ offset + Vec(1024 * i, 0, meter), { 0, 0, -4 * meter }, 1000000, m, 407u + i }));
+            for (int i = 0; i < 4; ++i)
+            {
+                floor.samples = 0;
+                s.beginFrame();
+                s.advance(floor, i ? .016f : .11f);
+                p.update(s, floor);
+                EXPECT_LE(floor.samples, 36 * Limits::areasPerFrame);
+                EXPECT_LE(p.stats().areaWork, Limits::areasPerFrame);
+                EXPECT_LE(p.stats().projectionWork, Limits::projectPerFrame);
+                EXPECT_EQ(p.stats().triangleLimit, 0);
+                EXPECT_EQ(p.stats().vertexLimit, 0);
+                EXPECT_EQ(p.stats().skipped, 0);
+                EXPECT_EQ(p.stats().stale, 0);
+            }
+            EXPECT_EQ(p.stats().queued, 0);
+            EXPECT_EQ(p.decals().size(), 6u);
+            EXPECT_EQ(s.inventory().pools, 6000000);
         }
     }
 

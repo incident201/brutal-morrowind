@@ -54,7 +54,7 @@ namespace
     TEST(LiquidCommands, LargeBlobsRespectClearanceAndDoNotRaiseContinuousOrBurstLimits)
     {
         Room room;
-        for (int litres : { 50, 100, 200 })
+        for (int litres : { 50, 100, 200, 1000 })
             for (const auto& command : { "drop " + std::to_string(litres * 1000) + " 1.25",
                      "throw " + std::to_string(litres * 1000) + " 8", "spawn " + std::to_string(litres * 1000) + " 1" })
             {
@@ -78,7 +78,7 @@ namespace
         x.execute("drop 50000 .2", down);
         EXPECT_FALSE(x.update(room, down, .016f, 0).empty());
         EXPECT_EQ(x.simulation().counters().emitted, 0);
-        for (const char* command : { "drop 200001", "throw 200001 6", "spawn 200001", "burst 10001", "spray 10001",
+        for (const char* command : { "drop 1000001", "throw 1000001 6", "spawn 1000001", "burst 10001", "spray 10001",
                  "stress 1 10001", "rain 3 10001", "stream 10001" })
         {
             EXPECT_THROW(x.execute(command, down), std::invalid_argument) << command;
@@ -91,7 +91,7 @@ namespace
         x.execute("seed 4294967295", straight);
         x.execute("stream 500", straight);
         const auto initial = x.execute("show", straight);
-        for (auto args : { "throw 1", "throw 1 4 extra", "throw 1 0", "drop 200001", "spray 3 6 181", "stress 101",
+        for (auto args : { "throw 1", "throw 1 4 extra", "throw 1 0", "drop 1000001", "spray 3 6 181", "stress 101",
                  "stress -1", "stress 3.2", "spawn 1 inf", "rain nan", "rain 9999999999999999999", "set gravity 1,5",
                  "set drag -1", "set color 0 0 -1", "set color 0 0", "set fake 1", "set minRadius 21",
                  "set maxradius .01", "profile nope", "stop 1 extra", "clear extra", "layer glow extra",
