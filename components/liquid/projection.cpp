@@ -74,7 +74,7 @@ namespace Liquid
         }
     }
 
-    bool FlowProfile::build(const SurfacePatch& patch, const Decal& root)
+    bool FlowProfile::build(const SurfacePatch& patch, const Decal& root, double now)
     {
         if (!root.pool() || patch.fold.surface != Surface::None || root.drainage < .65f || !patch.count
             || root.radius() <= 0 || patch.id != root.wetting.spot.id)
@@ -88,6 +88,12 @@ namespace Liquid
         for (unsigned i = 0; i < patch.count && written < samples; ++i)
         {
             const auto& hit = patch.trail[i];
+            // A joined profile takes its fading from the root shader.
+            // Independent or expired sections must use their own stamps.
+            if (hit.dryTime > 0
+                && (now >= hit.wetted + hit.dryTime
+                    || std::abs(hit.dryTime - root.wetting.spot.effectiveDryTime()) > .01f))
+                return false;
             const Vec v = hit.point - patch.point;
             const float next = v * root.axis / radius;
             const float lateral = v * side / radius;
@@ -260,7 +266,7 @@ namespace Liquid
                     const auto& t = f.trail[i];
                     WetSpot sample{ { t.surface, t.point, t.normal, t.receiver }, p.id, p.emission, p.material, p.layer,
                         p.seed, start, t.wetted, 0, t.size };
-                    sample.dryTime = p.effectiveDryTime();
+                    sample.dryTime = t.dryTime;
                     queue({ sample, from, start, i + 1, false, false, {}, k });
                     from = t.point;
                     start = t.wetted;

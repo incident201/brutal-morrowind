@@ -207,11 +207,12 @@ namespace
         root.axis.set(0, 0, -1);
         root.normal = patch.normal;
         FlowProfile profile;
-        EXPECT_FALSE(profile.build(patch, root));
+        root.wetting.spot.dryTime = 5.f;
+        EXPECT_FALSE(profile.build(patch, root, 4.5));
         patch.count = 2;
-        patch.trail[0] = { patch.point + Vec(-1, 0, -4), patch.normal, {}, 4.2, 2 };
-        patch.trail[1] = { patch.point + Vec(-2, 0, -10), patch.normal, {}, 4.4, 1 };
-        ASSERT_TRUE(profile.build(patch, root));
+        patch.trail[0] = { patch.point + Vec(-1, 0, -4), patch.normal, {}, 5.f, 4.2, 2 };
+        patch.trail[1] = { patch.point + Vec(-2, 0, -10), patch.normal, {}, 5.f, 4.4, 1 };
+        ASSERT_TRUE(profile.build(patch, root, 4.5));
         const auto& s = profile.sections;
         EXPECT_EQ(s.front(), osg::Vec4f(0, .2f, 0, 0));
         const float u = 13 * FlowProfile::reach / (s.size() - 1);
@@ -223,13 +224,17 @@ namespace
         EXPECT_EQ(s.back(), osg::Vec4f(.2f, .1f, .4f, 2));
         EXPECT_NEAR(profile.front - profile.speed * (profile.arrival - 4.4), .4, 1.e-5);
         EXPECT_FLOAT_EQ(profile.front, 1.f);
+        EXPECT_FALSE(profile.build(patch, root, 9.3));
+        root.wetting.spot.dryTime = 10.f;
+        EXPECT_FALSE(profile.build(patch, root, 4.5));
+        root.wetting.spot.dryTime = 5.f;
         patch.trail[1].point.y() += 1;
-        EXPECT_FALSE(profile.build(patch, root));
+        EXPECT_FALSE(profile.build(patch, root, 4.5));
         patch.trail[1].point = patch.point;
-        EXPECT_FALSE(profile.build(patch, root));
+        EXPECT_FALSE(profile.build(patch, root, 4.5));
         patch.trail[1].point.z() -= 6;
         patch.trail[1].normal.set(0, 0, 1);
-        EXPECT_FALSE(profile.build(patch, root));
+        EXPECT_FALSE(profile.build(patch, root, 4.5));
     }
 
     TEST(LiquidDecals, WetNormalsBridgeShallowFacetsButKeepSharpCorners)

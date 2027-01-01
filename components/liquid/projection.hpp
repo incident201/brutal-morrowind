@@ -169,7 +169,7 @@ namespace Liquid
         std::array<osg::Vec4f, samples> sections;
         float front = 0, speed = 0;
         double arrival = 0;
-        bool build(const SurfacePatch& patch, const Decal& root);
+        bool build(const SurfacePatch& patch, const Decal& root, double now);
     };
 
     struct ProjectionStats

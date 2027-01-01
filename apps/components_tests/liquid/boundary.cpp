@@ -1474,6 +1474,64 @@ namespace
         EXPECT_EQ(view.decals()[1].wetting.spot.material, right.material);
     }
 
+    TEST(LiquidBoundary, ProjectionResumeKeepsLocalDryingTimesAfterRefill)
+    {
+        Course scene;
+        scene.face(0, 2, 0, -2);
+        for (bool fastFirst : { true, false })
+        {
+            Simulation s;
+            s.options.secondary = false;
+            Projection draw;
+            auto e = scene.spill(0, 0);
+            e.dryTime = fastFirst ? 1.6f : 10.f;
+            const auto update = [&](int n) {
+                for (int i = 0; i < n; ++i)
+                {
+                    s.beginFrame();
+                    tick(s, scene, .01f, &draw);
+                }
+            };
+            s.emit(e);
+            update(125);
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto before = s.patches().front().count;
+            ASSERT_GT(before, 5u);
+            const float original = e.dryTime;
+            e.dryTime = fastFirst ? 10.f : 1.6f;
+            s.emit(e);
+            update(280);
+            ASSERT_EQ(s.patches().size(), 1u);
+            const auto inspect = [&] {
+                unsigned old = 0;
+                for (const auto& d : draw.decals())
+                    if (d.wetting.index > 0 && d.wetting.index <= before)
+                    {
+                        ++old;
+                        EXPECT_FLOAT_EQ(d.wetting.spot.effectiveDryTime(), original);
+                    }
+                EXPECT_EQ(old, fastFirst ? 0u : before);
+            };
+            inspect();
+            const auto visible = draw.decals().size();
+            draw.resume(s);
+            update(8);
+            EXPECT_EQ(draw.decals().size(), visible);
+            inspect();
+            update(365);
+            if (!fastFirst)
+            {
+                ASSERT_EQ(s.patches().size(), 1u);
+                inspect();
+                EXPECT_NEAR(s.inventory().pools, 1000, .001);
+            }
+            update(440);
+            EXPECT_TRUE(draw.decals().empty());
+            EXPECT_TRUE(s.empty());
+            EXPECT_NEAR(s.counters().dried, 1000, .001);
+        }
+    }
+
     TEST(LiquidBoundary, SwitchingOffGlowReleasesAlreadyDryWater)
     {
         Course scene;

@@ -116,6 +116,20 @@ namespace Liquid
         return last;
     }
 
+    double SurfacePatch::lastExpiry(std::optional<Layer> layerOverride) const
+    {
+        double endTime = expires(layerOverride);
+        const bool extraLayer = layerOverride.value_or(layer) != Layer::None;
+        for (unsigned i = 0; i <= branches; ++i)
+        {
+            const auto& f = path(i);
+            endTime = std::max(endTime, f.trailDryAt);
+            if (extraLayer && f.count)
+                endTime = std::max(endTime, f.trail[f.count - 1].wetted + material->layerLife);
+        }
+        return endTime;
+    }
+
     bool SurfacePatch::draining() const
     {
         for (unsigned i = 0; i <= branches; ++i)
@@ -443,10 +457,13 @@ namespace Liquid
         p.distance += length;
         mCounters.transferred += moved;
         const double last = p.count > p.foldStart ? p.trail[p.count - 1].wetted : p.arrival;
-        p.trail[p.count++] = { next.point, next.normal, p.velocity, mTime, width, next.surface, next.receiver };
+        const float dryTime = pool.effectiveDryTime();
+        p.trail[p.count++]
+            = { next.point, next.normal, p.velocity, dryTime, mTime, width, next.surface, next.receiver };
+        p.trailDryAt = std::max(p.trailDryAt, mTime + dryTime);
         p.head = next;
         WetSpot spot{ next, pool.id, pool.emission, pool.material, pool.layer, pool.seed, last, mTime, moved, width };
-        spot.dryTime = pool.effectiveDryTime();
+        spot.dryTime = dryTime;
         mWettings.push_back({ spot, from, last, p.count, false, false, {}, p.branch });
         ++mCounters.flowSamples;
     }
@@ -708,8 +725,7 @@ namespace Liquid
         {
             mExpiryLayer = options.layerOverride;
             mNextDry = std::numeric_limits<double>::infinity();
-            const auto dry = [&](const WetSpot& p, double last) {
-                const double when = p.expires(mExpiryLayer) + (last - p.wetted);
+            const auto dry = [&](const WetSpot& p, double when) {
                 if (when > mTime)
                 {
                     mNextDry = std::min(mNextDry, when);
@@ -720,8 +736,8 @@ namespace Liquid
                 ++mRetired;
                 return true;
             };
-            std::erase_if(mPatches, [&](const SurfacePatch& p) { return dry(p, p.lastWet()); });
-            std::erase_if(mMarks, [&](const WetSpot& p) { return dry(p, p.wetted); });
+            std::erase_if(mPatches, [&](const SurfacePatch& p) { return dry(p, p.lastExpiry(mExpiryLayer)); });
+            std::erase_if(mMarks, [&](const WetSpot& p) { return dry(p, p.expires(mExpiryLayer)); });
         }
         // Fresh primary deposits take precedence over specks.
         for (bool small : { false, true })

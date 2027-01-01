@@ -788,7 +788,7 @@ namespace MWRender
                     continue;
                 const auto patches = sim.patches();
                 const auto it = std::ranges::find(patches, d.wetting.spot.id, &SurfacePatch::id);
-                if (it == patches.end() || !profile.build(*it, d))
+                if (it == patches.end() || !profile.build(*it, d, sim.time()))
                     continue;
                 const auto bytes = sizeof(profile.sections);
                 auto* row = profileData->data(0, profiles);

@@ -441,6 +441,9 @@ namespace Liquid
     struct FlowSample
     {
         Vec point, normal, velocity;
+        // A later refill may change the root's duration. An existing
+        // section keeps the lifetime it received when it was wetted.
+        float dryTime = 0;
         double wetted;
         float size;
         Surface surface = Surface::None;
@@ -492,6 +495,7 @@ namespace Liquid
         Crease crease;
         Outlet outlet;
         double arrival = 0;
+        double trailDryAt = 0;
         float share = 1;
         Vec heading;
         unsigned branch = 0;
@@ -522,6 +526,7 @@ namespace Liquid
         FlowPath& path(unsigned index) { return index ? *sides[index - 1] : static_cast<FlowPath&>(*this); }
         Wetting foldedSpot(bool refresh = false, unsigned index = 0) const;
         double lastWet() const;
+        double lastExpiry(std::optional<Layer> layerOverride) const;
         bool draining() const;
 
     private:
