@@ -41,18 +41,21 @@ namespace MWRender
             return (Id(static_cast<std::uint32_t>(ref.mContentFile)) << 32) | ref.mIndex;
         }
 
-        bool near(const osg::BoundingSphere& sphere, const osg::BoundingBox& box)
+        float distanceSquared(const Vec& point, const osg::BoundingBox& box)
         {
-            if (!sphere.valid())
-                return true;
             float distance2 = 0;
             for (int i = 0; i < 3; ++i)
             {
-                const float c = sphere.center()[i];
+                const float c = point[i];
                 const float d = c - std::clamp(c, box._min[i], box._max[i]);
                 distance2 += d * d;
             }
-            return distance2 <= sphere.radius2();
+            return distance2;
+        }
+
+        bool near(const osg::BoundingSphere& sphere, const osg::BoundingBox& box)
+        {
+            return !sphere.valid() || distanceSquared(sphere.center(), box) <= sphere.radius2();
         }
 
         // Transform directions relative to the part's translation. At the
@@ -183,12 +186,10 @@ namespace MWRender
         // Restrict the read-only search to cells along the bulk trajectory.
         // Only bulk sweeps and the explicit point-burst pick request it.
         ++costs.itemQueries;
-        const Vec margin = Vec(1, 1, 1) * (.35f * meter);
-        const osg::BoundingBox region(box._min - margin, box._max + margin);
-        mItemRegions[mItemRegionCount++] = region;
+        float margin = .35f * meter;
         constexpr float maxPivot = 2 * meter;
-        const Vec padding(maxPivot, maxPivot, maxPivot);
-        const osg::BoundingBox pivots(region._min - padding, region._max + padding);
+        const Vec padding = Vec(1, 1, 1) * (maxPivot + margin);
+        const osg::BoundingBox pivots(box._min - padding, box._max + padding);
         for (const auto* cell : world.getActiveCells())
         {
             if (cell->getCell()->isExterior())
@@ -207,8 +208,22 @@ namespace MWRender
                 if (!pivots.contains(data.getPosition().asVec3()) || !data.isEnabled() || !item.getClass().isItem(item))
                     return true;
                 const auto* node = data.getBaseNode();
-                if (!node || !node->getNodeMask() || !near(node->getBound(), region)
-                    || std::ranges::find(found(), item) != found().end())
+                if (!node || !node->getNodeMask())
+                    return true;
+                const auto& bounds = node->getBound();
+                const float distance2 = distanceSquared(bounds.center(), box);
+                if (bounds.valid() && distance2 > bounds.radius2())
+                {
+                    // The padding is only for reusing the search. Spending
+                    // mesh slots on it can hide the actual target on a shelf.
+                    // Expanding a box by h can approach an omitted sphere by
+                    // at most sqrt(3)*h, so half the gap is safe on all axes.
+                    const float reach = bounds.radius() + 2 * margin;
+                    if (distance2 < reach * reach)
+                        margin = .5f * (std::sqrt(distance2) - bounds.radius());
+                    return true;
+                }
+                if (std::ranges::find(found(), item) != found().end())
                     return true;
                 if (costs.itemCandidates == maxItems || mTargetCount == mTargets.size())
                 {
@@ -232,6 +247,13 @@ namespace MWRender
                 }
                 return true;
             });
+        }
+        // Round towards the query at large exterior coordinates.
+        auto& cached = mItemRegions[mItemRegionCount++];
+        for (int i = 0; i < 3; ++i)
+        {
+            cached._min[i] = std::nextafter(box._min[i] - margin, box._min[i]);
+            cached._max[i] = std::nextafter(box._max[i] + margin, box._max[i]);
         }
         return found();
     }
