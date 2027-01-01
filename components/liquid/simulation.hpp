@@ -714,6 +714,10 @@ namespace Liquid
         void impact(
             const Contact& contact, const Drop& parent, const Overhang* edge = nullptr, const Scene* scene = nullptr);
         void shed(const Contact& contact, const Drop& parent, float detail, float& remaining, bool coated = false);
+        bool launchLobe(const Contact& contact, const Drop& parent, unsigned index, float volume, const Vec& velocity,
+            Crown* sheet);
+        unsigned spillOver(
+            const Scene& scene, const Contact& contact, const Drop& parent, float& remaining, Crown* sheet);
         unsigned spreadBulk(const Contact& contact, const Drop& parent, float approach, const Vec& tangent,
             float& remaining, Crown* sheet);
         bool coat(const Scene& scene, const Contact& contact, const Drop& parent, float& remaining);

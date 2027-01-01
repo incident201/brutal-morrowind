@@ -201,6 +201,83 @@ namespace
         }
     }
 
+    TEST(LiquidImpact, DeepSpillsLeaveANarrowLidWithoutCreatingWater)
+    {
+        struct Lid final : Scene
+        {
+            Surface type = Surface::Prop;
+            bool adjoining = false;
+            bool active(const Vec&) const override { return true; }
+            std::optional<SupportPose> supportPose(const Hit&) const override { return SupportPose{}; }
+            Hit cast(const Vec& a, const Vec& b, float r, bool) const override
+            {
+                if (b.z() >= a.z())
+                    return {};
+                const Vec up(0, 0, 1);
+                const auto point = [&](float z) {
+                    const float t = (a.z() - r - z) / (a.z() - b.z());
+                    return a + (b - a) * t - up * r;
+                };
+                if (a.z() >= r && b.z() <= r)
+                {
+                    const auto p = point(0);
+                    if (std::max(std::abs(p.x()), std::abs(p.y())) <= .45f * meter)
+                        return { type, p, up, 1 };
+                    if (adjoining)
+                        return { Surface::Static, p, up, 2 };
+                }
+                if (a.z() >= r - meter && b.z() <= r - meter)
+                    return { Surface::Terrain, point(-meter), up };
+                return {};
+            }
+        } scene;
+        auto material = std::make_shared<Material>();
+        material->breakup = 0;
+        for (auto type : { Surface::Static, Surface::Prop })
+            for (float ml : { 50'000.f, 200'000.f, 1'000'000.f })
+                for (int hz : { 15, 60 })
+                    for (int mode : { 0, 1, 2 })
+                    {
+                        SCOPED_TRACE(int(type));
+                        SCOPED_TRACE(ml);
+                        SCOPED_TRACE(hz);
+                        SCOPED_TRACE(mode);
+                        scene.type = type;
+                        scene.adjoining = mode == 2;
+                        Simulation s;
+                        s.options.quality = Quality::High;
+                        Emission e{ { 0, 0, 2 * meter }, {}, ml, material, 407 };
+                        if (mode == 1)
+                        {
+                            // A fast, grazing throw starts just above the top.
+                            e.position = { -.15f * meter, 0, radius(ml) + .01f * meter };
+                            e.velocity = { 10 * meter, 0, -.75f * meter };
+                        }
+                        e.dryTime = 27;
+                        ASSERT_NE(s.emit(e), 0);
+                        for (int frame = 0; frame < 3 * hz; ++frame)
+                        {
+                            s.beginFrame();
+                            s.advance(scene, 1.f / hz);
+                            const auto& c = s.counters();
+                            ASSERT_LE(c.support, Limits::supportRays);
+                            ASSERT_LE(c.rays, Limits::rays);
+                            ASSERT_NEAR(s.inventory().total() + c.dried + c.dispersed, ml, .005);
+                            for (const auto& d : s.drops())
+                                EXPECT_FLOAT_EQ(d.effectiveDryTime(), 27);
+                        }
+                        double below = 0;
+                        for (const auto& p : s.patches())
+                            if (p.surface == Surface::Terrain)
+                                below += p.volume;
+                        if (scene.adjoining)
+                            EXPECT_EQ(below, 0);
+                        else
+                            EXPECT_GT(below, .6 * ml);
+                        EXPECT_GT(s.inventory().surface(), .95 * ml);
+                    }
+    }
+
     TEST(LiquidImpact, BulkSpillCarriesWaterDownhillWithoutDuplicatingTheDeposit)
     {
         struct Ground final : Scene

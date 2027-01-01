@@ -543,6 +543,129 @@ namespace Liquid
         }
     }
 
+    bool Simulation::launchLobe(
+        const Contact& c, const Drop& parent, unsigned index, float volume, const Vec& velocity, Crown* sheet)
+    {
+        Emission e;
+        e.volume = volume;
+        e.position = c.point + c.normal * (radius(volume) + .001f * meter);
+        e.velocity = velocity + c.surfaceVelocity;
+        e.material = parent.material;
+        e.layer = parent.layer;
+        e.dryTime = parent.effectiveDryTime();
+        e.seed = mix(parent.seed + index + 109);
+        // Keep the new portion in the ordinary sweep and child budgets.
+        // This is a terminal part of the sheet, so it cannot start another fan.
+        auto* d = add(e, c.emission, Kind::Drip, Limits::generations);
+        if (!d)
+            return false;
+        d->age = parent.age;
+        if (sheet)
+        {
+            sheet->lobes[sheet->lobeCount++] = { d->id, c.point };
+            const float g = Constants::GravityUnits * parent.material->gravity;
+            const float flight = 2 * (velocity * c.normal) / std::max(1.f, c.normal.z() * g);
+            sheet->life = std::max(sheet->life, std::clamp(flight + .075f, .34f, .5f));
+        }
+        if (options.deformation)
+        {
+            d->pull = parent.material->deformation * Random{ e.seed }.between(.92f, 1.53f);
+            d->stretch = 1 + d->pull;
+            d->pullTime = .52f;
+        }
+        return true;
+    }
+
+    unsigned Simulation::spillOver(
+        const Scene& scene, const Contact& c, const Drop& parent, float& remaining, Crown* sheet)
+    {
+        const auto& m = *parent.material;
+        const float capacity = filmCapacity(m);
+        if (!parent.id || c.volume <= capacity || c.normal.z() < .9f || m.gravity <= 0 || !options.collision
+            || (parent.kind != Kind::Blob && !parent.largeDrip()))
+            return 0;
+
+        // A deep landing can exceed the whole lid, even if the centre of
+        // the incident volume is supported. Estimate the unsupported area
+        // in eight sectors. Adjacent level receivers close a seam.
+        constexpr unsigned sectors = Limits::lobes;
+        const unsigned available = std::min(Limits::supportRays - mCounters.support, Limits::rays - mCounters.rays);
+        if (available < 2 * sectors)
+            return 0;
+        const unsigned probes = std::min(5u, available / sectors);
+        Contact support = c;
+        if (c.normal.z() < .999f && available > probes * sectors)
+        {
+            // A glancing sweep against the lip can return the separation
+            // normal of the rim. Use the actual face for the outgoing arcs.
+            const Vec z(0, 0, .05f * meter);
+            const auto face = supportRay(scene, c.point + z, c.point - z);
+            if (face.surface == c.surface && face.receiver == c.receiver && face.normal.z() > .98f)
+                support.normal = face.normal;
+        }
+        const Vec& n = support.normal;
+        const float reach = filmRadiusMetres * meter * std::sqrt(c.volume / capacity);
+        const Vec side = perpendicular(n), up = n ^ side;
+        const Vec tangent = c.velocity - n * (n * c.velocity);
+        const float gravity = Constants::GravityUnits * m.gravity * n.z();
+        const Vec bias = tangent * (1.f / std::max(4 * meter, -c.velocity * n));
+        Random rng{ mix(parent.seed ^ 0x4017fc2bu) };
+        const float phase = rng.unit() * circle;
+        unsigned launched = 0;
+        for (unsigned i = 0; i < sectors; ++i)
+        {
+            Vec dir = radial(side, up, phase + (i + rng.between(-.15f, .15f)) * (circle / sectors)) + bias;
+            dir.normalize();
+            const auto open = [&](float distance) {
+                const Vec p = c.point + dir * distance;
+                const Vec height = n * (.09f * meter);
+                return scene.active(p) && supportRay(scene, p + height, p - height).surface == Surface::None;
+            };
+            // Find the first gap before refining it. A distant table at
+            // the same height must not make a narrow lid appear continuous.
+            float lo = 0, hi = reach;
+            bool found = false;
+            for (unsigned j = 0; j < probes; ++j)
+            {
+                float next = reach;
+                if (found)
+                    next = .5f * (lo + hi);
+                else if (j + 1 < probes)
+                    next = std::min(reach, std::max(filmRadiusMetres * meter, 2.f * lo));
+                if (open(next))
+                {
+                    hi = next;
+                    found = true;
+                }
+                else
+                {
+                    lo = next;
+                    if (next == reach)
+                        break;
+                }
+            }
+            if (!found)
+                continue;
+            const float fraction = (lo + hi) * .5f / reach;
+            const float retained = std::max(capacity, c.volume * fraction * fraction);
+            const Portion part(remaining, (c.volume - retained) / sectors);
+            if (part.taken < 20)
+                continue;
+            // Leave from the actual impact. The entire crossing of the
+            // lid is swept, including any intervening wall or higher step.
+            const float path = hi + radius(part.taken) + .025f * meter;
+            const float slide = std::max(0.f, tangent * dir);
+            const float speed = std::max(
+                1.24f * std::sqrt(gravity * path), std::min(9.f * meter, .53f * slide - .38f * (n * c.velocity)));
+            const float lift = .55f * gravity * path / speed;
+            if (!launchLobe(support, parent, launched, part.taken, dir * speed + n * lift, sheet))
+                break;
+            remaining = part.remaining;
+            ++launched;
+        }
+        return launched;
+    }
+
     unsigned Simulation::spreadBulk(
         const Contact& c, const Drop& parent, float approach, const Vec& tangent, float& remaining, Crown* sheet)
     {
@@ -569,10 +692,7 @@ namespace Liquid
             const Portion part(remaining, amount);
             const float angle = phase + (i + rng.between(-.26f, .26f)) * (circle / count);
             const Vec outward = radial(side, up, angle);
-            Emission e;
-            e.volume = part.taken;
-            const float size = radius(e.volume);
-            e.position = c.point + c.normal * (size + .001f * meter);
+            const float size = radius(part.taken);
             const float slide = rng.between(.65f, .87f);
             const float spread = speed * rng.between(.40f, .62f);
             // Contact happens at the tip. Account for some of the head
@@ -583,31 +703,11 @@ namespace Liquid
             const float pressure = std::min(.12f * speed * speed, .33f * gravity * head);
             const float launch = speed * rng.between(.18f, .25f);
             const float lift = std::sqrt(launch * launch + pressure);
-            e.velocity = tangent * slide + outward * spread + c.normal * lift;
-            e.material = parent.material;
-            e.layer = parent.layer;
-            e.dryTime = parent.effectiveDryTime();
-            e.seed = mix(parent.seed + i + 109);
-            // These are terminal lobes of the original sheet. Reuse the
-            // large-drip sweep and do not spawn another fan on landing.
-            auto* d = add(e, c.emission, Kind::Drip, Limits::generations);
-            if (!d)
+            const Vec velocity = tangent * slide + outward * spread + c.normal * lift;
+            if (!launchLobe(c, parent, i, part.taken, velocity, sheet))
                 return i;
             remaining = part.remaining;
             mobile -= part.taken;
-            d->age = parent.age;
-            if (sheet)
-            {
-                sheet->lobes[sheet->lobeCount++] = { d->id, c.point };
-                const float flight = 2 * lift / std::max(1.f, c.normal.z() * gravity);
-                sheet->life = std::max(sheet->life, std::clamp(flight + .075f, .34f, .5f));
-            }
-            if (options.deformation)
-            {
-                d->pull = m.deformation * Random{ e.seed }.between(.92f, 1.53f);
-                d->stretch = 1 + d->pull;
-                d->pullTime = .52f;
-            }
         }
         return count;
     }
@@ -726,7 +826,11 @@ namespace Liquid
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : water ? energy * .18f : energy * (1.f - .5f * m.adhesion) * .67f;
-            const unsigned bulk = fixed && !edge ? spreadBulk(c, parent, approach, tangent, remaining, sheet) : 0;
+            unsigned bulk = 0;
+            if (scene && (c.surface == Surface::Static || support) && c.volume > filmCapacity(m))
+                bulk = spillOver(*scene, c, parent, remaining, sheet);
+            if (!bulk && fixed && !edge)
+                bulk = spreadBulk(c, parent, approach, tangent, remaining, sheet);
             const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0) - bulk;
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
