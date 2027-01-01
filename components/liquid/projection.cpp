@@ -74,6 +74,15 @@ namespace Liquid
         }
     }
 
+    float terrainStretch(const Vec& offset, const Vec& normal)
+    {
+        const float dz = offset * normal;
+        if (std::abs(dz) < .01f)
+            return 1;
+        const float length2 = offset.length2();
+        return std::sqrt(length2 / std::max(1.e-6f, length2 - dz * dz));
+    }
+
     bool FlowProfile::build(const SurfacePatch& patch, const Decal& root, double now)
     {
         if (!root.pool() || patch.fold.surface != Surface::None || root.drainage < .65f || !patch.count
@@ -600,7 +609,9 @@ namespace Liquid
         const auto contact = skin.value_or(osg::Vec3d(centre));
         std::array<unsigned, Limits::projectTriangles> owners;
         unsigned part = 0;
-        const float reach2 = (scale + halfLength) * (scale + halfLength) + scale * scale + 4;
+        const bool terrainPool = spot.surface == Surface::Terrain && !e.index && !e.small;
+        const float reach2
+            = terrainPool ? scale * scale + 4 : (scale + halfLength) * (scale + halfLength) + scale * scale + 4;
         for (const auto& t : area.triangles)
         {
             if (part < area.neighbours.size() && area.neighbours[part].receiver
@@ -680,9 +691,12 @@ namespace Liquid
         // A sphere on a lip can see both the top and the end face at
         // zero distance. Prefer the verified skin over triangle order.
         // Without that evidence keep the nearest face as an occluder.
+        // LAND is a continuous height field. A shallow clipping box slices
+        // straight across the wetted area at a ridge. Follow its connected
+        // triangles and bound the footprint by 3D distance instead.
+        const float depth = terrainPool ? scale : std::clamp(scale * .33f, .4f, 4.f);
         const auto clip = Projector::project(mPositions, mTriangles, contact, spot.normal, tangent, extent * 2,
-            scale * 2, std::clamp(scale * .33f, .4f, 4.f), 2.5, false, planes, &scratch,
-            skin ? minAlignment : Projector::defaultSeedAlignment);
+            scale * 2, depth, 2.5, false, planes, &scratch, skin ? minAlignment : Projector::defaultSeedAlignment);
         const double offset = clip.vertices.empty() ? clip.distance : (clip.point - osg::Vec3d(centre)).length();
         auto& sample = mSamples[mSampleCount++];
         sample = { spot.emission, spot.id, e.index, spot, area.type, unsigned(area.triangles.size()),
@@ -719,7 +733,9 @@ namespace Liquid
             if (reverse)
                 n = -n;
             const Vec p = a + (b - a) * v.weights.y() + (c - a) * v.weights.z() + clip.normal * double(lift);
-            const auto uv = osg::Vec2f((2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale) - offsetUV;
+            auto uv = osg::Vec2f((2 * v.uv.x() - 1) * extent, (2 * v.uv.y() - 1) * scale) - offsetUV;
+            if (terrainPool)
+                uv *= terrainStretch(p - Vec(clip.point + clip.normal * double(lift)) - shift, Vec(clip.normal));
             const auto existing = std::find_if(mVertices.begin() + first, mVertices.end(), [&](const DecalVertex& d) {
                 return (d.uv - uv).length2() < 1.e-8f && (d.position - p).length2() < 1.e-6f
                     && d.normal * Vec(n) > .82f * d.normal.length();

@@ -68,18 +68,20 @@ namespace Liquid
     void collectTerrain(Area& area, float spacing, Sample sample)
     {
         area.type = Area::Type::Terrain;
-        if (!(spacing > 0) || !(area.reach > 0) || area.reach > spacing)
+        // A deep spill can reach the second LAND interval. Still sample
+        // only the rectangle touched by this request, up to 6 x 6 heights.
+        if (!(spacing > 0) || !(area.reach > 0) || area.reach > 2 * spacing)
             return;
         const auto& p = area.hit.point;
         const int x0 = std::floor((p.x() - area.reach) / spacing);
         const int y0 = std::floor((p.y() - area.reach) / spacing);
         const int width = 1 + int(std::ceil((p.x() + area.reach) / spacing)) - x0;
         const int height = 1 + int(std::ceil((p.y() + area.reach) / spacing)) - y0;
-        if (width < 2 || width > 4 || height < 2 || height > 4)
+        if (width < 2 || width > 6 || height < 2 || height > 6)
             return;
 
-        std::array<Vec, 16> vertices;
-        std::array<bool, 16> valid{};
+        std::array<Vec, 36> vertices;
+        std::array<bool, 36> valid{};
         for (int j = 0; j < height; ++j)
             for (int i = 0; i < width; ++i)
             {
@@ -96,6 +98,10 @@ namespace Liquid
                 area.add({ vertices[a], vertices[b], vertices[c] });
         });
     }
+
+    // Scale a tangent-plane offset to the distance to the actual land
+    // vertex. Both the film and its neighbours need this same mapping.
+    float terrainStretch(const Vec& offset, const Vec& normal);
 
     struct ProjectionSample
     {

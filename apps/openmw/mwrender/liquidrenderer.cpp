@@ -903,13 +903,15 @@ namespace MWRender
             // Subtract the origin on the CPU to retain precision far from (0,0).
             struct Cover
             {
-                Vec origin, x, y;
+                Vec origin, x, y, terrainNormal;
                 float phase = 0, start = 0, wetted = 0, drainage = 0;
                 osg::Vec4f at(const Vec& point) const
                 {
                     if (phase == 0)
                         return {};
-                    const Vec v = point - origin;
+                    Vec v = point - origin;
+                    if (terrainNormal.z() != 0)
+                        v *= terrainStretch(v, terrainNormal);
                     return { v * x, v * y, phase, wetted };
                 }
             };
@@ -944,8 +946,8 @@ namespace MWRender
                     const float sign = !decal.pool() || index > i ? 1.f : -1.f;
                     const Vec x = d.axis / d.majorRadius();
                     const Vec y = (d.normal ^ d.axis) / d.minorRadius();
-                    return { d.centre, x, y, sign * (d.phase() + 1.f), float(d.wetting.start),
-                        float(d.wetting.spot.wetted), d.drainage };
+                    return { d.centre, x, y, d.wetting.spot.surface == Surface::Terrain ? d.normal : Vec{},
+                        sign * (d.phase() + 1.f), float(d.wetting.start), float(d.wetting.spot.wetted), d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
                 const float phase = decal.phase();

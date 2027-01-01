@@ -365,6 +365,61 @@ namespace
         EXPECT_EQ(p.stats().queued, 0);
     }
 
+    TEST(LiquidDecals, LargeSpillFollowsARidgeAndKeepsTheGridBounded)
+    {
+        struct Ridge final : Receiver
+        {
+            unsigned samples = 0;
+            Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+            {
+                if (from.z() > 0 && to.z() <= size)
+                    return { Surface::Terrain, { from.x(), from.y(), 0 }, { 0, 0, 1 } };
+                return {};
+            }
+            void collect(Area& area) override
+            {
+                ++calls;
+                collectTerrain(area, 128, [&](const Vec& p) -> std::optional<float> {
+                    ++samples;
+                    return std::min(0.f, p.x()) * .72f;
+                });
+            }
+        };
+        for (const float volume : { 10000.f, 50000.f })
+        {
+            SCOPED_TRACE(volume);
+            Ridge ridge;
+            Simulation s;
+            Projection p;
+            s.options.secondary = false;
+            auto material = std::make_shared<Material>();
+            material->breakup = 0;
+            auto e = ridge.burst();
+            e.shape = Shape::Blob;
+            e.volume = volume;
+            e.material = material;
+            e.position = { 12, 49, .6f * meter };
+            e.velocity.z() = -4 * meter;
+            ASSERT_TRUE(s.emit(e));
+            s.advance(ridge, .13f);
+            p.update(s, ridge);
+            ASSERT_EQ(p.decals().size(), 1);
+            const auto& d = p.decals().front();
+            EXPECT_GT(d.radius(), .92f * meter * std::sqrt(volume / 50000));
+            float left = 0;
+            for (const auto& v : p.vertices())
+            {
+                left = std::min(left, v.position.x());
+                EXPECT_NEAR(v.position.z(), std::min(0.f, v.position.x()) * .72f + .075f, .002f);
+                EXPECT_NEAR(v.uv.length(), (v.position - d.centre).length(), .01f);
+            }
+            EXPECT_LT(left, -.55f * d.radius());
+            EXPECT_LE(ridge.samples, 36u);
+            EXPECT_EQ(p.stats().triangleLimit, 0);
+            EXPECT_EQ(p.stats().vertexLimit, 0);
+        }
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;
