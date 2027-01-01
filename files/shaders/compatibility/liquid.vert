@@ -145,7 +145,9 @@ void main()
     if (liquidMaterial.w < -1.5)
     {
         viewPos = mat3(gl_ModelViewMatrix) * gl_Vertex.xyz;
-        viewPos *= 1.0 - min(0.00055, 0.075 / max(1.0, -viewPos.z));
+        // Cover the rounding error of the separately batched skin in
+        // distant cells. Limit the depth bias to 2 mm at any distance.
+        viewPos *= 1.0 - min(0.0011, 0.14 / max(1.0, -viewPos.z));
     }
 #endif
 #elif @liquidPass == 4
