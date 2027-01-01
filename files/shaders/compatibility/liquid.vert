@@ -169,6 +169,9 @@ void main()
         normalZ += dot(across, lateral) * bulge * low / h;
         normal = across + plane * (normalZ / max(0.012, k * (2.0 - k)));
         shapeUv.y *= rest;
+        // The highlight passes to the film instead of stretching across
+        // the flattened contact disk as a bright vertical stripe.
+        optics.x *= 1.0 - 0.68 * smoothstep(0.39, 0.86, press);
     }
     viewNormal = gl_NormalMatrix * normal;
     vec3 world = liquidOffset.xyz + p * liquidOffset.w;

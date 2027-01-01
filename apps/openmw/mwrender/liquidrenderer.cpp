@@ -423,8 +423,13 @@ namespace MWRender
             // On open water the sheet rises from a hollow rim. Keep the
             // centre clear so the receiver's waves remain visible through it.
             const float root = c.water ? .42f + .18f * t : .018f + (.64f - .16f * m.viscosity) * t * t;
+            // Once the descending body has flattened, the moving crest
+            // belongs to the terrain film. Do not leave a second flat disc.
+            const float settling = std::clamp((t - .30f) / .40f, 0.f, 1.f);
             const float fade = std::min(1.f, (1.f - t) * 3.f) * std::min(1.f, 3 * feed)
-                * (1.f - carried * std::clamp((t - .48f) * 2.3f, 0.f, 1.f));
+                * (1.f - carried * settling * settling * (3 - 2 * settling));
+            if (fade <= .001f)
+                return;
             const float thickness = c.size * (1.f - t) * (.1f + .57f * fill);
             Vec drift = c.drift * (age * (1.f - .42f * t));
             // At grazing incidence keep the attached edge from folding back
@@ -435,7 +440,8 @@ namespace MWRender
             std::array<std::array<Vec, crownRings>, petals> sheet;
             for (unsigned j = 0; j < petals; ++j)
                 heights[j] = float(mix(c.seed + j) & 1023) / 1023.f;
-            const std::array<float, crownRings> alpha{ 0.f, .27f + .41f * fill, .60f, 1.f, 0.f };
+            const std::array<float, crownRings> alpha{ 0.f, .27f + .41f * fill - .18f * carried, .60f - .22f * carried,
+                1.f, 0.f };
             for (unsigned j = 0; j < petals; ++j)
             {
                 const float angle = j * (2 * pi / petals) + offset;
