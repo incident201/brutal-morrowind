@@ -517,6 +517,11 @@ void main()
     if (course.x > 0.0 && !trail)
         channel = joinChannel(area, fresh, glow);
     float d = area.x, aa = area.y, coverage = area.z;
+    // A flat stain can cover a small part of a large clipped receiver.
+    // Once the true outline is known, stop before evaluating neighbours
+    // and relief. Leave a full derivative halo at the antialiased edge.
+    if (!trail && drainage.x == 0.0 && course.x == 0.0 && aa < 0.25 && d > 1.07 + 3.0 * aa)
+        discard;
     if (trail)
     {
         float shoulder = 1.0 - smoothstep(0.07, 1.05, d);
@@ -651,29 +656,33 @@ void main()
     // A spreading pool instead distributes its volume over the wetted area.
     float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
     float depth = trail ? min(0.42, 0.11 * width * reach) : abs(runoff.x) * min(3.0, 1.0 / (reach * reach));
-    float envelope = trail ? 1.0 : smoothstep(-0.74, 0.62, uv.x);
-    float retained = (0.50 + 0.26 * drainage.w) * (0.53 + 0.47 * envelope);
-    float film = mix(retained, 0.88, fresh) + 0.05 * pooling;
     float centre = 1.0 - smoothstep(0.32, 1.0, d);
     float thickness = 0.82 + 0.15 * wave;
     if (trail)
         thickness += 0.19 * pooling - 0.12 * (1.0 - pooling) * (0.5 - wave);
-    else
-    {
-        // The advancing downhill part of a fan is deeper. A broad fold
-        // trails behind it and relaxes as the mobile volume leaves.
-        float across = uv.y + 0.057 * sin(4.0 * uv.x + phase);
-        float fold = uv.x + 0.23 * across + 0.14 * sin(6.7 * across + phase);
-        float bulge = 1.0 - smoothstep(0.0, 0.29, abs(fold - 0.34));
-        float acrossBank = across + 0.32 * cos(phase) - 0.095 * sin(5.4 * uv.x + phase);
-        float bank = 1.0 - smoothstep(0.0, 0.24, abs(acrossBank));
-        float shoulder = uv.x + 0.24 - 0.14 * cos(5.7 * across + phase) + 0.17 * across;
-        float back = 1.0 - smoothstep(0.0, 0.28, abs(shoulder));
-        float ridge = bulge * (0.18 + 0.15 * fresh) + bank * (0.13 + 0.10 * envelope) + back * 0.18;
-        film += ridge * (1.0 - smoothstep(0.46, 0.90, d)) + 0.17 * channel;
-    }
     thickness *= 0.38 + 0.62 * centre;
-    thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
+    // The fold profile is used only on a draining surface.
+    if (slope > 0.0)
+    {
+        float envelope = trail ? 1.0 : smoothstep(-0.74, 0.62, uv.x);
+        float retained = (0.50 + 0.26 * drainage.w) * (0.53 + 0.47 * envelope);
+        float film = mix(retained, 0.88, fresh) + 0.05 * pooling;
+        if (!trail)
+        {
+            // The advancing downhill part of a fan is deeper. A broad fold
+            // trails behind it and relaxes as the mobile volume leaves.
+            float across = uv.y + 0.057 * sin(4.0 * uv.x + phase);
+            float fold = uv.x + 0.23 * across + 0.14 * sin(6.7 * across + phase);
+            float bulge = 1.0 - smoothstep(0.0, 0.29, abs(fold - 0.34));
+            float acrossBank = across + 0.32 * cos(phase) - 0.095 * sin(5.4 * uv.x + phase);
+            float bank = 1.0 - smoothstep(0.0, 0.24, abs(acrossBank));
+            float shoulder = uv.x + 0.24 - 0.14 * cos(5.7 * across + phase) + 0.17 * across;
+            float back = 1.0 - smoothstep(0.0, 0.28, abs(shoulder));
+            float ridge = bulge * (0.18 + 0.15 * fresh) + bank * (0.13 + 0.10 * envelope) + back * 0.18;
+            film += ridge * (1.0 - smoothstep(0.46, 0.90, d)) + 0.17 * channel;
+        }
+        thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
+    }
     float height = depth * moisture * thickness * (1.0 - smoothstep(0.78, 1.03, d));
     // The usual film relief is very shallow and uses amplified normals.
     // Use the physical slope of the advancing wave without that gain.
