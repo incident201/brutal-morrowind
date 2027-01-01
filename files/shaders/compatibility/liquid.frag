@@ -192,7 +192,7 @@ vec3 edge(float d)
 
 // Keep a translucent wet footprint after mobile volume drains out of it.
 // The same function supplies the masks for overlapping stamps.
-vec3 pool(vec2 uv, float phase, float flow)
+vec3 pool(vec2 uv, float phase, float flow, float travel)
 {
     vec2 axis = vec2(cos(phase), sin(phase));
     if (flow == 0.0)
@@ -202,6 +202,10 @@ vec3 pool(vec2 uv, float phase, float flow)
     float thin = 1.0 - drainage.w;
     float pinch = smoothstep(-0.06, 0.90, uv.x);
     vec2 p = uv;
+    // A broad fan drains toward +x. Restrict its uphill reach while
+    // leaving a thin residue at the original crest.
+    float bias = 0.34 * flow * smoothstep(0.15, 2.0, travel);
+    p.x = (p.x - bias) / (1.0 - bias);
     p.y += flow * (0.055 * sin(4.7 * uv.x + phase) + 0.046 * axis.x);
     p.x -= flow * (0.08 + 0.12 * thin + 0.13 * axis.y * uv.y
         + 0.097 * sin(8.7 * uv.y + phase) + 0.046 * cos(15.1 * uv.y + phase));
@@ -243,8 +247,9 @@ float coverAlpha(vec4 other, float flow, bool lip, inout float rim)
 {
     if (other.z == 0.0)
         return 0.0;
-    float phase = abs(other.z) - 1.0;
-    vec3 sampleFilm = pool(other.xy, phase, flow);
+    float travel = floor(abs(other.z) / 8.0) / 32.0;
+    float phase = mod(abs(other.z), 8.0) - 1.0;
+    vec3 sampleFilm = pool(other.xy, phase, flow, travel);
     if (lip)
         overLip(sampleFilm, phase);
     rim *= mix(1.0, smoothstep(0.89, 1.08, sampleFilm.x), min(1.0, other.w * 5.0));
@@ -429,7 +434,8 @@ void main()
         reach = mix(stem, 0.94, pooling) * mix(wetState.w, 1.0, along);
         uv.y += runoff.z * channelOffset(path);
     }
-    vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x);
+    float travel = floor(32.0 * max(0.0, footprint.y - 0.45) + 0.5) / 32.0;
+    vec3 area = trail ? edge(length(uv) / reach) : pool(uv / reach, phase, drainage.x, travel);
     if (course.x < 0.0 && !trail)
         slope = overLip(area, phase);
     float channel = 0.0;
@@ -490,6 +496,26 @@ void main()
     float radius = length(uv);
     vec3 radial = (T * uv.x + B * uv.y) / max(radius, 0.001);
     float crest = 0.0;
+    float frontHeight = 0.0;
+    if (!trail && travel > 0.0 && reach < 1.0)
+    {
+        // Continue the collapsing 3D sheet across the actual receiver.
+        // The leading ridge and its wake travel WITH the uneven contact
+        // line. Both thin out as the front slows down.
+        float advance = smoothstep(0.0, 0.48, travel) * (1.0 - smoothstep(0.63, 1.0, reach));
+        float behind = (1.0 - d) * reach * footprint.y;
+        float wake = 0.0;
+        if (behind > 0.0 && behind < 0.85)
+        {
+            float curl = 0.5 + 0.5 * sin(13.0 * uv.x + 7.0 * uv.y + phase + 1.8 * wave - 5.0 * footprint.z);
+            float x = behind / (0.19 + 0.14 * curl);
+            float rise = smoothstep(0.0, 0.42, x) * (1.0 - smoothstep(0.42, 1.5, x));
+            wake = sin(4.0 * x + 2.2 * wave) * smoothstep(0.5, 1.3, x) * (1.0 - smoothstep(1.3, 2.5, x));
+            float strength = advance * (0.18 + 0.82 * curl) * (1.0 - 0.57 * drainage.w);
+            frontHeight = strength * (1.85 * rise + 0.16 * wake);
+            crest = strength * (0.78 * rise * (1.0 - 1.3 * smoothstep(0.32, 1.02, x)) + 0.14 * wake);
+        }
+    }
     if (!trail && footprint.w > 0.0)
     {
         float distance = radius * footprint.y;
@@ -498,7 +524,7 @@ void main()
             + 0.48 * sin(109.0 * distance - 31.0 * t - 0.9 * wave + 2.4 * uv.x);
         float atten = smoothstep(0.0, 0.028, distance) * (1.0 - smoothstep(0.075, 0.34, distance));
         float breakup = 0.64 + 0.34 * sin(uv.y * 8.0 + 1.6 * wave + t * 5.0);
-        crest = slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
+        crest += slope * footprint.w * atten * breakup * (1.0 - smoothstep(0.72, 1.0, d));
     }
     // The projected UV metric gives the current channel width in world units.
     // A spreading pool instead distributes its volume over the wetted area.
@@ -528,11 +554,15 @@ void main()
     thickness *= 0.38 + 0.62 * centre;
     thickness = mix(thickness, film * (0.75 + 0.25 * centre), slope);
     float height = depth * moisture * thickness * (1.0 - smoothstep(0.78, 1.03, d));
+    // The usual film relief is very shallow and uses amplified normals.
+    // Use the physical slope of the advancing wave without that gain.
+    float relief = height + frontHeight * moisture / 7.5;
+    height = max(0.0, height + frontHeight * moisture);
     // Reconstruct the slope of that same height field on the actual
     // receiving triangle. The reflected and transmitted rays share a normal.
     vec3 u = cross(dp2, plane), v = cross(plane, dp1);
     float areaScale = dot(dp1, u);
-    vec3 grad = (dFdx(height) * u + dFdy(height) * v) * sign(areaScale) / max(1.e-10, abs(areaScale));
+    vec3 grad = (dFdx(relief) * u + dFdy(relief) * v) * sign(areaScale) / max(1.e-10, abs(areaScale));
     if (opacity < 0.002)
         discard;
     float lip = rim * (0.24 + 0.12 * wave) * (1.0 - grade);

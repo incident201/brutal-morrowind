@@ -395,7 +395,7 @@ namespace MWRender
             // Portions still in flight after it tears regain their own mesh.
             std::array<Vec, Limits::lobes> front;
             Vec centre;
-            const float carried = c.lobeCount ? std::clamp((age - .032f) / .084f, 0.f, 1.f) : 0.f;
+            const float carried = c.lobeCount ? std::clamp(age / std::max(.10f, c.collapse), 0.f, 1.f) : 0.f;
             for (unsigned i = 0; i < c.lobeCount; ++i)
             {
                 const auto& lobe = c.lobes[i];
@@ -423,7 +423,8 @@ namespace MWRender
             // On open water the sheet rises from a hollow rim. Keep the
             // centre clear so the receiver's waves remain visible through it.
             const float root = c.water ? .42f + .18f * t : .018f + (.64f - .16f * m.viscosity) * t * t;
-            const float fade = std::min(1.f, (1.f - t) * 3.f) * std::min(1.f, 3 * feed);
+            const float fade = std::min(1.f, (1.f - t) * 3.f) * std::min(1.f, 3 * feed)
+                * (1.f - carried * std::clamp((t - .48f) * 2.3f, 0.f, 1.f));
             const float thickness = c.size * (1.f - t) * (.1f + .57f * fill);
             Vec drift = c.drift * (age * (1.f - .42f * t));
             // At grazing incidence keep the attached edge from folding back
@@ -465,6 +466,10 @@ namespace MWRender
                             raised = p * c.normal;
                         }
                     }
+                    // The ballistic tips can return to the ground before
+                    // the compressed body has finished feeding the rim.
+                    // Pass that rim outwards into the projected wave.
+                    width = std::max(width, c.size * (1.1f + 1.65f * t));
                     const Vec target = centre + radial * (width * (.87f + .22f * noise + .12f * crest));
                     reach += (target - reach) * carried;
                     height = std::lerp(lift, std::max(0.f, raised) * (.58f + .57f * crest) + .18f * lift, carried);

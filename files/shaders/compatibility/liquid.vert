@@ -57,11 +57,14 @@ vec3 filmState(float age, float layer)
 
 float extent(float start, float travel)
 {
-    // Broad spills take time to reach the edge of their final footprint.
-    // Keep the initial contact disk close to the incident blob's radius.
-    float initial = 0.23 / (1.0 + 0.16 * travel);
-    float duration = 0.135 + 0.49 * liquidFilm.z + 0.27 * travel;
-    return mix(initial, 1.0, smoothstep(0.0, duration, liquidTime - start));
+    // At first contact the falling body is still carrying the volume.
+    // Accelerate the edge while it flattens, then let the wave run out
+    // of momentum. Small spots retain their short capillary expansion.
+    float duration = 0.135 + 0.49 * liquidFilm.z + 0.21 * travel;
+    float t = clamp((liquidTime - start) / duration, 0.0, 1.0);
+    float thin = 0.23 + 0.77 * smoothstep(0.0, 1.0, t);
+    float surge = 0.035 + 0.965 * t * (1.55 - t * (0.10 + 0.45 * t));
+    return mix(thin, surge, smoothstep(0.0, 0.55, travel));
 }
 
 float coverTravel(float phase)
@@ -79,8 +82,7 @@ vec4 cover(vec4 sampleData, float start, float layer)
     if (sampleData.z == 0.0)
         return vec4(0.0);
     float travel = coverTravel(sampleData.z);
-    float phase = sign(sampleData.z) * mod(abs(sampleData.z), 8.0);
-    return vec4(sampleData.xy / extent(start, travel), phase,
+    return vec4(sampleData.xy / extent(start, travel), sampleData.z,
         filmState(max(0.0, liquidTime - sampleData.w), layer).z);
 }
 #endif
