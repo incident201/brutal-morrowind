@@ -13,6 +13,18 @@ varying vec4 optics;
 varying vec3 viewPos;
 varying vec3 viewNormal;
 varying vec2 shapeUv;
+#if @liquidPass == 4 || @liquidPass == 1
+// A footprint can straddle the shore even when its centre is dry.
+// The shared transparent bin deliberately overlaps the water plane.
+// End the film itself there, allowing for the small depth bias.
+float exposedFilm()
+{
+    if (!waterEnabled)
+        return 1.0;
+    float z = (osg_ViewMatrixInverse * vec4(viewPos, 1.0)).z;
+    return smoothstep(0.14, 0.52, z - waterHeight);
+}
+#endif
 #if @liquidPass == 1
 varying vec3 coatingCoords;
 #endif
@@ -288,7 +300,7 @@ vec4 movingFilm(vec3 V)
 {
     vec2 p = coatingCoords.xy;
     float age = shapeUv.x;
-    float wet = shapeUv.y;
+    float wet = shapeUv.y * exposedFilm();
     float seed = -2.0 - optics.w;
     float size = mix(0.25, 1.0, smoothstep(0.0, 0.16, age));
     float gravity = smoothstep(0.04, 0.92, age);
@@ -674,6 +686,7 @@ void main()
     // pixels. Thin runoff, distant pools and edge-on surfaces need no taps.
     float pixels = trail ? 0.0 : reach * inversesqrt(max(1.e-10, max(dot(st1, st1), dot(st2, st2))));
     lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density, pixels);
+    lit.a *= exposedFilm();
 #endif
     gl_FragData[0] = lit;
 }
