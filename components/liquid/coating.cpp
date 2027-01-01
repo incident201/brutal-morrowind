@@ -14,7 +14,7 @@ namespace Liquid
 
         bool valid(const FilmPose& pose)
         {
-            return std::isfinite(pose.centre.length2());
+            return std::isfinite(pose.centre.length2()) && pose.coveredFraction > 0 && pose.coveredFraction <= 1;
         }
     }
 
@@ -23,7 +23,7 @@ namespace Liquid
         // A thin absorbent layer, with some mobile liquid on top. Width
         // is the projection radius. One square metre holds 1 l per mm.
         const float r = size / meter;
-        return std::numbers::pi_v<float> * r * r * (340 + 640 * material->adhesion);
+        return std::numbers::pi_v<float> * r * r * pose.coveredFraction * (340 + 640 * material->adhesion);
     }
 
     float Coating::moisture(double time) const
@@ -63,8 +63,9 @@ namespace Liquid
                 ++mCounters.filmLimit;
                 return false;
             }
+            const float reach = c.surface == Surface::Door || c.surface == Surface::Prop ? .18f : .51f;
             const float width
-                = d.kind == Kind::Stream ? .24f * meter : std::clamp(4.5f * d.size, .085f * meter, .51f * meter);
+                = std::clamp(d.kind == Kind::Stream ? .24f * meter : 4.5f * d.size, .085f * meter, reach * meter);
             ++mCounters.bindings;
             // A protruding seam or a grazing triangle can have a normal
             // pointing almost straight down. Project from the incident side
@@ -279,7 +280,7 @@ namespace Liquid
             drop->clearUntil = .095f;
             film.lastDrop = drop->id;
             film.lastTip = index;
-            mReleases.push_back({ tip, film.id, drop->id });
+            mReleases.push_back({ tip, film.id, drop->id, true });
             film.volume -= e.volume;
             film.draining -= e.volume;
             mCounters.deposited -= e.volume;

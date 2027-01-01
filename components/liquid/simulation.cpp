@@ -729,7 +729,7 @@ namespace Liquid
             d.position = centre;
             d.volume = c.volume;
             d.size = radius(c.volume);
-            impact(c, d, edge ? &*edge : nullptr);
+            impact(c, d, edge ? &*edge : nullptr, &scene);
         }
         else
             --mCounters.hits[static_cast<unsigned>(c.surface)];
@@ -874,7 +874,7 @@ namespace Liquid
                     Contact c{ h, d.emission, velocity + (Vec(d.velocity) - velocity) * f, d.volume,
                         mTime + (delay + elapsed) * (dt / duration), d.generation, 0, h.surfaceVelocity,
                         h.impulseMass };
-                    if (major || d.largeDrip())
+                    if (major || d.kind == Kind::Stream || d.largeDrip())
                         c.transient = c.surface == Surface::Actor || c.surface == Surface::Ragdoll
                             || c.surface == Surface::Door
                             || (c.surface == Surface::Prop && (c.impulseMass > 0 || !scene.supportPose(c)));

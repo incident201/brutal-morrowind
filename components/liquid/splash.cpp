@@ -497,7 +497,9 @@ namespace Liquid
         float remaining = c.volume;
         const auto limitBefore = mCounters.dropLimit;
         const bool canSplit = options.secondary && parent.generation < Limits::generations;
-        const bool runoff = c.transient && canSplit && c.volume >= 5;
+        // A stream already consists of closely spaced parcels. Releasing
+        // a second stream from each hit would multiply the work every frame.
+        const bool runoff = c.transient && parent.kind != Kind::Stream && canSplit && c.volume >= 5;
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : energy * (1.f - .5f * m.adhesion) * .67f;
@@ -551,8 +553,8 @@ namespace Liquid
                 available -= part.volume;
             }
         }
-        const bool coated = scene && !parent.generation && (parent.kind == Kind::Blob || parent.kind == Kind::Stream)
-            && (c.surface == Surface::Actor || c.surface == Surface::Ragdoll) && coat(*scene, c, parent, remaining);
+        const bool coated = scene && c.transient && !parent.generation
+            && (parent.kind == Kind::Blob || parent.kind == Kind::Stream) && coat(*scene, c, parent, remaining);
         if (runoff && remaining >= 1)
             shed(c, parent, density, remaining, coated);
         // A series of drops from a lip feeds a new pool like a slow stream,

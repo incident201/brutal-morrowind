@@ -22,6 +22,7 @@
 #include "../mwbase/world.hpp"
 #include "../mwphysics/raycasting.hpp"
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 #include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/worldmodel.hpp"
 #include "actoranimation.hpp"
@@ -68,12 +69,20 @@ namespace MWRender
 
             std::shared_ptr<FilmBinding> bindFilm(const Hit& hit, float radius) const override
             {
-                auto actor = resolve(hit.receiver);
-                if (actor.isEmpty() || actor == mPlayer)
+                auto receiver = resolve(hit.receiver);
+                if (receiver.isEmpty() || receiver == mPlayer || !receiver.isInCell()
+                    || !receiver.getRefData().isEnabled() || receiver.getBase()->isDeleted())
                     return {};
-                auto* root = actor.getRefData().getBaseNode();
-                const auto* animation = dynamic_cast<const ActorAnimation*>(mWorld.getAnimation(actor));
-                return root && animation ? bindLiquidFilm(*root, *animation, hit, radius) : nullptr;
+                auto* root = receiver.getRefData().getBaseNode();
+                if (!root)
+                    return {};
+                if (hit.surface == Surface::Door
+                    || (hit.surface == Surface::Prop && receiver.getClass().isItem(receiver)))
+                    return bindLiquidFilm(*root, nullptr, hit, radius);
+                if (hit.surface != Surface::Actor && hit.surface != Surface::Ragdoll)
+                    return {};
+                const auto* animation = dynamic_cast<const ActorAnimation*>(mWorld.getAnimation(receiver));
+                return animation ? bindLiquidFilm(*root, animation, hit, radius) : nullptr;
             }
 
             Hit cast(const Vec& from, const Vec& to, float size, bool ignorePlayer) const override

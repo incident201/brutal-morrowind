@@ -21,10 +21,10 @@ namespace MWRender
         const osg::Node* head;
     };
 
-    // One bounded, temporary footprint. The actor keeps its original
-    // animation, materials, batching eligibility and permanent decals.
+    // One bounded, temporary footprint. Rigid items and doors have no
+    // skeleton. Their visible triangles follow the same sampled node paths.
     std::shared_ptr<Liquid::FilmBinding> bindLiquidFilm(
-        osg::Node& root, const ActorAnimation& actor, const Liquid::Hit& hit, float radius);
+        osg::Node& root, const ActorAnimation* actor, const Liquid::Hit& hit, float radius);
 }
 
 #endif

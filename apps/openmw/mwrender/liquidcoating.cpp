@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <numbers>
 
 #include <osg/LOD>
 #include <osg/NodeVisitor>
@@ -239,6 +240,8 @@ namespace MWRender
         {
             osg::observer_ptr<osg::Node> mOwner;
             osg::observer_ptr<const ActorAnimation> mActor;
+            bool mRigid;
+            float mCoveredFraction = 1.f;
             osg::observer_ptr<const osg::Node> mAssembly;
             osg::observer_ptr<const osg::StateAttribute> mContactMaterial;
             unsigned mLayout = 0, mNewCuts = 0, mRegion = 0, mRevision = 0;
@@ -335,8 +338,8 @@ namespace MWRender
             {
                 // Checking a detached limb locks its visibility entries.
                 // On an existing film only wet branches need that check.
-                const auto& actor = *mActor.get();
-                if (actor.hasDetachedVisibility() && !actor.isVisibleForIntersection(getNodePath()))
+                const auto* actor = mActor.get();
+                if (actor && actor->hasDetachedVisibility() && !actor->isVisibleForIntersection(getNodePath()))
                     return;
                 const auto matrix = SceneUtil::computeLocalToWorldUnmasked(getNodePath());
                 if (part)
@@ -780,10 +783,11 @@ namespace MWRender
             }
 
         public:
-            SkinFilm(osg::Node& root, const ActorAnimation& actor, const Hit& contact, float width)
+            SkinFilm(osg::Node& root, const ActorAnimation* actor, const Hit& contact, float width)
                 : osg::NodeVisitor(TRAVERSE_ACTIVE_CHILDREN)
                 , mOwner(&root)
-                , mActor(&actor)
+                , mActor(actor)
+                , mRigid(!actor)
                 , mRegion(contact.region)
                 , mHit(contact)
                 , mWidth(width)
@@ -798,10 +802,13 @@ namespace MWRender
             {
                 osg::ref_ptr<osg::Node> owner;
                 osg::ref_ptr<const ActorAnimation> actor;
-                if (!mOwner.lock(owner) || !owner->getNumParents() || !mActor.lock(actor) || actor->getAlpha() <= 0)
+                if (!mOwner.lock(owner) || !owner->getNumParents()
+                    || (!mRigid && (!mActor.lock(actor) || actor->getAlpha() <= 0)))
                     return {};
-                const auto* parts = actor->getDetachedLimbGeometry();
-                const unsigned layout = parts ? parts->mask : actor->isHeadSevered() ? LimbSeveringGeometry::Head : 0;
+                const auto* parts = actor ? actor->getDetachedLimbGeometry() : nullptr;
+                const unsigned layout = parts         ? parts->mask
+                    : actor && actor->isHeadSevered() ? LimbSeveringGeometry::Head
+                                                      : 0;
                 const auto* assembly = parts && !parts->regions.empty() ? parts->regions.front().get() : nullptr;
                 // Removing a cuirass reconstructs even a detached helmet.
                 // Only recover a coating on the same piece and material.
@@ -843,8 +850,8 @@ namespace MWRender
                 }
                 mNewCuts = changed ? layout & ~mLayout : 0;
                 mLayout = layout;
-                mCapture = mBinding;
-                mAnchorsOnly = !mesh && !mCapture;
+                mCapture = mBinding && !mRigid;
+                mAnchorsOnly = !mesh && !mBinding;
                 FilmPiece separated;
                 if (mBinding)
                 {
@@ -864,6 +871,23 @@ namespace MWRender
                     }
                     if (mFaces.empty())
                         return {};
+                    if (mRigid)
+                    {
+                        // Clamp the capacity of a small object to the
+                        // projected area of its actual receiving triangles.
+                        // Coordinates here are in units of the wet radius.
+                        float twiceArea = 0;
+                        for (const auto& face : mFaces)
+                        {
+                            if (face.facing <= .08f)
+                                continue;
+                            const auto& v = face.uvw;
+                            twiceArea += std::abs(((v[1] - v[0]) ^ (v[2] - v[0])).z());
+                        }
+                        mCoveredFraction = std::min(1.f, twiceArea / (2.f * std::numbers::pi_v<float>));
+                        if (!(mCoveredFraction > 0))
+                            return {};
+                    }
                     if (mLayout)
                     {
                         // A single reservoir, its outlets and every triangle
@@ -924,7 +948,7 @@ namespace MWRender
                 // A sleeping ragdoll publishes no new bones until it wakes.
                 // Still check the paths, masks and world transforms of every
                 // wet piece, including equipment and separately hidden limbs.
-                const auto* rest = actor->isRagdollAsleep() ? actor->getSkeleton() : nullptr;
+                const auto* rest = actor && actor->isRagdollAsleep() ? actor->getSkeleton() : nullptr;
                 if (rest && !mCapture && mRestSkeleton.get() == rest && mRestPose == rest->getPoseVersion()
                     && mRestStructure == rest->getStructureVersion() && mRestCull == rest->getCullCacheVersion())
                 {
@@ -946,6 +970,7 @@ namespace MWRender
                 mCentred = false;
                 mPose = {};
                 mPose.piece = separated;
+                mPose.coveredFraction = mCoveredFraction;
                 mPose.region = mRegion;
                 mPose.revision = mRevision;
                 traverseParts();
@@ -980,7 +1005,7 @@ namespace MWRender
     }
 
     std::shared_ptr<Liquid::FilmBinding> bindLiquidFilm(
-        osg::Node& root, const ActorAnimation& actor, const Liquid::Hit& hit, float radius)
+        osg::Node& root, const ActorAnimation* actor, const Liquid::Hit& hit, float radius)
     {
         return std::make_shared<SkinFilm>(root, actor, hit, radius);
     }

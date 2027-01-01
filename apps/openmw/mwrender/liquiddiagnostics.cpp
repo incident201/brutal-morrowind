@@ -247,12 +247,10 @@ namespace MWRender
             {
                 const auto& h = release.lip;
                 if (const auto* d = s.find(release.drop))
-                    row(mEvents, frame, s.time(),
-                        h.surface == Liquid::Surface::Actor || h.surface == Liquid::Surface::Ragdoll ? "skin_drip"
-                                                                                                     : "drip",
-                        d->emission, release.patch, d->id, unsigned(h.surface), h.receiver, h.point.x(), h.point.y(),
-                        h.point.z(), h.normal.x(), h.normal.y(), h.normal.z(), d->volume, d->velocity.x(),
-                        d->velocity.y(), d->velocity.z(), -1, 0, 0, 0, d->size, d->stretch, 0, 0, 0, 0, 0, 0, 0, 0);
+                    row(mEvents, frame, s.time(), release.coating ? "skin_drip" : "drip", d->emission, release.patch,
+                        d->id, unsigned(h.surface), h.receiver, h.point.x(), h.point.y(), h.point.z(), h.normal.x(),
+                        h.normal.y(), h.normal.z(), d->volume, d->velocity.x(), d->velocity.y(), d->velocity.z(), -1, 0,
+                        0, 0, d->size, d->stretch, 0, 0, 0, 0, 0, 0, 0, 0);
             }
             for (const auto& sample : projection.samples())
             {

@@ -445,7 +445,9 @@ namespace
                 EXPECT_GT(s.inventory().skins, 100.);
                 EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, 2000., .001);
                 if (splash)
+                {
                     EXPECT_LT(s.counters().lost(Loss::Residue), .01);
+                }
                 for (int i = 0; i < 100; ++i)
                     x.update(model, straight, .02f, 0);
                 EXPECT_TRUE(s.coatings().empty());

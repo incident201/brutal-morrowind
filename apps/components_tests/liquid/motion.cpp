@@ -878,4 +878,48 @@ namespace
         EXPECT_EQ(sSlow.coatings().size(), 2u);
         EXPECT_GT(sSlow.coatings()[0].moisture(sSlow.time()), .5f);
     }
+
+    TEST(LiquidMotion, ATransientRigidReceiverCanCarryBoundFilmWithoutAWorldStamp)
+    {
+        for (auto kind : { Surface::Prop, Surface::Door })
+        {
+            WetTarget target;
+            target.receiver = kind;
+            target.mass = kind == Surface::Prop ? .25f : 0;
+            Simulation s;
+            s.options.push = true;
+            s.options.secondary = false;
+            auto e = parcel(1000, 12);
+            e.dryTime = 4;
+            e.evaporationRate = 2;
+            s.emit(e);
+            s.advance(target, .04f);
+            ASSERT_FALSE(s.contacts().empty());
+            const auto& hit = s.contacts().front();
+            ASSERT_EQ(hit.surface, kind);
+            ASSERT_TRUE(hit.transient);
+            EXPECT_EQ(hit.passing > 0, kind == Surface::Prop);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            const auto& wet = s.coatings().front();
+            EXPECT_EQ(wet.surface, kind);
+            EXPECT_FLOAT_EQ(wet.effectiveDryTime(), 2.f);
+            EXPECT_GT(wet.volume, 0);
+            EXPECT_LT(wet.volume, 100);
+            EXPECT_LE(wet.volume, hit.volume);
+            EXPECT_TRUE(s.patches().empty());
+            const auto retained = wet.volume;
+            target.skin->offset.y() += .09f * meter;
+            s.beginFrame();
+            s.advance(target, .016f);
+            ASSERT_EQ(s.coatings().size(), 1u);
+            EXPECT_FLOAT_EQ(s.coatings().front().point.y(), target.skin->offset.y());
+            target.skin->present = false;
+            const auto removed = s.counters().lost(Loss::Removed);
+            s.beginFrame();
+            s.advance(target, .016f);
+            EXPECT_TRUE(s.coatings().empty());
+            EXPECT_NEAR(s.counters().lost(Loss::Removed) - removed, retained, .001);
+            EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, e.volume, .001);
+        }
+    }
 }

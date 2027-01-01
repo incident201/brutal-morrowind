@@ -217,8 +217,8 @@ namespace MWRender
         const auto ptr = env.getWorldModel()->getPtr(id);
         if (ptr.isEmpty() || !ptr.isInCell() || ptr.getBase()->isDeleted() || !ptr.getRefData().isEnabled())
             return {};
-        // Restrict tracked film to rigid furnishings. Loose items, actors
-        // and doors still receive the airborne splash only.
+        // Only furnishings can own a projected pool. Loose items, doors
+        // and actors use the separate mesh-bound film instead.
         const auto type = ptr.getType();
         if (type != ESM::REC_STAT && type != ESM::REC_STAT4 && type != ESM::REC_CONT && type != ESM::REC_CONT4)
             return {};

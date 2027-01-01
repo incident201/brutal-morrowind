@@ -113,6 +113,8 @@ namespace Liquid
         std::array<Hit, Limits::outlets> tips{};
         unsigned revision = 0, region = 0;
         FilmPiece piece{};
+        // A small rigid mesh can fill only part of the projected disk.
+        float coveredFraction = 1.f;
     };
 
     struct FilmBinding
@@ -478,6 +480,7 @@ namespace Liquid
     {
         Hit lip;
         Id patch, drop;
+        bool coating = false;
     };
 
     // Plane of the incoming face at the most recent turn. The next
