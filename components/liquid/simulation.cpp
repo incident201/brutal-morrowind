@@ -995,6 +995,12 @@ namespace Liquid
         std::erase_if(mFine, expired);
         std::erase_if(mMist, expired);
         updateSurfaces(scene, dt);
+        // A stream can renew a coating partway through this frame. Retire
+        // it only once all the contacts up to this time have been resolved.
+        std::erase_if(mCoatings, [&](Coating& film) {
+            dryCoating(film, mTime);
+            return mTime >= film.expires(options.layerOverride);
+        });
         for (auto& film : mCoatings)
             drip(film);
     }

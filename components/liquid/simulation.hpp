@@ -680,6 +680,7 @@ namespace Liquid
         void shed(const Contact& contact, const Drop& parent, float detail, float& remaining, bool coated = false);
         bool coat(const Scene& scene, const Contact& contact, const Drop& parent, float& remaining);
         void followCoatings(const Scene& scene, float dt);
+        void dryCoating(Coating& film, double now);
         void drip(Coating& film);
         void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
         void launchCone(const Emission& e, Id id);
@@ -720,7 +721,7 @@ namespace Liquid
         void advanceFilm(const SurfacePatch& pool, FlowPath& p, const Hit& next, float length, float width);
         void turn(const SurfacePatch& pool, FlowPath& p, const Bend& bend, float width);
         void flow(const Scene& scene, const SurfacePatch& pool, FlowPath& path, float dt);
-        void expireSurfaces();
+        void expireSurfaces(double now);
         void updateSurfaces(const Scene& scene, float dt);
 
         Counters mCounters;

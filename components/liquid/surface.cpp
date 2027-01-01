@@ -699,16 +699,16 @@ namespace Liquid
         return SupportMotion{ receiver, old.position, next->position, rotation };
     }
 
-    void Simulation::expireSurfaces()
+    void Simulation::expireSurfaces(double now)
     {
         mExpiryLayer = options.layerOverride;
         mNextDry = std::numeric_limits<double>::infinity();
         // Keep the footprint until the light fades, but release all of the
         // physical volume on its own clock. A refill cannot recover it.
         const auto retire = [&](WetSpot& p, double waterEnd, double visibleEnd) {
-            if (mTime >= waterEnd && p.volume > 0)
+            if (now >= waterEnd && p.volume > 0)
                 mCounters.dry(p);
-            if (mTime >= visibleEnd)
+            if (now >= visibleEnd)
             {
                 ++mRetired;
                 return true;
@@ -758,8 +758,9 @@ namespace Liquid
         });
         // Turning off a long-lived overlay can make a previously scheduled
         // deadline obsolete, even if no new liquid has landed.
-        if (mTime >= mNextDry || mExpiryLayer != options.layerOverride)
-            expireSurfaces();
+        const double beforeContacts = mDeposits.empty() ? mTime : mTime - dt;
+        if (beforeContacts >= mNextDry || mExpiryLayer != options.layerOverride)
+            expireSurfaces(beforeContacts);
         // Fresh primary deposits take precedence over specks.
         for (bool small : { false, true })
             for (const auto& d : mDeposits)
@@ -769,7 +770,7 @@ namespace Liquid
         // A newly arrived short-lived splash can already have dried
         // during a long frame or when advancing a replay.
         if (mTime >= mNextDry)
-            expireSurfaces();
+            expireSurfaces(mTime);
         mBeads.clear();
         for (auto& p : mPatches)
         {

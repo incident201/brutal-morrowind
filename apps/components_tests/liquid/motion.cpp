@@ -972,4 +972,73 @@ namespace
                 s.inventory().total() + s.counters().dried + s.counters().dispersed, s.counters().emitted, .001);
         }
     }
+
+    TEST(LiquidMotion, AFullFilmAndAFullPuddleStayWetUntilTheLastStreamContact)
+    {
+        struct Target final : WetTarget
+        {
+            Hit cast(const Vec& a, const Vec& b, float r, bool) const override
+            {
+                if (a.x() + r < first && b.x() + r >= first)
+                    return { receiver, { first, 0, 0 }, { -1, 0, 0 }, 7 };
+                return {};
+            }
+        };
+        for (auto kind : { Surface::Actor, Surface::Static, Surface::Door })
+            for (float dry : { .1f, .5f })
+                for (int hz : { 10, 30, 120 })
+                {
+                    SCOPED_TRACE(testing::Message() << "surface " << int(kind) << ", dry " << dry << ", rate " << hz);
+                    Target target;
+                    target.receiver = kind;
+                    Simulation s;
+                    s.options.secondary = false;
+                    s.options.quality = Quality::High;
+                    auto e = parcel(5000, 10);
+                    e.shape = Shape::Stream;
+                    e.dryTime = dry;
+                    const float dt = 1.f / hz;
+                    ASSERT_TRUE(s.start(e));
+                    Id spot = 0;
+                    double last = 0;
+                    for (int i = 0; i < hz * 2; ++i)
+                    {
+                        s.beginFrame();
+                        s.advance(target, dt);
+                        auto hits = s.contacts();
+                        for (const auto& c : hits)
+                            last = std::max(last, c.time);
+                        if (!last)
+                            continue;
+                        const bool flat = kind == Surface::Static;
+                        ASSERT_EQ(flat ? s.patches().size() : s.coatings().size(), 1u);
+                        const WetSpot& f = flat ? static_cast<const WetSpot&>(s.patches().front())
+                                                : static_cast<const WetSpot&>(s.coatings().front());
+                        if (!spot)
+                            spot = f.id;
+                        ASSERT_EQ(f.id, spot);
+                        ASSERT_NEAR(f.wetted, last, 1.e-6);
+                        ASSERT_DOUBLE_EQ(s.counters().dried, 0);
+                        ASSERT_NEAR(s.inventory().total() + s.counters().dispersed, s.counters().emitted, .001);
+                    }
+                    ASSERT_GT(last, 1.94);
+                    s.stop();
+                    for (int i = 0; i < hz; ++i)
+                    {
+                        s.beginFrame();
+                        s.advance(target, dt);
+                        for (const auto& c : s.contacts())
+                            last = std::max(last, c.time);
+                        if (s.counters().dried)
+                            break;
+                    }
+                    EXPECT_GE(s.time(), last + dry - .0001);
+                    EXPECT_LE(s.time(), last + dry + dt + .0001);
+                    EXPECT_GT(s.counters().dried, 0);
+                    EXPECT_TRUE(s.patches().empty());
+                    EXPECT_TRUE(s.coatings().empty());
+                    EXPECT_NEAR(s.inventory().total() + s.counters().dried + s.counters().dispersed,
+                        s.counters().emitted, .001);
+                }
+    }
 }

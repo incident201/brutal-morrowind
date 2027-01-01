@@ -48,6 +48,8 @@ namespace Liquid
         for (auto& f : mCoatings)
         {
             const bool same = f.receiver == c.receiver;
+            if (same)
+                dryCoating(f, c.time);
             existing += same;
             if (f.volume <= 0)
             {
@@ -127,10 +129,23 @@ namespace Liquid
             remaining = deposit.remaining;
             film->volume += deposit.taken;
             film->draining += deposit.taken * (.52f - .32f * d.material->adhesion);
-            film->wetted = c.time;
             mCounters.deposited += deposit.taken;
         }
+        // Even a full film is being wetted. The excess can run off without
+        // contributing any stored volume or changing the blended duration.
+        film->wetted = std::max(film->wetted, c.time);
         return true;
+    }
+
+    void Simulation::dryCoating(Coating& film, double now)
+    {
+        if (film.volume > 0 && now >= film.expires(Layer::None))
+        {
+            film.residueCoverage = film.coverage();
+            mCounters.dry(film);
+            film.draining = film.portion = 0;
+            film.lastDrop = 0;
+        }
     }
 
     void Simulation::followCoatings(const Scene& scene, float dt)
@@ -138,14 +153,7 @@ namespace Liquid
         std::array<Id, Limits::filmBindings> splits;
         unsigned count = 0;
         std::erase_if(mCoatings, [&](Coating& film) {
-            if (film.volume > 0 && mTime + dt >= film.expires(Layer::None))
-            {
-                film.residueCoverage = film.coverage();
-                mCounters.dry(film);
-                film.draining = film.portion = 0;
-                film.lastDrop = 0;
-            }
-            if (mTime + dt >= film.expires(options.layerOverride))
+            if (mTime >= film.expires(options.layerOverride))
                 return true;
             const float margin = std::min(.55f, .04f + 12.f * dt) * meter;
             const bool mesh
