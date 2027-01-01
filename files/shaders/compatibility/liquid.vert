@@ -275,5 +275,15 @@ void main()
 #endif
     // The camera's reverse-Z projection differs from the compatibility matrix.
     gl_Position = viewToClip(vec4(viewPos, 1.0));
+#if @liquidPass == 4
+    // Keep XY, W and the true surface coordinates. Permit a short
+    // depth interval along the view ray for thin floor coverings. The
+    // fragment pass checks the actual distance and surface orientation.
+    if (liquidAxis.w < 0.0 && liquidJoins.y < 0.0 && gl_Position.w > 0.0)
+    {
+        float pull = min(.055, 2.85 / max(1., dot(viewNormal, -viewPos)));
+        gl_Position.z = viewToClip(vec4(viewPos, 1.0 / (1.0 - pull))).z;
+    }
+#endif
     gl_ClipVertex = vec4(viewPos, 1.0);
 }

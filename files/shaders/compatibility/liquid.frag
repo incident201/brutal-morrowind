@@ -128,7 +128,7 @@ uniform bool liquidReflection;
 // Trace a short segment only for visible, glossy film. q is travelled
 // distance divided by view depth, so the samples form a straight line
 // on screen even at shallow incidence. No extra scene pass or history.
-vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet)
+vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet, float depth)
 {
     float facing = dot(plane, V);
     if (!liquidReflection || isReflection || pixels < 42.0 || footprint.y < 0.17
@@ -146,7 +146,6 @@ vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet)
     vec2 slope = 0.5 * vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * R.xy + (uv - 0.5) * R.z;
     vec2 border = mix(uv, 1.0 - uv, step(vec2(0.0), slope)) - 1.0 / screenRes;
     vec2 last = border / max(vec2(0.0001), abs(slope));
-    float depth = -viewPos.z;
     const float limit = 700.0; // world units
     float end = min(min(last.x, last.y), limit / max(near, depth - limit * R.z));
     if (end < 0.01)
@@ -176,7 +175,7 @@ vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet)
             // Refine against a locally upright surface such as a post or
             // an actor. A foreground occluder cannot seed a distant hit.
             vec3 tangent = R - incidence * plane;
-            float along = dot(viewPos, tangent) / max(0.001, dot(tangent, tangent));
+            float along = dot(viewPos * (depth / -viewPos.z), tangent) / max(0.001, dot(tangent, tangent));
             float distance = (opaque / z - 1.0) * along + q * opaque;
             float hit = distance / max(near, depth - R.z * distance);
             if (hit <= 0.0 || hit < previous - 0.04 || hit > end)
@@ -202,16 +201,16 @@ vec4 filmReflection(vec3 V, vec3 N, vec3 plane, float pixels, float wet)
 
 // Always fetch at texel centres. A colour filtered across a depth edge
 // could otherwise bring part of a nearby actor into the wet surface.
-vec4 filmTap(vec2 offset, vec2 dz)
+vec4 filmTap(vec2 offset, vec2 dz, float receiverZ)
 {
     vec2 uv = (gl_FragCoord.xy + offset) / screenRes;
     float z = linearizeDepth(sampleOpaqueDepthTex(uv).r, near, far);
-    float error = abs(z + viewPos.z + dot(dz, offset));
+    float error = abs(z - receiverZ + dot(dz, offset));
     float weight = 1.0 - smoothstep(0.32, 0.82, error);
     return vec4(sampleOpaqueColorTex(uv).rgb, 1.0) * weight;
 }
 
-vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density, float pixels)
+vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, float density, float pixels, float receiverZ)
 {
     if (pixels <= 16.0 || runoff.w >= 1.0 || !liquidRefraction || isReflection)
         return lit;
@@ -229,8 +228,8 @@ vec4 throughFilm(vec4 lit, vec3 N, vec3 plane, vec3 V, float height, vec2 dz, fl
     vec3 ray = refract(-V, N, 0.75);
     vec2 offset = displace(ray * (height / max(0.20, -dot(ray, plane))), scale);
     vec2 w = clamp(0.5 + 0.25 * offset, vec2(0.0), vec2(1.0));
-    vec4 a = mix(filmTap(vec2(-2, -2), dz), filmTap(vec2(2, -2), dz), w.x);
-    vec4 b = mix(filmTap(vec2(-2, 2), dz), filmTap(vec2(2, 2), dz), w.x);
+    vec4 a = mix(filmTap(vec2(-2, -2), dz, receiverZ), filmTap(vec2(2, -2), dz, receiverZ), w.x);
+    vec4 b = mix(filmTap(vec2(-2, 2), dz, receiverZ), filmTap(vec2(2, 2), dz, receiverZ), w.x);
     // The overlap and join weights above are already source-over weights.
     // Replace transmitted radiance without modifying those weights again.
     // Both samples include scene fog, so only their difference is added.
@@ -564,6 +563,23 @@ void main()
     vec3 plane = N;
     // Derive the local basis from projected coordinates, including slopes.
     vec3 dp1 = dFdx(viewPos), dp2 = dFdy(viewPos);
+    float receiverZ = -viewPos.z;
+    if (!trail && runoff.x < 0.0)
+    {
+        // Only a shallow, nearly parallel opaque surface can receive
+        // film above the collision plane. Reject verticals, silhouettes
+        // and objects standing on the floor, including their depth edges.
+        float sceneZ = linearizeDepth(sampleOpaqueDepthTex(gl_FragCoord.xy / screenRes).r, near, far);
+        float height = (receiverZ - sceneZ) * dot(plane, V) / max(.05, V.z);
+        vec3 surface = viewPos * (sceneZ / receiverZ);
+        vec3 face = cross(dFdx(surface), dFdy(surface));
+        if (height > 0.0)
+        {
+            float alignment = abs(dot(face, plane)) * inversesqrt(max(1.e-16, dot(face, face)));
+            opacity *= (1.0 - smoothstep(2.48, 2.8, height)) * smoothstep(.76, .86, alignment);
+            receiverZ = sceneZ;
+        }
+    }
     vec3 T = dp1 * st2.y - dp2 * st1.y;
     T -= plane * dot(T, plane);
     T *= inversesqrt(max(1.e-10, dot(T,T))) * sign(st1.x * st2.y - st1.y * st2.x);
@@ -634,7 +650,7 @@ void main()
     // The projected UV metric gives the current channel width in world units.
     // A spreading pool instead distributes its volume over the wetted area.
     float width = length(dp2 * st1.x - dp1 * st2.x) / max(1.e-10, abs(st1.x * st2.y - st1.y * st2.x));
-    float depth = trail ? min(0.42, 0.11 * width * reach) : runoff.x * min(3.0, 1.0 / (reach * reach));
+    float depth = trail ? min(0.42, 0.11 * width * reach) : abs(runoff.x) * min(3.0, 1.0 / (reach * reach));
     float envelope = trail ? 1.0 : smoothstep(-0.74, 0.62, uv.x);
     float retained = (0.50 + 0.26 * drainage.w) * (0.53 + 0.47 * envelope);
     float film = mix(retained, 0.88, fresh) + 0.05 * pooling;
@@ -848,8 +864,8 @@ void main()
     // Measure the narrow dimension of the growing footprint in screen
     // pixels. Thin runoff, distant pools and edge-on surfaces need no taps.
     float pixels = trail ? 0.0 : reach * inversesqrt(max(1.e-10, max(dot(st1, st1), dot(st2, st2))));
-    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density, pixels);
-    vec4 mirror = filmReflection(V, N, plane, pixels, moisture * optics.x * (1.0 - runoff.w));
+    lit = throughFilm(lit, N, plane, V, height, vec2(dp1.z, dp2.z), density, pixels, receiverZ);
+    vec4 mirror = filmReflection(V, N, plane, pixels, moisture * optics.x * (1.0 - runoff.w), receiverZ);
     if (mirror.a > 0.0)
     {
         // The reflection replaces part of the light from both the liquid

@@ -1118,6 +1118,9 @@ namespace MWRender
                 // advancing front and the draining portion in the shader.
                 const float depth = std::min(.012f * meter,
                     static_cast<float>(spot.volume * (meter * meter * meter * 1e-6) / (pi * size * size)));
+                // A fixed floor can have a thin decorative layer without
+                // collision. Encode eligibility in the sign of the depth.
+                const bool floor = spot.surface == Surface::Static && decal.normal.z() >= .99f && !e.folded();
                 for (unsigned j = decal.first; j < decal.first + decal.count; ++j)
                 {
                     const auto& v = vertices[j];
@@ -1129,7 +1132,9 @@ namespace MWRender
                         v.uv.x() / alongRadius, v.uv.y() / acrossRadius, float(e.start), float(spot.wetted));
                     (*ageing)[j] = ages;
                     (*joins)[j].set(e.index ? (v.position - e.from) * decal.startPlane : decal.drainage,
-                        e.index ? (spot.point - v.position) * decal.endPlane : depth, a.drainage, b.drainage);
+                        e.index ? (spot.point - v.position) * decal.endPlane
+                                : (floor ? -std::max(1e-6f, depth) : depth),
+                        a.drainage, b.drainage);
                     (*coverA)[j] = a.at(v.position);
                     (*coverB)[j] = b.at(v.position);
                     (*film)[j] = state;
