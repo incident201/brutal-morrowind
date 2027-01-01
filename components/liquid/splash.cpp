@@ -40,6 +40,13 @@ namespace Liquid
             const Vec tangent = c.velocity + c.normal * approach;
             const float speed = std::min(approach, 16 * meter);
             const Vec outward = radial(side, up, angle);
+            if (c.surface == Surface::Water)
+            {
+                // A free surface yields downwards. A smaller, steeper fan
+                // escapes from the rim of the cavity than from a hard floor.
+                return tangent * rng.between(.16f, .43f) + outward * (speed * rng.between(.07f, .26f))
+                    + c.normal * (speed * rng.between(.10f, .43f));
+            }
             return tangent * rng.between(.27f, .64f) + outward * (speed * rng.between(.13f, .46f) * (1 + .65f * rim))
                 + c.normal * (speed * rng.between(.045f + .055f * rim, .28f + .395f * rim));
         }
@@ -465,6 +472,14 @@ namespace Liquid
         Contact c = contact;
         c.velocity -= c.surfaceVelocity;
         const bool air = c.surface == Surface::None;
+        const bool water = c.surface == Surface::Water;
+        // A returning fleck joins the water. In particular it cannot start
+        // another fan or turn a submerged launch into a surface splash.
+        if (water && (!c.waterEntry || (parent.generation && !parent.largeDrip())))
+        {
+            mCounters.disperse(c.volume, Loss::Immersed);
+            return;
+        }
         const bool moving = c.impulseMass > 0 || c.surfaceVelocity.length2() > 0;
         const float energy = moving && c.normal * c.velocity >= 0 ? 0.f : intensity(c, m);
         if (c.impulseMass > 0)
@@ -481,8 +496,9 @@ namespace Liquid
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
         const Id support = !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
-        if (options.surface && (fixed || support || mobileCap) && (parent.kind == Kind::Blob || parent.largeDrip())
-            && c.volume >= 15 && approach > .6f * meter && density > .1f)
+        if (options.surface && (fixed || support || mobileCap || water)
+            && (parent.kind == Kind::Blob || parent.largeDrip()) && c.volume >= 15 && approach > .6f * meter
+            && density > .1f)
         {
             if (mCrowns.size() < Limits::crowns)
             {
@@ -510,6 +526,13 @@ namespace Liquid
                         crown.separation = Crown::Separation{ parent.id, Vec(parent.position) - edge->exit, edge->lip,
                             radius(c.volume + c.passing) };
                 }
+                if (water)
+                {
+                    auto& crown = mCrowns.back();
+                    crown.water = true;
+                    crown.speed *= .43f;
+                    crown.life = std::max(crown.life, .105f + .065f * energy + std::min(.06f, parent.size / meter));
+                }
                 mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
             }
             else
@@ -526,7 +549,7 @@ namespace Liquid
         const bool runoff = c.transient && parent.kind != Kind::Stream && canSplit && c.volume >= 5;
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
-            const float share = air ? 1.f : energy * (1.f - .5f * m.adhesion) * .67f;
+            const float share = air ? 1.f : water ? energy * .18f : energy * (1.f - .5f * m.adhesion) * .67f;
             const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0);
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
@@ -543,13 +566,16 @@ namespace Liquid
                 ? (1 - m.viscosity) * m.splash * std::clamp((c.volume - 15) / 100, 0.f, 1.f)
                     * std::clamp((4.8f - approach / meter) / 2.45f, 0.f, 1.f)
                 : 0.f;
-            spray(c, parent, energy, density, rim);
+            // Jet packets touch a continuous surface at a very high rate.
+            // Keep their spray local rather than multiplying whole jets.
+            const float coverage = water ? density * (parent.kind == Kind::Stream ? .18f : .65f) : density;
+            spray(c, parent, energy, coverage, rim);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.
             const float sizeFactor = std::min(1.f, std::sqrt(c.volume / 52.f));
             const unsigned target = std::clamp(
-                int(std::lround(38 * density * energy * std::sqrt(c.volume / 250.f) * sizeFactor * (1 + 1.6f * rim))),
+                int(std::lround(38 * coverage * energy * std::sqrt(c.volume / 250.f) * sizeFactor * (1 + 1.6f * rim))),
                 0, int(limit));
             Random rng{ mix(parent.seed ^ 0x9ca5e3u) };
             const Vec side = perpendicular(c.normal), up = c.normal ^ side;
@@ -576,6 +602,13 @@ namespace Liquid
                 remaining = drop.remaining;
                 available -= part.volume;
             }
+        }
+        if (water)
+        {
+            // The unresolved volume mixes with the receiving body, even
+            // when the spray budget is full. It never owns a wet decal.
+            mCounters.disperse(remaining, Loss::Immersed);
+            return;
         }
         const bool coated = scene && c.transient && !parent.generation
             && (parent.kind == Kind::Blob || parent.kind == Kind::Stream) && coat(*scene, c, parent, remaining);

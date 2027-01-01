@@ -100,14 +100,16 @@ namespace Liquid
             }
         };
 
-        bool settable(const Hit& h)
+        bool settable(const Hit& h, const Vec& eye)
         {
+            if (h.surface == Surface::Water)
+                return eye.z() > h.point.z();
             return h.surface != Surface::None && h.surface < Surface::Water;
         }
 
         bool supportingSurface(const Scene& scene, const Hit& h)
         {
-            return h.surface == Surface::Static || h.surface == Surface::Terrain
+            return h.surface == Surface::Static || h.surface == Surface::Terrain || h.surface == Surface::Water
                 || (h.surface == Surface::Prop && h.receiver && scene.supportPose(h));
         }
 
@@ -209,11 +211,11 @@ namespace Liquid
             "\n{} edge cuts ({:.1f} ml passed), {} pushes ({:.1f} ml carried)", c.cuts, c.passed, c.pushes, c.carried);
         result += std::format(
             "\nSurface ml   {:.2f} pools (incl. {:.2f} hanging), {:.2f} marks, {:.2f} pending"
-            "\nLoss ml   {:.2f} mist, {:.2f} limits, {:.2f} removed, {:.2f} residue"
+            "\nDispersed ml   {:.2f} mist, {:.2f} limits, {:.2f} removed, {:.2f} residue, {:.2f} immersed"
             "\nBalance error {:.6f} ml, {} coalesced splashes",
             water.pools, water.attached, water.marks, water.pending, c.lost(Loss::Mist), c.lost(Loss::Budget),
-            c.lost(Loss::Removed), c.lost(Loss::Residue), water.total() + c.dried + c.dispersed - c.emitted,
-            c.coalesced);
+            c.lost(Loss::Removed), c.lost(Loss::Residue), c.lost(Loss::Immersed),
+            water.total() + c.dried + c.dispersed - c.emitted, c.coalesced);
         result += std::format("\n{} moving films, {:.2f} ml retained, {} drops released ({:.2f} ml)",
             s.coatings().size(), water.skins, c.filmDrips, c.filmDripped);
         return result;
@@ -487,7 +489,7 @@ namespace Liquid
             const Vec p
                 = target.point + (x * (float(i % side) - center) + y * (float(i / side) - center)) * (meter * .28f);
             const auto h = mSimulation.cast(scene, command.aim.eye, p - target.normal * (.06f * meter), 0, true);
-            if (!settable(h) || !scene.active(h.point) || h.normal * target.normal < .75f
+            if (!settable(h, command.aim.eye) || !scene.active(h.point) || h.normal * target.normal < .75f
                 || (h.point - p).length() > .15f * meter)
             {
                 ++blocked;
@@ -537,8 +539,8 @@ namespace Liquid
             const auto end = aim.eye + aim.direction * (30 * meter);
             const auto hit = r.action == Action::Burst ? mSimulation.pick(scene, aim.eye, end)
                                                        : mSimulation.cast(scene, aim.eye, end, 0, true);
-            if (!settable(hit) || !scene.active(hit.point))
-                return "No dry physical surface under the crosshair within 30 m";
+            if (!settable(hit, aim.eye) || !scene.active(hit.point))
+                return "No reachable surface under the crosshair within 30 m";
             if (r.action == Action::Stress)
                 return stress(scene, command, hit);
             if (r.action == Action::Burst)
@@ -549,7 +551,7 @@ namespace Liquid
             else
             {
                 if (!supportingSurface(scene, hit) || hit.normal.z() < .25f)
-                    return "Aim at a supporting floor or slope";
+                    return "Aim at a floor, slope or water surface";
                 const Vec from = hit.point + hit.normal * (size + .1f);
                 e.position = hit.point + Vec(0, 0, r.distance * meter);
                 if (size >= r.distance * meter * hit.normal.z() || !scene.active(e.position)

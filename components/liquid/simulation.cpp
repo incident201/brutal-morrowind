@@ -417,7 +417,7 @@ namespace Liquid
             if (target.surface == Surface::None)
                 target.point = e.position;
             else if (!finite(target.point) || !finite(target.normal) || target.normal.normalize() < 1e-5f
-                || target.surface >= Surface::Water)
+                || target.surface > Surface::Water)
                 return 0;
             if (mContacts.size() >= Limits::bursts)
             {
@@ -430,6 +430,7 @@ namespace Liquid
             Contact c{ target, id, e.velocity, e.volume, mTime, 0 };
             if (target.surface != Surface::None)
             {
+                c.waterEntry = target.surface == Surface::Water;
                 c.transient = target.surface == Surface::Actor || target.surface == Surface::Ragdoll
                     || target.surface == Surface::Door
                     || (target.surface == Surface::Prop && scene && !scene->supportPose(target));
@@ -896,12 +897,10 @@ namespace Liquid
                             ++i;
                         continue;
                     }
+                    c.waterEntry = h.surface == Surface::Water && from.z() > h.point.z();
                     mContacts.push_back(c);
-                    if (h.surface != Surface::Water)
-                    {
-                        impact(c, d, nullptr, &scene);
-                        d.volume = 0;
-                    }
+                    impact(c, d, nullptr, &scene);
+                    d.volume = 0;
                     return false;
                 }
             }

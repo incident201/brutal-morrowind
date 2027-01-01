@@ -10,6 +10,7 @@ namespace
 
     struct Room final : Scene
     {
+        Surface floor = Surface::Static;
         bool wall = false;
         bool loaded = true;
         bool active(const Vec&) const override { return loaded; }
@@ -21,13 +22,31 @@ namespace
             {
                 Vec p = from + (to - from) * ((from.z() - size) / (from.z() - to.z()));
                 p.z() = 0;
-                return { Surface::Static, p, { 0, 0, 1 } };
+                return { floor, p, { 0, 0, 1 } };
             }
             return {};
         }
     };
     const Aim straight{ { 0, 0, 2 * meter }, { 0, 1, 0 }, 2 };
     const Aim down{ { 0, 0, 2 * meter }, { 0, .6f, -.8f }, 2 };
+
+    TEST(LiquidCommands, AWaterPlaneAcceptsADropRainAndPointSplash)
+    {
+        Room room;
+        room.floor = Surface::Water;
+        for (const char* command : { "drop 1000 1.5", "rain 30 1", "burst 500 .2", "stress 5 100" })
+        {
+            SCOPED_TRACE(command);
+            Experiment x;
+            x.execute(command, down);
+            for (unsigned i = 0; i < 80; ++i)
+                x.update(room, down, .016f, 0);
+            const auto& s = x.simulation();
+            EXPECT_GT(s.counters().emitted, 0);
+            EXPECT_GT(s.counters().hits[static_cast<unsigned>(Surface::Water)], 0);
+            EXPECT_EQ(s.inventory().surface(), 0);
+        }
+    }
 
     TEST(LiquidCommands, StrictInput)
     {

@@ -75,6 +75,95 @@ namespace
         return { { x, 0, .35f * meter }, { 0, 0, -3 * meter }, volume, m };
     }
 
+    TEST(LiquidImpact, OpenWaterThrowsAShortCrownAndSprayWithoutAnyDeposits)
+    {
+        for (const int hz : { 15, 60, 120 })
+        {
+            SCOPED_TRACE(hz);
+            Simulation sim;
+            sim.options.quality = Quality::High;
+            Shelf sea;
+            sea.type = Surface::Water;
+            sea.gap = 20 * meter;
+            auto e = fall(-10 * meter);
+            auto m = std::make_shared<Material>();
+            m->breakup = 0;
+            e.material = m;
+            e.velocity.z() = -8 * meter;
+            e.dryTime = 27;
+            ASSERT_TRUE(sim.emit(e));
+            sim.beginFrame();
+            sim.advance(sea, .05f);
+            ASSERT_EQ(sim.contacts().size(), 1);
+            ASSERT_EQ(sim.contacts().front().surface, Surface::Water);
+            EXPECT_TRUE(sim.contacts().front().waterEntry);
+            ASSERT_EQ(sim.crowns().size(), 1);
+            EXPECT_TRUE(sim.crowns().front().water);
+            EXPECT_FALSE(sim.fine().empty());
+            EXPECT_FALSE(sim.mist().empty());
+            EXPECT_GT(sim.flying(), 0);
+            EXPECT_LT(sim.flying(), e.volume * .5f);
+            for (const Drop& child : sim.drops())
+            {
+                EXPECT_GT(child.velocity.z(), 0);
+                EXPECT_EQ(child.generation, 1);
+                EXPECT_EQ(child.effectiveDryTime(), 27);
+            }
+            for (int i = 0; i < 3 * hz; ++i)
+            {
+                sim.beginFrame();
+                sim.advance(sea, 1.f / hz);
+                const auto inventory = sim.inventory();
+                EXPECT_DOUBLE_EQ(inventory.surface(), 0);
+                EXPECT_NEAR(inventory.total() + sim.counters().dispersed, e.volume, .001);
+                for (const auto& hit : sim.contacts())
+                {
+                    EXPECT_EQ(hit.surface, Surface::Water);
+                    EXPECT_EQ(hit.generation, 1);
+                }
+                if (sim.time() > .35)
+                    EXPECT_TRUE(sim.crowns().empty());
+            }
+            EXPECT_TRUE(sim.empty());
+            EXPECT_EQ(sim.counters().deposited, 0);
+            EXPECT_EQ(sim.counters().lost(Loss::Budget), 0);
+            EXPECT_EQ(sim.counters().lost(Loss::Removed), 0);
+            EXPECT_NEAR(sim.counters().lost(Loss::Immersed) + sim.counters().lost(Loss::Mist), e.volume, .001);
+        }
+    }
+
+    TEST(LiquidImpact, ImmersionIsSilentUnderwaterAndDoesNotRequireVisualEffects)
+    {
+        struct Sea final : Scene
+        {
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec& from, const Vec& to, float size, bool) const override
+            {
+                if (from.z() < 0)
+                    return { Surface::Water, from, { 0, 0, 1 } };
+                if (to.z() <= size)
+                    return { Surface::Water, {}, { 0, 0, 1 } };
+                return {};
+            }
+        } sea;
+        for (bool submerged : { false, true })
+        {
+            Simulation sim;
+            sim.options.surface = sim.options.secondary = submerged;
+            auto e = fall();
+            if (submerged)
+                e.position.z() = -meter;
+            ASSERT_TRUE(sim.emit(e));
+            sim.beginFrame();
+            sim.advance(sea, .15f);
+            ASSERT_EQ(sim.contacts().size(), 1);
+            EXPECT_EQ(sim.contacts().front().waterEntry, !submerged);
+            EXPECT_DOUBLE_EQ(sim.counters().lost(Loss::Immersed), e.volume);
+            EXPECT_TRUE(sim.empty());
+            EXPECT_DOUBLE_EQ(sim.inventory().total(), 0);
+        }
+    }
+
     TEST(LiquidImpact, OnlyTheSupportedVolumeLandsAndTheRestKeepsFalling)
     {
         for (auto type : { Surface::Static, Surface::Prop })

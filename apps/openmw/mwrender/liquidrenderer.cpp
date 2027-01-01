@@ -397,7 +397,9 @@ namespace MWRender
             // along the low parts of the rim. Never tear the entire disc
             // along the edges of the triangles.
             const float fill = c.collapse > 0 ? 0 : std::max(0.f, 1.f - t * 4.f);
-            const float root = .018f + (.64f - .16f * m.viscosity) * t * t;
+            // On open water the sheet rises from a hollow rim. Keep the
+            // centre clear so the receiver's waves remain visible through it.
+            const float root = c.water ? .42f + .18f * t : .018f + (.64f - .16f * m.viscosity) * t * t;
             const float fade = std::min(1.f, (1.f - t) * 3.f) * std::min(1.f, 3 * feed);
             const float thickness = c.size * (1.f - t) * (.1f + .57f * fill);
             Vec drift = c.drift * (age * (1.f - .42f * t));
@@ -421,7 +423,8 @@ namespace MWRender
                     .015f + noise + .15f * std::sin(angle * 5 + offset) + .12f * std::cos(angle * 7 - offset), 0.f,
                     1.f);
                 const float radius = growth * (.85f + .24f * noise + .09f * std::cos(angle * 3 + offset));
-                const float lift = wave * growth * (.12f + .77f * crest * crest);
+                const float lift
+                    = wave * growth * (c.water ? .30f + 1.06f * crest * crest : .12f + .77f * crest * crest);
                 const Vec reach = radial * radius + drift;
                 const float foot = root * (1.13f - .32f * crest);
                 auto& strip = sheet[j];
