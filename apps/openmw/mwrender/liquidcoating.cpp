@@ -407,9 +407,6 @@ namespace MWRender
                     if (!group)
                         return false;
                     const auto* sw = parentNode->asSwitch();
-                    if (!sw && (dynamic_cast<const osg::LOD*>(parentNode)
-                            || dynamic_cast<const osg::Sequence*>(parentNode)))
-                        return false;
                     unsigned idx = part.childHints[i - 1];
                     if (idx >= group->getNumChildren() || group->getChild(idx) != child)
                     {
@@ -536,10 +533,20 @@ namespace MWRender
                         entry.region = region;
                         entry.material = surfaceMaterial(getNodePath());
                         const auto& nodePath = getNodePath();
-                        entry.path.reserve(nodePath.size());
-                        for (auto* node : nodePath)
-                            entry.path.emplace_back(node);
-                        entry.childHints.assign(nodePath.size() > 1 ? nodePath.size() - 1 : 0, 0);
+                        // Node types cannot change while the weak path is
+                        // valid. Only ordinary groups and switches may skip
+                        // traversal. Leave the path empty for LODs and sequences.
+                        const auto requiresTraversal = [](const osg::Node* node) {
+                            return !node->asSwitch()
+                                && (dynamic_cast<const osg::LOD*>(node) || dynamic_cast<const osg::Sequence*>(node));
+                        };
+                        if (nodePath.size() >= 2 && std::ranges::none_of(nodePath, requiresTraversal))
+                        {
+                            entry.path.reserve(nodePath.size());
+                            for (auto* node : nodePath)
+                                entry.path.emplace_back(node);
+                            entry.childHints.assign(nodePath.size() - 1, 0);
+                        }
                     }
                     return;
                 }
