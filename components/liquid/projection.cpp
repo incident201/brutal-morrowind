@@ -536,11 +536,13 @@ namespace Liquid
         oldest->hit = hit;
         oldest->type = Area::Type::Mesh;
         oldest->reach = std::max(.4f * meter, size * 1.25f);
-        // A queue of adjacent pools should not gather the same LAND
-        // triangles four times per frame. While the area budget is under
-        // pressure, leave room for nearby roots inside the ordinary grid.
-        // The coverage, barrier and normal checks above still apply.
-        if (hit.surface == Surface::Terrain && size > .5f * meter && mPending.size() > Limits::areasPerFrame)
+        // A queue of adjacent pools should not gather the same floor
+        // triangles four times per frame. Leave room for nearby roots on
+        // stable surfaces. The receiver, barrier, normal and triangle
+        // coverage checks above still apply to every cached projection.
+        const bool shared
+            = hit.surface == Surface::Terrain || (hit.surface == Surface::Static && hit.normal.z() >= .99f);
+        if (shared && size > .5f * meter && mPending.size() > Limits::areasPerFrame)
             oldest->reach = std::max(oldest->reach, 1.5f * meter);
         oldest->triangles.clear();
         oldest->neighbours = {};

@@ -565,6 +565,43 @@ namespace
         }
     }
 
+    TEST(LiquidDecals, DenseStaticLandingsShareAStableFloorAcrossThirtyHertzFrames)
+    {
+        struct Hall final : Receiver
+        {
+            void collect(Area& area) override
+            {
+                const Vec x(6 * meter, 0, 0), y(0, 6 * meter, 0);
+                area.add({ -x - y, x - y, x + y });
+                area.add({ -x - y, x + y, -x + y });
+            }
+        } floor;
+        Simulation s;
+        s.options.secondary = false;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        for (int i = 0; i < 100; ++i)
+        {
+            auto e = floor.burst((i % 10) * .28f * meter);
+            e.target.point.y() = (i / 10) * .28f * meter;
+            e.volume = 10'000;
+            ASSERT_TRUE(s.emit(e, &floor));
+        }
+        Projection p;
+        for (int frame = 0; frame < 6; ++frame)
+        {
+            s.advance(floor, 1.f / 30);
+            p.update(s, floor);
+            EXPECT_LE(p.stats().areaWork, Limits::areasPerFrame);
+            EXPECT_LE(p.stats().projectionWork, Limits::projectPerFrame);
+            s.beginFrame();
+        }
+        EXPECT_DOUBLE_EQ(s.inventory().pools, 1'000'000);
+        EXPECT_EQ(p.stats().queued, 0);
+        EXPECT_EQ(p.stats().stale, 0);
+        EXPECT_EQ(p.decals().size(), s.patches().size());
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;
