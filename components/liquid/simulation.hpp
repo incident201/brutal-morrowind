@@ -22,6 +22,7 @@ namespace Liquid
         static constexpr unsigned commands = 32, sources = 8, portionsPerSource = 24;
         static constexpr unsigned drops = 768, primaryReserve = 32, fine = 3072, mist = 384;
         static constexpr unsigned links = 256, crowns = 32, children = 40, generations = 2;
+        static constexpr unsigned lobes = 8;
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
@@ -412,6 +413,15 @@ namespace Liquid
         // A short-lived volume on a mobile receiver has no anchored sheet.
         std::optional<Vec> carrierVelocity{};
         bool water = false;
+        // The rim follows live ballistic portions until it tears. Retain
+        // their landing points through the short collapse, never their mass.
+        struct Lobe
+        {
+            Id drop;
+            Vec landing;
+        };
+        std::array<Lobe, Limits::lobes> lobes{};
+        unsigned lobeCount = 0;
         std::optional<ImpactCap> cap(double now) const;
         std::optional<Drop> departing(const Drop& child, double now) const;
     };
@@ -689,8 +699,8 @@ namespace Liquid
         void impact(
             const Contact& contact, const Drop& parent, const Overhang* edge = nullptr, const Scene* scene = nullptr);
         void shed(const Contact& contact, const Drop& parent, float detail, float& remaining, bool coated = false);
-        unsigned spreadBulk(
-            const Contact& contact, const Drop& parent, float approach, const Vec& tangent, float& remaining);
+        unsigned spreadBulk(const Contact& contact, const Drop& parent, float approach, const Vec& tangent,
+            float& remaining, Crown* sheet);
         bool coat(const Scene& scene, const Contact& contact, const Drop& parent, float& remaining);
         void followCoatings(const Scene& scene, float dt);
         void dryCoating(Coating& film, double now);

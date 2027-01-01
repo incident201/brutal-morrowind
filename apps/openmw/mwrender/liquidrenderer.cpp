@@ -375,7 +375,8 @@ namespace MWRender
             return std::clamp(3.f * necking - .8f, 0.f, 1.f);
         }
 
-        void crown(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view)
+        void crown(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view,
+            std::array<float, Limits::drops>& connections)
         {
             const float age = std::clamp(float(sim.time() - c.birth), 0.f, c.life);
             const float t = age / c.life;
@@ -388,8 +389,30 @@ namespace MWRender
             const float feed = c.collapse > 0 ? std::min(1.f, age * 2.8f / c.collapse) : 1.f;
             const float growth
                 = c.size * (.16f + .84f * std::sqrt(feed) + .93f * wave) + c.speed * age * (1 - .45f * t);
-            if (!view.intersects(c.point, .09f + growth * 2.2f + c.drift.length() * age))
+            float extent = .09f + growth * 2.2f + c.drift.length() * age;
+            // A large spill has several independently swept leading edges.
+            // Render their common envelope instead of a ring of spheres.
+            // Portions still in flight after it tears regain their own mesh.
+            std::array<Vec, Limits::lobes> front;
+            Vec centre;
+            const float carried = c.lobeCount ? std::clamp((age - .032f) / .084f, 0.f, 1.f) : 0.f;
+            for (unsigned i = 0; i < c.lobeCount; ++i)
+            {
+                const auto& lobe = c.lobes[i];
+                const auto* d = sim.find(lobe.drop);
+                front[i] = d ? Vec(d->position - osg::Vec3d(c.point)) : lobe.landing - c.point;
+                centre += front[i];
+                extent = std::max(extent, front[i].length() + 2 * c.size);
+                if (d)
+                    connections[d - sim.drops().data()] = 1.f + std::clamp((1.f - t) * 4.5f, 0.f, 1.f);
+            }
+            if (!view.intersects(c.point, extent))
                 return;
+            if (c.lobeCount)
+            {
+                centre /= float(c.lobeCount);
+                centre -= c.normal * (centre * c.normal);
+            }
             const float offset = float(c.seed % 127) * (.037f * pi);
             const unsigned start = b.positions->size();
             // The liquid first spreads into a thin skin. Its centre drains
@@ -425,15 +448,36 @@ namespace MWRender
                 const float radius = growth * (.85f + .24f * noise + .09f * std::cos(angle * 3 + offset));
                 const float lift
                     = wave * growth * (c.water ? .30f + 1.06f * crest * crest : .12f + .77f * crest * crest);
-                const Vec reach = radial * radius + drift;
+                Vec reach = radial * radius + drift;
+                float height = lift;
+                if (carried > 0)
+                {
+                    // Measure support in this direction from the displaced
+                    // centre. Landing points collapse the corresponding lip.
+                    float width = .20f * c.size;
+                    float raised = 0;
+                    for (const Vec& p : std::span(front).first(c.lobeCount))
+                    {
+                        const float along = (p - centre) * radial + .32f * c.size;
+                        if (along > width)
+                        {
+                            width = along;
+                            raised = p * c.normal;
+                        }
+                    }
+                    const Vec target = centre + radial * (width * (.87f + .22f * noise + .12f * crest));
+                    reach += (target - reach) * carried;
+                    height = std::lerp(lift, std::max(0.f, raised) * (.58f + .57f * crest) + .18f * lift, carried);
+                }
                 const float foot = root * (1.13f - .32f * crest);
                 auto& strip = sheet[j];
                 strip[0] = reach * foot + c.normal * (.065f + thickness);
-                strip[1] = reach * std::lerp(foot, .86f, .48f) + c.normal * (.075f + thickness * .78f + .08f * lift);
-                strip[2] = reach * .82f + c.normal * (.10f + thickness * .60f + .36f * lift);
-                strip[3] = reach * (.90f + .10f * crest) + c.normal * (.1f + thickness * .45f + .92f * lift);
-                strip[4] = strip[3] + radial * (.052f * radius) + c.normal * (.08f * lift);
-                coverage[j] = std::clamp(2.3f + 2.5f * crest - t * 4.7f, 0.f, 1.f);
+                strip[1] = reach * std::lerp(foot, .86f, .48f)
+                    + c.normal * (.075f + thickness * .78f + (.08f + .39f * carried) * height);
+                strip[2] = reach * .82f + c.normal * (.10f + thickness * .60f + (.36f + .49f * carried) * height);
+                strip[3] = reach * (.90f + .10f * crest) + c.normal * (.1f + thickness * .45f + .92f * height);
+                strip[4] = strip[3] + radial * (.052f * radius) + c.normal * ((.08f - .55f * carried) * height);
+                coverage[j] = std::clamp(2.3f + 2.5f * crest - t * (4.7f - 1.4f * carried), 0.f, 1.f);
             }
             for (unsigned j = 0; j < petals; ++j)
             {
@@ -1101,7 +1145,7 @@ namespace MWRender
                                 sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view, lenses);
                 for (const auto& c : sim.crowns())
                     if (!c.carrierVelocity)
-                        crown(sheet, sim, c, view);
+                        crown(sheet, sim, c, view, connections);
                 // Briefly keep the neck between each departing drop and its
                 // actual moving outlet. A fast change of pose breaks the neck.
                 for (const auto& coating : sim.coatings())

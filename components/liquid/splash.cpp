@@ -506,7 +506,7 @@ namespace Liquid
     }
 
     unsigned Simulation::spreadBulk(
-        const Contact& c, const Drop& parent, float approach, const Vec& tangent, float& remaining)
+        const Contact& c, const Drop& parent, float approach, const Vec& tangent, float& remaining, Crown* sheet)
     {
         const auto& m = *parent.material;
         const float excess = c.volume - filmCapacity(m);
@@ -520,7 +520,7 @@ namespace Liquid
         float mobile = excess * release * (.52f + .44f * grade) * m.splash * (1 - .5f * m.viscosity);
         if (mobile < 100)
             return 0;
-        const unsigned count = std::clamp(unsigned(std::ceil(mobile / 3900)), 2u, 8u);
+        const unsigned count = std::clamp(unsigned(std::ceil(mobile / 3900)), 2u, Limits::lobes);
         Random rng{ mix(parent.seed ^ 0x916a3cbu) };
         const float phase = rng.unit() * circle;
         const float speed = std::min(approach, 7 * meter) * (1 - .6f * m.viscosity);
@@ -550,11 +550,16 @@ namespace Liquid
             remaining = part.remaining;
             mobile -= part.taken;
             d->age = parent.age;
+            if (sheet)
+            {
+                sheet->lobes[sheet->lobeCount++] = { d->id, c.point };
+                sheet->life = std::max(sheet->life, .34f);
+            }
             if (options.deformation)
             {
                 d->pull = m.deformation * Random{ e.seed }.between(.92f, 1.53f);
                 d->stretch = 1 + d->pull;
-                d->pullTime = .16f;
+                d->pullTime = .42f;
             }
         }
         return count;
@@ -592,7 +597,17 @@ namespace Liquid
         const bool fixed = c.surface == Surface::Terrain || c.surface == Surface::Static;
         const Id support = !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
-        if (options.surface && (fixed || support || mobileCap || water)
+        bool landing = false;
+        if (parent.largeDrip() && parent.generation == Limits::generations)
+            for (auto& front : mCrowns)
+                for (auto& lobe : std::span(front.lobes).first(front.lobeCount))
+                    if (lobe.drop == parent.id)
+                    {
+                        lobe.landing = c.point;
+                        landing = fixed && c.time - front.birth < .8f * front.life;
+                    }
+        Crown* sheet = nullptr;
+        if (!landing && options.surface && (fixed || support || mobileCap || water)
             && (parent.kind == Kind::Blob || parent.largeDrip()) && c.volume >= 15 && approach > .6f * meter
             && density > .1f)
         {
@@ -629,6 +644,7 @@ namespace Liquid
                     crown.speed *= .43f;
                     crown.life = std::max(crown.life, .105f + .065f * energy + std::min(.06f, parent.size / meter));
                 }
+                sheet = &mCrowns.back();
                 mCounters.peakCrowns = std::max(mCounters.peakCrowns, unsigned(mCrowns.size()));
             }
             else
@@ -646,7 +662,7 @@ namespace Liquid
         if (canSplit && !(runoff && parent.generation) && energy > .006f && c.volume > .12f)
         {
             const float share = air ? 1.f : water ? energy * .18f : energy * (1.f - .5f * m.adhesion) * .67f;
-            const unsigned bulk = fixed && !edge ? spreadBulk(c, parent, approach, tangent, remaining) : 0;
+            const unsigned bulk = fixed && !edge ? spreadBulk(c, parent, approach, tangent, remaining, sheet) : 0;
             const unsigned limit = Limits::children - (runoff ? 2 * maxStrands : 0) - bulk;
             const float min = milliliters(m.minRadius), max = milliliters(m.maxRadius);
             // Mist accompanies fine spray. It cannot consume litres when
@@ -666,7 +682,7 @@ namespace Liquid
             // Jet packets touch a continuous surface at a very high rate.
             // Keep their spray local rather than multiplying whole jets.
             const float coverage = water ? density * (parent.kind == Kind::Stream ? .18f : .65f) : density;
-            spray(c, parent, energy, coverage, rim);
+            spray(c, parent, energy, coverage * (1 + .16f * bulk), rim);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.
