@@ -470,6 +470,57 @@ namespace
         }
     }
 
+    TEST(LiquidDecals, NearbyPrimarySpillsShareTerrainBeforeTheirProjectionDeadline)
+    {
+        struct Land final : Receiver
+        {
+            unsigned samples = 0;
+            Hit cast(const Vec& a, const Vec& b, float, bool) const override
+            {
+                if (a.z() > 0 && b.z() <= 0)
+                    return { Surface::Terrain, { a.x(), a.y(), 0 }, { 0, 0, 1 } };
+                return {};
+            }
+            void collect(Area& area) override
+            {
+                collectTerrain(area, 128, [&](const Vec&) -> std::optional<float> {
+                    ++samples;
+                    return 0;
+                });
+            }
+        } floor;
+        Simulation s;
+        Projection p;
+        s.options.secondary = false;
+        s.options.quality = Quality::High;
+        s.beginFrame();
+        for (int i = 0; i < 72; ++i)
+        {
+            auto e = floor.burst();
+            e.volume = 10'000;
+            e.position = { 47001 + (i % 9) * .28f * meter, -406625 + (i / 9) * .28f * meter, 0 };
+            e.target = { Surface::Terrain, e.position, { 0, 0, 1 } };
+            ASSERT_NE(s.emit(e, &floor), 0);
+        }
+        unsigned reuse = 0;
+        for (int frame = 0; frame < 8; ++frame)
+        {
+            floor.samples = 0;
+            s.advance(floor, .025f);
+            p.update(s, floor);
+            EXPECT_LE(floor.samples, 36u * p.stats().areaWork);
+            EXPECT_LE(p.stats().areaWork, Limits::areasPerFrame);
+            EXPECT_LE(p.stats().projectionWork, Limits::projectPerFrame);
+            reuse += p.stats().cached;
+            s.beginFrame();
+        }
+        EXPECT_DOUBLE_EQ(s.inventory().pools, 720'000);
+        EXPECT_GT(reuse, 0u);
+        EXPECT_EQ(p.stats().queued, 0);
+        EXPECT_EQ(p.stats().stale, 0);
+        EXPECT_EQ(p.decals().size(), s.patches().size());
+    }
+
     TEST(LiquidDecals, ClipAndReuse)
     {
         Simulation sim;
