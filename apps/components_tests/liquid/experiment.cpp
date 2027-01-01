@@ -382,4 +382,74 @@ namespace
         EXPECT_FLOAT_EQ(drops[1].effectiveDryTime(), 2.4f);
         EXPECT_FLOAT_EQ(drops[2].effectiveDryTime(), 30.f);
     }
+
+    TEST(LiquidCommands, APointBurstAttachesToTheSameMovingSurfaceAsAThrow)
+    {
+        struct Skin final : FilmBinding
+        {
+            Hit target;
+            explicit Skin(Hit p)
+                : target(p)
+            {
+            }
+            std::optional<FilmPose> sample(bool) override
+            {
+                FilmPose result;
+                result.centre = target.point;
+                result.region = target.region;
+                result.tips.fill(target);
+                return result;
+            }
+            std::span<const FilmVertex> vertices() const override { return {}; }
+            std::span<const std::uint16_t> indices() const override { return {}; }
+        };
+        struct SceneWithSkin final : Scene
+        {
+            Surface receiver = Surface::Actor;
+            bool active(const Vec&) const override { return true; }
+            Hit cast(const Vec& from, const Vec& to, float, bool) const override
+            {
+                if (from.y() <= meter && to.y() >= meter)
+                    return { receiver, Vec(0, meter, 2 * meter), Vec(0, -1, 0), 17, 8 };
+                return {};
+            }
+            std::shared_ptr<FilmBinding> bindFilm(const Hit& h, float) const override
+            {
+                return std::make_shared<Skin>(h);
+            }
+        } model;
+        for (auto surface : { Surface::Actor, Surface::Ragdoll })
+            for (bool splash : { false, true })
+            {
+                model.receiver = surface;
+                Experiment x;
+                x.execute("profile water", straight);
+                x.execute("dry 3", straight);
+                x.execute("evap 2", straight);
+                x.execute("seed 407", straight);
+                if (!splash)
+                    x.execute("secondary off", straight);
+                x.execute("burst 2000 10", straight);
+                const auto& s = x.simulation();
+                ASSERT_TRUE(x.update(model, straight, .01f, 0).empty());
+                ASSERT_FALSE(s.contacts().empty());
+                EXPECT_EQ(s.contacts()[0].receiver, 17u);
+                EXPECT_EQ(s.contacts()[0].region, 8u);
+                EXPECT_TRUE(s.contacts()[0].transient);
+                EXPECT_EQ(s.counters().pushes, 0u);
+                EXPECT_TRUE(s.patches().empty());
+                EXPECT_TRUE(s.crowns().empty());
+                ASSERT_EQ(s.coatings().size(), 1u);
+                EXPECT_EQ(s.coatings().front().pose.region, 8u);
+                EXPECT_FLOAT_EQ(s.coatings().front().effectiveDryTime(), 1.5f);
+                EXPECT_GT(s.inventory().skins, 100.);
+                EXPECT_NEAR(s.inventory().total() + s.counters().dispersed, 2000., .001);
+                if (splash)
+                    EXPECT_LT(s.counters().lost(Loss::Residue), .01);
+                for (int i = 0; i < 100; ++i)
+                    x.update(model, straight, .02f, 0);
+                EXPECT_TRUE(s.coatings().empty());
+                EXPECT_NEAR(s.inventory().total() + s.counters().dried + s.counters().dispersed, 2000., .001);
+            }
+    }
 }

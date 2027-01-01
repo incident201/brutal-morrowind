@@ -384,7 +384,7 @@ namespace Liquid
         return &d;
     }
 
-    Id Simulation::emit(const Emission& e)
+    Id Simulation::emit(const Emission& e, const Scene* scene)
     {
         if (!valid(e) || e.shape == Shape::Stream || e.shape == Shape::Rain)
             return 0;
@@ -405,13 +405,16 @@ namespace Liquid
             Drop parent{ 0, id, e.position, e.velocity, e.volume, radius(e.volume), e.material, e.seed, Kind::Blob,
                 e.layer, false };
             parent.dryTime = e.resolvedDryTime();
-            const Contact c{ target, id, e.velocity, e.volume, mTime, 0 };
+            Contact c{ target, id, e.velocity, e.volume, mTime, 0 };
             if (target.surface != Surface::None)
             {
+                c.transient = target.surface == Surface::Actor || target.surface == Surface::Ragdoll
+                    || target.surface == Surface::Door
+                    || (target.surface == Surface::Prop && scene && !scene->supportPose(target));
                 mContacts.push_back(c);
                 ++mCounters.hits[static_cast<unsigned>(target.surface)];
             }
-            impact(c, parent);
+            impact(c, parent, nullptr, scene);
         }
         else if (e.shape == Shape::Cone)
             launchCone(e, id);

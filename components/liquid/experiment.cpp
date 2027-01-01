@@ -498,7 +498,7 @@ namespace Liquid
             e.position = h.point;
             e.seed = mix(e.seed + i);
             const auto before = mSimulation.drops().size();
-            if (mSimulation.emit(e))
+            if (mSimulation.emit(e, &scene))
             {
                 ++accepted;
                 if (mSimulation.drops().size() - before < 20)
@@ -573,7 +573,7 @@ namespace Liquid
             e.velocity = launchVelocity(aim, *p, e.velocity.length());
             e.ignorePlayer = true;
         }
-        if (command.source ? !mSimulation.start(e, command.source) : !mSimulation.emit(e))
+        if (command.source ? !mSimulation.start(e, command.source) : !mSimulation.emit(e, &scene))
             return "Liquid request exceeds the available budget";
         return {};
     }
