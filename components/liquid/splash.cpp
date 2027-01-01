@@ -71,7 +71,8 @@ namespace Liquid
 
         // A grazing impact transfers tangential momentum. Only the normal
         // component can drive the sheet back out of the solid.
-        Vec splashVelocity(const Contact& c, const Vec& side, const Vec& up, float angle, Random& rng, float rim)
+        Vec splashVelocity(
+            const Contact& c, const Vec& side, const Vec& up, float angle, Random& rng, float rim, float jet)
         {
             if (c.surface == Surface::None)
                 return c.velocity * .37f
@@ -81,6 +82,17 @@ namespace Liquid
             const Vec tangent = c.velocity + c.normal * approach;
             const float speed = std::min(approach, 16 * meter);
             const Vec outward = radial(side, up, angle);
+            if (jet > 0)
+            {
+                // A thin fraction escaping from under a heavy volume moves
+                // faster than the massive leading edge. Bound its range
+                // independently of the drop count and the incident speed.
+                const float speedScale = std::min(speed, 5.5f * meter);
+                const float drift = rng.between(.22f, .52f);
+                const float spread = rng.between(.14f, .43f) + jet * rng.between(.35f, 1.07f);
+                const float lift = rng.between(.08f, .28f) + jet * rng.between(.02f, .54f);
+                return tangent * drift + (outward * spread + c.normal * lift) * speedScale;
+            }
             if (c.surface == Surface::Water)
             {
                 // A free surface yields downwards. A smaller, steeper fan
@@ -152,7 +164,7 @@ namespace Liquid
             mCounters.disperse(remaining, Loss::Budget);
     }
 
-    void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density, float rim)
+    void Simulation::spray(const Contact& c, const Drop& parent, float energy, float density, float rim, float jet)
     {
         const auto& m = *parent.material;
         const float scale = std::min(1.35f, std::sqrt(c.volume / 250.f)) * energy * density;
@@ -171,16 +183,18 @@ namespace Liquid
             for (unsigned i = 0; i < count; ++i)
             {
                 const float angle = (i + rng.unit()) * (circle / count);
-                const Vec velocity = splashVelocity(c, side, up, angle, rng, fog ? 0.f : rim) * (fog ? .35f : 1.27f);
+                const Vec velocity
+                    = splashVelocity(c, side, up, angle, rng, fog ? 0.f : rim, jet) * (fog ? .35f : 1.27f);
                 const float size = meter * (fog ? rng.between(.017f, .052f) : rng.between(.0016f, .0047f));
                 float life = fog ? rng.between(.08f, .23f) : rng.between(.08f, .34f);
                 const float normalGravity = Constants::GravityUnits * m.gravity * c.normal.z();
                 if (normalGravity > 0 && c.surface != Surface::None)
                     life = std::min(
                         life, 2.f * std::max(0.f, velocity * c.normal) / (normalGravity * (1.f + m.drag * life)));
+                const float delay = jet > 0 ? jet * .13f * rng.unit() : 0.f;
                 if (life > .012f)
-                    pool.push_back({ c.point + c.normal * size, velocity + c.surfaceVelocity, size, life, c.time,
-                        parent.material, parent.layer });
+                    pool.push_back({ c.point + c.normal * size, velocity + c.surfaceVelocity, size, life,
+                        c.time + delay, parent.material, parent.layer });
             }
         }
         mCounters.peakFine = std::max(mCounters.peakFine, unsigned(mFine.size()));
@@ -725,7 +739,10 @@ namespace Liquid
             // Jet packets touch a continuous surface at a very high rate.
             // Keep their spray local rather than multiplying whole jets.
             const float coverage = water ? density * (parent.kind == Kind::Stream ? .18f : .65f) : density;
-            spray(c, parent, energy, coverage * (1 + .16f * bulk), rim);
+            const float jet = (bulk || water) && parent.kind == Kind::Blob
+                ? (1 - m.viscosity) * std::clamp((parent.size / meter - .14f) / .32f, 0.f, 1.f)
+                : 0.f;
+            spray(c, parent, energy, coverage * (1 + .16f * bulk), rim, jet);
             // The number of resolved splashes must not grow with the number
             // of sub-portions used to draw a thin jet. For small amounts use
             // a near-linear response, retaining any unresolved mass locally.
@@ -745,7 +762,7 @@ namespace Liquid
                     break;
                 part.volume = drop.taken;
                 part.position = c.point + c.normal * std::min(.2f, radius(part.volume) * .32f);
-                part.velocity = splashVelocity(c, side, up, angle, rng, rim) + c.surfaceVelocity;
+                part.velocity = splashVelocity(c, side, up, angle, rng, rim, jet) + c.surfaceVelocity;
                 part.material = parent.material;
                 part.layer = parent.layer;
                 part.seed = mix(parent.seed + i + 37);

@@ -720,7 +720,7 @@ namespace Liquid
         void followCoatings(const Scene& scene, float dt);
         void dryCoating(Coating& film, double now);
         void drip(Coating& film);
-        void spray(const Contact& c, const Drop& parent, float energy, float density, float rim);
+        void spray(const Contact& c, const Drop& parent, float energy, float density, float rim, float jet);
         void launchCone(const Emission& e, Id id);
         bool move(const Scene& scene, Drop& drop, float dt, unsigned waiting);
 

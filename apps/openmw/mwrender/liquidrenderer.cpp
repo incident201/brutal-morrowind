@@ -788,6 +788,8 @@ namespace MWRender
             for (unsigned i = 0; i < sprayPoints.size(); ++i)
             {
                 const auto& p = particle(i);
+                if (sim.time() < p.birth)
+                    continue;
                 Vec& pos = sprayPoints[i];
                 pos = p.position(sim.time());
                 const float z = view.depth(pos);

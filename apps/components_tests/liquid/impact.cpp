@@ -357,6 +357,36 @@ namespace
             }
     }
 
+    TEST(LiquidImpact, DeepSplashThrowsSprayClearOfTheIncomingBody)
+    {
+        Shelf floor;
+        auto m = std::make_shared<Material>();
+        m->breakup = 0;
+        Simulation s;
+        s.options.quality = Quality::High;
+        const auto id = s.emit({ { -10 * meter, 0, 2 * meter }, {}, 1000000, m, 407 });
+        ASSERT_TRUE(id);
+        for (int i = 0; i < 120 && s.contacts().empty(); ++i)
+        {
+            s.beginFrame();
+            s.advance(floor, 1.f / 120);
+        }
+        ASSERT_FALSE(s.crowns().empty());
+        const auto& c = s.crowns()[0];
+        unsigned visible = 0;
+        for (const auto& fine : s.fine())
+        {
+            const auto time = c.birth + .18;
+            if (fine.birth <= time && time < fine.birth + fine.life)
+            {
+                const Vec delta = fine.position(time) - c.point;
+                visible += delta.z() > 0 && std::hypot(delta.x(), delta.y()) > c.size;
+            }
+        }
+        EXPECT_GE(visible, 8u);
+        EXPECT_LE(s.drops().size(), Limits::children);
+    }
+
     TEST(LiquidImpact, OnlyTheSupportedVolumeLandsAndTheRestKeepsFalling)
     {
         for (auto type : { Surface::Static, Surface::Prop })
