@@ -339,6 +339,11 @@ namespace Liquid
             if (p.surface != c.surface || p.receiver != c.receiver || p.layer != d.layer || p.normal * c.normal < .985f)
                 return false;
             const Vec delta = p.point - c.point;
+            // In a deep spill the projected radius can span several metres
+            // of hillside. A lower landing feeds a local pool rather than
+            // returning its volume to the original point far uphill.
+            if (!mark && !d.small && p.size > filmRadiusMetres * meter && std::abs(delta.z()) > .3f * meter)
+                return false;
             // A stream can land anywhere in the existing pool, not just
             // at its centre. Merge flecks on contact with a neighbouring bead.
             const float local

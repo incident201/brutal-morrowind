@@ -533,10 +533,18 @@ namespace Liquid
             const Vec outward = radial(side, up, angle);
             Emission e;
             e.volume = part.taken;
-            e.position = c.point + c.normal * (radius(e.volume) + .001f * meter);
+            const float size = radius(e.volume);
+            e.position = c.point + c.normal * (size + .001f * meter);
             const float slide = rng.between(.65f, .87f);
             const float spread = speed * rng.between(.40f, .62f);
-            const float lift = speed * rng.between(.18f, .25f);
+            // Contact happens at the tip. Account for some of the head
+            // still above it without teleporting the new portions through
+            // nearby geometry. Bound this term by the impact speed.
+            const float gravity = Constants::GravityUnits * m.gravity;
+            const float head = std::max(0.f, parent.size - size);
+            const float pressure = std::min(.12f * speed * speed, .33f * gravity * head);
+            const float launch = speed * rng.between(.18f, .25f);
+            const float lift = std::sqrt(launch * launch + pressure);
             e.velocity = tangent * slide + outward * spread + c.normal * lift;
             e.material = parent.material;
             e.layer = parent.layer;
@@ -553,13 +561,14 @@ namespace Liquid
             if (sheet)
             {
                 sheet->lobes[sheet->lobeCount++] = { d->id, c.point };
-                sheet->life = std::max(sheet->life, .34f);
+                const float flight = 2 * lift / std::max(1.f, c.normal.z() * gravity);
+                sheet->life = std::max(sheet->life, std::clamp(flight + .075f, .34f, .5f));
             }
             if (options.deformation)
             {
                 d->pull = m.deformation * Random{ e.seed }.between(.92f, 1.53f);
                 d->stretch = 1 + d->pull;
-                d->pullTime = .42f;
+                d->pullTime = .52f;
             }
         }
         return count;

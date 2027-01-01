@@ -285,6 +285,14 @@ namespace
                         {
                             EXPECT_GT(downstream, .10f * volume);
                             EXPECT_GT(farthest, meter);
+                            // Count real surface owners after settling.
+                            // A returning portion must not merge uphill
+                            // simply because the footprint is very large.
+                            double below = 0;
+                            for (const auto& p : s.patches())
+                                if (p.point.z() < origin.z() - .3f * meter)
+                                    below += p.volume;
+                            EXPECT_GT(below, .10 * volume);
                         }
                         if (!secondary)
                         {
