@@ -52,9 +52,18 @@ vec3 filmState(float age, float layer)
     return vec3(moisture, glow, min(1.0, alpha * (1.0 + 0.55 * glow)));
 }
 
-float extent(float start)
+float extent(float start, float travel)
 {
-    return 0.23 + 0.77 * smoothstep(0.0, 0.135 + 0.49 * liquidFilm.z, liquidTime - start);
+    // Broad spills take time to reach the edge of their final footprint.
+    // Keep the initial contact disk close to the incident blob's radius.
+    float initial = 0.23 / (1.0 + 0.16 * travel);
+    float duration = 0.135 + 0.49 * liquidFilm.z + 0.27 * travel;
+    return mix(initial, 1.0, smoothstep(0.0, duration, liquidTime - start));
+}
+
+float coverTravel(float phase)
+{
+    return floor(abs(phase) / 8.0) / 32.0;
 }
 
 float drain(float grade, float start)
@@ -66,7 +75,9 @@ vec4 cover(vec4 sampleData, float start, float layer)
 {
     if (sampleData.z == 0.0)
         return vec4(0.0);
-    return vec4(sampleData.xy / extent(start), sampleData.z,
+    float travel = coverTravel(sampleData.z);
+    float phase = sign(sampleData.z) * mod(abs(sampleData.z), 8.0);
+    return vec4(sampleData.xy / extent(start, travel), phase,
         filmState(max(0.0, liquidTime - sampleData.w), layer).z);
 }
 #endif
@@ -167,6 +178,7 @@ void main()
     // Keep material opacity independent of coverage and drying. Only
     // strips use a second clock, so a pool can carry its depth here.
     float startAgeOrDepth = liquidAxis.w > 0.0 ? liquidTime - liquidOffset.z : liquidJoins.y;
+    float travel = floor(32.0 * max(0.0, -liquidAxis.w - 0.45) + 0.5) / 32.0;
     runoff = vec4(startAgeOrDepth, age, 1.0 - smoothstep(0.64, 0.98, abs(liquidAxis.z)), pigmentStrength());
     bool tip = liquidAgeing.w >= 0.0;
     float head = liquidChannel.y - liquidChannel.z * max(0.0, liquidChannel.w - liquidTime);
@@ -180,7 +192,8 @@ void main()
         vec2 uv = liquidAxis.w > 0.0 ? liquidCoverA.xy : shapeUv;
         vec2 along = liquidChannel.yz;
         course = vec4(-0.36 - 0.64 * drain(1.0, start), dot(uv, along) - liquidChannel.w,
-            dot(uv, vec2(-along.y, along.x)) / extent(start), -liquidChannel.x - 1.0);
+            dot(uv, vec2(-along.y, along.x)) / extent(start,
+                liquidAxis.w > 0.0 ? coverTravel(liquidCoverA.z) : travel), -liquidChannel.x - 1.0);
     }
     if (liquidAxis.w > 0.0)
     {
@@ -206,7 +219,7 @@ void main()
         }
         optics.zw = vec2(layer * liquidAgeing.z, liquidAgeing.y);
         drainage.x = drain(liquidJoins.x, liquidOffset.z);
-        wetState = vec4(surface.xy, extent(liquidOffset.z), liquidAgeing.w);
+        wetState = vec4(surface.xy, extent(liquidOffset.z, travel), liquidAgeing.w);
         float radius = -liquidAxis.w;
         // Feed the disturbance while drops arrive. Its phase belongs to
         // the pool, so it never restarts at the stream's packet frequency.

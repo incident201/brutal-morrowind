@@ -946,8 +946,14 @@ namespace MWRender
                     const float sign = !decal.pool() || index > i ? 1.f : -1.f;
                     const Vec x = d.axis / d.majorRadius();
                     const Vec y = (d.normal ^ d.axis) / d.minorRadius();
+                    // The signed phase uses magnitudes in [1, 1 + 2pi).
+                    // Encode extra travel in 1/32 m steps above that range
+                    // so adjacent masks follow the same growing footprint
+                    // without an extra attribute or per-frame mesh edits.
+                    const float travel = std::round(32.f * std::max(0.f, d.radius() / meter - .45f));
                     return { d.centre, x, y, d.wetting.spot.surface == Surface::Terrain ? d.normal : Vec{},
-                        sign * (d.phase() + 1.f), float(d.wetting.start), float(d.wetting.spot.wetted), d.drainage };
+                        sign * (d.phase() + 1.f + 8.f * travel), float(d.wetting.start), float(d.wetting.spot.wetted),
+                        d.drainage };
                 };
                 const Cover a = mask(decal.covers[0].index), b = mask(decal.covers[1].index);
                 const float phase = decal.phase();
