@@ -774,17 +774,19 @@ namespace Liquid
         // would spend twice the ray budget on the first frame over 33 ms.
         const bool straight = d.material->gravity == 0;
         unsigned steps = straight ? 1u : std::clamp(std::ceil(span * 30.f), 1.f, float(Limits::segments));
-        if (major && options.collision)
+        if (options.collision && (major || steps > 1))
         {
-            // Launch probes have already spent part of this frame's budget.
-            // Reserve a complete sweep for each following blob before
-            // spending anything on finer curvature or clearance at a lip.
-            const unsigned left = Limits::spheres - mCounters.spheres;
-            mSweepEnd = Limits::spheres - std::min(waiting, left ? left - 1 : 0u);
+            // Reserve a complete swept segment for each following drop
+            // before refining curvature. A long frame must not spend all
+            // the rays on the front half of a splash. Streams may still
+            // use spare sphere casts, leaving their rays for later drops.
+            const unsigned left = major ? Limits::spheres - mCounters.spheres : Limits::rays - mCounters.rays;
+            if (major)
+                mSweepEnd = Limits::spheres - std::min(waiting, left ? left - 1 : 0u);
             const auto share = std::max(1u, left / (waiting + 1));
             if (left && steps > share)
             {
-                ++mCounters.sphereLimit;
+                ++(major ? mCounters.sphereLimit : mCounters.rayLimit);
                 steps = share;
             }
         }
@@ -945,6 +947,7 @@ namespace Liquid
         // Keep storage stable while resolving contacts. New children enter the next update.
         const auto live = std::span(mDrops);
         unsigned waiting = std::ranges::count(live, Kind::Blob, &Drop::kind);
+        unsigned secondary = live.size() - waiting;
         // Resume at the first unserved ID without reordering the stable
         // storage used by links. A saturated frame must not starve the tail.
         const auto start = mResume ? std::ranges::lower_bound(live, mResume, {}, &Drop::id) : live.begin();
@@ -964,7 +967,7 @@ namespace Liquid
         mSweepEnd = Limits::spheres;
         for (auto& d : live)
             if (d.kind != Kind::Blob)
-                advanceOne(d, 0);
+                advanceOne(d, --secondary);
         std::erase_if(mDrops, [](const Drop& d) { return d.volume <= 0; });
         mTime += dt;
         advanceLinks(scene);

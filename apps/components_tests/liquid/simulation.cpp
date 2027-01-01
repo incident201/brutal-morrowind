@@ -242,6 +242,40 @@ namespace
         }
     }
 
+    TEST(Liquid, BallisticSprayChecksEveryDropBeforeSpendingRaysOnFinerCurvature)
+    {
+        for (const float dt : { .034f, 1.f / 15, .1f, .2f })
+        {
+            SCOPED_TRACE(dt);
+            Simulation sim;
+            sim.options.quality = Quality::High;
+            auto e = shot(Shape::Cone);
+            e.velocity.set(2 * meter, 0, 0);
+            e.volume = 1000;
+            sim.beginFrame();
+            for (unsigned i = 0; i < 26; ++i)
+                sim.emit(e);
+            const auto drops = sim.drops().size();
+            ASSERT_EQ(drops, Limits::drops - Limits::primaryReserve);
+            const double before = sim.flying();
+            const double lost = sim.counters().lost(Loss::Budget);
+
+            // Leave exactly one ray per drop after earlier scene queries.
+            sim.beginFrame();
+            for (unsigned i = 0; i < Limits::rays - drops; ++i)
+                sim.cast(Plane{}, { 0, 0, 1 }, { 0, 0, 2 }, 0, true);
+            sim.advance(Plane{}, dt);
+            EXPECT_EQ(sim.counters().rays, Limits::rays);
+            EXPECT_GT(sim.counters().rayLimit, 0);
+            EXPECT_EQ(sim.counters().lost(Loss::Budget), lost);
+            EXPECT_EQ(sim.flying(), before);
+            ASSERT_EQ(sim.drops().size(), drops);
+            for (const auto& d : sim.drops())
+                ASSERT_NEAR(d.age, dt, 1.e-6f);
+            balanced(sim);
+        }
+    }
+
     TEST(Liquid, StraightSweepsTimeTheImpactWithDrag)
     {
         auto m = std::make_shared<Material>();
