@@ -351,4 +351,35 @@ namespace
         EXPECT_THROW(x.execute("dry 0", straight), std::invalid_argument);
         EXPECT_THROW(x.execute("evap 0", straight), std::invalid_argument);
     }
+
+    TEST(LiquidCommands, InvalidDryingCommandLeavesTheRecipeUnchanged)
+    {
+        Experiment x;
+        x.execute("dry 2", straight);
+        x.execute("evap .5", straight);
+        const auto initial = x.execute("show", straight);
+        for (auto args : { "dry 3 typo", "evap 4 typo", "dry auto x", "evap auto x", "dry nan", "evap 0" })
+        {
+            EXPECT_THROW(x.execute(args, straight), std::invalid_argument);
+            EXPECT_EQ(initial, x.execute("show", straight)) << args;
+        }
+    }
+
+    TEST(LiquidCommands, StockWaterRatesAreCapturedAndOnlyAppliedOnce)
+    {
+        Experiment x;
+        x.execute("profile water", straight);
+        x.execute("evap 5", straight);
+        x.execute("throw 250 10", straight);
+        x.execute("evap 0.4", straight);
+        x.execute("repeat", straight);
+        x.execute("throw 250 10", straight);
+        x.execute("evap auto", straight);
+        x.update(Room{}, straight, .01f, 0);
+        const auto drops = x.simulation().drops();
+        ASSERT_EQ(drops.size(), 3u);
+        EXPECT_FLOAT_EQ(drops[0].effectiveDryTime(), 2.4f);
+        EXPECT_FLOAT_EQ(drops[1].effectiveDryTime(), 2.4f);
+        EXPECT_FLOAT_EQ(drops[2].effectiveDryTime(), 30.f);
+    }
 }

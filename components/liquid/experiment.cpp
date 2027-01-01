@@ -275,28 +275,21 @@ namespace Liquid
             mForm = form;
             return std::string(args);
         }
-        if (key == "dry")
+        if (key == "dry" || key == "evap")
         {
+            const bool duration = key == "dry";
+            float value = duration ? 0.f : 1.f;
             if (in.text == "auto")
-            {
                 in.take();
-                mDryTime = 0.f;
-            }
+            else if (duration)
+                value = in.number(Material::minDryTime, Material::maxDryTime, key);
             else
-                mDryTime = in.number(Material::minDryTime, Material::maxDryTime, "dry");
+                value = in.number(Material::minEvaporationRate, Material::maxEvaporationRate, key);
             in.end();
-            return std::string(args);
-        }
-        if (key == "evap")
-        {
-            if (in.text == "auto")
-            {
-                in.take();
-                mEvaporationRate = 1.f;
-            }
+            if (duration)
+                mDryTime = value;
             else
-                mEvaporationRate = in.number(Material::minEvaporationRate, Material::maxEvaporationRate, "evap");
-            in.end();
+                mEvaporationRate = value;
             return std::string(args);
         }
         if (key == "profile")
