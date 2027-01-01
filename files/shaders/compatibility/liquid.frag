@@ -497,6 +497,35 @@ void main()
     vec3 radial = (T * uv.x + B * uv.y) / max(radius, 0.001);
     float crest = 0.0;
     float frontHeight = 0.0;
+    // The last material arriving at the centre pushes one low swell
+    // through the film that has already spread. Vary its travel across
+    // the footprint and let the depression behind it flatten with time.
+    if (!trail && footprint.y > 0.20 && footprint.z < 0.65 + 0.38 * footprint.y)
+    {
+        float size = footprint.y;
+        float age = footprint.z - (0.045 + 0.058 * size);
+        float t = clamp(age / (0.29 + 0.266 * size + 0.21 * drainage.w), 0.0, 1.0);
+        float amplitude = smoothstep(0.20, 0.56, size) * (1.0 - 0.90 * drainage.w)
+            * smoothstep(0.0, 0.13, t) * (1.0 - smoothstep(0.68, 1.0, t));
+        if (amplitude > 0.001)
+        {
+            float reachOfPulse = t * (1.24 - 0.24 * t);
+            float local = mix(radius, d * reach, 0.43);
+            float width = min(0.34, 0.072 + 0.07 * size) * (0.79 + 0.43 * t);
+            float x = (local - reachOfPulse) * size / width;
+            if (abs(x) < 4.0)
+            {
+                float bend = sin(5.3 * uv.x - 4.8 * uv.y + phase + 1.4 * wave);
+                x += 0.41 * bend;
+                float positive = exp2(-2.2 * x * x);
+                float negative = exp2(-1.65 * (x + 1.27) * (x + 1.27));
+                float strength = amplitude * (0.78 + 0.19 * wave + 0.14 * bend)
+                    * (1.0 - smoothstep(0.78, 0.99, d));
+                frontHeight += strength * (1.65 * positive - 0.54 * negative);
+                crest += strength * (1.43 * x * positive - 0.57 * (x + 1.27) * negative);
+            }
+        }
+    }
     if (!trail && travel > 0.0 && reach < 1.0)
     {
         // Continue the collapsing 3D sheet across the actual receiver.
@@ -512,8 +541,8 @@ void main()
             float rise = smoothstep(0.0, 0.42, x) * (1.0 - smoothstep(0.42, 1.5, x));
             wake = sin(4.0 * x + 2.2 * wave) * smoothstep(0.5, 1.3, x) * (1.0 - smoothstep(1.3, 2.5, x));
             float strength = advance * (0.18 + 0.82 * curl) * (1.0 - 0.57 * drainage.w);
-            frontHeight = strength * (1.85 * rise + 0.16 * wake);
-            crest = strength * (0.78 * rise * (1.0 - 1.3 * smoothstep(0.32, 1.02, x)) + 0.14 * wake);
+            frontHeight += strength * (1.85 * rise + 0.16 * wake);
+            crest += strength * (0.78 * rise * (1.0 - 1.3 * smoothstep(0.32, 1.02, x)) + 0.14 * wake);
         }
     }
     if (!trail && footprint.w > 0.0)
