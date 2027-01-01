@@ -39,7 +39,7 @@ namespace
         MOCK_METHOD(bool, getLineOfSight, (const ConstPtr&, const ConstPtr&), (const, override));
     };
 
-    TEST(LiquidTargets, SparseIndexedGeometryKeepsTheSameScratchBudget)
+    TEST(LiquidTargets, SparseMeshAfterManyOffAxisPartsFitsTheReservedBudget)
     {
         MWClass::Npc::registerSelf();
         ESM::NPC npc;
@@ -77,6 +77,30 @@ namespace
         EXPECT_EQ(hit.surface, Surface::Actor);
         EXPECT_EQ(hit.receiver, 42u);
         EXPECT_FLOAT_EQ(hit.point.z(), 195);
+        EXPECT_EQ(cost.poseLimit, 0u);
+        EXPECT_EQ(cost.poseFaces, 1u);
+        targets.finishFrame();
+
+        // A densely dressed target in front of this triangle occupied
+        // all 512 part records even when each part was outside the ray.
+        osg::ref_ptr<osg::Geometry> away = new osg::Geometry;
+        osg::ref_ptr<osg::Vec3Array> offAxis = new osg::Vec3Array;
+        offAxis->push_back({ -5, 6, 1 });
+        offAxis->push_back({ 5, 6, 1 });
+        offAxis->push_back({ 0, 10, 1 });
+        away->setVertexArray(offAxis);
+        away->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 3));
+        for (int i = 0; i < 600; ++i)
+        {
+            osg::ref_ptr<osg::Group> group = new osg::Group;
+            group->addChild(away);
+            root->insertChild(0, group);
+        }
+        hit = {};
+        cost = {};
+        targets.intersect(scene, {}, centre + Vec(0, 0, 10), centre, 0, false, {}, hit, cost);
+        EXPECT_EQ(hit.surface, Surface::Actor);
+        EXPECT_EQ(hit.receiver, 42u);
         EXPECT_EQ(cost.poseLimit, 0u);
         EXPECT_EQ(cost.poseFaces, 1u);
         targets.finishFrame();

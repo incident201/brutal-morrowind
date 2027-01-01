@@ -254,7 +254,7 @@ namespace MWRender
         const osg::BoundingBox region(box._min - pad, box._max + pad);
         mRegions[mRegionCount++] = region;
         bool truncated = false;
-        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 32> storage;
+        std::array<MWPhysics::RayCastingInterface::ActorCandidate, 64> storage;
         const auto candidates = world.queryActorBounds(region._min - reach, region._max + reach, storage, truncated);
         ++costs.poseQueries;
         costs.poseLimit += truncated;
@@ -262,13 +262,20 @@ namespace MWRender
         const Vec hullMargin = Vec(1, 1, 1) * (.35f * meter);
         for (const auto& candidate : candidates)
         {
+            // A broad-phase margin can contain several more layers of
+            // ragdolls. Keep only the ones whose padded hull reaches the
+            // cached region. Another region will query its own neighbours.
+            osg::BoundingBox hull;
+            if (candidate.ragdoll && candidate.bounds.valid())
+            {
+                hull.set(candidate.bounds._min - hullMargin, candidate.bounds._max + hullMargin);
+                if (!hull.intersects(region))
+                    continue;
+            }
             const auto& actor = candidate.actor;
             const auto* node = actor.getRefData().getBaseNode();
             if (!node || !node->getNodeMask())
                 continue;
-            osg::BoundingBox hull;
-            if (candidate.bounds.valid())
-                hull.set(candidate.bounds._min - hullMargin, candidate.bounds._max + hullMargin);
             const auto targets = std::span(mTargets).first(mTargetCount);
             if (auto it = std::ranges::find(targets, node, &Target::root); it != targets.end())
             {
@@ -320,7 +327,7 @@ namespace MWRender
     void LiquidTargets::visit(const osg::Node& node, const osg::Matrixd& matrix, LiquidCosts& costs,
         const LiquidRegions& regions, std::uintptr_t branch)
     {
-        if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
+        if (costs.poseNodes >= maxNodes || mParts.size() == maxParts)
         {
             ++costs.poseLimit;
             return;
@@ -355,7 +362,7 @@ namespace MWRender
         const auto descend = [&](const osg::Matrixd& local) {
             for (unsigned i = 0; i < group->getNumChildren(); ++i)
             {
-                if (costs.poseNodes >= 4096 || mParts.size() == maxParts)
+                if (costs.poseNodes >= maxNodes || mParts.size() == maxParts)
                 {
                     ++costs.poseLimit;
                     break;

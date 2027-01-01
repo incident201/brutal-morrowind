@@ -88,9 +88,13 @@ namespace MWRender
             unsigned first, count, firstBlock, blockCount;
             osg::BoundingBox bounds;
         };
-        static constexpr unsigned maxRestingParts = 64, maxParts = 512, maxFaces = 24576, maxCandidates = 262144;
+        // A pile of articulated bodies can contribute many small parts
+        // before any triangles near the jet are needed. Limit the traversal
+        // independently of the more expensive triangle work.
+        static constexpr unsigned maxRestingParts = 64, maxParts = 1280, maxNodes = 6144;
+        static constexpr unsigned maxFaces = 24576, maxCandidates = 262144;
         std::array<osg::BoundingBox, 32> mRegions;
-        std::array<Target, 48> mTargets;
+        std::array<Target, 96> mTargets;
         std::array<RestingBounds, 128> mResting;
         std::array<osg::BoundingBox, 8> mItemRegions;
         std::array<MWWorld::ConstPtr, maxItems> mItems;
