@@ -124,7 +124,7 @@ namespace Liquid
                 + c.normal * (speed * rng.between(.045f + .055f * rim, .28f + .395f * rim));
         }
 
-        constexpr unsigned maxStrands = 6;
+        constexpr unsigned maxStrands = Limits::strands;
         // Each strand has a head and an optional tail. Even if every
         // piece lands together they share one normal secondary fan.
         constexpr unsigned strandChildren = Limits::children / (2 * maxStrands);
@@ -179,6 +179,8 @@ namespace Liquid
     {
         const auto& m = *parent.material;
         const float scale = std::min(1.35f, std::sqrt(c.volume / 250.f)) * energy * density;
+        const float thickness
+            = c.transient || c.surface == Surface::None ? std::clamp(parent.size / (.15f * meter), 1.f, 2.6f) : 1.f;
         const Vec side = perpendicular(c.normal), up = c.normal ^ side;
         for (bool fog : { false, true })
         {
@@ -196,7 +198,7 @@ namespace Liquid
                 const float angle = (i + rng.unit()) * (circle / count);
                 const Vec velocity
                     = splashVelocity(c, side, up, angle, rng, fog ? 0.f : rim, jet) * (fog ? .35f : 1.27f);
-                const float size = meter * (fog ? rng.between(.017f, .052f) : rng.between(.0016f, .0047f));
+                const float size = meter * (fog ? rng.between(.017f, .052f) : thickness * rng.between(.0016f, .0047f));
                 float life = fog ? rng.between(.08f, .23f) : rng.between(.08f, .34f);
                 const float normalGravity = Constants::GravityUnits * m.gravity * c.normal.z();
                 if (normalGravity > 0 && c.surface != Surface::None)
@@ -228,7 +230,8 @@ namespace Liquid
             const Vec normalExtent = normal * (landing->offset * normal);
             Vec slide = drift * (age / .32f);
             slide *= size / (size + slide.length());
-            const Vec centre = point + landing->offset - normalExtent * press + slide;
+            const Vec centre = point + landing->offset - normalExtent * press + slide
+                + carrierVelocity.value_or(Vec{}) * std::min(age, .05f);
             Drop body{ 0, 0, centre, drift, 0, size, material, seed, Kind::Blob, layer, false };
             body.axis = axis;
             body.stretch = stretch;
@@ -749,14 +752,17 @@ namespace Liquid
         const Id support = !c.transient && c.surface == Surface::Prop ? c.receiver : 0;
         const bool mobileCap = c.transient && parent.id && options.deformation && c.volume > c.passing;
         bool landing = false, shedLip = false;
-        if (parent.largeDrip() && parent.generation == Limits::generations)
+        Crown::Lobe* deflected = nullptr;
+        if (parent.largeDrip() && (parent.generation == Limits::generations || parent.displacedCount))
             for (auto& front : mCrowns)
                 for (auto& lobe : std::span(front.lobes).first(front.lobeCount))
                     if (lobe.drop == parent.id)
                     {
                         lobe.landing = c.point;
                         lobe.impactAge = float(c.time - front.birth);
-                        shedLip = front.overflow && lobe.impactAge < .93f * front.life;
+                        if (c.transient && front.carrierVelocity)
+                            deflected = &lobe;
+                        shedLip = !c.transient && front.overflow && lobe.impactAge < .93f * front.life;
                         landing = (fixed || support) && lobe.impactAge < (front.overflow ? .35f : 1.f) * front.life;
                     }
         Crown* sheet = nullptr;
@@ -778,7 +784,8 @@ namespace Liquid
                     crown.incomingAge = parent.age;
                     crown.collapse
                         = std::clamp(.015f + 2 * parent.size / approach, .030f, .063f) * (1 + .58f * m.viscosity);
-                    if (!mobileCap && !edge && parent.kind == Kind::Blob)
+                    const bool deep = parent.kind == Kind::Blob && c.volume > filmCapacity(m);
+                    if ((!mobileCap || deep) && !edge && parent.kind == Kind::Blob)
                     {
                         // The centre of a stretched body can be many
                         // centimetres away from point + normal * radius.
@@ -801,7 +808,7 @@ namespace Liquid
                         // Only extrapolate the contact point for the brief
                         // compression. The rest of the splash is ballistic.
                         crown.carrierVelocity = c.surfaceVelocity;
-                        crown.life = crown.collapse = std::min(crown.collapse, .05f);
+                        crown.life = crown.collapse = std::min(crown.collapse, deep ? .22f : .05f);
                     }
                     if (edge)
                         crown.separation = Crown::Separation{ parent.id, Vec(parent.position) - edge->exit, edge->lip,
@@ -925,7 +932,31 @@ namespace Liquid
         const bool coated = scene && c.transient && !parent.generation
             && (parent.kind == Kind::Blob || parent.kind == Kind::Stream) && coat(*scene, c, parent, remaining);
         if (runoff && remaining >= 1)
+        {
+            const auto prior = mDrops.size();
             shed(c, parent, density, remaining, coated);
+            if (deflected && mDrops.size() == prior + 1)
+            {
+                // A glance replaces one strand. Its visual trail must
+                // follow the successor rather than restart as a sphere.
+                deflected->drop = mDrops.back().id;
+                deflected->impactAge = -1;
+            }
+            else if (sheet && mobileCap && !parent.generation && c.volume > filmCapacity(m))
+            {
+                // This is a view of the existing portions. No changes to
+                // their volumes, trajectories or impact generations.
+                for (const auto& d : std::span(mDrops).subspan(prior))
+                    if (d.largeDrip())
+                        sheet->lobes[sheet->lobeCount++] = { d.id, c.point };
+                if (sheet->lobeCount)
+                {
+                    sheet->overflow = true;
+                    sheet->rimSpray = .09f * density * energy;
+                    sheet->life = std::clamp(.36f + parent.size / meter, .48f, 1.f);
+                }
+            }
+        }
         // A series of drops from a lip feeds a new pool like a slow stream,
         // even when an individual parcel would only make a tiny spray mark.
         const bool feed = parent.kind == Kind::Stream || parent.kind == Kind::Drip;

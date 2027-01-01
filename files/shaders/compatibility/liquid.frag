@@ -753,7 +753,20 @@ void main()
         float x = u + .075 * bend;
         float y = (v - .56) * 2.25 + .09 * sin(4.5 * u - coatingCoords.z);
         float radius = x * x * (1.51 - .39 * v) + y * y;
-        coverage *= (1.0 - smoothstep(.57, 1., radius)) * (.31 + .56 * v + .12 * bend);
+        float density = .31 + .56 * v;
+        if (optics.w < -1.3)
+        {
+            // A glancing view sees a thin meniscus. Bend the shading
+            // normal across the edge by following the local thickness
+            // gradient, without any screen colour or depth samples.
+            vec3 dx = dFdx(viewPos), dy = dFdy(viewPos);
+            vec3 a = cross(dy, N), b = cross(N, dx);
+            vec3 slope = a * dFdx(radius) + b * dFdy(radius);
+            slope *= sign(dot(dx, a)) * inversesqrt(max(1.e-16, dot(slope, slope)));
+            N += slope * ((1.24 + .31 * bend) * smoothstep(.04, .94, radius));
+            density = .67 + .31 * v;
+        }
+        coverage *= (1.0 - smoothstep(.60, 1., radius)) * (density + .12 * bend);
         if (coverage < .003)
             discard;
     }

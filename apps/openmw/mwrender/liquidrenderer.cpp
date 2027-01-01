@@ -381,20 +381,22 @@ namespace MWRender
         void overflow(Batch& b, const Simulation& sim, const Crown& c, const Visibility& view,
             std::array<float, Limits::drops>& connections, float age)
         {
-            constexpr unsigned across = petals / Limits::lobes;
-            static_assert(across >= 4);
+            constexpr unsigned columns = petals / Limits::lobes;
+            static_assert(petals / Crown::maxParts >= 4);
+            const unsigned across = std::min(columns, petals / c.lobeCount);
             const auto ease = [](float x) {
                 const float f = std::clamp(x, 0.f, 1.f);
                 return f * f * (3.f - 2.f * f);
             };
             const auto& m = *c.material;
-            const auto props = optics(sim, m, c.layer, age, -1.25f);
+            const auto props = optics(sim, m, c.layer, age, c.carrierVelocity ? -1.375f : -1.25f);
             const float feed = ease(age / std::max(.08f, .63f * c.collapse));
             const float detach = ease((age - .48f * c.collapse) / std::max(.15f, c.life - c.collapse));
             const float t = age / c.life;
             const float free = ease((t - .77f) / .23f);
             const float expansion = std::sqrt(feed);
             const float mean = c.size / std::cbrt(float(c.lobeCount));
+            const Vec origin = c.point + c.carrierVelocity.value_or(Vec{}) * std::min(age, .05f);
             const osg::Vec4f tint(m.color, m.opacity);
             constexpr std::array<float, crownRings> path{ 0.f, .34f, .72f, .94f, 1.f };
             for (unsigned i = 0; i < c.lobeCount; ++i)
@@ -402,16 +404,21 @@ namespace MWRender
                 const auto& lobe = c.lobes[i];
                 const auto* d = sim.find(lobe.drop);
                 if (d)
-                    connections[d - sim.drops().data()] = 2.f - free;
+                {
+                    // A sheet shed from the side of a moving body has a
+                    // thicker leading bead after the neck stretches out.
+                    const float bead = c.carrierVelocity ? .34f * ease((t - .06f) / .16f) : 0;
+                    connections[d - sim.drops().data()] = 2.f - std::lerp(bead, 1.f, free);
+                }
                 else if (lobe.impactAge < 0 || age > lobe.impactAge + .09f)
                     continue;
-                const Vec front = d ? Vec(d->position - osg::Vec3d(c.point)) : lobe.landing - c.point;
+                const Vec front = d ? Vec(d->position - osg::Vec3d(origin)) : lobe.landing - origin;
                 const float fade = (1.f - free) * (d ? 1.f : 1.f - ease((age - lobe.impactAge) / .09f));
                 const float r = d ? d->size : mean;
                 const float flight = d ? age : lobe.impactAge;
                 const float head = .5f * Constants::GravityUnits * m.gravity * flight * flight;
                 // Include transverse curl and the top of the falling arc.
-                if (!view.intersects(c.point, 1.4f * front.length() + 2.4f * r + .25f * head))
+                if (!view.intersects(origin, 1.4f * front.length() + 2.4f * r + .25f * head))
                     continue;
                 const float z = front * c.normal;
                 Vec dir = front - c.normal * z;
@@ -420,11 +427,12 @@ namespace MWRender
                     continue;
                 const Vec side = c.normal ^ dir;
                 const float phase = float(mix(i + c.seed) & 255) * (2 * pi / 256);
-                const float breadth = std::min(r * 3.2f, .57f * distance + .35f * r);
+                const float breadth = c.carrierVelocity ? std::min(r * 2.2f, .45f * distance + .84f * r)
+                                                        : std::min(r * 3.2f, .57f * distance + .35f * r);
                 const float lip = z - (d ? .60f * r : 0);
                 const float strength = fade * ease(3 * feed);
                 const unsigned start = b.positions->size();
-                std::array<std::array<Vec, crownRings>, across> points;
+                std::array<std::array<Vec, crownRings>, columns> points;
                 for (unsigned j = 0; j < across; ++j)
                 {
                     const float u = 2.f * j / (across - 1) - 1;
@@ -437,9 +445,10 @@ namespace MWRender
                         const float roll = std::sin(phase + 2.2f * u - 4.1f * q + 2.1f * t);
                         const float width = breadth * (.26f + q * .83f) * (1.f + .14f * roll);
                         const float curl = .35f * bend + .26f * roll - .29f * u * u + (k == 3 ? .12f : 0.f);
-                        const float height = q * (lip + head * (1.f - q)) + r * curl * q;
-                        points[j][k]
-                            = (dir * (distance * q * length) + side * (width * u) + c.normal * height) * expansion;
+                        const float height = q * (lip + r * curl);
+                        const Vec arc(0, 0, head * q * (1.f - q));
+                        points[j][k] = (dir * (distance * q * length) + side * (width * u) + c.normal * height + arc)
+                            * expansion;
                     }
                 }
                 for (unsigned j = 0; j < across; ++j)
@@ -453,7 +462,7 @@ namespace MWRender
                         Vec normal = along ^ width;
                         if (normal.normalize() == 0)
                             normal = c.normal;
-                        b.vertex(c.point + strip[k], normal, tint, props, 0, strength, { u, path[k], phase + t });
+                        b.vertex(origin + strip[k], normal, tint, props, 0, strength, { u, path[k], phase + t });
                         if (j && k)
                         {
                             const unsigned n = start + j * crownRings + k;
@@ -485,7 +494,7 @@ namespace MWRender
             // A large spill has several independently swept leading edges.
             // Render their common envelope instead of a ring of spheres.
             // Portions still in flight after it tears regain their own mesh.
-            std::array<Vec, Limits::lobes> front;
+            std::array<Vec, Crown::maxParts> front;
             Vec centre;
             const float carried = c.lobeCount ? std::clamp(age / std::max(.10f, c.collapse), 0.f, 1.f) : 0.f;
             for (unsigned i = 0; i < c.lobeCount; ++i)
@@ -804,7 +813,11 @@ namespace MWRender
                     return replacement[i] ? *departing[replacement[i] - 1] : all[i];
                 return i < firstCap ? beads[i - all.size()] : caps[i - firstCap]->drop;
             };
-            const auto size = [&](const Drop& d) {
+            const auto size = [&](const Drop& d, unsigned i) {
+                // While the rest is in the sheet, only the tip forms a
+                // rounded bead. Charge just that visible part to refraction.
+                if (d.kind == Kind::Drip && connections[i] > 1)
+                    return d.size * (2.f - connections[i]);
                 return d.kind == Kind::Stream && sim.options.surface ? d.size * std::clamp(.59f + d.age, .59f, 1.f)
                                                                      : d.size;
             };
@@ -836,8 +849,8 @@ namespace MWRender
                 {
                     const auto& d = sample(it->index);
                     if (d.material->opacity < .99f)
-                        transmit[it->index]
-                            = lenses.claimDrop(view.pixels(size(d), it->depth), d.stretch, opacity[it->index]);
+                        transmit[it->index] = lenses.claimDrop(
+                            view.pixels(size(d, it->index), it->depth), d.stretch, opacity[it->index]);
                 }
             }
             for (const auto& entry : ordered)
@@ -845,7 +858,7 @@ namespace MWRender
                 const auto& d = sample(entry.index);
                 const auto& m = *d.material;
                 stats.caps += entry.index >= firstCap;
-                const float radius = size(d);
+                const float radius = size(d, entry.index);
                 const float thickness = std::max(d.stretch, 1.f / std::sqrt(d.stretch));
                 largest = std::max(largest, view.pixels(radius * thickness, entry.depth));
                 const float phase = d.age * 24.f + float(d.seed % 127) * .049f;
@@ -1280,7 +1293,7 @@ namespace MWRender
                             connections[a - base] += neck(
                                 sheet, sim, *a, source.emission.position, nullptr, 1, .32f * meter, true, view, lenses);
                 for (const auto& c : sim.crowns())
-                    if (!c.carrierVelocity)
+                    if (!c.carrierVelocity || c.overflow)
                         crown(sheet, sim, c, view, connections);
                 // Briefly keep the neck between each departing drop and its
                 // actual moving outlet. A fast change of pose breaks the neck.

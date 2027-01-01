@@ -22,7 +22,7 @@ namespace Liquid
         static constexpr unsigned commands = 32, sources = 8, portionsPerSource = 24;
         static constexpr unsigned drops = 768, primaryReserve = 32, fine = 3072, mist = 384;
         static constexpr unsigned links = 256, crowns = 32, children = 40, generations = 2;
-        static constexpr unsigned lobes = 8;
+        static constexpr unsigned lobes = 8, strands = 6;
         static constexpr unsigned spheres = 64, rays = 768, segments = 4;
         static constexpr unsigned bursts = 100;
         static constexpr unsigned patches = 128, marks = 1024, samples = 40, supportRays = 96;
@@ -438,7 +438,10 @@ namespace Liquid
             Vec landing;
             float impactAge = -1;
         };
-        std::array<Lobe, Limits::lobes> lobes{};
+        // A rigid landing fans out in sectors. On a moving target, each
+        // strand can carry both a leading portion and a trailing one.
+        static constexpr unsigned maxParts = std::max(Limits::lobes, 2 * Limits::strands);
+        std::array<Lobe, maxParts> lobes{};
         unsigned lobeCount = 0;
         std::optional<ImpactCap> cap(double now) const;
         std::optional<Drop> departing(const Drop& child, double now) const;

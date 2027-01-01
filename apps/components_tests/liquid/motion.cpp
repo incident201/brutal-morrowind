@@ -478,6 +478,55 @@ namespace
         }
     }
 
+    TEST(LiquidMotion, ADeepMovingSplashSharesTheSheetWithoutChangingTheBallisticPaths)
+    {
+        MovingPlanes scene;
+        scene.receiver = Surface::Actor;
+        scene.mass = 0;
+        scene.first = 3.f * meter;
+        Simulation s;
+        const auto e = parcel(1'000'000, 10);
+        std::vector<Drop> control;
+        for (bool visible : { false, true })
+        {
+            s.clear();
+            s.options.quality = Quality::High;
+            s.options.surface = visible;
+            s.options.render = visible;
+            s.beginFrame();
+            ASSERT_NE(s.emit(e), 0);
+            s.advance(scene, .25f);
+            ASSERT_EQ(s.contacts().size(), 1);
+            ASSERT_EQ(s.contacts().front().receiver, 7);
+            ASSERT_GT(std::ranges::count_if(s.drops(), &Drop::largeDrip), 4);
+            if (!visible)
+            {
+                control.assign(s.drops().begin(), s.drops().end());
+                EXPECT_TRUE(s.crowns().empty());
+                continue;
+            }
+            ASSERT_EQ(s.drops().size(), control.size());
+            ASSERT_EQ(s.crowns().size(), 1);
+            const auto& sheet = s.crowns().front();
+            ASSERT_TRUE(sheet.carrierVelocity);
+            EXPECT_TRUE(sheet.overflow);
+            EXPECT_GT(sheet.life, .40f);
+            EXPECT_EQ(sheet.lobeCount, std::ranges::count_if(s.drops(), &Drop::largeDrip));
+            for (size_t i = 0; i < control.size(); ++i)
+            {
+                const auto& d = s.drops()[i];
+                EXPECT_EQ(d.volume, control[i].volume);
+                EXPECT_EQ(d.position, control[i].position);
+                EXPECT_EQ(d.velocity, control[i].velocity);
+                if (d.largeDrip())
+                {
+                    const auto parts = std::span(sheet.lobes).first(sheet.lobeCount);
+                    EXPECT_EQ(std::ranges::count(parts, d.id, &Crown::Lobe::drop), 1);
+                }
+            }
+        }
+    }
+
     TEST(LiquidMotion, ShedStrandsShareTheirSecondarySplashBudget)
     {
         struct Landing final : Scene
