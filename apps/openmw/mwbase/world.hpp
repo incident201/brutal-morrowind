@@ -421,6 +421,16 @@ namespace MWBase
             const osg::Vec3f& center, float radius, std::vector<MWWorld::Ptr>& out) = 0;
         virtual std::vector<MWWorld::RagdollDroppedItem> getNpcRagdollDroppedItems(const MWWorld::Ptr& ptr) const = 0;
         virtual std::vector<osg::Vec3f> getReleasedEquipmentState(const MWWorld::Ptr& ptr) const = 0;
+        struct PropMotion
+        {
+            osg::Vec3f pointVelocity;
+            float impulseMass = 0; // kg, zero when the object must not be pushed
+        };
+        // Read-only. Sampling an inventory model must never wake or promote it.
+        virtual PropMotion getPropMotion(const MWWorld::Ptr& ptr, const osg::Vec3f& point, bool queryMass) const
+        {
+            return {};
+        }
         virtual MWPhysics::PhysicsTelemetry getPhysicsTelemetry() const = 0;
         virtual std::vector<MWPhysics::ActiveBodyDiagnostic> getActivePhysicsBodies(std::size_t maxCount = 256) const = 0;
         virtual bool applyNpcRagdollImpact(const MWWorld::Ptr& ptr, std::size_t part, const osg::Vec3f& point,

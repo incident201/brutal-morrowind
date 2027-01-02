@@ -4,10 +4,14 @@
 #include "surfacedecals.hpp"
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <map>
+#include <memory_resource>
+#include <osg/Plane>
 #include <osg/Vec3d>
 #include <queue>
+#include <span>
 #include <tuple>
 
 namespace SceneUtil
@@ -63,9 +67,15 @@ namespace SceneUtil
             return { va / sum, vb / sum, vc / sum };
         }
 
+        // Restrict only the initial face. Steeper neighbours must remain
+        // available for the connected patch and its clipping boundaries.
+        static constexpr double defaultSeedAlignment = .15;
+
         static Result project(const std::vector<osg::Vec3d>& positions, const std::vector<Triangle>& triangles,
             const osg::Vec3d& contact, osg::Vec3d outward, osg::Vec3d tangent, double width, double height,
-            double depth = 4.0, double maxDistance = 16.0, bool curved = false)
+            double depth = 4.0, double maxDistance = 16.0, bool curved = false,
+            std::span<const osg::Plane> barriers = {}, std::pmr::memory_resource* scratch = nullptr,
+            double minSeedAlignment = defaultSeedAlignment)
         {
             Result out;
             const auto finite = [](const osg::Vec3d& v) {
@@ -76,7 +86,13 @@ namespace SceneUtil
                 || height <= 0 || depth <= 0 || maxDistance <= 0 || outward.normalize() < 1e-9
                 || triangles.size() > 200000)
                 return out;
-            std::vector<osg::Vec3d> normals(triangles.size());
+            // Only temporary topology and clipping data borrow the arena.
+            // Returned anchors can still be moved into a long-lived decal.
+            if (scratch)
+                out.vertices.reserve(std::min<std::size_t>(128, triangles.size() * 3 + 16));
+            else
+                scratch = std::pmr::get_default_resource();
+            std::pmr::vector<osg::Vec3d> normals(triangles.size(), scratch);
             std::size_t seed = triangles.size();
             for (std::size_t i = 0; i < triangles.size(); ++i)
             {
@@ -95,7 +111,7 @@ namespace SceneUtil
                 const auto w = closestWeights(contact, a, b, c);
                 const auto p = a + (b - a) * w.y() + (c - a) * w.z();
                 const double distance = (p - contact).length();
-                if (distance < out.distance && std::abs(n * outward) > .15)
+                if (distance < out.distance && std::abs(n * outward) > minSeedAlignment)
                 {
                     seed = i;
                     out.distance = distance;
@@ -147,8 +163,8 @@ namespace SceneUtil
             // Weld coincident seam vertices for topology traversal, not for
             // rendering. Disconnected backfaces never join the hit surface.
             using Key = std::tuple<long long, long long, long long>;
-            std::map<Key, unsigned> weld;
-            std::vector<unsigned> aliases(positions.size());
+            std::pmr::map<Key, unsigned> weld(scratch);
+            std::pmr::vector<unsigned> aliases(positions.size(), scratch);
             for (std::size_t i = 0; i < positions.size(); ++i)
             {
                 if (!finite(positions[i]) || (positions[i] - out.point).length() > 100000)
@@ -158,7 +174,7 @@ namespace SceneUtil
                 aliases[i] = weld.emplace(key, weld.size()).first->second;
             }
             using Edge = std::pair<unsigned, unsigned>;
-            std::map<Edge, std::vector<std::size_t>> edges;
+            std::pmr::map<Edge, std::pmr::vector<std::size_t>> edges(scratch);
             for (std::size_t i = 0; i < triangles.size(); ++i)
                 if (normals[i].length2() > .1)
                     for (unsigned e = 0; e < 3; ++e)
@@ -168,10 +184,18 @@ namespace SceneUtil
                             std::swap(a, b);
                         edges[{ a, b }].push_back(i);
                     }
-            std::vector<bool> visited(triangles.size());
-            std::queue<std::size_t> pending;
+            std::pmr::vector<bool> visited(triangles.size(), false, scratch);
+            std::queue<std::size_t, std::pmr::deque<std::size_t>> pending(scratch);
             pending.push(seed);
             visited[seed] = true;
+            struct Vertex
+            {
+                osg::Vec3d p, w;
+            };
+            // A clipping plane adds at most one vertex to a convex polygon.
+            std::pmr::vector<Vertex> polygon(scratch), clipped(scratch);
+            polygon.reserve(9 + barriers.size());
+            clipped.reserve(9 + barriers.size());
             while (!pending.empty())
             {
                 const auto i = pending.front();
@@ -181,11 +205,7 @@ namespace SceneUtil
                 const double facing = curved ? (normals[i] * out.normal) * winding : (normals[i] * normals[seed]);
                 if (facing < (curved ? -.25 : .15))
                     continue;
-                struct Vertex
-                {
-                    osg::Vec3d p, w;
-                };
-                std::vector<Vertex> polygon;
+                polygon.clear();
                 for (unsigned k = 0; k < 3; ++k)
                 {
                     osg::Vec3d w;
@@ -194,26 +214,30 @@ namespace SceneUtil
                 }
                 const osg::Vec3d axes[]{ tangent, up, out.normal };
                 const double half[]{ width * .5, height * .5, depth };
+                // Clip all supporting faces against the same box and any
+                // extra receiver boundaries, preserving source barycentrics.
+                const auto clip = [&](const auto& distance) {
+                    clipped.clear();
+                    for (std::size_t k = 0; k < polygon.size(); ++k)
+                    {
+                        const auto& a = polygon[k];
+                        const auto& b = polygon[(k + 1) % polygon.size()];
+                        const double da = distance(a.p), db = distance(b.p);
+                        if (da >= 0)
+                            clipped.push_back(a);
+                        if ((da >= 0) != (db >= 0))
+                        {
+                            const double f = da / (da - db);
+                            clipped.push_back({ a.p + (b.p - a.p) * f, a.w + (b.w - a.w) * f });
+                        }
+                    }
+                    polygon.swap(clipped);
+                };
                 for (unsigned axis = 0; axis < 3 && !polygon.empty(); ++axis)
                     for (double sign : { -1., 1. })
-                    {
-                        std::vector<Vertex> clipped;
-                        for (std::size_t k = 0; k < polygon.size(); ++k)
-                        {
-                            const auto& a = polygon[k];
-                            const auto& b = polygon[(k + 1) % polygon.size()];
-                            const double da = half[axis] - sign * ((a.p - out.point) * axes[axis]);
-                            const double db = half[axis] - sign * ((b.p - out.point) * axes[axis]);
-                            if (da >= 0)
-                                clipped.push_back(a);
-                            if ((da >= 0) != (db >= 0))
-                            {
-                                const double f = da / (da - db);
-                                clipped.push_back({ a.p + (b.p - a.p) * f, a.w + (b.w - a.w) * f });
-                            }
-                        }
-                        polygon = std::move(clipped);
-                    }
+                        clip([&](const auto& p) { return half[axis] - sign * ((p - out.point) * axes[axis]); });
+                for (const auto& plane : barriers)
+                    clip([&](const auto& p) { return plane.distance(p); });
                 if (polygon.size() < 3)
                     continue;
                 if (!curved || facing > .0)

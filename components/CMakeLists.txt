@@ -139,6 +139,8 @@ add_component_dir (shader
     shadermanager shadervisitor removedalphafunc
     )
 
+add_component_dir (liquid material simulation splash surface boundary coating projection experiment trianglemesh visibility)
+
 add_component_dir (sceneutil
     clone attach visitor util statesetupdater stateupdater controller skeleton riggeometry morphgeometry surfacedecals lightcontroller
     lightmanager lightutil positionattitudetransform workqueue pathgridutil waterutil writescene serialize optimizer

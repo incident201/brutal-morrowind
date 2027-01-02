@@ -597,42 +597,104 @@ namespace SceneUtil
         return result;
     }
 
-    bool RigGeometry::getLastSkinnedRigLocalPositions(
-        const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch,
-        BatchReadGuard& guard) const
+    bool RigGeometry::evaluatePositionsInto(
+        const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats, std::vector<osg::Vec3f>& out) const
     {
+        if (!mSourceGeometry || !mData || mNodes.size() != boneMats.size())
+            return false;
+        const auto* positionSrc = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!positionSrc || positionSrc->empty())
+            return false;
+        const std::size_t vertCount = positionSrc->size();
+        const osg::Vec3f* posSrcPtr = positionSrc->asVector().data();
+        out.assign(posSrcPtr, posSrcPtr + vertCount);
+        osg::Vec3f* posDstPtr = out.data();
+        const bool affine = isAffineMatrix(xform);
+        const bool verticesInRange = !mData->mHasInfluencedVertices || mData->mMaxVertexIndex < vertCount;
+        const bool bonesMatch = boneMats.size() >= mData->mBones.size();
+        if (affine && verticesInRange && bonesMatch && !mData->mFlatGroups.empty())
+        {
+            const std::uint16_t* flatVerts = mData->mFlatVertices.data();
+            const Bone* const* nodes = mNodes.data();
+            for (const FlatInfluenceGroup& fg : mData->mFlatGroups)
+            {
+                osg::Matrixf resultMat;
+                bool initialized = false;
+                for (std::uint8_t k = 0; k < fg.count; ++k)
+                {
+                    const std::uint16_t bi = fg.bones[k];
+                    if (bi >= mNodes.size() || nodes[bi] == nullptr)
+                        continue;
+                    if (!initialized)
+                    {
+                        initScaledMatrix4x3(resultMat, boneMats[bi], fg.weights[k]);
+                        initialized = true;
+                    }
+                    else
+                        blendMatrix4x3(resultMat, boneMats[bi], fg.weights[k]);
+                }
+                if (!initialized)
+                    resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                else
+                {
+                    float* d = resultMat.ptr();
+                    d[3] = 0.f;
+                    d[7] = 0.f;
+                    d[11] = 0.f;
+                    d[15] = 1.f;
+                }
+                resultMat *= xform;
+                skinVerticesAffine(
+                    resultMat, flatVerts + fg.vertOffset, fg.vertCount, posSrcPtr, posDstPtr, nullptr, nullptr, nullptr, nullptr);
+            }
+            for (const std::size_t gi : mData->mOverflowGroupIndices)
+            {
+                const auto& [influences, vertices] = mData->mInfluences[gi];
+                const auto resultMat = skinMatrix(xform, boneMats, influences);
+                for (const unsigned short v : vertices)
+                    if (v < vertCount)
+                        posDstPtr[v] = resultMat.preMult(posSrcPtr[v]);
+            }
+            return true;
+        }
+        for (const auto& [influences, vertices] : mData->mInfluences)
+        {
+            const auto resultMat = skinMatrix(xform, boneMats, influences);
+            for (const unsigned short v : vertices)
+                if (v < vertCount)
+                    posDstPtr[v] = resultMat.preMult(posSrcPtr[v]);
+        }
+        return true;
+    }
+
+    bool RigGeometry::readSkinnedPositions(const osg::Vec3f*& outPtr, std::size_t& outCount,
+        osg::Matrixf& outLocalToRig, std::vector<osg::Vec3f>& scratch, BatchReadGuard& guard) const
+    {
+        outLocalToRig.makeIdentity();
         if (mStreamedView.frameTag != 0 && mStreamedView.slot < BatchRingSize && mStreamedView.vertCount > 0)
         {
             const auto* data = BatchStream::skin().readVertices(mStreamedView.slot, mStreamedView.frameTag,
                 mStreamedView.posByteOffset, mStreamedView.vertCount * sizeof(osg::Vec3f), guard);
             if (data)
             {
-                const auto* skelPos = reinterpret_cast<const osg::Vec3f*>(data);
-                if (mStreamedView.localToOutIsIdentity)
-                {
-                    outPtr = skelPos;
-                    outCount = mStreamedView.vertCount;
-                    return true;
-                }
-                const osg::Matrixf invLocalToOut = osg::Matrixf::inverse(mStreamedView.localToOut);
-                scratch.resize(mStreamedView.vertCount);
-                for (std::size_t i = 0; i < mStreamedView.vertCount; ++i)
-                    scratch[i] = skelPos[i] * invLocalToOut;
-                outPtr = scratch.data();
+                outPtr = reinterpret_cast<const osg::Vec3f*>(data);
                 outCount = mStreamedView.vertCount;
+                if (!mStreamedView.localToOutIsIdentity)
+                    outLocalToRig = osg::Matrixf::inverse(mStreamedView.localToOut);
                 return true;
             }
             // Off-screen and sleeping actors can outlive a whole stream ring. Their
             // double-buffered geometry may predate the last streamed pose.
-            const auto skin = evaluateSkin(mStreamedView.skinTransform, mBoneMatScratch, true);
-            if (!skin || !skin->positions)
+            if (!evaluatePositionsInto(mStreamedView.skinTransform, mBoneMatScratch, scratch))
                 return false;
-            scratch.swap(skin->positions->asVector());
             outPtr = scratch.data();
             outCount = scratch.size();
             return true;
         }
         const auto* geometry = getActiveGeometry();
+        if ((!geometry || !geometry->getVertexArray() || geometry->getVertexArray()->getNumElements() == 0)
+            && mSourceGeometry)
+            geometry = mSourceGeometry.get();
         if (!geometry)
             return false;
         const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry->getVertexArray());
@@ -640,6 +702,23 @@ namespace SceneUtil
             return false;
         outPtr = vertices->asVector().data();
         outCount = vertices->size();
+        return true;
+    }
+
+    bool RigGeometry::getLastSkinnedRigLocalPositions(
+        const osg::Vec3f*& outPtr, std::size_t& outCount, std::vector<osg::Vec3f>& scratch,
+        BatchReadGuard& guard) const
+    {
+        osg::Matrixf localToRig;
+        if (!readSkinnedPositions(outPtr, outCount, localToRig, scratch, guard))
+            return false;
+        if (!localToRig.isIdentity())
+        {
+            scratch.resize(outCount);
+            for (std::size_t i = 0; i < outCount; ++i)
+                scratch[i] = outPtr[i] * localToRig;
+            outPtr = scratch.data();
+        }
         return true;
     }
 
@@ -1603,7 +1682,8 @@ namespace SceneUtil
             RenderProfiler::current().rigCullOtherMs += std::max(0.0, RenderProfiler::elapsedMs(cullStart) - skinElapsed);
     }
 
-    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
+    std::optional<osg::Matrixf> RigGeometry::currentSkinMatrices(
+        osg::NodeVisitor* nv, std::vector<osg::Matrixf>& boneMats)
     {
         if (!mData || !mSourceGeometry || !nv)
             return std::nullopt;
@@ -1615,16 +1695,198 @@ namespace SceneUtil
         const auto& path = nv->getNodePath();
         const osg::Matrixf xform = skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
 
-        std::vector<osg::Matrixf> boneMats(mNodes.size());
+        boneMats.resize(mNodes.size());
         for (std::size_t i = 0; i < mNodes.size(); ++i)
             if (mNodes[i] != nullptr)
                 boneMats[i] = mData->mBones[i].mInvBindMatrix * getBoneMatrix(i);
 
-        return evaluateSkin(xform, boneMats, false);
+        return xform;
     }
 
-    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateSkin(const osg::Matrixf& xform,
-        const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const
+    osg::Matrixf RigGeometry::skinMatrix(
+        const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats, const BoneWeights& influences) const
+    {
+        osg::Matrixf resultMat;
+        bool initialized = false;
+        for (const auto& [index, weight] : influences)
+        {
+            if (index >= mNodes.size() || mNodes[index] == nullptr)
+                continue;
+            if (!initialized)
+            {
+                initScaledMatrix4x3(resultMat, boneMats[index], weight);
+                initialized = true;
+            }
+            else
+                blendMatrix4x3(resultMat, boneMats[index], weight);
+        }
+        if (!initialized)
+            resultMat.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+        else
+        {
+            float* d = resultMat.ptr();
+            d[3] = 0.f;
+            d[7] = 0.f;
+            d[11] = 0.f;
+            d[15] = 1.f;
+        }
+        resultMat *= xform;
+        return resultMat;
+    }
+
+    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateCurrentSkin(osg::NodeVisitor* nv)
+    {
+        std::vector<osg::Matrixf> bones;
+        const auto transform = currentSkinMatrices(nv, bones);
+        if (!transform)
+            return std::nullopt;
+        return evaluateSkin(*transform, bones, false);
+    }
+
+    bool RigGeometry::sampleCurrentSkin(
+        osg::NodeVisitor* nv, std::span<const unsigned short> unique, SkinSamples& out, SkinSubset* subset)
+    {
+        constexpr auto unused = std::numeric_limits<unsigned short>::max();
+        if (!mData || !mSourceGeometry || !nv || unique.empty() || unique.size() > unused)
+            return false;
+        const auto* src = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        if (!src || src->empty())
+            return false;
+        const auto* normals = dynamic_cast<const osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const bool smooth = normals && normals->size() == src->size();
+        osg::ref_ptr<Skeleton> skel;
+        if (!mSkeleton.lock(skel) && (!initFromParentSkeleton(nv) || !mSkeleton.lock(skel)))
+            return false;
+        skel->updateBoneMatricesIfDirty();
+        const auto& path = nv->getNodePath();
+        const osg::Matrixf transform = hasValidSkinTransformCache(*skel)
+            ? evaluateCachedSkinTransform()
+            : skinTransform(path, std::find(path.begin(), path.end(), skel.get()));
+
+        if (subset)
+        {
+            if (!subset->valid || subset->data.lock() != mData || subset->sourceVertices != src->size()
+                || subset->sampleCount != unique.size())
+            {
+                subset->clear();
+                out.slots.assign(src->size(), unused);
+                for (std::size_t i = 0; i < unique.size(); ++i)
+                {
+                    const auto v = unique[i];
+                    if (v >= out.slots.size() || out.slots[v] != unused)
+                        return false;
+                    out.slots[v] = static_cast<unsigned short>(i);
+                }
+                std::vector<std::uint8_t> influenced(unique.size(), 0);
+                std::vector<std::uint8_t> usedBone(mData->mBones.size(), 0);
+                for (std::size_t gi = 0; gi < mData->mInfluences.size(); ++gi)
+                {
+                    const auto& [influences, vertices] = mData->mInfluences[gi];
+                    const auto first = static_cast<std::uint32_t>(subset->srcVertices.size());
+                    for (const auto v : vertices)
+                    {
+                        if (v >= out.slots.size() || out.slots[v] == unused)
+                            continue;
+                        const auto slot = out.slots[v];
+                        subset->srcVertices.push_back(v);
+                        subset->dstSlots.push_back(slot);
+                        influenced[slot] = 1;
+                    }
+                    const auto count = static_cast<std::uint32_t>(subset->srcVertices.size()) - first;
+                    if (count)
+                    {
+                        subset->groups.push_back({ static_cast<std::uint32_t>(gi), first, count });
+                        for (const auto& [bi, w] : influences)
+                            if (bi < usedBone.size())
+                                usedBone[bi] = 1;
+                    }
+                }
+                for (std::size_t bi = 0; bi < usedBone.size(); ++bi)
+                    if (usedBone[bi])
+                        subset->bones.push_back(static_cast<std::uint16_t>(bi));
+                for (std::size_t i = 0; i < unique.size(); ++i)
+                    if (!influenced[i])
+                    {
+                        subset->uninfluencedSrc.push_back(unique[i]);
+                        subset->uninfluencedDst.push_back(static_cast<std::uint16_t>(i));
+                    }
+                subset->data = mData;
+                subset->sourceVertices = src->size();
+                subset->sampleCount = unique.size();
+                subset->valid = true;
+            }
+            out.matrices.resize(mNodes.size());
+            for (const auto bi : subset->bones)
+                if (bi < mNodes.size() && mNodes[bi] != nullptr)
+                    out.matrices[bi] = mData->mBones[bi].mInvBindMatrix * getBoneMatrix(bi);
+            out.positions.resize(unique.size());
+            out.normals.resize(smooth ? unique.size() : 0);
+            const osg::Vec3f* srcPos = src->asVector().data();
+            const osg::Vec3f* srcNorm = smooth ? normals->asVector().data() : nullptr;
+            osg::Vec3f* dstPos = out.positions.data();
+            osg::Vec3f* dstNorm = smooth ? out.normals.data() : nullptr;
+            for (std::size_t i = 0; i < subset->uninfluencedSrc.size(); ++i)
+            {
+                const auto sv = subset->uninfluencedSrc[i];
+                const auto dv = subset->uninfluencedDst[i];
+                dstPos[dv] = srcPos[sv];
+                if (smooth)
+                    dstNorm[dv] = srcNorm[sv];
+            }
+            for (const auto& g : subset->groups)
+            {
+                const auto matrix = skinMatrix(transform, out.matrices, mData->mInfluences[g.influence].first);
+                const std::uint32_t end = g.first + g.count;
+                for (std::uint32_t k = g.first; k < end; ++k)
+                {
+                    const auto sv = subset->srcVertices[k];
+                    const auto dv = subset->dstSlots[k];
+                    dstPos[dv] = matrix.preMult(srcPos[sv]);
+                    if (smooth)
+                        dstNorm[dv] = osg::Matrixf::transform3x3(srcNorm[sv], matrix);
+                }
+            }
+            return true;
+        }
+
+        out.matrices.resize(mNodes.size());
+        for (std::size_t i = 0; i < mNodes.size(); ++i)
+            if (mNodes[i] != nullptr)
+                out.matrices[i] = mData->mBones[i].mInvBindMatrix * getBoneMatrix(i);
+        out.positions.resize(unique.size());
+        out.normals.resize(smooth ? unique.size() : 0);
+        out.slots.assign(src->size(), unused);
+        // Keep the source position for vertices without any influence.
+        for (std::size_t i = 0; i < unique.size(); ++i)
+        {
+            const auto v = unique[i];
+            if (v >= out.slots.size() || out.slots[v] != unused)
+                return false;
+            out.slots[v] = static_cast<unsigned short>(i);
+            out.positions[i] = (*src)[v];
+            if (smooth)
+                out.normals[i] = (*normals)[v];
+        }
+        for (const auto& [influences, vertices] : mData->mInfluences)
+        {
+            std::optional<osg::Matrixf> matrix;
+            for (const auto v : vertices)
+            {
+                if (v >= out.slots.size() || out.slots[v] == unused)
+                    continue;
+                if (!matrix)
+                    matrix = skinMatrix(transform, out.matrices, influences);
+                const auto i = out.slots[v];
+                out.positions[i] = matrix->preMult((*src)[v]);
+                if (smooth)
+                    out.normals[i] = osg::Matrixf::transform3x3((*normals)[v], *matrix);
+            }
+        }
+        return true;
+    }
+
+    std::optional<RigGeometry::EvaluatedSkin> RigGeometry::evaluateSkin(
+        const osg::Matrixf& xform, const std::vector<osg::Matrixf>& boneMats, bool positionsOnly) const
     {
         if (!mSourceGeometry || !mData || mNodes.size() != boneMats.size())
             return std::nullopt;
@@ -1649,19 +1911,7 @@ namespace SceneUtil
 
         for (const auto& [influences, vertices] : mData->mInfluences)
         {
-            osg::Matrixf resultMat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-            for (const auto& [index, weight] : influences)
-            {
-                if (index >= mNodes.size() || mNodes[index] == nullptr)
-                    continue;
-                const float* boneMatPtr = boneMats[index].ptr();
-                float* resultMatPtr = resultMat.ptr();
-                for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
-                    if (i % 4 != 3)
-                        *resultMatPtr += *boneMatPtr * weight;
-            }
-            resultMat *= xform;
-
+            const auto resultMat = skinMatrix(xform, boneMats, influences);
             for (unsigned short vertex : vertices)
             {
                 if (vertex >= out.positions->size())

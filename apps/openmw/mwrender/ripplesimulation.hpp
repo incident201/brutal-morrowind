@@ -56,7 +56,7 @@ namespace MWRender
         void updateEmitterPtr(const MWWorld::ConstPtr& old, const MWWorld::ConstPtr& ptr);
         void removeCell(const MWWorld::CellStore* store);
 
-        void emitRipple(const osg::Vec3f& pos);
+        bool emitRipple(const osg::Vec3f& pos, float radius = 0.f);
 
         /// Change the height of the water surface, thus moving all ripples with it
         void setWaterHeight(float height);

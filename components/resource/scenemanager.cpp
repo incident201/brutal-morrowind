@@ -1009,6 +1009,12 @@ namespace Resource
         return static_cast<osg::Node*>(mErrorMarker->clone(osg::CopyOp::DEEP_COPY_ALL));
     }
 
+    osg::ref_ptr<const osg::Node> SceneManager::findTemplate(VFS::Path::NormalizedView path) const
+    {
+        const auto obj = mCache->getRefFromObjectCache(path);
+        return static_cast<const osg::Node*>(obj.get());
+    }
+
     osg::ref_ptr<const osg::Node> SceneManager::getTemplate(VFS::Path::NormalizedView path, bool compile)
     {
         osg::ref_ptr<osg::Object> obj = mCache->getRefFromObjectCache(path);

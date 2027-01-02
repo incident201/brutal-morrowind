@@ -109,6 +109,7 @@ namespace MWRender
     class IntersectionVisitorWithIgnoreList;
 
     class EffectManager;
+    class LiquidSystem;
     class BrutalBlood;
     struct SwordSegmentHit;
     class WeaponSweepDebug;
@@ -283,6 +284,8 @@ namespace MWRender
             const osg::Vec3f& upperCenter, const osg::Vec3f& upperNormal, const osg::Vec3f& inheritedVelocity,
             float intensityScale = 1.f);
         std::map<std::string, double> getBrutalImpactStats() const;
+        std::string liquidCommand(std::string_view args);
+        void repeatLiquid(int scan);
         BrutalBlood* getBrutalBlood() { return mBrutalBlood.get(); }
         WeaponSweepDebug* getWeaponSweepDebug() { return mWeaponSweepDebug.get(); }
         void flushWeaponSweepDebug(float dt);
@@ -451,6 +454,7 @@ namespace MWRender
         std::unique_ptr<FogManager> mFog;
         std::unique_ptr<ScreenshotManager> mScreenshotManager;
         std::unique_ptr<EffectManager> mEffectManager;
+        std::unique_ptr<LiquidSystem> mLiquid;
         std::unique_ptr<BrutalBlood> mBrutalBlood;
         std::unique_ptr<WeaponSweepDebug> mWeaponSweepDebug;
         void collectBloodSurfaces(const osg::Vec3f& center, float radius, std::vector<osg::Vec3d>& positions,

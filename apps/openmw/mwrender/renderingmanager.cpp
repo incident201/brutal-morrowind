@@ -1,5 +1,6 @@
 #include "renderingmanager.hpp"
 #include "brutalblood.hpp"
+#include "liquidsystem.hpp"
 #include "swordsegmentintersector.hpp"
 #include "weaponsweepdebug.hpp"
 
@@ -732,6 +733,8 @@ namespace MWRender
     }
     void RenderingManager::removeCell(const MWWorld::CellStore* store)
     {
+        if (mLiquid)
+            mLiquid->removeCell(*store);
         mPathgrid->removeCell(store);
         mActorsPaths->removeCell(store);
         mObjects->removeCell(store);
@@ -889,6 +892,8 @@ namespace MWRender
             updateProjectionMatrix();
         }
         mCamera->update(dt, paused);
+        if (mLiquid)
+            mLiquid->schedule(dt, paused);
         if (!paused)
             mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
 
@@ -1017,6 +1022,14 @@ namespace MWRender
 
     void RenderingManager::updateDynamicRigidBatch(unsigned int frameNumber)
     {
+        // The animation callbacks and parallel skinning pass have now
+        // published this frame's pose. Coat that pose before rigid batching
+        // and before cull, still on the world thread.
+        if (mLiquid)
+            mLiquid->afterPose(frameNumber, *mCamera,
+                { mViewer->getCamera()->getProjectionMatrix(), Settings::video().mResolutionY, mNearClip,
+                    mViewDistance },
+                *mWater);
         if (mObjects)
             mObjects->updateDynamicRigidBatch(frameNumber);
     }
@@ -2252,8 +2265,38 @@ namespace MWRender
         mEffectManager->removeEffect(effectId);
     }
 
+    std::string RenderingManager::liquidCommand(std::string_view args)
+    {
+        if (args.empty() || args == "help")
+            return Liquid::Experiment::help({});
+        if (args.starts_with("help "))
+            return Liquid::Experiment::help(args.substr(5));
+        if (args == "off")
+        {
+            mLiquid.reset();
+            return "Liquid off";
+        }
+        if (args == "on")
+        {
+            if (!mLiquid)
+                mLiquid = std::make_unique<LiquidSystem>(*mSceneRoot, *mResourceSystem->getSceneManager());
+            return "Liquid on";
+        }
+        if (!mLiquid)
+            throw std::runtime_error("Use liq on first");
+        return mLiquid->command(args, *mCamera, mNearClip);
+    }
+
+    void RenderingManager::repeatLiquid(int scan)
+    {
+        if (mLiquid)
+            mLiquid->repeat(scan, *mCamera, mNearClip);
+    }
+
     void RenderingManager::notifyWorldSpaceChanged()
     {
+        if (mLiquid)
+            mLiquid->clear();
         mEffectManager->clear();
         mBrutalBlood->unloadSplats();
         mWater->clearRipples();
@@ -2263,6 +2306,7 @@ namespace MWRender
 
     void RenderingManager::clear()
     {
+        mLiquid.reset();
         mCamera->setPlayerDeathTime(std::nullopt);
         mSky->setMoonColour(false);
 

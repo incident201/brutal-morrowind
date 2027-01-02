@@ -1080,9 +1080,9 @@ namespace MWRender
         mSimulation->updateEmitterPtr(old, ptr);
     }
 
-    void Water::emitRipple(const osg::Vec3f& pos)
+    bool Water::emitRipple(const osg::Vec3f& pos, float radius)
     {
-        mSimulation->emitRipple(pos);
+        return mSimulation->emitRipple(pos, radius);
     }
 
     void Water::removeCell(const MWWorld::CellStore* store)

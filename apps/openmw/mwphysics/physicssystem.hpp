@@ -489,6 +489,8 @@ namespace MWPhysics
             const std::optional<osg::Vec3f>& contactOrigin = std::nullopt,
             const MWWorld::Ptr& attacker = MWWorld::Ptr());
         float getDynamicMass(const MWWorld::ConstPtr& ptr) const;
+        osg::Vec3f getPropPointVelocity(const MWWorld::ConstPtr& ptr, const osg::Vec3f& point) const;
+        static float looseItemMass(const MWWorld::Ptr& ptr);
         // Keep the ticket alive until the item is inserted or the transfer is abandoned.
         std::shared_ptr<PendingEquipmentHull> prepareReleasedEquipment(
             const std::shared_ptr<const ESM::ReleasedEquipmentState>& snapshot, float scale);
@@ -589,6 +591,8 @@ namespace MWPhysics
             const std::vector<MWWorld::ConstPtr>& ignore = {}, const std::vector<MWWorld::Ptr>& targets = {},
             int mask = CollisionMask_Default, int group = 0xff) const override;
         using RayCastingInterface::castRay;
+        std::span<ActorCandidate> queryActorBounds(const osg::Vec3f& min, const osg::Vec3f& max,
+            std::span<ActorCandidate> storage, bool& truncated) const override;
         /// Fast BVH raycast against non-held ragdoll bodies (used by Focus picking).
         RayCastingResult castRagdollRay(const osg::Vec3f& from, const osg::Vec3f& to, bool ignorePlayer,
             std::span<const MWWorld::Ptr> ignoreList = {}, unsigned int requiredNodeMask = ~0u,
@@ -597,6 +601,8 @@ namespace MWPhysics
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionMask_Default, int group = 0xff,
             std::span<const MWWorld::ConstPtr> ignore = {}) const override;
+        RayCastingResult castEllipsoid(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& axis,
+            float radial, float axial, int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const override;
 
         /// Cast a sphere and return the earliest hit that is not a walkable floor/terrain surface,
         /// so low kicks grazing the floor never occlude crates, props, or walls behind the graze.

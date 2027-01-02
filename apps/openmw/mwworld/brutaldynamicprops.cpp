@@ -230,6 +230,24 @@ namespace MWWorld
         return true;
     }
 
+    World::PropMotion World::getPropMotion(const Ptr& ptr, const osg::Vec3f& point, bool queryMass) const
+    {
+        PropMotion result;
+        if (!mPhysics || ptr.isEmpty() || !ptr.isInCell() || !ptr.getRefData().isEnabled()
+            || ptr.getBase()->isDeleted() || !ptr.getRefData().getBaseNode())
+            return result;
+        result.pointVelocity = mPhysics->getPropPointVelocity(ptr, point);
+        if (!queryMass || !Settings::game().mBrutalEnabled || !Settings::game().mBrutalDynamicProps
+            || !ptr.getClass().isItem(ptr) || getHeldObject() == ptr || !mPhysics->canHoldObject(ptr)
+            || isPinAttachment(ptr) || mAttachedShieldProjectileRefs.contains(ptr.getCellRef().getRefNum()))
+            return result;
+        // applyObjectImpulse also sets the mass. Preserve custom masses,
+        // including released equipment, even after the body goes to sleep.
+        const float mass = mPhysics->getDynamicMass(ptr);
+        result.impulseMass = mass > 0 ? mass : MWPhysics::PhysicsSystem::looseItemMass(ptr);
+        return result;
+    }
+
     void World::applyObjectImpulse(const Ptr& ptr, const osg::Vec3f& impulse, float mass,
         const std::optional<osg::Vec3f>& contactOrigin, const Ptr& attacker)
     {

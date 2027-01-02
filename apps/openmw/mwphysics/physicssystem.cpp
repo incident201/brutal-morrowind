@@ -26,6 +26,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Body/MassProperties.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -368,6 +369,7 @@ namespace MWPhysics
                 result.mHitPos = hit.position;
                 result.mHitNormal = hit.normal;
                 result.mCollisionGroup = hit.collisionGroup;
+                result.mFraction = hit.fraction;
                 result.mHitObject = hit.hitObject;
             }
             return result;
@@ -470,6 +472,93 @@ namespace MWPhysics
         return result;
     }
 
+    std::span<RayCastingInterface::ActorCandidate> PhysicsSystem::queryActorBounds(
+        const osg::Vec3f& min, const osg::Vec3f& max, std::span<ActorCandidate> storage, bool& truncated) const
+    {
+        truncated = false;
+        for (int i = 0; i < 3; ++i)
+            if (!std::isfinite(min[i]) || !std::isfinite(max[i]) || min[i] > max[i])
+                return {};
+        struct Actors final : JPH::ObjectLayerFilter
+        {
+            bool ShouldCollide(JPH::ObjectLayer layer) const override
+            {
+                return layer == ObjectLayers::ACTOR || layer == ObjectLayers::RAGDOLL;
+            }
+        };
+        constexpr std::size_t bodyBudget = 1024;
+        struct Candidates final : JPH::CollideShapeBodyCollector
+        {
+            std::array<JPH::BodyID, bodyBudget> ids;
+            std::size_t count = 0;
+            void AddHit(const JPH::BodyID& id) override
+            {
+                ids[count++] = id;
+                if (count == ids.size())
+                    ForceEarlyOut();
+            }
+        } found;
+        const auto& world = mTaskScheduler->world();
+        const JPH::AABox box(Misc::Convert::toJolt<JPH::Vec3>(min), Misc::Convert::toJolt<JPH::Vec3>(max));
+        world.GetBroadPhaseQuery().CollideAABox(
+            box, found, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::MOVING), Actors{});
+        // Release the broad-phase tree before acquiring any body locks.
+        truncated = found.count == found.ids.size();
+        if (storage.empty())
+        {
+            truncated = found.count != 0;
+            return {};
+        }
+        // Jolt traversal order changes as bodies move. When the search
+        // margin contains a crowd, favour hulls near the query centre.
+        // The hull is only a priority hint, never a contact surface.
+        const bool rank = found.count > storage.size();
+        std::array<float, bodyBudget> distances;
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < found.count; ++i)
+        {
+            JPH::BodyLockRead lock(world.GetBodyLockInterface(), found.ids[i]);
+            if (!lock.Succeeded())
+                continue;
+            const auto& body = lock.GetBody();
+            const auto* holder = mTaskScheduler->getUserPointer(&body);
+            if (!holder)
+                continue;
+            const auto ptr = holder->getPtr();
+            if (ptr.isEmpty() || !ptr.isInCell() || ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
+                continue;
+            const bool ragdoll = body.GetObjectLayer() == ObjectLayers::RAGDOLL;
+            const auto& joltBounds = body.GetWorldSpaceBounds();
+            const osg::BoundingBox bodyBounds(
+                Misc::Convert::toOsg(joltBounds.mMin), Misc::Convert::toOsg(joltBounds.mMax));
+            const float distance = rank ? joltBounds.GetSqDistanceTo(box.GetCenter()) : 0.f;
+            auto filled = storage.first(count);
+            auto it = std::ranges::find(filled, ptr, &ActorCandidate::actor);
+            if (it != filled.end())
+            {
+                it->ragdoll |= ragdoll;
+                it->bounds.expandBy(bodyBounds);
+                auto& nearest = distances[it - filled.begin()];
+                nearest = std::min(nearest, distance);
+                continue;
+            }
+            auto slot = count;
+            if (count == storage.size())
+            {
+                truncated = true;
+                auto farthest = std::max_element(distances.begin(), distances.begin() + count);
+                if (distance >= *farthest)
+                    continue;
+                slot = farthest - distances.begin();
+            }
+            else
+                ++count;
+            distances[slot] = distance;
+            storage[slot] = { ptr, ragdoll, bodyBounds };
+        }
+        return storage.first(count);
+    }
+
     RayCastingResult PhysicsSystem::castRay(const osg::Vec3f& from, const osg::Vec3f& to,
         const std::vector<MWWorld::ConstPtr>& ignore, const std::vector<MWWorld::Ptr>& targets, int mask,
         int group) const
@@ -548,44 +637,132 @@ namespace MWPhysics
         return feet;
     }
 
-    RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
-        int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
+    namespace
     {
-        if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z())
-            || !std::isfinite(to.x()) || !std::isfinite(to.y()) || !std::isfinite(to.z())
-            || !std::isfinite(radius))
+        // A temporary support mapping for Jolt's built-in convex casts.
+        // Never installed as a body, registered globally or serialized.
+        class EllipsoidCast final : public JPH::ConvexShape
+        {
+            struct PointSupport final : Support
+            {
+                explicit PointSupport(JPH::Vec3Arg radii)
+                    : mRadii(radii)
+                {
+                }
+                JPH::Vec3 GetSupport(JPH::Vec3Arg direction) const override
+                {
+                    return mRadii * (mRadii * direction).NormalizedOr(JPH::Vec3::sAxisZ());
+                }
+                float GetConvexRadius() const override { return 0; }
+                JPH::Vec3 mRadii;
+            };
+
+            JPH::Vec3 mRadii;
+
+        public:
+            EllipsoidCast(float radial, float axial)
+                : ConvexShape(JPH::EShapeSubType::UserConvex1)
+                , mRadii(radial, radial, axial)
+            {
+                SetEmbedded();
+            }
+            const Support* GetSupportFunction(ESupportMode, SupportBuffer& buffer, JPH::Vec3Arg scale) const override
+            {
+                static_assert(sizeof(PointSupport) <= sizeof(SupportBuffer));
+                return new (&buffer) PointSupport(mRadii * scale);
+            }
+            JPH::AABox GetLocalBounds() const override { return { -mRadii, mRadii }; }
+            float GetInnerRadius() const override { return std::min(mRadii.GetX(), mRadii.GetZ()); }
+            float GetVolume() const override
+            {
+                return 4.f / 3.f * JPH::JPH_PI * mRadii.GetX() * mRadii.GetY() * mRadii.GetZ();
+            }
+            JPH::MassProperties GetMassProperties() const override
+            {
+                JPH::MassProperties p;
+                p.mMass = GetVolume() * GetDensity();
+                const auto square = mRadii * mRadii;
+                p.mInertia = JPH::Mat44::sScale(
+                    (JPH::Vec3::sReplicate(square.GetX() * 2 + square.GetZ()) - square) * (.2f * p.mMass));
+                return p;
+            }
+            JPH::Vec3 GetSurfaceNormal(const JPH::SubShapeID&, JPH::Vec3Arg p) const override
+            {
+                return (p / (mRadii * mRadii)).NormalizedOr(JPH::Vec3::sAxisZ());
+            }
+            Stats GetStats() const override { return Stats(sizeof(*this), 0); }
+            void CollideSoftBodyVertices(
+                JPH::Mat44Arg, JPH::Vec3Arg, const JPH::CollideSoftBodyVertexIterator&, JPH::uint, int) const override
+            {
+                JPH_ASSERT(false);
+            }
+#ifdef JPH_DEBUG_RENDERER
+            void Draw(JPH::DebugRenderer* renderer, JPH::RMat44Arg transform, JPH::Vec3Arg scale, JPH::ColorArg color,
+                bool, bool) const override
+            {
+                DrawGetSupportFunction(renderer, transform, scale, color, false);
+            }
+#endif
+        };
+
+        RayCastingResult sweepShape(const JPH::PhysicsSystem& world, const JPH::Shape& shape, JPH::QuatArg rotation,
+            const osg::Vec3f& from, const osg::Vec3f& to, int mask, int group,
+            std::span<const MWWorld::ConstPtr> ignore)
+        {
+            const auto start = Misc::Convert::toJolt<JPH::RVec3>(from);
+            JPH::RShapeCast cast(&shape, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sRotationTranslation(rotation, start),
+                Misc::Convert::toJolt<JPH::Vec3>(to - from));
+            JPH::ShapeCastSettings settings;
+            settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+            settings.mReturnDeepestPoint = true;
+            JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+            const auto layers = MaskedObjectLayerFilter(mask, group);
+            const auto bpLayers = MaskedBroadPhaseLayerFilter(mask, group);
+            if (ignore.empty())
+                world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers);
+            else
+                world.GetNarrowPhaseQuery().CastShape(
+                    cast, settings, start, collector, bpLayers, layers, RayFilter(ignore, {}, group));
+            if (!collector.HadHit())
+                return {};
+            const auto& hit = collector.mHit;
+            JPH::BodyLockRead lock(world.GetBodyLockInterface(), hit.mBodyID2);
+            if (!lock.Succeeded())
+                return {};
+            const auto& body = lock.GetBody();
+            MWWorld::Ptr hitObject;
+            if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData()))
+                hitObject = holder->getPtr();
+            return makeRayResult({ true, &body, Layers::group(body.GetObjectLayer()), hitObject, hit.mFraction,
+                from + Misc::Convert::toOsg(hit.mContactPointOn2),
+                Misc::Convert::toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero())) });
+        }
+    }
+
+    RayCastingResult PhysicsSystem::castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius, int mask,
+        int group, std::span<const MWWorld::ConstPtr> ignore) const
+    {
+        if (!std::isfinite(from.x()) || !std::isfinite(from.y()) || !std::isfinite(from.z()) || !std::isfinite(to.x())
+            || !std::isfinite(to.y()) || !std::isfinite(to.z()) || !std::isfinite(radius))
             return {};
         const auto& world = mTaskScheduler->world();
         if (radius <= 0.f)
             return makeRayResult(traceSurface(world, from, to, mask, group, RayFilter(ignore, {}, group)));
         JPH::SphereShape shape(radius);
         shape.SetEmbedded();
-        const auto start = Misc::Convert::toJolt<JPH::RVec3>(from);
-        JPH::RShapeCast cast(&shape, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(start),
-            Misc::Convert::toJolt<JPH::Vec3>(to - from));
-        JPH::ShapeCastSettings settings;
-        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
-        settings.mReturnDeepestPoint = true;
-        JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
-        const auto layers = MaskedObjectLayerFilter(mask, group);
-        const auto bpLayers = MaskedBroadPhaseLayerFilter(mask, group);
-        if (ignore.empty())
-            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers);
-        else
-            world.GetNarrowPhaseQuery().CastShape(cast, settings, start, collector, bpLayers, layers, RayFilter(ignore, {}, group));
-        if (!collector.HadHit())
+        return sweepShape(world, shape, JPH::Quat::sIdentity(), from, to, mask, group, ignore);
+    }
+
+    RayCastingResult PhysicsSystem::castEllipsoid(const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& axis,
+        float radial, float axial, int mask, int group, std::span<const MWWorld::ConstPtr> ignore) const
+    {
+        if (!(radial > 0 && axial > 0 && axis.length2() > 0) || !std::isfinite(radial + axial)
+            || !std::isfinite(from.length2() + to.length2() + axis.length2()))
             return {};
-        const auto& hit = collector.mHit;
-        JPH::BodyLockRead lock(world.GetBodyLockInterface(), hit.mBodyID2);
-        if (!lock.Succeeded())
-            return {};
-        const auto& body = lock.GetBody();
-        MWWorld::Ptr hitObject;
-        if (auto* holder = Misc::Convert::toPointerFromUserData<PtrHolder>(body.GetUserData()))
-            hitObject = holder->getPtr();
-        return makeRayResult({ true, &body, Layers::group(body.GetObjectLayer()), hitObject, hit.mFraction,
-            from + Misc::Convert::toOsg(hit.mContactPointOn2),
-            Misc::Convert::toOsg(-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero())) });
+        const EllipsoidCast shape(radial, axial);
+        const auto direction = Misc::Convert::toJolt<JPH::Vec3>(axis).Normalized();
+        const auto rotation = JPH::Quat::sFromTo(JPH::Vec3::sAxisZ(), direction);
+        return sweepShape(mTaskScheduler->world(), shape, rotation, from, to, mask, group, ignore);
     }
 
     RayCastingResult PhysicsSystem::castSphereIgnoringFloor(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
@@ -1403,6 +1580,27 @@ namespace MWPhysics
         if (const auto found = mObjects.find(ptr.mRef); found != mObjects.end() && found->second->isDynamic())
             return found->second->getDynamicMass();
         return 0.f;
+    }
+
+    osg::Vec3f PhysicsSystem::getPropPointVelocity(const MWWorld::ConstPtr& ptr, const osg::Vec3f& point) const
+    {
+        const auto* object = getObject(ptr);
+        if (!object || !object->isDynamic())
+            return {};
+        const auto* body = object->getCollisionObject();
+        if (!body)
+            return {};
+        JPH::BodyLockRead lock(mTaskScheduler->world().GetBodyLockInterface(), body->GetID());
+        if (!lock.SucceededAndIsInBroadPhase())
+            return {};
+        return Misc::Convert::toOsg(lock.GetBody().GetPointVelocity(Misc::Convert::toJolt<JPH::RVec3>(point)));
+    }
+
+    float PhysicsSystem::looseItemMass(const MWWorld::Ptr& ptr)
+    {
+        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
+        return Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
+                                        : std::clamp(weight * .5f, .25f, 50.f);
     }
 
     osg::Vec3f PhysicsSystem::applyObjectImpulse(const MWWorld::Ptr& ptr, const osg::Vec3f& impulse, float mass,
@@ -5151,9 +5349,7 @@ namespace MWPhysics
                 ptr, instance, baseNode->getAttitude(), Layers::WORLD, mTaskScheduler.get());
             mObjects.emplace(ptr.mRef, object);
         }
-        const float weight = std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
-                                                    : std::clamp(weight * .5f, .25f, 50.f);
+        const float mass = looseItemMass(ptr);
         std::optional<osg::Vec3f> roomHint;
         const MWWorld::Ptr player = MWMechanics::getPlayer();
         if (!player.isEmpty() && player.isInCell() && ptr.isInCell()
@@ -5429,9 +5625,7 @@ namespace MWPhysics
         if (scenery && (pocketTake || !object->isDynamic()))
             return false;
         const float weight = scenery ? object->getDynamicMass() : std::max(0.f, ptr.getClass().getWeight(ptr));
-        const float mass = scenery ? weight
-            : (Object::isPaperProp(ptr) ? std::clamp(weight * .25f, .04f, .15f)
-                                        : std::clamp(weight * .5f, .25f, 50.f));
+        const float mass = scenery ? weight : looseItemMass(ptr);
         mHeldPickupTransform.makeRotate(baseNode->getAttitude());
         mHeldPickupTransform.setTrans(baseNode->getPosition());
         osg::Vec3f initLin, initAng;

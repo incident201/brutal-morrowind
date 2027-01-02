@@ -36,7 +36,7 @@ namespace MWRender
 
         osg::Texture* getColorTexture() const;
 
-        void emit(const osg::Vec3f pos, float sizeInCellUnits);
+        bool emit(const osg::Vec3f pos, float sizeInCellUnits);
 
         void drawImplementation(osg::RenderInfo& renderInfo) const override;
 
@@ -99,7 +99,7 @@ namespace MWRender
 
         osg::Texture* getColorTexture() const;
 
-        void emit(const osg::Vec3f pos, float sizeInCellUnits);
+        bool emit(const osg::Vec3f pos, float sizeInCellUnits);
 
         void clear();
 

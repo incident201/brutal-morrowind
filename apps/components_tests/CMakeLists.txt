@@ -21,6 +21,15 @@ file(GLOB UNITTEST_SRC_FILES
     lua/testutilpackage.cpp
     lua/testyaml.cpp
 
+    liquid/experiment.cpp
+    liquid/boundary.cpp
+    liquid/impact.cpp
+    liquid/motion.cpp
+    liquid/projection.cpp
+    liquid/simulation.cpp
+    liquid/surface.cpp
+    liquid/trianglemesh.cpp
+    liquid/visibility.cpp
     misc/compression.cpp
     misc/progressreporter.cpp
     misc/testendianness.cpp

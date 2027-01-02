@@ -1,5 +1,6 @@
 #include "ripplesimulation.hpp"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -243,22 +244,34 @@ namespace MWRender
         }
     }
 
-    void RippleSimulation::emitRipple(const osg::Vec3f& pos)
+    bool RippleSimulation::emitRipple(const osg::Vec3f& pos, float radius)
     {
+        constexpr float defaultRadius = 12.f;
         if (std::abs(pos.z() - mParticleNode->getPosition().z()) < 20)
         {
             if (mRipples)
             {
-                constexpr float particleRippleSizeInUnits = 12.f;
-                mRipples->emit(osg::Vec3f(pos.x(), pos.y(), 0.f), particleRippleSizeInUnits);
+                if (radius > 0)
+                {
+                    // Out-of-map impulses would wake the whole ripple pass
+                    // while never contributing a texel.
+                    const auto centre = MWMechanics::getPlayer().getRefData().getPosition().asVec3();
+                    constexpr float extent = RipplesSurface::sRTTSize * RipplesSurface::sWorldScaleFactor * .5f;
+                    if (std::max(std::abs(pos.x() - centre.x()), std::abs(pos.y() - centre.y())) > extent + 2 * radius)
+                        return false;
+                }
+                return mRipples->emit(pos, radius > 0 ? radius : defaultRadius);
             }
             else
             {
                 if (mMaxNumberRipples <= 0)
-                    return;
+                    return false;
 
                 osgParticle::ParticleSystem::ScopedWriteLock lock(*mParticleSystem->getReadWriteMutex());
-                if (mParticleSystem->numParticles() - mParticleSystem->numDeadParticles() > mMaxNumberRipples)
+                const int live = mParticleSystem->numParticles() - mParticleSystem->numDeadParticles();
+                if (radius > 0 && live >= mMaxNumberRipples)
+                    return false;
+                if (live > mMaxNumberRipples)
                 {
                     // osgParticle::ParticleSystem design requires this to be O(N)
                     // However, the number of particles we'll have to go through is not large
@@ -268,10 +281,21 @@ namespace MWRender
                         mParticleSystem->reuseParticle(oldest);
                 }
                 osgParticle::Particle* p = mParticleSystem->createParticle(nullptr);
+                if (!p)
+                    return false;
                 p->setPosition(osg::Vec3f(pos.x(), pos.y(), 0.f));
-                p->setAngle(osg::Vec3f(0, 0, Misc::Rng::rollProbability() * osg::PIf * 2 - osg::PIf));
+                if (radius > 0)
+                {
+                    // Sized visual contacts must not advance the game RNG.
+                    const float scale = radius / defaultRadius;
+                    p->setSizeRange(osgParticle::rangef(15 * scale, 180 * std::min(scale, 2.25f)));
+                }
+                else
+                    p->setAngle(osg::Vec3f(0, 0, Misc::Rng::rollProbability() * osg::PIf * 2 - osg::PIf));
+                return true;
             }
         }
+        return false;
     }
 
     void RippleSimulation::setWaterHeight(float height)
