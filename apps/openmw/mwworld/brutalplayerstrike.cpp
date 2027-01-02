@@ -1135,7 +1135,9 @@ namespace MWWorld
         // Use animation time so the same window applies during slow motion.
         if (time < 0.1f || time == pending->mPreviousTime)
             return;
-        if (time > 0.38f)
+        const bool expiredBash = time > 0.38f;
+        if (expiredBash && (pending->mPreviousTime < 0.1f || pending->mPreviousTime > 0.38f
+                || pending->mContacts.mResolved))
         {
             if (!pending->mContacts.mResolved)
                 MWBase::Environment::get().getLuaManager()->playerKickResolved(
@@ -1175,7 +1177,7 @@ namespace MWWorld
         const float radius = std::clamp((high - low) / 5.f, 4.f, 12.f);
         const float dt = time - pending->mPreviousTime;
         const auto movement = position - pending->mPreviousPosition;
-        if (time >= 0.15f && dt > 0.f && movement.length2() < 96.f * 96.f
+        if (time >= 0.15f && dt > 0.f && movement.length2() < 220.f * 220.f
             && pending->mPreviousTriangles.size() == triangles.size())
         {
             std::array<StrikePath, 9> paths;
@@ -1225,6 +1227,14 @@ namespace MWWorld
                 const osg::Vec3f origin = position + osg::Vec3f(0, 0, 88.f);
                 processPlayerStrike(player, origin, std::span(paths).first(count), radius, input, true, true);
             }
+        }
+        if (expiredBash)
+        {
+            if (!pending->mContacts.mResolved)
+                MWBase::Environment::get().getLuaManager()->playerKickResolved(
+                    player, "bash-miss", {}, {}, {}, 0, false, false);
+            pending.reset();
+            return;
         }
         pending->mPreviousPosition = position;
         pending->mPreviousTriangles = std::move(triangles);
@@ -1628,6 +1638,7 @@ namespace MWWorld
         {
             Ptr item;
             osg::Vec3f contactPoint;
+            osg::Vec3f center;
             float along;
             float sortKey;
         };
@@ -1636,6 +1647,7 @@ namespace MWWorld
         const osg::Vec3f searchCenter = origin + dir * (maxReach * 0.5f);
         const float searchRadius = maxReach * 0.75f + 48.f;
         const float searchRadius2 = searchRadius * searchRadius;
+        const float cellPad = searchRadius + 120.f;
         const bool isSlash = attackType == ESM::Weapon::AT_Slash;
         const bool isChop = attackType == ESM::Weapon::AT_Chop;
         const float sideSign = slashRight ? -1.f : 1.f;
@@ -1685,21 +1697,28 @@ namespace MWWorld
             if (item != visualTarget && (std::abs(lat) > maxLat || std::abs(vert) > maxVert))
                 return true;
 
-            if (!hasStaticLos(item, probe) && !hasStaticLos(item, center))
-                return true;
-
             // Prioritize direct aim target first, then closeness / sweep order.
             float key = along + (std::abs(lat) + std::abs(vert)) * 0.6f;
             if (item == visualTarget)
                 key -= 1000.f;
             else if (isSlash)
                 key += lat * (-sideSign) * 0.25f;
-            candidates.push_back({ item, probe, along, key });
+            candidates.push_back({ item, probe, center, along, key });
             return true;
         };
 
         for (CellStore* cell : mWorldScene->getActiveCells())
         {
+            if (cell->getCell()->isExterior())
+            {
+                const float minX = static_cast<float>(cell->getCell()->getGridX()) * Constants::CellSizeInUnits;
+                const float minY = static_cast<float>(cell->getCell()->getGridY()) * Constants::CellSizeInUnits;
+                const float maxX = minX + Constants::CellSizeInUnits;
+                const float maxY = minY + Constants::CellSizeInUnits;
+                if (searchCenter.x() + cellPad < minX || searchCenter.x() - cellPad > maxX
+                    || searchCenter.y() + cellPad < minY || searchCenter.y() - cellPad > maxY)
+                    continue;
+            }
             cell->forEachType<ESM::Book>(visit);
             cell->forEachType<ESM::Miscellaneous>(visit);
             cell->forEachType<ESM::Potion>(visit);
@@ -1725,8 +1744,20 @@ namespace MWWorld
             [](const PropCandidate& a, const PropCandidate& b) { return a.sortKey < b.sortKey; });
 
         const std::size_t maxHits = isSlash ? 4u : 2u;
-        if (candidates.size() > maxHits)
-            candidates.resize(maxHits);
+        std::vector<PropCandidate> visibleCandidates;
+        visibleCandidates.reserve(maxHits);
+        for (const auto& c : candidates)
+        {
+            if (hasStaticLos(c.item, c.contactPoint) || hasStaticLos(c.item, c.center))
+            {
+                visibleCandidates.push_back(c);
+                if (visibleCandidates.size() >= maxHits)
+                    break;
+            }
+        }
+        if (visibleCandidates.empty())
+            return false;
+        candidates = std::move(visibleCandidates);
 
         osg::Vec3f horizForward(dir.x(), dir.y(), 0.f);
         if (horizForward.normalize() < 1e-3f)

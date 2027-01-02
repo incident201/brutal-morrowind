@@ -3819,6 +3819,32 @@ namespace MWMechanics
         return std::abs(heightDiff) < reach && getDistanceToBounds(actor, target) < reach;
     }
 
+    bool isSweepContactInMeleeReach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const float reach)
+    {
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        const osg::Vec3f actorPos(actor.getRefData().getPosition().asVec3());
+        const osg::Vec3f targetPos(target.getRefData().getPosition().asVec3());
+        const osg::Vec3f actorHalf = world->getHalfExtents(actor);
+        const osg::Vec3f targetHalf = world->getHalfExtents(target);
+
+        const float actorMinZ = actorPos.z();
+        const float actorMaxZ = actorPos.z() + actorHalf.z() * 2.f;
+        const float targetMinZ = targetPos.z();
+        const float targetMaxZ = targetPos.z() + targetHalf.z() * 2.f;
+        float verticalGap = 0.f;
+        if (actorMaxZ < targetMinZ)
+            verticalGap = targetMinZ - actorMaxZ;
+        else if (targetMaxZ < actorMinZ)
+            verticalGap = actorMinZ - targetMaxZ;
+        if (verticalGap >= reach)
+            return false;
+
+        const float dx = targetPos.x() - actorPos.x();
+        const float dy = targetPos.y() - actorPos.y();
+        const float horizBounds = std::max(0.f, std::hypot(dx, dy) - actorHalf.y() - targetHalf.y());
+        return std::hypot(horizBounds, verticalGap) < reach;
+    }
+
     namespace
     {
         struct WristTargets

@@ -411,6 +411,7 @@ namespace MWMechanics
             bool mPrimaryHitDone = false;
             bool mStopSweeping = false;
             bool mFinalized = false;
+            bool mPendingFinalSweep = false;
             bool mHitKeySeen = false;
             bool mWallBlocked = false;
             bool mAllowFollowThrough = false;

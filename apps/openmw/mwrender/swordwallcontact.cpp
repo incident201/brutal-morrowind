@@ -1639,7 +1639,7 @@ namespace MWRender
                         || ac.target.getClass().getCreatureStats(ac.target).isDead())
                         return false;
                     return ac.kind == SweepContactKind::Guard
-                        || MWMechanics::isInMeleeReach(mPtr, ac.target, sweepReachCap);
+                        || MWMechanics::isSweepContactInMeleeReach(mPtr, ac.target, sweepReachCap);
                 });
             if (hasReachableActor)
                 sweep.wallContact.reset();

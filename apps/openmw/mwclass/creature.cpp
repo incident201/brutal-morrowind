@@ -303,7 +303,7 @@ namespace MWClass
         const float reach = MWMechanics::getMeleeWeaponReach(ptr, weapon);
         const bool fromSweep = sweepInfo && sweepInfo->mFromWeaponSweep;
         const bool sweepGuard = fromSweep && sweepInfo->mHitGuardSurface;
-        const bool bodyInReach = (fromSweep && !sweepGuard && MWMechanics::isInMeleeReach(ptr, victim, reach * 1.05f))
+        const bool bodyInReach = (fromSweep && !sweepGuard && MWMechanics::isSweepContactInMeleeReach(ptr, victim, reach * 1.05f))
             || MWMechanics::isInMeleeReach(ptr, victim, reach);
         if (!bodyInReach && !sweepGuard && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
             return;

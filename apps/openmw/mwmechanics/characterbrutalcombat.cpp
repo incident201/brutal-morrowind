@@ -1808,7 +1808,7 @@ namespace MWMechanics
             {
                 const float reach = getMeleeWeaponReach(mPtr, activeWeapon);
                 const float sweepReachCap = reach * (mPtr == getPlayer() ? 1.15f : 1.05f);
-                if (!isInMeleeReach(mPtr, contact.target, sweepReachCap))
+                if (!isSweepContactInMeleeReach(mPtr, contact.target, sweepReachCap))
                     continue;
             }
 
@@ -1945,6 +1945,12 @@ namespace MWMechanics
                 handleWallBlocked();
             }
         }
+
+        if (mActiveStroke.mActive && mActiveStroke.mStrokeId == swing && mActiveStroke.mPendingFinalSweep
+            && !mActiveStroke.mFinalized)
+        {
+            finalizeMeleeStroke(false);
+        }
     }
 
     void CharacterController::updateBrutalWallSweep(float duration)
@@ -2050,6 +2056,11 @@ namespace MWMechanics
             {
                 finalizeMeleeStroke(true);
             }
+            else if (mActiveStroke.mPendingFinalSweep)
+            {
+                // The deferred final-frame sweep already had its sampling window on the previous tick.
+                finalizeMeleeStroke(false);
+            }
             else
             {
                 const bool groupPlaying = !mActiveStroke.mGroup.empty() && mAnimation->isPlaying(mActiveStroke.mGroup);
@@ -2075,7 +2086,19 @@ namespace MWMechanics
                         || (mActiveStroke.mHitKeySeen && mActiveStroke.mPostHitAge > postHitWindow));
                 if (expired)
                 {
-                    finalizeMeleeStroke(false);
+                    // Mechanics update runs BEFORE post-update weapon sweep sampling in the same frame.
+                    // On a frame hitch, the clip or postHitWindow can expire in a single step; defer
+                    // finalization until this frame's sweep samples the arc from previous -> current pose.
+                    if (!mActiveStroke.mStopSweeping && hasActiveStrokeSwingStarted()
+                        && (!mActiveStroke.mPrimaryHitDone || mActiveStroke.mAllowFollowThrough))
+                    {
+                        mActiveStroke.mPendingFinalSweep = true;
+                        meleeArmed = true;
+                    }
+                    else
+                    {
+                        finalizeMeleeStroke(false);
+                    }
                 }
                 else
                 {

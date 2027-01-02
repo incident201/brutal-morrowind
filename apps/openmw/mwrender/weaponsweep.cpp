@@ -979,11 +979,15 @@ namespace MWRender
 
         const osg::Vec3f prevTip = osg::Vec3f(0.f, state.mesh.tip, 0.f) * previous;
         const osg::Vec3f currTip = osg::Vec3f(0.f, state.mesh.tip, 0.f) * matrix;
-        const bool validHistory = state.history && prevInvertible && duration > 0.f && duration <= 0.15f
+        // Tolerate up to the engine's 200ms simulation dt clamp (plus headroom) and
+        // large swing/turn deltas during a frame hitch so stutters never discard the
+        // swept arc and teleport the blade through enemies. Still reject teleports,
+        // clip restarts, non-finite transforms, and non-uniform scale glitches.
+        const bool validHistory = state.history && prevInvertible && duration > 0.f && duration <= 0.25f
             && isFiniteVec(prevTip) && isFiniteVec(currTip) && uniformScale(a.scale)
-            && uniformScale(b.scale) && (actorPosition - state.previousActorPosition).length2() < 128.f * 128.f
+            && uniformScale(b.scale) && (actorPosition - state.previousActorPosition).length2() < 320.f * 320.f
             && !(clipTime >= 0.f && state.previousClipTime >= 0.f && clipTime < state.previousClipTime - 0.001f)
-            && angle <= osg::DegreesToRadians(100.f) && (currTip - prevTip).length2() <= 200.f * 200.f;
+            && angle <= osg::DegreesToRadians(175.f) && (currTip - prevTip).length2() <= 400.f * 400.f;
 
         const osg::Vec3f prevRootScale = state.previousRootScale;
         const osg::Vec3f prevRootPosition = state.previousRootPosition;
@@ -1863,6 +1867,8 @@ namespace MWRender
             return true;
         };
 
+        const bool anyMotionSegments
+            = std::any_of(segments.begin(), segments.end(), [](const WeaponSweepSegment& s) { return s.motion; });
         // Hoist ignore vectors out of the per-segment hot loop (zero per-segment heap allocations!).
         int denseRagdollRays = 0;
         unsigned lastDenseRagdollBucket = ~0u;
@@ -2202,7 +2208,10 @@ namespace MWRender
             // piles stay strictly bounded on both hits and misses. For small counts (<=4 corpses),
             // allow player sweeps to continue across buckets so grazing a foot/leg at the start of
             // an arc cannot steal the hit from a head/limb directly under the crosshair.
-            if (config.checkRagdolls && hasNearbyDeadRagdoll && seg.motion
+            // When no motion history is available (first armed frame or post-discontinuity),
+            // fall back to static blade mesh segments so ragdolls aren't completely blind-spotted.
+            const bool ragdollSegEligible = seg.motion || (!anyMotionSegments && !seg.combatOnly);
+            if (config.checkRagdolls && hasNearbyDeadRagdoll && ragdollSegEligible
                 && ((!config.isPlayer || denseRagdollPile) ? (seg.t0 <= earliestRagdoll + 1e-3f) : true)
                 && segBox.intersects(ragdollsUnionBox))
             {

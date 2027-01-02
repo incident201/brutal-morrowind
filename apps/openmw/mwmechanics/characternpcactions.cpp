@@ -1302,7 +1302,9 @@ namespace MWMechanics
         if (!npcAnim->sampleProceduralKickBoot(currBoot, hipWorld, kickTime, kickElev))
             return;
 
-        if (kickTime > 0.46f)
+        const bool expiredKick = kickTime > 0.46f;
+        if (expiredKick && (!mBrutalPlayerKick.mHasPrevBoot || mBrutalPlayerKick.mPrevKickTime > 0.46f
+                || world->getPlayer().mKickContacts.mResolved))
         {
             if (!world->getPlayer().mKickContacts.mResolved)
             {
@@ -1331,7 +1333,9 @@ namespace MWMechanics
             input.mPrevBoot = mBrutalPlayerKick.mPrevBoot;
             input.mCurrBoot = currBoot;
             input.mDt = stepDt;
-            input.mKickTime = kickTime;
+            // If a frame hitch bridged past 0.46s from inside the extension window, clamp
+            // the effective kickTime to peak extension so the final sweep still runs.
+            input.mKickTime = expiredKick ? std::clamp(mBrutalPlayerKick.mPrevKickTime + 0.08f, 0.24f, 0.375f) : kickTime;
             input.mKickElevRad = kickElev;
             input.mPushSpeed = mBrutalPlayerKick.mConfig.mPushSpeed;
             input.mSuperKickSpeed = mBrutalPlayerKick.mConfig.mSuperKickSpeed;
@@ -1350,6 +1354,13 @@ namespace MWMechanics
 
         mBrutalPlayerKick.mPrevBoot = currBoot;
         mBrutalPlayerKick.mPrevKickTime = kickTime;
+
+        if (expiredKick && !world->getPlayer().mKickContacts.mResolved)
+        {
+            world->getPlayer().mKickContacts.mResolved = true;
+            MWBase::Environment::get().getLuaManager()->playerKickResolved(
+                mPtr, "miss", MWWorld::Ptr(), osg::Vec3f(), osg::Vec3f(), 0, false, false);
+        }
     }
 
     bool CharacterController::isBrutalPlayerBashing() const

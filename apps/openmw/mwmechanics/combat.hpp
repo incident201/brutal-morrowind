@@ -241,6 +241,7 @@ namespace MWMechanics
     float getMeleeWeaponReach(const MWWorld::Ptr& actor, const MWWorld::Ptr& weapon);
 
     bool isInMeleeReach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const float reach);
+    bool isSweepContactInMeleeReach(const MWWorld::Ptr& actor, const MWWorld::Ptr& target, const float reach);
 
     // Current gameplay eye and actor-directed aim, independent of observer cameras.
     std::pair<osg::Vec3f, osg::Vec3f> getMeleeAim(const MWWorld::Ptr& actor);

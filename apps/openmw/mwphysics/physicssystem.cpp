@@ -3229,6 +3229,33 @@ namespace MWPhysics
             || attacker.isEmpty() || !attacker.isInCell() || !origin.valid() || !forward.valid() || reach <= 1.f)
             return false;
 
+        // Avoid firing the 7-ray ragdoll fan on empty-air missed swings when all
+        // active ragdolls in the world are far outside melee range.
+        bool anyRagdollNearby = !mSeveredHandOwners.empty();
+        if (!anyRagdollNearby)
+        {
+            const float maxRagDist2 = (reach + 220.f) * (reach + 220.f);
+            for (const auto& [_, ragdoll] : mRagdolls)
+            {
+                if (!ragdoll)
+                    continue;
+                if (ragdoll->isHeadDetached() || ragdoll->getSeveredLimbsMask())
+                {
+                    anyRagdollNearby = true;
+                    break;
+                }
+                const MWWorld::Ptr p = ragdoll->getPtr();
+                if (!p.isEmpty() && p.isInCell()
+                    && (p.getRefData().getPosition().asVec3() - origin).length2() <= maxRagDist2)
+                {
+                    anyRagdollNearby = true;
+                    break;
+                }
+            }
+        }
+        if (!anyRagdollNearby)
+            return false;
+
         osg::Vec3f dir = forward;
         if (dir.normalize() < 1e-3f)
             return false;

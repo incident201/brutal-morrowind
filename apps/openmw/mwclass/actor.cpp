@@ -167,7 +167,7 @@ namespace MWClass
         // so animation/projection outliers can never land hits across empty air.
         const float sweepReachCap = reach * (ptr == MWMechanics::getPlayer() ? 1.15f : 1.05f);
         const bool bodyInReach = groundFinisher
-            || (fromSweep && !sweepGuard && MWMechanics::isInMeleeReach(ptr, victim, sweepReachCap))
+            || (fromSweep && !sweepGuard && MWMechanics::isSweepContactInMeleeReach(ptr, victim, sweepReachCap))
             || MWMechanics::isInMeleeReach(ptr, victim, reach);
         if (!bodyInReach && !sweepGuard && !MWMechanics::hasReachableNpcGuardContact(ptr, victim, reach, hitPosition, contactPart))
             return;
