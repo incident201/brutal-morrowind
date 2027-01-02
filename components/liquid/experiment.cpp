@@ -6,7 +6,9 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <locale>
 #include <numbers>
+#include <sstream>
 #include <stdexcept>
 
 #include <components/misc/constants.hpp>
@@ -63,6 +65,27 @@ namespace Liquid
             { "set", "<parameter> <value> or color <r> <g> <b>" },
         };
 
+        // Floating-point from_chars is missing from some supported libc++
+        // versions. Parse just the console token, with a locale-independent
+        // decimal point. In particular, never turn an underflow into "off".
+        bool parseNumber(std::string_view word, float& value)
+        {
+            std::istringstream input{ std::string(word) };
+            input.imbue(std::locale::classic());
+            input >> std::noskipws >> value;
+            if (!input || !input.eof() || word.starts_with('+'))
+                return false;
+            const auto significand = word.substr(0, word.find_first_of("eE"));
+            return value != 0.f || significand.find_first_of("123456789") == std::string_view::npos;
+        }
+
+        template <class T>
+        bool parseNumber(std::string_view word, T& value)
+        {
+            const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), value);
+            return error == std::errc{} && end == word.data() + word.size();
+        }
+
         struct Args
         {
             std::string_view text;
@@ -86,8 +109,7 @@ namespace Liquid
                 if (word.empty())
                     throw std::invalid_argument(std::format("Missing {}", name));
                 T value{};
-                const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), value);
-                if (error != std::errc{} || end != word.data() + word.size() || !(value >= min && value <= max))
+                if (!parseNumber(word, value) || !(value >= min && value <= max))
                     throw std::invalid_argument(std::format("Expected {} in [{}, {}]", name, min, max));
                 return value;
             }

@@ -113,7 +113,8 @@ namespace
                  "set drag -1", "set color 0 0 -1", "set color 0 0", "set fake 1", "set minRadius 21",
                  "set maxradius .01", "profile nope", "stop 1 extra", "clear extra", "layer glow extra",
                  "profile oil y", "quality med", "set viscosity nan", "stats on extra", "collision of", "seed -1",
-                 "seed 4294967296", "debug all", "repeat", "throw 0.1 1e99" })
+                 "seed 4294967296", "debug all", "repeat", "throw 0.1 1e99", "set drag 1.5junk",
+                 "set gravity +1", "set gravity 1e-9999", "set gravity 2e", "throw 1.2.3 2" })
         {
             EXPECT_THROW(x.execute(args, straight), std::invalid_argument) << args;
             EXPECT_EQ(initial, x.execute("show", straight));
@@ -127,6 +128,21 @@ namespace
         x.execute("stop 1", straight);
         EXPECT_TRUE(x.idle());
         EXPECT_FALSE(Experiment::help("set").empty());
+    }
+
+    TEST(LiquidCommands, FloatingPointTokensAreBoundedByTheInputView)
+    {
+        Experiment x;
+        x.execute("set drag 0e-1", straight);
+        x.execute("set gravity .5", straight);
+        constexpr std::string_view command = "throw 2.5e2 1E+1trailing";
+        x.execute(command.substr(0, command.find("trailing")), straight);
+        x.update(Room{}, straight, .001f, 0);
+        ASSERT_EQ(x.simulation().drops().size(), 1);
+        const auto& drop = x.simulation().drops().front();
+        EXPECT_DOUBLE_EQ(x.simulation().counters().emitted, 250);
+        EXPECT_FLOAT_EQ(drop.material->gravity, .5f);
+        EXPECT_FLOAT_EQ(drop.material->drag, 0.f);
     }
 
     TEST(LiquidCommands, RefractionOnlyChangesTheView)
