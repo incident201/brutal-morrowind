@@ -320,7 +320,9 @@ float overLip(inout vec3 area, float phase)
 
 float coverAlpha(vec4 other, float flow, bool lip, inout float rim)
 {
-    if (other.z == 0.0)
+    // Older neighbours only suppress the rim. They cannot change
+    // the opacity or lighting in the interior of a newer footprint.
+    if (other.z == 0.0 || other.w <= 0.0 || (other.z < 0.0 && rim == 0.0))
         return 0.0;
     float travel = floor(abs(other.z) / 8.0) / 32.0;
     float phase = mod(abs(other.z), 8.0) - 1.0;
@@ -342,6 +344,9 @@ float channelOffset(float path)
     return 0.126 * sin(0.47 * path) + 0.042 * cos(1.52 * path);
 }
 
+const float neckStart = 0.09;
+const vec2 channelTransition = vec2(0.87, 1.15);
+
 // Evaluate the measured channel in the same coordinates as the impact.
 // Take the smooth union before evaluating thickness, normal and lighting.
 float joinChannel(inout vec3 area, inout float fresh, inout float glow)
@@ -357,7 +362,7 @@ float joinChannel(inout vec3 area, inout float fresh, inout float glow)
     float front = smoothstep(course.y - 0.08, course.y + 0.02, shapeUv.x);
     width = max(0.001, mix(width, 0.94 * section.y, front));
     float d = length(vec2(forward * 0.75, side)) / width;
-    float neck = smoothstep(0.09, 0.60, shapeUv.x) * smoothstep(0.04, 0.38, course.y);
+    float neck = smoothstep(neckStart, 0.60, shapeUv.x) * smoothstep(0.04, 0.38, course.y);
     float channel = 1.0 - smoothstep(0.06, 1.05, d);
     float young = 1.0 - smoothstep(0.05, 0.48 + 0.64 * drainage.w, age);
     float density = min(1.0, 0.46 + 0.24 * drainage.w + 0.30 * young + 0.17 * feed + 0.10 * front);
@@ -487,6 +492,18 @@ void main()
     vec2 closest = max(vec2(0.0), abs(shapeUv) - abs(st1) - abs(st2));
     if (!trail && drainage.x == 0.0 && course.x <= 0.0 && dot(closest, closest) > 2.73 * reach * reach)
         discard;
+    // A measured rivulet and its parent share one transition interval.
+    // Outside it only one of the two projections can contribute. Retain
+    // a derivative halo where the masks cross.
+    bool sampleChannel = false;
+    if (course.x > 0.0)
+    {
+        float margin = 2.0 * fwidth(course.w);
+        if (trail ? course.w + margin < channelTransition.x : course.w - margin > channelTransition.y)
+            discard;
+        // The channel contributes only downstream of the neck.
+        sampleChannel = !trail && course.w + margin > neckStart;
+    }
     float pooling = 0.0;
     float path = 0.0;
     float fresh = 1.0 - smoothstep(0.08, 0.54 + 0.67 * drainage.w, runoff.y);
@@ -514,13 +531,13 @@ void main()
     if (course.x < 0.0 && !trail)
         slope = overLip(area, phase);
     float channel = 0.0;
-    if (course.x > 0.0 && !trail)
+    if (sampleChannel)
         channel = joinChannel(area, fresh, glow);
     float d = area.x, aa = area.y, coverage = area.z;
-    // A flat stain can cover a small part of a large clipped receiver.
-    // Once the true outline is known, stop before evaluating neighbours
-    // and relief. Leave a full derivative halo at the antialiased edge.
-    if (!trail && drainage.x == 0.0 && course.x == 0.0 && aa < 0.25 && d > 1.07 + 3.0 * aa)
+    // A draining footprint may retain a thin stain beyond its mobile
+    // front. Test the final coverage, including that residue and the
+    // channel, before evaluating neighbours and relief.
+    if (coverage == 0.0 && aa < 0.25 && d > 1.07 + 3.0 * aa)
         discard;
     if (trail)
     {
@@ -531,9 +548,12 @@ void main()
     float rim = smoothstep(0.87, 1.04, d) * (1.0 - smoothstep(0.045, 0.23, aa));
     if (!trail)
         rim *= (1.0 - smoothstep(1.0, 1.06, d)) * (1.0 - 0.69 * drainage.x * (1.0 - drainage.w));
-    float covered = coverAlpha(coverA, drainage.y, trail && course.x < 0.0, rim);
+    // The parent and its joined trail already share the same envelope.
+    // As with an older neighbour, only the rim can be influenced here.
+    vec4 primary = coverA;
     if (course.x > 0.0 && trail)
-        covered = 0.0;
+        primary.z = -abs(primary.z);
+    float covered = coverAlpha(primary, drainage.y, trail && course.x < 0.0, rim);
     covered = max(covered, coverAlpha(coverB, drainage.z, false, rim));
     // With source-over blending, contribute only the missing opacity.
     // Coincident wet footprints produce max(a,b) instead of a+b-a*b.
@@ -556,7 +576,7 @@ void main()
     }
     if (course.x > 0.0)
     {
-        float shift = smoothstep(0.87, 1.15, course.w);
+        float shift = smoothstep(channelTransition.x, channelTransition.y, course.w);
         if (trail)
             opacity *= shift / max(0.0001, 1.0 - opacity * (1.0 - shift));
         else
