@@ -1530,6 +1530,21 @@ namespace MWMechanics
             || mActiveStroke.mStopSweeping || swing != mActiveStroke.mStrokeId || mBrutalStrokeInterrupted)
             return;
 
+        struct FinalSweepGuard
+        {
+            CharacterController* self;
+            std::uint64_t strokeId;
+            bool armed;
+            ~FinalSweepGuard()
+            {
+                if (armed && self->mActiveStroke.mActive && self->mActiveStroke.mStrokeId == strokeId
+                    && self->mActiveStroke.mPendingFinalSweep && !self->mActiveStroke.mFinalized)
+                {
+                    self->finalizeMeleeStroke(false);
+                }
+            }
+        } finalSweepGuard{ this, swing, mActiveStroke.mPendingFinalSweep };
+
         const auto handleWallBlocked = [&]() {
             if ((!mActiveStroke.mHitProps.empty() || !mActiveStroke.mHitRagdolls.empty())
                 && !mActiveStroke.mHitTextKey.empty())
@@ -1945,12 +1960,6 @@ namespace MWMechanics
                 handleWallBlocked();
             }
         }
-
-        if (mActiveStroke.mActive && mActiveStroke.mStrokeId == swing && mActiveStroke.mPendingFinalSweep
-            && !mActiveStroke.mFinalized)
-        {
-            finalizeMeleeStroke(false);
-        }
     }
 
     void CharacterController::updateBrutalWallSweep(float duration)
@@ -2087,9 +2096,11 @@ namespace MWMechanics
                 if (expired)
                 {
                     // Mechanics update runs BEFORE post-update weapon sweep sampling in the same frame.
-                    // On a frame hitch, the clip or postHitWindow can expire in a single step; defer
-                    // finalization until this frame's sweep samples the arc from previous -> current pose.
-                    if (!mActiveStroke.mStopSweeping && hasActiveStrokeSwingStarted()
+                    // On a frame hitch while still in a valid attack state, the clip or postHitWindow can
+                    // expire in a single step; defer finalization until this frame's sweep samples the arc
+                    // from previous -> current pose. Never defer across !stateValid transitions (e.g. to
+                    // idle/block/sheathe) so sweeps cannot interpolate into a non-attack pose.
+                    if (stateValid && !mActiveStroke.mStopSweeping && hasActiveStrokeSwingStarted()
                         && (!mActiveStroke.mPrimaryHitDone || mActiveStroke.mAllowFollowThrough))
                     {
                         mActiveStroke.mPendingFinalSweep = true;

@@ -37,7 +37,7 @@ end
 
 local function syncNative(open)
     local nextOpen = open == true
-    if nativeHudOpen == nextOpen then
+    if nextOpen and nativeHudOpen then
         return
     end
     nativeHudOpen = nextOpen
@@ -53,7 +53,6 @@ local function setHudOpen(open)
 end
 
 local function shouldSuppressQuickLoot()
-    S.refresh()
     if not S.get('enabled') then
         return false
     end
@@ -219,7 +218,7 @@ return {
             setHudOpen(open)
         end,
         UiModeChanged = function(data)
-            if data and data.newMode ~= nil and hudOpen then
+            if data and data.newMode ~= nil then
                 setHudOpen(false)
             end
         end,

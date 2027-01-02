@@ -420,7 +420,7 @@ namespace MWLua
                                         ++shieldPlacement->data.bloodProjectionFallbacks;
                                     }
                                 }
-                                else if (ptr.getType() == ESM::Creature::sRecordId)
+                                if (!added && ptr.getType() == ESM::Creature::sRecordId)
                                 {
                                     const auto half = world->getHalfExtents(ptr);
                                     const osg::Vec3f center = ptr.getRefData().getPosition().asVec3()

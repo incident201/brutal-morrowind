@@ -1136,13 +1136,16 @@ namespace MWWorld
         if (time < 0.1f || time == pending->mPreviousTime)
             return;
         const bool expiredBash = time > 0.38f;
-        if (expiredBash && (pending->mPreviousTime < 0.1f || pending->mPreviousTime > 0.38f
-                || pending->mContacts.mResolved))
-        {
+        const auto finishExpiredBash = [&] {
             if (!pending->mContacts.mResolved)
                 MWBase::Environment::get().getLuaManager()->playerKickResolved(
                     player, "bash-miss", {}, {}, {}, 0, false, false);
             pending.reset();
+        };
+        if (expiredBash && (pending->mPreviousTime < 0.1f || pending->mPreviousTime > 0.38f
+                || pending->mContacts.mResolved))
+        {
+            finishExpiredBash();
             return;
         }
 
@@ -1157,7 +1160,11 @@ namespace MWWorld
         // across the face and both edges of each shield.
         auto triangles = animation.getProjectileShieldTriangles();
         if (triangles.empty())
+        {
+            if (expiredBash)
+                finishExpiredBash();
             return;
+        }
         const osg::Vec3f right(horizontal.y(), -horizontal.x(), 0.f);
         float low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
         float left = low, rightmost = high;
@@ -1172,7 +1179,11 @@ namespace MWWorld
                 high = std::max(high, h);
             }
         if (!(high > low))
+        {
+            if (expiredBash)
+                finishExpiredBash();
             return;
+        }
 
         const float radius = std::clamp((high - low) / 5.f, 4.f, 12.f);
         const float dt = time - pending->mPreviousTime;
@@ -1230,10 +1241,7 @@ namespace MWWorld
         }
         if (expiredBash)
         {
-            if (!pending->mContacts.mResolved)
-                MWBase::Environment::get().getLuaManager()->playerKickResolved(
-                    player, "bash-miss", {}, {}, {}, 0, false, false);
-            pending.reset();
+            finishExpiredBash();
             return;
         }
         pending->mPreviousPosition = position;

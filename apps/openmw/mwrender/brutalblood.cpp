@@ -2119,22 +2119,20 @@ namespace MWRender
             const auto& wounds = woundStates();
             if (wounds[0])
                 addQuad(wounds[0].get());
-            addQuad(cutRimState());
+            if (Settings::game().mBrutalDismemberment)
+                addQuad(cutRimState());
             if (mPrewarmTransform->getNumChildren() > 0 && mParent)
                 mPrewarmDraw = ClippedRenderPrewarm::attach(mPrewarmTransform, mParent);
             else
-            {
                 mPrewarmTransform = nullptr;
-                mPrewarmCompleted = true;
-            }
         }
         if (mPrewarmDraw && mPrewarmTransform)
         {
             mPrewarmTransform->setPosition(eye + forward * std::max(nearClip * 2.f, 4.f));
             if (mPrewarmDraw->update())
             {
+                mPrewarmCompleted = mPrewarmDraw->drawn();
                 mPrewarmTransform = nullptr;
-                mPrewarmCompleted = true;
             }
         }
     }

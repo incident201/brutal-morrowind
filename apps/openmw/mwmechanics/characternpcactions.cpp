@@ -1303,7 +1303,9 @@ namespace MWMechanics
             return;
 
         const bool expiredKick = kickTime > 0.46f;
-        if (expiredKick && (!mBrutalPlayerKick.mHasPrevBoot || mBrutalPlayerKick.mPrevKickTime > 0.46f
+        // Only bridge an expired kick when a frame hitch actually vaulted past 0.46s from
+        // inside the active extension window (< 0.38s), never from post-peak retraction.
+        if (expiredKick && (!mBrutalPlayerKick.mHasPrevBoot || mBrutalPlayerKick.mPrevKickTime >= 0.38f
                 || world->getPlayer().mKickContacts.mResolved))
         {
             if (!world->getPlayer().mKickContacts.mResolved)

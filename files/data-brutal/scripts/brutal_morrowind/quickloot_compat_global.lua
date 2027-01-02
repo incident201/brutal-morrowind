@@ -38,11 +38,11 @@ end
 
 local function publish(open, player)
     local nextOpen = open == true
-    if hudOpen ~= nextOpen then
-        hudOpen = nextOpen
-        if type(world.setBrutalQuickLootHudOpen) == 'function' then
-            world.setBrutalQuickLootHudOpen(hudOpen)
-        end
+    hudOpen = nextOpen
+    -- Keep quickloot_compat_player.lua as the single writer of native true state
+    -- so UI-mode/Fighting guards cannot desync; global only clears false on close/reset.
+    if not hudOpen and type(world.setBrutalQuickLootHudOpen) == 'function' then
+        world.setBrutalQuickLootHudOpen(false)
     end
     local target = isValidPlayer(player) and player or (world.players and world.players[1])
     if isValidPlayer(target) then
