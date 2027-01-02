@@ -479,6 +479,8 @@ namespace MWBase
         virtual bool deferBookPocketTake(const MWWorld::Ptr& book) { return false; }
         virtual bool takeBookObject(const MWWorld::Ptr& book, const MWWorld::Ptr& actor) { return false; }
         virtual void forceDropHeldObject() = 0;
+        virtual void setBrutalQuickLootHudOpen(bool) {}
+        virtual bool isBrutalQuickLootHudOpen() const { return false; }
         virtual bool wakeDynamicProp(const MWWorld::Ptr& ptr) { return false; }
         virtual MWWorld::Ptr getHeldObject() const = 0;
         virtual unsigned getHeldFragment() const { return 0; }

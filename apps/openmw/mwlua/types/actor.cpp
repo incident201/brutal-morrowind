@@ -965,6 +965,13 @@ namespace MWLua
             cfg.bossMult = options.get_or("bossMult", 3.f);
             context.mLuaManager->addAction([cfg] { MWMechanics::BrutalTtk::setConfig(cfg); });
         };
+        actor["setBrutalQuickLootHudOpen"] = [context](const SelfObject& self, bool open) {
+            if (self.ptr() != MWMechanics::getPlayer())
+                throw std::runtime_error("Brutal options require player SELF");
+            context.mLuaManager->addAction([open] {
+                MWBase::Environment::get().getWorld()->setBrutalQuickLootHudOpen(open);
+            });
+        };
         actor["setBrutalStaminaJump"] = [context](const SelfObject& self, int mode) {
             if (self.ptr() != MWMechanics::getPlayer())
                 throw std::runtime_error("Brutal options require player SELF");

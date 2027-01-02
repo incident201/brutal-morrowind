@@ -152,6 +152,8 @@ namespace MWWorld
         std::vector<HeldVisual> mHeldVisuals;
         SafePtr mLastHeldObject;
         bool mHadHeldObject = false;
+        bool mBrutalQuickLootHudOpen = false;
+        bool grabControlsEnabled() const;
         void clearHeldVisual();
         void resolveHeldThrow(bool released);
         void changeCellWithHeldObject(const std::function<void()>& change, const ESM::Position* pendingPose);
@@ -602,6 +604,8 @@ namespace MWWorld
         bool deferBookPocketTake(const Ptr& book) override;
         bool takeBookObject(const Ptr& book, const Ptr& actor) override;
         void forceDropHeldObject() override;
+        void setBrutalQuickLootHudOpen(bool open) override { mBrutalQuickLootHudOpen = open; }
+        bool isBrutalQuickLootHudOpen() const override { return mBrutalQuickLootHudOpen; }
         bool wakeDynamicProp(const Ptr& ptr) override;
         Ptr getHeldObject() const override;
         unsigned getHeldFragment() const override;

@@ -28,9 +28,11 @@ local CLASSIC_CFG={enabled=true,requiredClicks=3,duration=DURATION,distance=DIST
     cooldownPerTarget=10,globalCooldown=4,entryGrace=0,minStamina=0,staminaCost=0,
     scaleClicks=false,scaleLossDamage=false}
 local function visible()
+    local fightingOk = types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+        or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
     return settings.get('clinchEnabled') and not types.Actor.isDead(self) and not I.UI.getMode()
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Controls)
-        and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+        and fightingOk
 end
 -- Spear and staff, and the daggers, play their own Dark Messiah contest and camera.
 local function headClips()

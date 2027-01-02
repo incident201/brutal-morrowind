@@ -1235,6 +1235,11 @@ namespace MWLua
             const auto ptr = object.ptrOrEmpty();
             return !ptr.isEmpty() && MWBase::Environment::get().getWorld()->canHoldObject(ptr);
         };
+        api["setBrutalQuickLootHudOpen"] = [context](bool open) {
+            context.mLuaManager->addAction([open] {
+                MWBase::Environment::get().getWorld()->setBrutalQuickLootHudOpen(open);
+            });
+        };
         api["holdObject"] = [context](const GObject& object, const GObject& holder, sol::optional<unsigned> part,
                                 sol::optional<Misc::FiniteVec3f> from, sol::optional<Misc::FiniteVec3f> to,
                                 sol::optional<bool> pocketTake, sol::optional<bool> resume) {

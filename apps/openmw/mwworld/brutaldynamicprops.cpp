@@ -306,10 +306,11 @@ namespace MWWorld
         return mPhysics->findDetachedGrabFragment(player, from, to);
     }
 
-    static bool grabControlsEnabled()
+    bool World::grabControlsEnabled() const
     {
         const auto input = MWBase::Environment::get().getInputManager();
-        return input->getControlSwitch("playercontrols") && input->getControlSwitch("playerfighting");
+        return input->getControlSwitch("playercontrols")
+            && (input->getControlSwitch("playerfighting") || mBrutalQuickLootHudOpen);
     }
 
     bool World::holdObject(const Ptr& ptr, const Ptr& holder, MWPhysics::HeldObjectInfo* info, unsigned fragment,

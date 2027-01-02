@@ -123,8 +123,10 @@ return {interfaceName='BrutalPlayerFeedback',interface={count=function(category)
     BrutalAdrenalineSpent = function() cue('critical_voice', 0.5,math.random(90,105)/100) end,
     BrutalAdrenalineSlowMotionStarted = function(e)
         if e and e.upgraded then return end
+        local fightingOk = types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+            or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
         if not I.UI.getMode() and not types.Actor.isDead(self)
-            and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting) then
+            and fightingOk then
             cue('slow_motion_in',0.4)
         end
     end,

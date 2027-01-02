@@ -397,6 +397,7 @@ namespace MWWorld
         mHeldThrow.reset();
         mLastHeldObject = {};
         mHadHeldObject = false;
+        mBrutalQuickLootHudOpen = false;
         if (mPhysics)
             mPhysics->clearHeldObject();
         mWallPins.clear();

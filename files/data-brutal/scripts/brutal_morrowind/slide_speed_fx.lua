@@ -44,10 +44,12 @@ local function destroy()
 end
 
 local function visible()
+    local fightingOk = types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Fighting)
+        or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
     return not types.Actor.isDead(self) and types.Actor.canMove(self)
         and not I.UI.getMode() and I.UI.isHudVisible()
         and types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Controls)
-        and types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Fighting)
+        and fightingOk
 end
 
 local function sampleMovement(state, slideReady, runSpeed, simulationTime, realDt)

@@ -242,10 +242,14 @@ local function reservationSpent()
     -- a second super action in that gap.
     return reservation and available and query(self,true)==reservation
 end
+local function fightingAllowed()
+    return types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+        or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
+end
 local function visible()
     return settings.get('adrenalineEnabled') and not types.Actor.isDead(self) and not I.UI.getMode() and I.UI.isHudVisible()
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Controls)
-        and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+        and fightingAllowed()
 end
 local HIDE_HUD_MODES={
     Loading=true,LoadingWallpaper=true,
@@ -258,7 +262,7 @@ local function hudVisible()
         and not types.Actor.isDead(self) and I.UI.isHudVisible()
         and not (mode and HIDE_HUD_MODES[mode])
         and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Controls)
-        and types.Player.getControlSwitch(self,types.Player.CONTROL_SWITCH.Fighting)
+        and fightingAllowed()
 end
 local function syncArrestEffect(show)
     local active=show and (meter>=C.CAPACITY or fx.isVisible() or slowAttackId~=nil or clashActive)

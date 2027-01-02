@@ -183,8 +183,10 @@ local function canActBody(forPickup)
         return false
     end
     local switches = types.Player.CONTROL_SWITCH
+    local fightingOk = types.Player.getControlSwitch(self, switches.Fighting)
+        or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
     if not types.Player.getControlSwitch(self, switches.Controls)
-        or not types.Player.getControlSwitch(self, switches.Fighting)
+        or not fightingOk
         or types.Actor.isDead(self) or types.NPC.isWerewolf(self) or not types.Actor.canMove(self)
         or types.Actor.isHeldByNpc(self) or types.Actor.getKnockedDown(self)
         or camera.getMode() ~= camera.MODE.FirstPerson then

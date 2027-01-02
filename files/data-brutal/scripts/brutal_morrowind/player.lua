@@ -496,8 +496,10 @@ end
 
 local function canKick()
     local switches = types.Player.CONTROL_SWITCH
+    local fightingOk = types.Player.getControlSwitch(self, switches.Fighting)
+        or (I.BrutalQuickLootCompat and I.BrutalQuickLootCompat.isHudOpen())
     return types.Player.getControlSwitch(self, switches.Controls)
-        and types.Player.getControlSwitch(self, switches.Fighting) and not I.UI.getMode()
+        and fightingOk and not I.UI.getMode()
         and not types.Actor.isDead(self) and not types.NPC.isWerewolf(self)
         and types.Actor.canMove(self) and not types.Actor.isSwimming(self)
 end

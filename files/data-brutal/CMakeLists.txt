@@ -56,6 +56,8 @@ set(BRUTAL_DATA_FILES
     scripts/brutal_morrowind/ngarde_compat_player.lua
     scripts/brutal_morrowind/ttk_compat_global.lua
     scripts/brutal_morrowind/ttk_compat_player.lua
+    scripts/brutal_morrowind/quickloot_compat_global.lua
+    scripts/brutal_morrowind/quickloot_compat_player.lua
     scripts/brutal_morrowind/object_grab.lua
     scripts/brutal_morrowind/player.lua
     scripts/brutal_morrowind/pm_bw_global.lua
