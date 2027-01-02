@@ -145,6 +145,8 @@ namespace MWBase
             = 0;
         virtual void projectileFinisher(const MWWorld::Ptr& player, const MWWorld::Ptr& target, std::uint64_t attackId,
             std::string_view phase, std::string_view token = {}) = 0;
+        virtual void adrenalineFinisherConfirmed(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+            const MWWorld::Ptr& weapon, std::uint64_t attackId, float healthDamage) {}
         virtual void objectThrowResolved(const MWWorld::Ptr& player, std::uint64_t throwId, bool released) = 0;
         virtual void objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item) = 0;
         virtual void bookTakeApproved(const MWWorld::Ptr& player, const MWWorld::Ptr& book) {}

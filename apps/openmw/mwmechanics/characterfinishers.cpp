@@ -2311,10 +2311,17 @@ namespace MWMechanics
         if (outward.normalize() < 1e-3f)
             outward = osg::Vec3f(0.f, 1.f, 0.f);
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Spine1", outward);
+        const osg::Vec3f exitContact = contact - outward * 10.f;
         const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
         const bool redBlood = bloodType == 0;
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
-            world->spawnBrutalImpact("blood", contact, outward, 2.0f, true, bloodType, "stab");
+        {
+            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true, bloodType, "stab");
+            world->spawnBrutalImpact("blood", exitContact, -outward, 2.4f, true, bloodType, "stab");
+        }
+        if (auto* blood = MWRender::BrutalBlood::get(); blood && redBlood)
+            blood->hit(victim, mPtr, contact, -outward, MWRender::BrutalBlood::Impact::Slash, true, false,
+                mAdrenalineFinisher.mTotalDamage);
         if (Settings::game().mBrutalEnabled && Settings::game().mNpcBloodDecals && redBlood)
         {
             if (auto* victimNpc = dynamic_cast<MWRender::NpcAnimation*>(world->getAnimation(victim)))
@@ -2369,14 +2376,22 @@ namespace MWMechanics
         const osg::Vec3f forward(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
         osg::Vec3f outward = -forward;
         const osg::Vec3f contact = adrenalineFinisherContact(victim, "Bip01 Spine1", outward);
+        const osg::Vec3f exitContact = contact + forward * 10.f;
         const int bloodType = victim.get<ESM::NPC>()->mBase->mBloodType;
+        const bool redBlood = bloodType == 0;
         if (Settings::game().mBrutalEnabled && Settings::game().mBrutalBloodEffects)
-            world->spawnBrutalImpact("blood", contact, outward, 2.2f, true, bloodType, "kick");
+        {
+            world->spawnBrutalImpact("blood", contact, outward, 2.6f, true, bloodType, "stab");
+            world->spawnBrutalImpact("blood", exitContact, forward, 2.4f, true, bloodType, "stab");
+        }
 
         auto& playerStats = mPtr.getClass().getCreatureStats(mPtr);
         auto& victimStats = victim.getClass().getCreatureStats(victim);
+        const bool wasAlive = !victimStats.isDead();
         MWWorld::Ptr weapon = mAdrenalineFinisher.mWeapon.ptrOrEmpty();
         const float wear = mAdrenalineFinisher.mImpaled ? mAdrenalineFinisher.mTotalDamage * .2f : 0.f;
+        const uint64_t attackId = mAdrenalineFinisher.mDaggerAttackId;
+        const float totalDamage = mAdrenalineFinisher.mTotalDamage;
 
         if (!victimStats.isDead())
         {
@@ -2388,12 +2403,19 @@ namespace MWMechanics
                 victim, { { "health", remaining } }, weaponId, mPtr, true, MWMechanics::DamageSourceType::Melee);
         }
 
+        if (auto* blood = MWRender::BrutalBlood::get(); blood && redBlood)
+            blood->hit(victim, mPtr, contact, forward, MWRender::BrutalBlood::Impact::Slash, true,
+                victimStats.isDead(), totalDamage);
+
         if (victimStats.isDead())
         {
             ++playerStats.mBrutalAdrenalineFinisherKills;
             victimStats.mBrutalAdrenalineFinisherVictim = false;
             victimStats.mBrutalAdrenalineFinisherVictimKind = 0;
-            const osg::Vec3f kickVelocity = forward * 260.f + osg::Vec3f(0.f, 0.f, 55.f);
+            if (wasAlive && attackId != 0)
+                MWBase::Environment::get().getLuaManager()->adrenalineFinisherConfirmed(
+                    mPtr, victim, weapon, attackId, std::max(1.f, totalDamage));
+            const osg::Vec3f kickVelocity = forward * 460.f + osg::Vec3f(0.f, 0.f, 150.f);
             world->startNpcRagdoll(victim, kickVelocity, contact);
         }
         else

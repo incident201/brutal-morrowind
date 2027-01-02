@@ -1990,6 +1990,28 @@ namespace MWLua
         });
     }
 
+    void LuaManager::adrenalineFinisherConfirmed(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+        const MWWorld::Ptr& weapon, std::uint64_t attackId, float healthDamage)
+    {
+        if (player.isEmpty() || target.isEmpty() || attackId == 0)
+            return;
+        mLua.protectedCall([&](LuaUtil::LuaView& view) {
+            sol::table data = view.newTable();
+            data["sourceType"] = "melee";
+            if (!weapon.isEmpty())
+                data["weapon"] = LObject(weapon);
+            data["target"] = LObject(target);
+            data["powered"] = true;
+            data["successful"] = true;
+            data["targetWasAlive"] = true;
+            data["deadAfter"] = true;
+            data["wristsSevered"] = false;
+            data["healthDamage"] = healthDamage;
+            data["attackId"] = attackId;
+            sendLocalEvent(player, "BrutalFinisherConfirmed", data);
+        });
+    }
+
     void LuaManager::objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item)
     {
         if (player.isEmpty())

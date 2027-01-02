@@ -154,6 +154,8 @@ namespace MWLua
             const osg::Vec3f& position) override;
         void projectileFinisher(const MWWorld::Ptr& player, const MWWorld::Ptr& target, std::uint64_t attackId,
             std::string_view phase, std::string_view token) override;
+        void adrenalineFinisherConfirmed(const MWWorld::Ptr& player, const MWWorld::Ptr& target,
+            const MWWorld::Ptr& weapon, std::uint64_t attackId, float healthDamage) override;
         void objectThrowResolved(const MWWorld::Ptr& player, std::uint64_t throwId, bool released) override;
         void objectGripLost(const MWWorld::Ptr& player, const MWWorld::Ptr& item) override;
         void bookTakeApproved(const MWWorld::Ptr& player, const MWWorld::Ptr& book) override;
