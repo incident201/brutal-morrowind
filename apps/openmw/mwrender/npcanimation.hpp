@@ -663,7 +663,7 @@ namespace MWRender
         void fitPlayerGrabPose();
         void fitSwordClinchPose(osg::NodeVisitor& visitor);
         void fitBackstabPose(osg::NodeVisitor& visitor);
-        void fitImpaleKick(osg::NodeVisitor& visitor, const NpcAnimation* victim, float elapsed);
+        void fitImpaleKick(osg::NodeVisitor& visitor, const NpcAnimation* victim, float elapsed, bool leftLeg);
         void fitAdrenalineFinisherPose(osg::NodeVisitor& visitor);
         void setBrutalThrownDagger(VFS::Path::NormalizedView model, const osg::Matrixf& worldMatrix);
         void clearBrutalThrownDagger();

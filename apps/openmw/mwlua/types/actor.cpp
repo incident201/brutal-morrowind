@@ -1460,14 +1460,15 @@ namespace MWLua
             if (!body)
                 return sol::nullopt;
             const auto group = body->getActiveGroup(MWRender::BoneGroup_LowerBody);
-            if (group != "brutal_kick1h" && group != "brutal_kick1h_low" && group != "brutal_kick")
+            const bool impaleLeftKick = group == "brutal_impale_kick";
+            if (group != "brutal_kick1h" && group != "brutal_kick1h_low" && group != "brutal_kick" && !impaleLeftKick)
                 return sol::nullopt;
-            // Both authored kicks plant the left foot. Sample the boot on
-            // the displayed skeleton, including race and equipment scaling.
-            const auto foot = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Foot");
+            // Ordinary kicks use the right boot; the sword impale kick uses the left boot.
+            // Sample the boot on the displayed skeleton, including race and equipment scaling.
+            const auto foot = body->tryGetBoneWorldMatrixReadOnly(impaleLeftKick ? "Bip01 L Foot" : "Bip01 R Foot");
             if (!foot)
                 return sol::nullopt;
-            if (const auto toe = body->tryGetBoneWorldMatrixReadOnly("Bip01 R Toe0"))
+            if (const auto toe = body->tryGetBoneWorldMatrixReadOnly(impaleLeftKick ? "Bip01 L Toe0" : "Bip01 R Toe0"))
                 return osg::Vec3f((foot->getTrans() + toe->getTrans()) * .5f);
             return osg::Vec3f(foot->getTrans());
         };
