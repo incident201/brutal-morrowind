@@ -331,22 +331,27 @@ end
 
 interface.adjustDamageForDifficulty = function(attack, defendant)
     local target = defendant or self
+    local hadHealthDamage = attack.damage and (attack.damage.health or 0) > 0
     previous.adjustDamageForDifficulty(attack, target)
     local multiplier = rangedDamageMultiplier[attack.brutalRangedZone]
     if attack.brutalWeaponDamageSkill then
         multiplier = (multiplier or 1) * weaponSkillDamageMultiplier(attack.brutalWeaponDamageSkill)
     end
     if attack.damage and attack.damage.health then
+        local diffMult = (type(attack.brutalDifficultyMultiplier) == 'number' and attack.brutalDifficultyMultiplier > 0)
+            and attack.brutalDifficultyMultiplier or 1
         if multiplier then
             attack.damage.health = attack.damage.health * multiplier
+            -- Preserve Morrowind's 1.0 HP pre-difficulty minimum after armor so
+            -- low weapon skill or limb scaling never crushes a connecting hit below 1 HP
+            -- while still honoring difficulty scaling.
+            if hadHealthDamage and attack.damage.health > 0 and attack.damage.health < diffMult
+                and not attack.brutalWeak and not attack.brutalBlocked then
+                attack.damage.health = diffMult
+            end
         end
         if settings.get('enabled') then
-            local diffMult = attack.brutalDifficultyMultiplier
-            if type(diffMult) == 'number' and diffMult > 0 then
-                attack.brutalPreDifficultyDamage = attack.damage.health / diffMult
-            else
-                attack.brutalPreDifficultyDamage = attack.damage.health
-            end
+            attack.brutalPreDifficultyDamage = attack.damage.health / diffMult
         end
     end
     applyTtkToAttack(attack, target)

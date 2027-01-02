@@ -39,6 +39,7 @@
 #include <components/esm3/loadligh.hpp>
 #include <components/esm3/loadweap.hpp>
 #include <components/esm3/loadmgef.hpp>
+#include <components/esm3/loadskil.hpp>
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
 #include <components/misc/mathutil.hpp>
@@ -63,6 +64,7 @@
 #include "../mwbase/luamanager.hpp"
 #include "../mwmechanics/actorutil.hpp"
 #include "../mwmechanics/combat.hpp"
+#include "../mwmechanics/weapontype.hpp"
 #include "../mwmechanics/brutalstamina.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/npcstats.hpp"
@@ -8018,6 +8020,112 @@ namespace MWPhysics
         return std::string("brutal_push_") + (head ? "head_" : "body_") + side;
     }
 
+    namespace
+    {
+        // Keep in sync with weaponSkillDamageMultiplier in files/data-brutal/scripts/brutal_morrowind/combat_effects.lua
+        float thrownWeaponSkillMultiplier(float skill)
+        {
+            skill = std::clamp(skill, 0.f, 100.f);
+            if (skill <= 50.f)
+            {
+                const float t = skill / 50.f;
+                return 0.30f + 0.30f * t + 0.40f * t * t;
+            }
+            const float t = (skill - 50.f) / 50.f;
+            return 1.f + 0.20f * (2.f * t - t * t);
+        }
+
+        void computeThrownHitDamages(const ThrownObjectHit& hit, float impactMass, float speed,
+            bool headHit, float& damage, float& fatigueDamage, bool& resisted)
+        {
+            resisted = false;
+            if (hit.spearWeapon)
+            {
+                damage = FallingImpact::weaponHitDamage(hit.weaponWeight, speed, headHit, hit.adrenaline);
+                fatigueDamage = (hit.sharpWeapon ? 24.f : 42.f) * (headHit ? 1.4f : 1.f)
+                    * (hit.adrenaline ? 1.4f : 1.f);
+            }
+            else
+            {
+                damage = FallingImpact::objectHitDamage(impactMass, speed, headHit, hit.adrenaline);
+                fatigueDamage = FallingImpact::objectHitFatigueDamage(impactMass, speed, headHit, hit.adrenaline);
+
+                // Improvised G-grabbed tosses of throwing weapons (knives, stars, darts, javelins)
+                // must never out-damage throwing the same weapon properly while equipped.
+                if (!hit.adrenaline && !hit.item.isEmpty() && hit.item.getType() == ESM::REC_WEAP)
+                {
+                    const auto* weapon = hit.item.get<ESM::Weapon>()->mBase;
+                    const auto* weaponType = MWMechanics::getWeaponType(weapon->mData.mType);
+                    if (weaponType != nullptr && weaponType->mWeaponClass == ESM::WeaponType::Thrown)
+                    {
+                        float equippedMin = 2.f * static_cast<float>(weapon->mData.mChop[0]);
+                        float equippedMax = 2.f * static_cast<float>(weapon->mData.mChop[1]);
+                        if (!hit.attacker.isEmpty() && hit.attacker.getClass().isActor())
+                        {
+                            MWMechanics::adjustWeaponDamage(equippedMin, hit.item, hit.attacker);
+                            MWMechanics::adjustWeaponDamage(equippedMax, hit.item, hit.attacker);
+                            if (hit.attacker == MWMechanics::getPlayer() && Settings::game().mBrutalEnabled
+                                && MWMechanics::physicalProjectiles())
+                            {
+                                const float skill
+                                    = hit.attacker.getClass().getSkill(hit.attacker, ESM::Skill::Marksman);
+                                const float skillMult = thrownWeaponSkillMultiplier(skill);
+                                equippedMin *= skillMult;
+                                equippedMax *= skillMult;
+                            }
+                        }
+                        const float maxCap = equippedMax * (headHit ? 0.80f : 0.40f);
+                        const float quickCap = std::max(1.f, equippedMin) * (headHit ? 1.50f : 0.85f);
+                        const float improvisedCap = std::max(0.1f, std::min(maxCap, quickCap));
+                        damage = std::min(damage, improvisedCap);
+                    }
+                }
+            }
+
+            const float rawDamage = damage;
+            if (damage > 0.f)
+            {
+                if (!hit.item.isEmpty() && hit.item.getType() == ESM::REC_WEAP)
+                {
+                    MWMechanics::resistNormalWeapon(hit.victim, hit.attacker, hit.item, damage);
+                    MWMechanics::applyWerewolfDamageMult(hit.victim, hit.item, damage);
+                }
+                else
+                {
+                    const bool enchanted = !hit.item.isEmpty() && !hit.item.getClass().getEnchantment(hit.item).empty();
+                    if (!enchanted || !Settings::game().mEnchantedWeaponsAreMagical)
+                    {
+                        const auto& effects = hit.victim.getClass().getCreatureStats(hit.victim).getMagicEffects();
+                        const float resistance
+                            = effects.getOrDefault(ESM::MagicEffect::ResistNormalWeapons).getMagnitude() / 100.f;
+                        const float weakness
+                            = effects.getOrDefault(ESM::MagicEffect::WeaknessToNormalWeapons).getMagnitude() / 100.f;
+                        damage *= 1.f - std::min(1.f, resistance - weakness);
+                        if (resistance - weakness >= 1.f && hit.attacker == MWMechanics::getPlayer())
+                            MWBase::Environment::get().getWindowManager()->messageBox("#{sMagicTargetResistsWeapons}");
+                    }
+                }
+                if (rawDamage > 0.f && damage <= 0.f)
+                {
+                    damage = 0.f;
+                    fatigueDamage = 0.f;
+                    resisted = true;
+                    return;
+                }
+            }
+
+            if (damage > 0.f)
+            {
+                const auto& gmst = MWBase::Environment::get().getESMStore()->get<ESM::GameSetting>();
+                const float armor = std::max(0.f, hit.victim.getClass().getArmorRating(hit.victim, false));
+                const float minMult = gmst.find("fCombatArmorMinMult")->mValue.getFloat();
+                const float armorMult = std::max(damage / (damage + armor), minMult);
+                damage *= armorMult;
+                damage = scaleDamage(damage, hit.attacker, hit.victim);
+            }
+        }
+    }
+
     ThrownObjectHitResult PhysicsSystem::applyNpcThrownHit(const ThrownObjectHit& hit)
     {
         ThrownObjectHitResult result;
@@ -8027,6 +8135,21 @@ namespace MWPhysics
         auto& stats = hit.victim.getClass().getCreatureStats(hit.victim);
         if (MWMechanics::isPairedHitProtected(hit.victim))
             return result;
+
+        // looseItemMass() clamps Jolt body mass up to 0.25 for solver stability; use the
+        // actual item weight when scoring impact damage/momentum on featherweight loose items.
+        // Detached ragdoll/hand fragments pass an actor Ptr in hit.item, which does not support getWeight().
+        float impactMass = std::isfinite(hit.mass) ? hit.mass : 0.f;
+        if (!hit.item.isEmpty()
+            && (hit.item.getClass().isItem(hit.item) || hit.item.getType() == ESM::REC_LIGH))
+        {
+            const auto* obj = getObject(hit.item);
+            if (!obj || !obj->getScenery())
+            {
+                const float itemWeight = std::max(0.f, hit.item.getClass().getWeight(hit.item));
+                impactMass = std::min(impactMass, std::max(0.04f, itemWeight * 0.5f));
+            }
+        }
 
         if (const auto ragIt = mRagdolls.find(hit.victim.mRef); ragIt != mRagdolls.end())
         {
@@ -8058,14 +8181,13 @@ namespace MWPhysics
                 result.headHit = ragIt->second->isDetachedHeadPart(part);
                 return result;
             }
-            ragIt->second->applyKick(part, hit.velocity * std::clamp(hit.mass * .12f, .2f, .5f), hit.hitPos);
             const ESM::RefId objId = hit.item.isEmpty() ? ESM::RefId() : hit.item.getCellRef().getRefId();
-            const float damage = hit.spearWeapon
-                ? FallingImpact::weaponHitDamage(hit.weaponWeight, speed, false, hit.adrenaline)
-                : FallingImpact::objectHitDamage(hit.mass, speed, false, hit.adrenaline);
-            const float fatigueDamage = hit.spearWeapon
-                ? (hit.sharpWeapon ? 24.f : 42.f) * (hit.adrenaline ? 1.4f : 1.f)
-                : FallingImpact::objectHitFatigueDamage(hit.mass, speed, false, hit.adrenaline);
+            float damage = 0.f;
+            float fatigueDamage = 0.f;
+            bool resisted = false;
+            computeThrownHitDamages(hit, impactMass, speed, false, damage, fatigueDamage, resisted);
+            if (!resisted)
+                ragIt->second->applyKick(part, hit.velocity * std::clamp(hit.mass * .12f, .2f, .5f), hit.hitPos);
             if (hit.adrenaline)
             {
                 const bool previousPowered = std::exchange(stats.mBrutalKillFromPowered, true);
@@ -8107,25 +8229,24 @@ namespace MWPhysics
         const float speed = hit.velocity.length();
         const ESM::RefId objId = hit.item.isEmpty() ? ESM::RefId() : hit.item.getCellRef().getRefId();
 
-        result.reaction = chooseThrownReaction(hit.victim, hit.attacker, hit.hitPos, horiz, hit.mass);
+        result.reaction = chooseThrownReaction(hit.victim, hit.attacker, hit.hitPos, horiz, impactMass);
         result.headHit = result.reaction.find("head_") != std::string::npos;
         // Damage scales with object mass and impact speed (and indirectly with Strength via
         // throw/kick launch speed); head hits deal additional damage.
         float damage = 0.f;
         float fatigueDamage = 0.f;
-        if (hit.spearWeapon)
-        {
-            damage = FallingImpact::weaponHitDamage(hit.weaponWeight, speed, result.headHit, hit.adrenaline);
-            fatigueDamage = (hit.sharpWeapon ? 24.f : 42.f) * (result.headHit ? 1.4f : 1.f)
-                * (hit.adrenaline ? 1.4f : 1.f);
-        }
-        else
-        {
-            damage = FallingImpact::objectHitDamage(hit.mass, speed, result.headHit, hit.adrenaline);
-            fatigueDamage = FallingImpact::objectHitFatigueDamage(hit.mass, speed, result.headHit, hit.adrenaline);
-        }
+        bool resisted = false;
+        computeThrownHitDamages(hit, impactMass, speed, result.headHit, damage, fatigueDamage, resisted);
         result.damage = damage;
         result.applied = true;
+        if (resisted)
+        {
+            hit.victim.getClass().onHit(hit.victim, { { "health", 0.f }, { "fatigue", 0.f } },
+                objId, hit.attacker, true, MWMechanics::DamageSourceType::Ranged);
+            if (hit.attacker == MWMechanics::getPlayer())
+                MWBase::Environment::get().getWindowManager()->setEnemy(hit.victim);
+            return result;
+        }
         float targetMass = FallingImpact::StandingMass;
         if (hit.victim.getType() == ESM::REC_CREA)
         {
@@ -8145,14 +8266,14 @@ namespace MWPhysics
                 < std::clamp(.35f + (hit.weaponWeight - 18.f) * .012f, .35f, .80f);
         const bool overhead = hit.hitNormal.z() >= 0.4f && -hit.velocity.z() >= FallingImpact::MinimumSpeed;
         const bool heavyObjectKnockdown = !hit.adrenaline
-            && FallingImpact::evaluate(hit.mass, speed, overhead, targetMass) == FallingImpact::Reaction::Knockdown;
+            && FallingImpact::evaluate(impactMass, speed, overhead, targetMass) == FallingImpact::Reaction::Knockdown;
         // A body hit with enough momentum can interrupt a committed leap.
         // Use the ordinary falling-object threshold to exclude light clutter.
         const bool interruptLeap = stats.mBrutalNpcLeapDrop && !isOnGround(hit.victim)
-            && FallingImpact::transfer(hit.mass, speed, targetMass) > 0.f;
-        const bool headKnockdown = (!hit.adrenaline && result.headHit && hit.mass * speed >= 200.f
+            && FallingImpact::transfer(impactMass, speed, targetMass) > 0.f;
+        const bool headKnockdown = (!hit.adrenaline && result.headHit && impactMass * speed >= 200.f
             && Misc::Rng::rollProbability(MWBase::Environment::get().getWorld()->getPrng())
-                < std::clamp(.6f + hit.mass * .1f, .6f, .9f)) || bluntHeavyKnockdown;
+                < std::clamp(.6f + impactMass * .1f, .6f, .9f)) || bluntHeavyKnockdown;
 
         if (hit.adrenaline)
         {

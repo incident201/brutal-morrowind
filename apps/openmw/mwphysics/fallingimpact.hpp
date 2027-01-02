@@ -49,13 +49,15 @@ namespace MWPhysics::FallingImpact
 
     // Energy-weighted momentum for thrown/kicked non-weapon props: scales smoothly with
     // both mass and impact speed (and indirectly with Strength via launch velocity)
-    // without a high flat floor or early saturation cap.
+    // without a high flat floor or early saturation cap. Light objects (< 1.0 mass) scale
+    // linearly so tiny clutter (darts, knives, forks, quills) isn't inflated by mass^0.65.
     inline float objectHitDamage(float mass, float speed, bool headHit, bool adrenaline)
     {
         if (!std::isfinite(mass) || !std::isfinite(speed) || mass <= 0.f || speed <= 0.f)
             return 0.f;
-        const float clampedMass = std::clamp(mass, 0.1f, 500.f);
-        const float raw = 4.2f * std::pow(clampedMass, 0.65f) * std::pow(speed / 500.f, 1.15f);
+        const float clampedMass = std::clamp(mass, 0.04f, 500.f);
+        const float massScale = clampedMass < 1.f ? clampedMass : std::pow(clampedMass, 0.65f);
+        const float raw = 4.2f * massScale * std::pow(speed / 500.f, 1.15f);
         if (adrenaline)
         {
             float damage = std::clamp(raw * 1.35f + 4.f, 8.f, 64.f);
@@ -63,7 +65,7 @@ namespace MWPhysics::FallingImpact
                 damage = std::min(88.f, damage * 1.45f);
             return damage;
         }
-        float damage = std::clamp(raw, 1.f, 48.f);
+        float damage = std::clamp(raw, 0.25f, 48.f);
         if (headHit)
             damage = std::min(72.f, damage * 1.65f);
         return damage;
