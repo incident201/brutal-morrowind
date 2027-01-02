@@ -593,12 +593,13 @@ class Baker:
         folder = self.source.parent/'brutal_npc_beast'
         for name in ('brutal_standup_front', 'brutal_standup_back', 'brutal_npc_disarmed',
                      'brutal_npc_pickup', 'brutal_npc_pickup_table', 'brutal_npc_grab',
-                     'brutal_die_impaled', 'brutal_die_daggers_front', 'brutal_backstabbed'):
+                     'brutal_die_impaled', 'brutal_die_daggers_front', 'brutal_die_daggers_back',
+                     'brutal_backstabbed'):
             clip = self.clip(self.source/(name+'.kf'))
             keys = clip.markers(name)
             t = times(keys['stop'])
             pose = beast_legs(clip.read(self.rig.nodes, t), self.rig, self.beast_rig,
-                              rising=name.startswith('brutal_standup') or name == 'brutal_die_impaled')
+                              rising=name.startswith('brutal_standup') or name in ('brutal_die_impaled', 'brutal_die_daggers_back'))
             self.tail(pose, t)
             pack(self.beast_rig, folder, name, [(0., t, pose)], [(v, k) for k, v in keys.items()], .2)
 
