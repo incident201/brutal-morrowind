@@ -43,6 +43,7 @@
 #include <apps/openmw/mwmechanics/spellpriority.hpp>
 #include <apps/openmw/mwmechanics/spells.hpp>
 #include <apps/openmw/mwmechanics/wristcontact.hpp>
+#include <apps/openmw/mwrender/animblendcontroller.hpp>
 #include <apps/openmw/mwworld/class.hpp>
 #include <apps/openmw/mwworld/esmstore.hpp>
 #include <apps/openmw/mwworld/livecellref.hpp>
@@ -1620,5 +1621,88 @@ namespace
         eff.add(MWMechanics::EffectKey(ESM::MagicEffect::WeaknessToFire), MWMechanics::EffectParam(100.f * magickaScale));
         const float fireScale = 1.f + eff.getOrDefault(ESM::MagicEffect::WeaknessToFire).getMagnitude() / 100.f;
         EXPECT_NEAR(fireScale, 3.f, 1e-5f);
+    }
+
+    TEST(BrutalAnimBlendLoopWrap, AnimationClockBlendCompletesAcrossLoopWrap)
+    {
+        struct TestKeyframeController : SceneUtil::KeyframeController
+        {
+            osg::Object* cloneType() const override { return new TestKeyframeController; }
+            osg::Object* clone(const osg::CopyOp&) const override { return new TestKeyframeController; }
+            const char* libraryName() const override { return "test"; }
+            const char* className() const override { return "TestKeyframeController"; }
+            osg::Callback* getAsCallback() override { return nullptr; }
+            KfTransform getCurrentTransformation(osg::NodeVisitor*) override
+            {
+                return { osg::Vec3f(), osg::Quat(), 1.f };
+            }
+        };
+
+        auto rules = std::make_shared<SceneUtil::AnimBlendRules>(std::vector<SceneUtil::AnimBlendRules::BlendRule>{
+            { "idle", "*", "loop_clip", "*", 0.2f, "linear", true },
+        });
+
+        osg::ref_ptr<TestKeyframeController> kft1 = new TestKeyframeController;
+        osg::ref_ptr<TestKeyframeController> kft2 = new TestKeyframeController;
+        *kft2->mTime = 0.90f;
+
+        MWRender::AnimBlendStateData initial{ "idle", "start", 0.f };
+        osg::ref_ptr<MWRender::NifAnimBlendController> ctrl
+            = new MWRender::NifAnimBlendController(kft1, initial, rules);
+
+        osg::ref_ptr<NifOsg::MatrixTransform> node = new NifOsg::MatrixTransform;
+        osg::NodeVisitor nv;
+        osg::ref_ptr<osg::FrameStamp> fs = new osg::FrameStamp;
+        fs->setSimulationTime(1.0);
+        nv.setFrameStamp(fs);
+
+        MWRender::AnimBlendStateData next{ "loop_clip", "start", 0.90f };
+        ctrl->setKeyframeTrack(kft2, next, rules);
+
+        // Start blend at t=0.90 -> advance to t=0.98 (40% blended)
+        (*ctrl)(node.get(), &nv);
+        EXPECT_TRUE(ctrl->isBlending());
+
+        *kft2->mTime = 0.98f;
+        fs->setSimulationTime(1.08);
+        (*ctrl)(node.get(), &nv);
+        EXPECT_TRUE(ctrl->isBlending());
+
+        // Loop wraps back to t=0.02, then advances past the remaining 0.12s of the 0.20s blend.
+        *kft2->mTime = 0.02f;
+        fs->setSimulationTime(1.12);
+        (*ctrl)(node.get(), &nv);
+        EXPECT_TRUE(ctrl->isBlending());
+
+        *kft2->mTime = 0.16f;
+        fs->setSimulationTime(1.26);
+        (*ctrl)(node.get(), &nv);
+        EXPECT_FALSE(ctrl->isBlending());
+    }
+
+    TEST(BrutalAdrenalineFinisherClamp, RequiresBothVictimAndLethalFlagsToHoldAtOneHp)
+    {
+        MWBase::Environment env;
+        MWWorld::ESMStore store;
+        env.setESMStore(store);
+
+        MWMechanics::CreatureStats stats;
+        stats.setHealth(MWMechanics::DynamicStat<float>(100.f, 100.f, 50.f));
+        stats.mBrutalDeferOnStrikeLethal = true;
+
+        // With both Victim and VictimLethal armed (before on-strike enchantment runs),
+        // lethal damage clamps at 1 HP in the finisher guard before reaching on-strike deferral/death.
+        stats.mBrutalAdrenalineFinisherVictim = true;
+        stats.mBrutalAdrenalineFinisherVictimLethal = true;
+        stats.setHealth(MWMechanics::DynamicStat<float>(100.f, 100.f, 0.f));
+        EXPECT_FALSE(stats.isDead());
+        EXPECT_FALSE(stats.mBrutalDeferredOnStrikeKill);
+        EXPECT_FLOAT_EQ(stats.getHealth().getCurrent(), 1.f);
+
+        // Without mBrutalAdrenalineFinisherVictim, the finisher clamp does not fire (falls through
+        // to deferred-kill / immediate death when ragdolls are off).
+        stats.mBrutalAdrenalineFinisherVictim = false;
+        stats.setHealth(MWMechanics::DynamicStat<float>(100.f, 100.f, 0.f));
+        EXPECT_TRUE(stats.mBrutalDeferredOnStrikeKill);
     }
 }

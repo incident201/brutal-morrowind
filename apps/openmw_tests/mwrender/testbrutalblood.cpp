@@ -312,10 +312,16 @@ namespace
         append(damaged, Weapon, makeWeaponFrame(3u, BrutalBlood::Style_Slash, 4097u, 3u, 0u, 5.0)); // bad ordinal
         append(damaged, Weapon, makeWeaponFrame(4u, BrutalBlood::Style_Slash, 0u, 3u, 65536u, 6.0)); // bad vertex index
         append(damaged, Weapon, makeWeaponFrame(5u, BrutalBlood::Style_Slash, 0u, 4u, 0u, 7.0)); // size % 3 != 0
+        {
+            std::string nanWashFrame = makeWeaponFrame(6u, BrutalBlood::Style_Slash, 0u, 3u, 0u, 8.0);
+            const double nanVal = std::numeric_limits<double>::quiet_NaN();
+            std::memcpy(nanWashFrame.data() + 8, &nanVal, sizeof(nanVal));
+            append(damaged, Weapon, nanWashFrame); // NaN wash
+        }
 
         ESM::SaveRecovery::Report report;
         ASSERT_TRUE(mBlood.load(damaged));
-        EXPECT_EQ(report.mDiscarded, 4u);
+        EXPECT_EQ(report.mDiscarded, 5u);
 
         ASSERT_TRUE(mBlood.isBloody({ 1, 0 }));
         EXPECT_EQ(mBlood.item({ 1, 0 })->marks.size(), 2u);
@@ -326,12 +332,43 @@ namespace
         EXPECT_FALSE(mBlood.isBloody({ 3, 0 }));
         EXPECT_FALSE(mBlood.isBloody({ 4, 0 }));
         EXPECT_FALSE(mBlood.isBloody({ 5, 0 }));
+        EXPECT_FALSE(mBlood.isBloody({ 6, 0 }));
 
         // Second save + reload must match the clean state (preserving splat/shoes/pool) with no further discard.
         const std::string repaired = mBlood.save();
         EXPECT_EQ(repaired, expectedRepaired);
         ASSERT_TRUE(mBlood.load(repaired));
-        EXPECT_EQ(report.mDiscarded, 4u);
+        EXPECT_EQ(report.mDiscarded, 5u);
+
+        // Legacy BWB3 save with NaN weapon wash is rejected safely by Reader::f64 nonfinite check.
+        std::string legacy = "BWB3";
+        put(legacy, 1u); // itemCount
+        put(legacy, 9u); // refIndex
+        put(legacy, 0u); // contentFile
+        putF64(legacy, std::numeric_limits<double>::quiet_NaN()); // NaN wash
+        put(legacy, 1u); // marks
+        put(legacy, BrutalBlood::Style_Slash);
+        putString(legacy, "meshes/w/test.nif");
+        put(legacy, 0u); // ordinal
+        put(legacy, 0u); // fingerprint lo
+        put(legacy, 0u); // fingerprint hi
+        putF64(legacy, 2.0); // hour
+        put(legacy, 3u); // vertexCount
+        for (std::uint32_t i = 0; i < 3u; ++i)
+        {
+            put(legacy, 0u);
+            put(legacy, 0u);
+            put(legacy, 0u);
+            putF32(legacy, 1.f);
+            putF32(legacy, 0.f);
+            putF32(legacy, 0.f);
+            putF32(legacy, 0.5f);
+            putF32(legacy, 0.5f);
+        }
+        put(legacy, 0u); // splats
+        put(legacy, 0u); // shoes
+        put(legacy, 0u); // pools
+        EXPECT_FALSE(mBlood.load(legacy));
     }
 
     TEST(ActorBloodRecovery, invalidActorDecalFieldsOnlySkipBadDecalAndPreserveNeighbours)

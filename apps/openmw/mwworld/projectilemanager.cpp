@@ -18,6 +18,7 @@
 #include <osg/Vec2f>
 
 #include <components/debug/debuglog.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 
 #include <components/esm3/actoridconverter.hpp>
 #include <components/esm3/esmreader.hpp>
@@ -1451,11 +1452,28 @@ namespace MWWorld
                 }
                 else
                 {
+                    const int backMask
+                        = MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP;
+                    bool struckIsClothOverlay = !struck.isEmpty()
+                        && (modelMat == MWWorld::SurfaceMaterial::Cloth || (!liveTarget.isEmpty() && liveTarget != struck));
                     std::vector<MWWorld::ConstPtr> backIgnore;
-                    if (!struck.isEmpty() && modelMat == MWWorld::SurfaceMaterial::Cloth)
+                    if (struckIsClothOverlay)
                         backIgnore.push_back(struck);
-                    const auto backing = mPhysics->castRay(point - flight * 2.f, point + flight * 28.f,
-                        backIgnore, {}, MWPhysics::Layers::WORLD | MWPhysics::Layers::DOOR | MWPhysics::Layers::HEIGHTMAP);
+                    auto backing = mPhysics->castRay(point - flight * 2.f, point + flight * 28.f,
+                        backIgnore, {}, backMask);
+                    if (!struckIsClothOverlay && !struck.isEmpty() && backing.mHit && backing.mHitObject == struck)
+                    {
+                        // A static cloth hanging with a neutral mesh name (modelMat == Unknown)
+                        // can hit itself on the initial probe; check whether a solid surface sits
+                        // directly behind it before classifying it as a solid stone wall.
+                        const auto behind = mPhysics->castRay(
+                            point - flight * 2.f, point + flight * 28.f, { struck }, {}, backMask);
+                        if (behind.mHit)
+                        {
+                            struckIsClothOverlay = true;
+                            backing = behind;
+                        }
+                    }
                     if (!backing.mHit)
                     {
                         thinOverlayOnHardSurface = true;
@@ -1465,16 +1483,42 @@ namespace MWWorld
                     {
                         const float backGap = (backing.mHitPos - point) * flight;
                         const float backLead = std::min(6.f, std::max(0.5f, backGap * 0.5f));
-                        const auto backSurf = mRendering->castRayForSurface(
-                            backing.mHitPos - flight * backLead, backing.mHitPos + flight * 12.f);
+                        struct ScopedMask
+                        {
+                            osg::Node* mNode = nullptr;
+                            osg::Node::NodeMask mPrev = 0;
+                            explicit ScopedMask(osg::Node* node)
+                                : mNode(node)
+                                , mPrev(node ? node->getNodeMask() : 0)
+                            {
+                                if (mNode)
+                                    mNode->setNodeMask(0);
+                            }
+                            ~ScopedMask()
+                            {
+                                if (mNode)
+                                    mNode->setNodeMask(mPrev);
+                            }
+                        };
+                        const auto backSurf = [&] {
+                            ScopedMask hideOverlay(
+                                struckIsClothOverlay ? struck.getRefData().getBaseNode() : nullptr);
+                            return mRendering->castRayForSurface(
+                                backing.mHitPos - flight * backLead, backing.mHitPos + flight * 12.f);
+                        }();
                         const bool hitSameCloth = !backSurf.mObject.isEmpty() && backSurf.mObject == struck;
                         const MWWorld::Ptr backObj = (!hitSameCloth && !backSurf.mObject.isEmpty())
                             ? backSurf.mObject : backing.mHitObject;
+                        const bool backDoor = !backObj.isEmpty() && backObj.getClass().isDoor();
+                        const bool backTerrain = backSurf.mTerrain
+                            || backing.mCollisionGroup == MWPhysics::Layers::HEIGHTMAP;
                         const std::string backTex = hitSameCloth ? std::string() : backSurf.mTexture;
                         const std::string backModel = !backObj.isEmpty()
                             ? std::string(backObj.getClass().getCorrectedModel(backObj).value()) : std::string();
-                        const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(
-                            backTex, backModel, MWWorld::SurfaceMaterial::Stone);
+                        const MWWorld::SurfaceMaterial backMat = MWWorld::classifySurface(backTex, backModel,
+                            backDoor ? MWWorld::SurfaceMaterial::Wood
+                                     : (backTerrain ? MWWorld::SurfaceMaterial::Earth
+                                                    : MWWorld::SurfaceMaterial::Stone));
                         if (!MWWorld::takesMissiles(backMat))
                         {
                             thinOverlayOnHardSurface = true;

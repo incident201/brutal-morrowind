@@ -302,6 +302,12 @@ namespace MWRender
             mBlendTrigger = false;
             mBlendStartTime = useAnimTime ? mAnimState.mStartTime : time;
         }
+        else if (mInterpActive && useAnimTime && *mKeyframeTrack->mTime < mBlendStartTime)
+        {
+            // Keep animation-clock blend progress monotonic if a looping clip wraps
+            // before the blend finishes.
+            mBlendStartTime = *mKeyframeTrack->mTime - mTimeFactor * mBlendDuration;
+        }
 
         calculateInterpFactor(useAnimTime ? *mKeyframeTrack->mTime : time);
 
@@ -351,6 +357,12 @@ namespace MWRender
                     break;
                 }
             }
+        }
+        else if (mInterpActive && useAnimTime && *mKeyframeTrack->mTime < mBlendStartTime)
+        {
+            // Keep animation-clock blend progress monotonic if a looping clip wraps
+            // before the blend finishes.
+            mBlendStartTime = *mKeyframeTrack->mTime - mTimeFactor * mBlendDuration;
         }
 
         calculateInterpFactor(useAnimTime ? *mKeyframeTrack->mTime : time);

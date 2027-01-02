@@ -631,7 +631,7 @@ namespace MWWorld
                             // missile-taking surface (e.g. wood). Ignore `struck` only when `struck`
                             // itself is the cloth overlay, never ignoring a structural wall.
                             std::vector<MWWorld::ConstPtr> backIgnore{ hit.item };
-                            const bool struckIsClothOverlay = !struck.isEmpty()
+                            bool struckIsClothOverlay = !struck.isEmpty()
                                 && (hit.targetLayer == MWPhysics::Layers::CAMERA_ONLY
                                     || modelMat == MWWorld::SurfaceMaterial::Cloth);
                             if (struckIsClothOverlay)
@@ -643,6 +643,21 @@ namespace MWWorld
                             if (!backing.mHit)
                                 backing = mPhysics->castRay(
                                     point + normal * 2.f, point - normal * 28.f, backIgnore, {}, backMask);
+                            if (!struckIsClothOverlay && !struck.isEmpty() && backing.mHit
+                                && backing.mHitObject == struck)
+                            {
+                                std::vector<MWWorld::ConstPtr> behindIgnore{ hit.item, struck };
+                                auto behind = mPhysics->castRay(
+                                    point - flight * 2.f, point + flight * 28.f, behindIgnore, {}, backMask);
+                                if (!behind.mHit)
+                                    behind = mPhysics->castRay(
+                                        point + normal * 2.f, point - normal * 28.f, behindIgnore, {}, backMask);
+                                if (behind.mHit)
+                                {
+                                    struckIsClothOverlay = true;
+                                    backing = behind;
+                                }
+                            }
                             if (!backing.mHit)
                             {
                                 thinOverlayOnHardSurface = true;
