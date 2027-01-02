@@ -21,6 +21,7 @@
 #include <components/liquid/visibility.hpp>
 #include <components/misc/constants.hpp>
 #include <components/resource/scenemanager.hpp>
+#include <components/sceneutil/color.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/glextensions.hpp>
 #include <components/sceneutil/lightmanager.hpp>
@@ -1153,7 +1154,7 @@ namespace MWRender
 
         void drawDebug(const Simulation& sim, const LiquidRenderer& renderer, LiquidRenderStats& stats)
         {
-            if (sim.options.debug == Debug::Off)
+            if (sim.options.debug == Liquid::Debug::Off)
             {
                 if (debug)
                     debug->mesh->setNodeMask(0);
@@ -1184,7 +1185,7 @@ namespace MWRender
                 }
             };
             const osg::Vec4f cyan(.13f, .95f, 1, .95f), orange(1, .52f, .05f, 1), red(1, .10f, .15f, 1);
-            if (sim.options.debug == Debug::Contacts)
+            if (sim.options.debug == Liquid::Debug::Contacts)
             {
                 for (const auto& t : sim.traces())
                 {
@@ -1424,8 +1425,8 @@ namespace MWRender
         hide();
         if (sim.drops().empty() && sim.beads().empty() && sim.crowns().empty() && sim.fine().empty()
             && sim.mist().empty() && projection.decals().empty() && sim.coatings().empty()
-            && !(sim.options.debug == Debug::Flow && !sim.patches().empty())
-            && !(sim.options.debug == Debug::Contacts && !sim.empty() && !sim.traces().empty()))
+            && !(sim.options.debug == Liquid::Debug::Flow && !sim.patches().empty())
+            && !(sim.options.debug == Liquid::Debug::Contacts && !sim.empty() && !sim.traces().empty()))
             return;
         // Update only detached buffers, before cull. There is one read-only
         // snapshot for all cameras and no simulation work in draw traversal.

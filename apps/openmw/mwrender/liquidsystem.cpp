@@ -201,7 +201,7 @@ namespace MWRender
                 catch (const std::exception& e)
                 {
                     ++costs.impulseErrors;
-                    Log(Debug::Warning) << "Liquid impact could not wake prop " << hit.receiver << ": " << e.what();
+                    Log(::Debug::Warning) << "Liquid impact could not wake prop " << hit.receiver << ": " << e.what();
                 }
             }
         }
