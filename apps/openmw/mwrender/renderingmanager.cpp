@@ -895,7 +895,13 @@ namespace MWRender
         if (mLiquid)
             mLiquid->schedule(dt, paused);
         if (!paused)
-            mEffectManager->updateBrutalPrewarm(mCamera->getPosition(), mCamera->getOrient() * osg::Vec3f(0, 1, 0), mNearClip);
+        {
+            const osg::Vec3f camPos = mCamera->getPosition();
+            const osg::Vec3f camFwd = mCamera->getOrient() * osg::Vec3f(0, 1, 0);
+            mEffectManager->updateBrutalPrewarm(camPos, camFwd, mNearClip);
+            if (mBrutalBlood)
+                mBrutalBlood->updatePrewarm(camPos, camFwd, mNearClip);
+        }
 
         float fogStart = mFog->getFogStart(false);
         float fogEnd = mFog->getFogEnd(false);
@@ -1666,7 +1672,10 @@ namespace MWRender
         osg::ref_ptr<osgUtil::PolytopeIntersector> intersector(
             new osgUtil::PolytopeIntersector(osgUtil::Intersector::MODEL, polytope));
         intersector->setPrimitiveMask(osgUtil::PolytopeIntersector::TRIANGLE_PRIMITIVES);
-        intersector->setIntersectionLimit(osgUtil::Intersector::NO_LIMIT);
+        // collectBloodSurfaces deduplicates hits by (drawable, matrix) and then scans the
+        // drawable's triangles directly against box, so one hit per drawable is sufficient
+        // and avoids allocating thousands of redundant PolytopeIntersector intersections.
+        intersector->setIntersectionLimit(osgUtil::Intersector::LIMIT_ONE_PER_DRAWABLE);
         auto visitor = getIntersectionVisitor(intersector, true, true);
         // Heights are sampled below, but paged statics still traverse the terrain tree.
         visitor->setTraversalMask(BloodSurfaceMask & ~Mask_Terrain);

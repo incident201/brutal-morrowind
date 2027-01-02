@@ -393,20 +393,34 @@ namespace MWLua
                             bool added = anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart);
                             if (!added && !contactExact)
                             {
-                                // The stock random bounds point can lie between the
-                                // legs or outside the posed skin. Try real torso
-                                // surfaces rather than discarding a valid wound.
+                                // The stock random bounds point can lie between the legs or
+                                // outside the posed skin. Pick the single closest torso anchor
+                                // rather than running multiple full CPU-skinned projections
+                                // in one frame.
+                                std::optional<osg::Vec3f> bestAnchor;
+                                float bestDist2 = std::numeric_limits<float>::infinity();
                                 for (const char* bone : { "Bip01 Spine1", "Bip01 Spine2", "Bip01 Pelvis" })
                                     if (const auto anchor = anim->getBoneWorldMatrix(bone))
-                                        if (projectBloodSurface(ptr, anchor->getTrans())
-                                            && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart))
+                                    {
+                                        const osg::Vec3f pos = anchor->getTrans();
+                                        const float dist2 = (pos - actualPosition).length2();
+                                        if (dist2 < bestDist2)
                                         {
-                                            added = true;
-                                            std::scoped_lock lock(shieldPlacement->mutex);
-                                            ++shieldPlacement->data.bloodProjectionFallbacks;
-                                            break;
+                                            bestDist2 = dist2;
+                                            bestAnchor = pos;
                                         }
-                                if (!added && ptr.getType() == ESM::Creature::sRecordId)
+                                    }
+                                if (bestAnchor)
+                                {
+                                    if (projectBloodSurface(ptr, *bestAnchor)
+                                        && anim->addBloodDecal(actualPosition, decalDirection, woundKind, power, woundPart))
+                                    {
+                                        added = true;
+                                        std::scoped_lock lock(shieldPlacement->mutex);
+                                        ++shieldPlacement->data.bloodProjectionFallbacks;
+                                    }
+                                }
+                                else if (ptr.getType() == ESM::Creature::sRecordId)
                                 {
                                     const auto half = world->getHalfExtents(ptr);
                                     const osg::Vec3f center = ptr.getRefData().getPosition().asVec3()

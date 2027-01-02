@@ -38,6 +38,7 @@ namespace MWWorld
 
 namespace MWRender
 {
+    class ClippedRenderPrewarm;
     class EffectManager;
 
     // Blood that outlives the hit: smears on melee weapons and splatters on
@@ -182,6 +183,7 @@ namespace MWRender
         void queueStep(const MWWorld::Ptr& actor, bool left);
 
         void update(float dt, const osg::Vec3f& player, const std::string& worldspace, bool exterior, bool raining);
+        void updatePrewarm(const osg::Vec3f& eye, const osg::Vec3f& forward, float nearClip);
         void clear();
         void unloadSplats();
         void invalidateStateCaches();
@@ -270,6 +272,10 @@ namespace MWRender
         osg::ref_ptr<osg::StateSet> mProceduralState;
         std::map<std::uint64_t, osg::ref_ptr<osg::StateSet>> mProceduralLooks;
         osg::ref_ptr<osg::Group> mSplatBatches;
+        osg::ref_ptr<osg::PositionAttitudeTransform> mPrewarmTransform;
+        std::unique_ptr<ClippedRenderPrewarm> mPrewarmDraw;
+        bool mPrewarmAttempted = false;
+        bool mPrewarmCompleted = false;
         bool mSplatBatchesDirty = false;
         bool mHasUncheckedSplats = false;
         using BucketKey = std::tuple<int, int, int>;

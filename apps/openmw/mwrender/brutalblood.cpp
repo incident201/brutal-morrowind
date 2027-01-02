@@ -10,6 +10,7 @@
 #include "../mwworld/timestamp.hpp"
 #include "../mwworld/worldmodel.hpp"
 #include "npcanimation.hpp"
+#include "renderprewarm.hpp"
 #include "vismask.hpp"
 
 #include <components/debug/debuglog.hpp>
@@ -32,6 +33,7 @@
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
 #include <osg/PolygonOffset>
+#include <osg/PositionAttitudeTransform>
 #include <osg/TexMat>
 #include <osg/Texture2D>
 #include <osgUtil/IncrementalCompileOperation>
@@ -746,6 +748,8 @@ namespace MWRender
     {
         if (sInstance == this)
             sInstance = nullptr;
+        mPrewarmDraw.reset();
+        mPrewarmTransform = nullptr;
         mParent->removeChild(mSplatRoot);
     }
 
@@ -1862,6 +1866,10 @@ namespace MWRender
 
     void BrutalBlood::invalidateStateCaches()
     {
+        mPrewarmDraw.reset();
+        mPrewarmTransform = nullptr;
+        mPrewarmAttempted = false;
+        mPrewarmCompleted = false;
         unloadSplats();
         auto& drops = mDeferredDrops[mDeferredDropSlot];
         for (auto& [key, stateSet] : mStates)
@@ -2076,8 +2084,8 @@ namespace MWRender
             if (built == mBuilt.end())
             {
                 // The immutable wash rate needs a definitive shelter result.
-                if (splat.exposure == RainExposure::Unchecked || distance > BuildRange || builds >= 4
-                    || (builds > 0 && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(3)))
+                if (splat.exposure == RainExposure::Unchecked || distance > BuildRange || builds >= 2
+                    || (builds > 0 && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(2)))
                     continue;
                 auto retry = mRetryAt.find(splat.id);
                 if (retry != mRetryAt.end() && retry->second > mRealTime)
@@ -2087,6 +2095,48 @@ namespace MWRender
             }
         }
         rebuildSplatBatches();
+    }
+
+    void BrutalBlood::updatePrewarm(const osg::Vec3f& eye, const osg::Vec3f& forward, float nearClip)
+    {
+        if (!Settings::game().mBrutalEnabled
+            || (!Settings::game().mBrutalBloodEffects && !Settings::game().mNpcBloodDecals))
+            return;
+        if (!mPrewarmAttempted)
+        {
+            mPrewarmAttempted = true;
+            mPrewarmTransform = new osg::PositionAttitudeTransform;
+            auto addQuad = [&](osg::StateSet* stateSet) {
+                if (!stateSet)
+                    return;
+                osg::ref_ptr<osg::Geometry> quad
+                    = osg::createTexturedQuadGeometry(osg::Vec3f(), osg::Vec3f(1, 0, 0), osg::Vec3f(0, 0, 1));
+                quad->setStateSet(stateSet);
+                mPrewarmTransform->addChild(quad);
+            };
+            addQuad(state(Style_World, DecalSurface::World));
+            addQuad(weaponState(Style_Slash));
+            const auto& wounds = woundStates();
+            if (wounds[0])
+                addQuad(wounds[0].get());
+            addQuad(cutRimState());
+            if (mPrewarmTransform->getNumChildren() > 0 && mParent)
+                mPrewarmDraw = ClippedRenderPrewarm::attach(mPrewarmTransform, mParent);
+            else
+            {
+                mPrewarmTransform = nullptr;
+                mPrewarmCompleted = true;
+            }
+        }
+        if (mPrewarmDraw && mPrewarmTransform)
+        {
+            mPrewarmTransform->setPosition(eye + forward * std::max(nearClip * 2.f, 4.f));
+            if (mPrewarmDraw->update())
+            {
+                mPrewarmTransform = nullptr;
+                mPrewarmCompleted = true;
+            }
+        }
     }
 
     std::string BrutalBlood::save() const
@@ -2626,7 +2676,8 @@ namespace MWRender
             { "growingPools", double(std::ranges::count_if(mBuilt, [](const auto& entry) { return entry.second.growth.valid(); })) },
             { "proceduralMasks", double(mProceduralLooks.size()) },
             { "worldAvailable", sInstance ? 1. : 0. },
-            { "weaponAvailable", const_cast<BrutalBlood*>(this)->hasStyle(Style_Slash) ? 1. : 0. } };
+            { "weaponAvailable", const_cast<BrutalBlood*>(this)->hasStyle(Style_Slash) ? 1. : 0. },
+            { "prewarmed", mPrewarmCompleted ? 1. : 0. } };
         result["pools"] = result["sprayGroups"] = result["footprints"] = 0.;
         result["wallGroups"] = result["leftFootprints"] = result["rightFootprints"] = 0.;
         result["poolsBuilt"] = result["wallGroupsBuilt"] = result["footprintsBuilt"] = 0.;
