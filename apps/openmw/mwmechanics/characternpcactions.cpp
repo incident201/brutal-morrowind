@@ -1714,7 +1714,13 @@ namespace MWMechanics
         stats.setBlock(false);
         const bool twoHandedKick = action == BrutalNpcAction::MeleeKick && !oneHanded && !paired;
         if (!mCurrentWeapon.empty() && !twoHandedKick)
+        {
             mAnimation->disable(mCurrentWeapon);
+            if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                mAnimation->detachArrow();
+            else
+                reattachCrossbowBoltIfReloading();
+        }
         if (!mBrutalNpcGuardGroup.empty())
         {
             if (mBrutalNpcGuardGroup != "shield" || mHitState != CharState_Block || mCurrentHit != "shield")
@@ -3097,12 +3103,12 @@ namespace MWMechanics
                 && updateCarriedLeftVisible(mWeaponTypeId);
         }
         const auto* guardWeapon = getWeaponType(mWeaponTypeId);
-        const bool twoHandedGuard = guardWeapon->mWeaponClass == ESM::WeaponType::Melee
-            && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
+        const bool meleeGuardWeapon = guardWeapon->mWeaponClass == ESM::WeaponType::Melee;
+        const bool twoHandedGuard = meleeGuardWeapon && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
         const std::string group = hasShield ? "shield" : twoHandedGuard
             ? (guardWeapon->mShortGroup == "2w" ? "brutal_weapon_guard_2w" : "brutal_weapon_guard_2c")
             : "brutal_weapon_guard";
-        const bool hasGuardPose = mAnimation->hasAnimation(group)
+        const bool hasGuardPose = meleeGuardWeapon && mAnimation->hasAnimation(group)
             && mAnimation->getTextKeyTime(group + ": brutal guard hold") >= 0.f;
         const bool able = (usesNpcMeleeRig() || canCreatureSpecialGuard()) && Settings::game().mBrutalEnabled
             && Settings::game().mDarkMessiahNpcCombat
@@ -3262,8 +3268,9 @@ namespace MWMechanics
                 && updateCarriedLeftVisible(mWeaponTypeId);
         }
         const auto* guardWeapon = getWeaponType(mWeaponTypeId);
-        const bool twoHandedGuard = guardWeapon->mWeaponClass == ESM::WeaponType::Melee
-            && (guardWeapon->mFlags & ESM::WeaponType::TwoHanded);
+        if (guardWeapon->mWeaponClass != ESM::WeaponType::Melee)
+            return false;
+        const bool twoHandedGuard = (guardWeapon->mFlags & ESM::WeaponType::TwoHanded) != 0;
         const std::string group = hasShield ? "shield" : twoHandedGuard
             ? (guardWeapon->mShortGroup == "2w" ? "brutal_weapon_guard_2w" : "brutal_weapon_guard_2c")
             : "brutal_weapon_guard";
@@ -3303,7 +3310,13 @@ namespace MWMechanics
             {
                 finalizeMeleeStroke(true);
                 if (!mCurrentWeapon.empty())
+                {
                     mAnimation->disable(mCurrentWeapon);
+                    if (mWeaponTypeId == ESM::WeaponType::MarksmanBow)
+                        mAnimation->detachArrow();
+                    else
+                        reattachCrossbowBoltIfReloading();
+                }
                 mUpperBodyState = UpperBodyState::WeaponEquipped;
                 mReadyToHit = false;
                 mAttackStrength = mAttackWindUp = -1.f;

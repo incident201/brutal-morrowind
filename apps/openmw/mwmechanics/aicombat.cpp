@@ -1402,6 +1402,7 @@ namespace MWMechanics
         }
 
         // Blind combat against hidden players (#7), mundane undetected search, and prolonged-undetection timeout (#11).
+        bool blindTickedCooldown = false;
         if (losUpdatedForPlayer)
         {
             const auto world = MWBase::Environment::get().getWorld();
@@ -1432,6 +1433,7 @@ namespace MWMechanics
                 if (stealthConcealed)
                 {
                     clearDefence();
+                    blindTickedCooldown = true;
                     const int blindRes = updateBlindCombat(
                         actor, target, characterController, storage, duration, magicalConcealment);
                     if (blindRes < 0)
@@ -1441,6 +1443,16 @@ namespace MWMechanics
                     }
                     if (blindRes > 0)
                         return false;
+                    if (storage.mCurrentAction && storage.mCurrentAction->isFleeing() && !storage.isFleeing())
+                    {
+                        storage.stopAttack();
+                        actorStats.setAttackingOrSpell(false);
+                        characterController.cancelNpcAttackWindup();
+                        actorStats.setMovementFlag(CreatureStats::Flag_Run, true);
+                        storage.startFleeing();
+                        MWBase::Environment::get().getDialogueManager()->say(
+                            actor, ESM::RefId::stringRefId("flee"));
+                    }
                 }
                 else
                 {
@@ -1693,7 +1705,8 @@ namespace MWMechanics
             storage.mDmTargetGuardTime = 0.f;
             updateFleeing(actor, target, duration, characterController.getSupportedMovementDirections(), storage);
         }
-        storage.mActionCooldown -= duration;
+        if (!blindTickedCooldown)
+            storage.mActionCooldown -= duration;
 
         const bool reactionReady = storage.mReaction.update(duration) != Misc::TimerStatus::Waiting;
         if (!reactionReady && !storage.mDmImmediateAttack)
@@ -3269,14 +3282,18 @@ namespace MWMechanics
 
         // Drop held combat spells that are no longer usable (e.g. magicka exhausted / silenced)
         // so the actor switches cleanly to a fallback weapon (M3).
+        auto clearStaleBlindAction = [&]() {
+            storage.stopAttack();
+            actorStats.setAttackingOrSpell(false);
+            characterController.cancelNpcAttackWindup();
+            storage.mCurrentAction.reset();
+            storage.mActionCooldown = 0.f;
+        };
         if (storage.mCurrentAction && !storage.mCurrentAction->getSpell().empty())
         {
             const ESM::Spell* spell = world->getStore().get<ESM::Spell>().find(storage.mCurrentAction->getSpell());
             if (!spell || rateSpell(spell, actor, target, true, false) <= 0.f)
-            {
-                storage.mCurrentAction.reset();
-                storage.mActionCooldown = 0.f;
-            }
+                clearStaleBlindAction();
         }
 
         // Drop ranged bow/crossbow/thrown action if its ammunition or stack has been exhausted (M3).
@@ -3286,16 +3303,10 @@ namespace MWMechanics
             const auto& inv = actor.getClass().getInventoryStore(actor);
             if ((wt == ESM::WeaponType::MarksmanBow || wt == ESM::WeaponType::MarksmanCrossbow)
                 && inv.getSlot(MWWorld::InventoryStore::Slot_Ammunition) == inv.end())
-            {
-                storage.mCurrentAction.reset();
-                storage.mActionCooldown = 0.f;
-            }
+                clearStaleBlindAction();
             else if (wt == ESM::WeaponType::MarksmanThrown
                 && inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight) == inv.end())
-            {
-                storage.mCurrentAction.reset();
-                storage.mActionCooldown = 0.f;
-            }
+                clearStaleBlindAction();
         }
 
         // Drop depleted or unusable enchanted items (e.g. CastOnce scroll spent / WhenUsed out of charge)
@@ -3306,10 +3317,7 @@ namespace MWMechanics
             if (enchAction->mItem == store.end() || enchAction->mItem.getType() == -1
                 || enchAction->mItem->getCellRef().getCount() <= 0
                 || rateMagicItem(*enchAction->mItem, actor, target) <= 0.f)
-            {
-                storage.mCurrentAction.reset();
-                storage.mActionCooldown = 0.f;
-            }
+                clearStaleBlindAction();
         }
 
         const bool needAction = !storage.mCurrentAction
