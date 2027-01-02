@@ -334,6 +334,7 @@ namespace MWMechanics
             bool mImpaled = false;
             bool mKickStarted = false;
             bool mReleased = false;
+            int mStealthInitiation = 0;
             std::string mToken;
             std::uint64_t mDaggerAttackId = 0;
             bool mDaggerFlying = false;

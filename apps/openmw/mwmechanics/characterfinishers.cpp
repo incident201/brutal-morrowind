@@ -1798,6 +1798,16 @@ namespace MWMechanics
         mUpperBodyState = UpperBodyState::WeaponEquipped;
         setAttackingOrSpell(false);
         captureBrutalAttackStealth();
+        {
+            const auto& effects = playerStats.getMagicEffects();
+            if (effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude() > 0.f)
+                mAdrenalineFinisher.mStealthInitiation = 2;
+            else if (MWBase::Environment::get().getMechanicsManager()->isSneaking(mPtr)
+                || effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f)
+                mAdrenalineFinisher.mStealthInitiation = 1;
+            else
+                mAdrenalineFinisher.mStealthInitiation = 0;
+        }
         world->breakInvisibility(mPtr);
 
         {
@@ -2577,7 +2587,8 @@ namespace MWMechanics
             {
                 ScopedResolvingDaggerImpact resolving(mAdrenalineFinisher.mResolvingDaggerThrowImpact);
                 outcome = projectileHit(mPtr, victim, weapon, weapon, target, 1.f, 1.f, &path,
-                    attackId, true, contact ? &*contact : nullptr, false, 1.f, true, true);
+                    attackId, true, contact ? &*contact : nullptr, false, 1.f, true, true,
+                    mAdrenalineFinisher.mStealthInitiation);
             }
             const bool blocked = outcome == ProjectileOutcome::Shield
                 || outcome == ProjectileOutcome::MetalShield || outcome == ProjectileOutcome::Parried;
@@ -2671,7 +2682,10 @@ namespace MWMechanics
         victimStats.mBrutalAdrenalineFinisherTarget = MWWorld::SafePtr(mPtr);
         victimStats.mBrutalSuppressDeathCry = true;
         // Commit the victim's death to the reaction clip before applying on-strike
-        // magic. Both the initial spell and subsequent damage ticks can be lethal.
+        // magic. Both the initial spell and subsequent damage ticks can be lethal,
+        // and CreatureStats::setHealth requires both Victim and VictimLethal flags.
+        victimStats.mBrutalAdrenalineFinisherVictim = true;
+        victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(BrutalAdrenalineFinisherKind::DaggerThrow);
         victimStats.mBrutalAdrenalineFinisherVictimLethal = true;
         if (!weapon.isEmpty())
         {
@@ -2681,8 +2695,6 @@ namespace MWMechanics
 
         const osg::Vec3f flatDir(std::sin(mAdrenalineFinisher.mPairYaw), std::cos(mAdrenalineFinisher.mPairYaw), 0.f);
         auto finishDeadVictim = [&] {
-            if (!victimStats.getAiSequence().isInCombat(mPtr))
-                MWBase::Environment::get().getMechanicsManager()->actorAttacked(victim, mPtr);
             ++playerStats.mBrutalAdrenalineFinisherKills;
             victimStats.mBrutalAdrenalineFinisherVictim = false;
             victimStats.mBrutalAdrenalineFinisherVictimKind = 0;
@@ -2690,16 +2702,14 @@ namespace MWMechanics
             victimStats.mBrutalAdrenalineFinisherVictimLethal = false;
             victimStats.mBrutalAdrenalineFinisherVictimWeapon = {};
             world->startNpcRagdoll(victim, flatDir * 22.f + osg::Vec3f(0.f, 0.f, -15.f), std::nullopt);
+            if (!weapon.isEmpty())
+                MWMechanics::reduceWeaponCondition(mAdrenalineFinisher.mTotalDamage * .2f, true, weapon, mPtr);
         };
         if (victimStats.isDead())
         {
             finishDeadVictim();
             return;
         }
-
-        // Protect the reaction clip from hit recovery/knockdown during the initial 35% chunk.
-        victimStats.mBrutalAdrenalineFinisherVictim = true;
-        victimStats.mBrutalAdrenalineFinisherVictimKind = static_cast<int>(BrutalAdrenalineFinisherKind::DaggerThrow);
 
         const float hp = victimStats.getHealth().getCurrent();
         float chunk = mAdrenalineFinisher.mTotalDamage * .35f;
@@ -2853,16 +2863,35 @@ namespace MWMechanics
             if (!mAdrenalineFinisher.mDaggerFlying || mAdrenalineFinisher.mDaggerHit || !playerValidForDaggerImpact())
                 return false;
             const MWWorld::Ptr target = mAdrenalineFinisher.mVictim.ptrOrEmpty();
-            if (target.isEmpty())
+            if (target.isEmpty() || !sameFinisherSpace(mPtr, target))
                 return false;
             return !world->getRayCasting()->castRay(mAdrenalineFinisher.mDaggerPrevPos,
                 mAdrenalineFinisher.mDaggerTarget, { mPtr, target }, {}, CharacterBrutal::sFinisherGround).mHit;
         };
+        const auto resolveEarlyDaggerImpact = [&] {
+            if (!canResolveEarlyDaggerImpact())
+                return;
+            if (mAdrenalineFinisher.mDaggerCounterPending)
+            {
+                const MWWorld::Ptr target = mAdrenalineFinisher.mVictim.ptrOrEmpty();
+                mAdrenalineFinisher.mDaggerCounterPending = false;
+                mAdrenalineFinisher.mDaggerCounterChecked = true;
+                if (!target.isEmpty())
+                {
+                    const auto counter = tryCounterBrutalAdrenalineDaggerThrow(
+                        mPtr, target, mAdrenalineFinisher.mDaggerPrevPos, mAdrenalineFinisher.mDaggerDir);
+                    if (counter == BrutalRangedCounter::Dodge)
+                        mAdrenalineFinisher.mDaggerDodged = true;
+                    else if (counter == BrutalRangedCounter::ShieldGuard)
+                        mAdrenalineFinisher.mDaggerShieldGuarded = true;
+                }
+            }
+            onAdrenalineDaggerThrowImpact();
+        };
         if (!canPlayAdrenalineFinisher(true) || mAdrenalineFinisher.mWeapon.ptrOrEmpty() != mWeapon
             || !mAnimation->isPlaying(clip))
         {
-            if (canResolveEarlyDaggerImpact())
-                onAdrenalineDaggerThrowImpact();
+            resolveEarlyDaggerImpact();
             cancelAdrenalineFinisher();
             mBrutalComboRelease = true;
             return false;
@@ -2873,8 +2902,7 @@ namespace MWMechanics
             const auto left = inventory.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
             if (left == inventory.end() || mAdrenalineFinisher.mOffhandWeapon.ptrOrEmpty() != *left)
             {
-                if (canResolveEarlyDaggerImpact())
-                    onAdrenalineDaggerThrowImpact();
+                resolveEarlyDaggerImpact();
                 cancelAdrenalineFinisher();
                 return false;
             }

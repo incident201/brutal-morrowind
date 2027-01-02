@@ -73,7 +73,10 @@ namespace MWMechanics
             return false;
         if (isTargetMagicallyHidden(attacker))
             return true;
-        if (!mech->isSneaking(attacker))
+        const auto& attackerEffects = attacker.getClass().getCreatureStats(attacker).getMagicEffects();
+        const bool partialChameleon
+            = attackerEffects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude() >= 50.f;
+        if (!mech->isSneaking(attacker) && !partialChameleon)
             return false;
         const double now = world->getTimeManager()->getSimulationTime();
         return (now - victimStats.mBrutalLastSawPlayerAt) >= 2.0;

@@ -2019,14 +2019,17 @@ namespace MWMechanics
 
         bool isPlayerDetectedForCounter(const MWWorld::Ptr& attacker, const MWWorld::Ptr& victim, bool useCache = true)
         {
+            auto world = MWBase::Environment::get().getWorld();
             const auto& attackerStats = attacker.getClass().getCreatureStats(attacker);
             const auto& effects = attackerStats.getMagicEffects();
             const float invisibility = effects.getOrDefault(ESM::MagicEffect::Invisibility).getMagnitude();
             const float chameleon = effects.getOrDefault(ESM::MagicEffect::Chameleon).getMagnitude();
-            if (invisibility > 0.f || chameleon >= 100.f)
+            const double simNow = world->getTimeManager()->getSimulationTime();
+            const bool initiatedInvisible = (simNow - attackerStats.mBrutalAttackStealthAt) <= 1.2
+                && attackerStats.mBrutalAttackInitiatedInvisible;
+            if (invisibility > 0.f || initiatedInvisible || chameleon >= 100.f)
                 return false;
             auto mech = MWBase::Environment::get().getMechanicsManager();
-            auto world = MWBase::Environment::get().getWorld();
             const auto isDetected = [&]() {
                 return world->getLOS(victim, attacker) && mech->awarenessCheck(attacker, victim, useCache);
             };
@@ -2530,10 +2533,15 @@ namespace MWMechanics
         bool twoHanded = false;
         inspectVictimHands(victim, carriesShield, twoHanded);
 
-        if (carriesShield && mech->tryRaiseBrutalNpcGuard(victim, 1.35, true, true))
+        if (carriesShield)
         {
-            world->rotateObject(victim, { 0.f, 0.f, faceYaw });
-            return BrutalRangedCounter::ShieldGuard;
+            if (!wasInCombat)
+                mech->actorAttacked(victim, attacker);
+            if (mech->tryRaiseBrutalNpcGuard(victim, 1.35, true, true))
+            {
+                world->rotateObject(victim, { 0.f, 0.f, faceYaw });
+                return BrutalRangedCounter::ShieldGuard;
+            }
         }
 
         // Shieldless armed fighter: only attempt a genuine animated dodge (no un-animated sideways slide).
