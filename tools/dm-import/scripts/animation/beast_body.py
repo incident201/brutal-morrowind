@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from import_npc_paired import Clip, Skeleton, pack, plant_root
-from npc_paired_rig import Z, leg, mv, quats, rotate, rotations, solve_leg, tr
+from npc_paired_rig import Z, beast_legs, leg, matrix, mv, quats, rotate, rotations, solve_leg, tr
 
 PELVIS = 'Bip01 Pelvis'
 
@@ -123,6 +123,23 @@ def bake(meshes, output):
                     channel[-1] = channel[0]
             pack(rig, output / 'brutal_beast_body', name, [(0., t, pose)],
                  [(time, key) for key, time in marks.items()], blend=.14)
+    # Retarget the left-leg sword-impale kick to the digitigrade skeleton so beast-race
+    # players keep their planted right paw on the floor and kick cleanly with the left leg.
+    impale_kick = output / 'brutal_firstperson' / 'brutal_impale_kick.kf'
+    if impale_kick.is_file():
+        human = Skeleton(meshes / 'xbase_anim.nif')
+        clip = Clip(impale_kick)
+        marks = clip.markers('brutal_impale_kick')
+        end = marks['stop']
+        t = np.linspace(0., end, round(end * 30) + 1)
+        src_pose = {k: v for k, v in clip.read(human.nodes, t).items() if k != 'Bip01'}
+        pose = beast_legs(src_pose, human, rig)
+        for name in rig.nodes:
+            if 'Tail' in name and name not in pose:
+                node = rig.nodes[name]
+                pose[name] = np.repeat(matrix(node.rotation, node.translation)[None], len(t), axis=0)
+        pack(rig, output / 'brutal_beast_body', 'brutal_impale_kick', [(0., t, pose)],
+             [(time, key) for key, time in marks.items()], blend=.14)
 
 
 if __name__ == '__main__':

@@ -131,6 +131,30 @@ class BodyAwareness(Importer):
         self.write(out, 'brutal_kick1h' if height == 'medium' else 'brutal_kick1h_'+height, [(0., times, poses)],
                    [(0., 'start'), (.375, 'hit'), (end, 'stop')])
 
+    def impale_kick(self, out):
+        # Dark Messiah's paired sword-impale kick (@sword_stick_out, 81 frames at 30 Hz)
+        # keeps the right foot planted while lifting and shoving with the left leg at frame 65
+        # (2.167 s), synced to the start of anm_Impal_sword_*_idle (`hold start`).
+        kick = self.clip('player_animations', '@sword_stick_out')
+        idle = self.clip('player_animations', self.armed_idle)
+        duration, fade = self.duration(kick), 0.20000000298023224
+        end = duration+fade
+        times = np.concatenate((np.linspace(0., duration, kick[2].frame_count),
+                                np.linspace(duration, end, round(fade*FPS)+1)[1:]))
+        rest = self.pose(idle, 0.)
+        final = self.pose(kick, duration)
+        poses = []
+        for t in times:
+            if t <= duration:
+                pose = self.pose(kick, float(t))
+                if t < fade:
+                    pose = self.blend_pose(rest, pose, float(t/fade))
+            else:
+                pose = self.blend_pose(final, rest, float((t-duration)/fade))
+            poses.append(pose)
+        self.write(out, 'brutal_impale_kick', [(0., times, poses)],
+                   [(0., 'start'), (65./30., 'hit'), (end, 'stop')])
+
     def faded(self, clip, duration=None, fade_in=True, fade_out=True, loop=False):
         # Source sequence fades (0.2 s) from and back to the armed idle, as for the kick.
         idle = self.clip('player_animations', self.armed_idle)
@@ -268,6 +292,7 @@ def main():
     imp.sword_kick(out)
     # Dark Messiah kicks low when the view is pitched down at least 50 degrees.
     imp.sword_kick(out, 'low')
+    imp.impale_kick(out)
     imp.shield_block(out, 0)
     imp.combos(out)
     imp.jump(out, 'jump')

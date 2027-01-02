@@ -31,8 +31,9 @@ DAGGER_THROW_IDLE = 'brutal_dagger_throw_idle'
 DAGGER_THROW_CANCEL = 'brutal_dagger_throw_cancel'
 DAGGER_GROUPS = (DAGGER_THROW_IN, DAGGER_THROW_IDLE, DAGGER_THROW_CANCEL, DAGGER_GROUP)
 SWORD_PHASES = (('in', 'start', 'entry stop'), ('idle', 'hold start', 'kick hit'), ('out', 'return start', 'stop'))
-# @attack_kick_medium hits at 0.375s; starting the leg kick 0.375s before `kick hit` aligns boot contact with blade release.
-KICK_HIT_LEAD = 0.375
+# @sword_stick_out lifts the left leg at frame 48 (1.600 s into idle) and kicks off at frame 65
+# (2.167 s = `kick hit`), giving a 17-frame (0.567 s) lift-and-plant lead before release.
+KICK_HIT_LEAD = 17.0 / 30.0
 # Reference Morrowind blade-tip grip shift for a standard dagger (19 MW units ~= 16 Hammer units in DM daggers.mdl).
 # Runtime DaggerItemController scales this reference shift proportionally to each equipped dagger's actual tip length.
 DAGGER_THROW_REF_SHIFT = 19.0

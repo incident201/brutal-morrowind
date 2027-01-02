@@ -432,4 +432,21 @@ def beast_legs(pose, human, beast, rising=False):
             ankle[:, 2] = np.maximum(6., ankle[:, 2])
         solve_leg(beast, result, side, hip, ankle, src[thigh][:, :3, 2], sole, rising)
         result[toe] = matrix(rotate(Z, 90.+tilt), beast.nodes[toe].translation)
+        # Keep the long digitigrade claws from stabbing below the floor when the
+        # ankle pitches backward (e.g. kneeling during impale or rising from prone).
+        toe_world = beast.world(result)[toe]
+        tz = toe_world[:, 2, 3]
+        tx, ty, tz_axis = toe_world[:, 2, 0], toe_world[:, 2, 1], toe_world[:, 2, 2]
+        min_x = np.clip((1.0 + 5. * np.abs(tz_axis) - tz) / 16., -1., 1.)
+        radius = np.hypot(tx, ty)
+        need = (tx < min_x) & (radius > 1e-6)
+        if np.any(need):
+            phi = np.arctan2(ty, tx)
+            cos_val = np.clip(np.minimum(min_x, radius - 1e-6) / np.maximum(radius, 1e-6), -1., 1.)
+            delta = np.arccos(cos_val)
+            a1 = np.arctan2(np.sin(phi + delta), np.cos(phi + delta))
+            a2 = np.arctan2(np.sin(phi - delta), np.cos(phi - delta))
+            angle = np.where(np.abs(a1) < np.abs(a2), a1, a2)
+            angle = np.clip(np.where(need, angle, 0.), -np.deg2rad(85.), np.deg2rad(85.))
+            result[toe] = matrix(result[toe][:, :3, :3] @ rotate(Z, np.rad2deg(angle)), beast.nodes[toe].translation)
     return result
