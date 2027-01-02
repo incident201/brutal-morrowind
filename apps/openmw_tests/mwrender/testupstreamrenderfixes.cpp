@@ -8,6 +8,7 @@
 #include <apps/openmw/mwrender/skyutil.hpp>
 #include <apps/openmw/mwworld/positioncellgrid.hpp>
 #include <apps/openmw/mwworld/scene.hpp>
+#include <apps/openmw_tests/scopedglcontext.hpp>
 
 #include <components/esm3/loadcell.hpp>
 #include <components/fx/technique.hpp>
@@ -612,6 +613,8 @@ namespace
 
     TEST(UpstreamRenderFixes, VertexArrayStateVboFlagAndAttributeCleanup)
     {
+        [[maybe_unused]] TestingOpenMW::ScopedGLContext glContext;
+
         class TestVboState : public osg::State
         {
         public:
