@@ -1582,7 +1582,12 @@ namespace MWMechanics
             };
             if (mPtr == getPlayer() && Settings::game().mBrutalRagdoll && isFloorWall)
             {
-                if (!mActiveStroke.mHitRagdolls.empty())
+                const bool hitDeadRagdoll = std::any_of(
+                    mActiveStroke.mHitRagdolls.begin(), mActiveStroke.mHitRagdolls.end(), [](const auto& safe) {
+                        const MWWorld::Ptr p = safe.ptrOrEmpty();
+                        return !p.isEmpty() && (!p.getClass().isActor() || p.getClass().getCreatureStats(p).isDead());
+                    });
+                if (hitDeadRagdoll)
                 {
                     // Follow-through after a corpse hit should not bounce off the floor underneath it.
                     cancelWallBounceForRagdoll();

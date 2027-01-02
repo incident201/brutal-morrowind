@@ -1360,9 +1360,14 @@ namespace MWRender
                 && config.attacker.getClass().getCreatureStats(config.attacker).mBrutalAdrenalineClashId != 0);
         const double sweepSimNow = world->getTimeManager()->getSimulationTime();
         const float guardTieWindow = slowMoPrecision ? 0.060f : 0.025f;
+        MWWorld::Ptr playerPtr = MWMechanics::getPlayer();
         const auto isGuardParryStillRaising
-            = [&](const MWMechanics::CreatureStats& stats, const WeaponActorAnimation* anim) {
-                  if (!slowMoPrecision || !stats.mBrutalParry || stats.mBrutalBlockAttackBracing)
+            = [&](const MWWorld::Ptr& defender, const MWMechanics::CreatureStats& stats,
+                  const WeaponActorAnimation* anim) {
+                  // Only gate NPC adaptive guard parries; 3rd-person player parries should
+                  // behave consistently with the 1st-person player defender path.
+                  if (defender == playerPtr || !slowMoPrecision || !stats.mBrutalParry
+                      || stats.mBrutalBlockAttackBracing)
                       return false;
                   const double age = sweepSimNow - stats.mBrutalBlockRaisedAt;
                   if (stats.mBrutalAdrenalineClashGuard)
@@ -1382,7 +1387,6 @@ namespace MWRender
             osg::BoundingBoxf box;
         };
         bool checkPlayerFirstPersonBody = false;
-        MWWorld::Ptr playerPtr = MWMechanics::getPlayer();
         std::vector<PlayerShieldTri> playerGuardTriangles;
         std::vector<std::pair<osg::Vec3f, osg::Vec3f>> playerParrySegments;
         osg::BoundingBoxf playerGuardBox;
@@ -1551,7 +1555,7 @@ namespace MWRender
                         osg::BoundingBoxf coarseBox;
                         coarseBox.expandBy(pos - osg::Vec3f(ext.x() + 56.f, ext.y() + 56.f, 16.f));
                         coarseBox.expandBy(pos + osg::Vec3f(ext.x() + 56.f, ext.y() + 56.f, ext.z() * 2.f + 42.f));
-                        if (coarseBox.intersects(sweepBox) && !isGuardParryStillRaising(stats, anim))
+                        if (coarseBox.intersects(sweepBox) && !isGuardParryStillRaising(actor, stats, anim))
                         {
                             GuardTarget gt;
                             gt.actor = actor;
@@ -1587,6 +1591,16 @@ namespace MWRender
         // Ragdolls are already tested via tight AABB-culled Jolt DYNAMIC_WORLD rays in step 2b,
         // so skip redundant per-ray castRagdollRay() inside castRenderingRay()!
         const bool skipRagdollsInPass = true;
+        const auto appendDeadRagdolls = [](std::vector<MWWorld::Ptr>& dst, const std::vector<MWWorld::Ptr>* src) {
+            if (!src)
+                return;
+            // Severed-hand contacts on living wrist-wounded NPCs share the living owner's Ptr.
+            // Keep living actors hittable in the OSG actor pass even if their detached hand was
+            // clipped earlier in the same swing (ragIgnore still prevents duplicate hand hits).
+            for (const auto& p : *src)
+                if (!p.isEmpty() && (!p.getClass().isActor() || p.getClass().getCreatureStats(p).isDead()))
+                    dst.push_back(p);
+        };
         std::vector<MWWorld::Ptr> candidateIgnore = baseIgnore;
         if (config.alreadyHitActors)
             candidateIgnore.insert(
@@ -1594,9 +1608,7 @@ namespace MWRender
         if (config.alreadyHitProps)
             candidateIgnore.insert(
                 candidateIgnore.end(), config.alreadyHitProps->begin(), config.alreadyHitProps->end());
-        if (config.alreadyHitRagdolls)
-            candidateIgnore.insert(
-                candidateIgnore.end(), config.alreadyHitRagdolls->begin(), config.alreadyHitRagdolls->end());
+        appendDeadRagdolls(candidateIgnore, config.alreadyHitRagdolls);
         const bool actorsOnly = !config.checkWallBounce && !config.checkProps && !config.checkRagdolls;
         // When an NPC swings strictly at targets that are already handled outside OSG
         // (e.g. 1st-person player defender handled in Step 2), skip the OSG scene pass completely.
@@ -1889,9 +1901,7 @@ namespace MWRender
                 baseSegIgnore.end(), config.alreadyHitActors->begin(), config.alreadyHitActors->end());
         if (config.alreadyHitProps)
             baseSegIgnore.insert(baseSegIgnore.end(), config.alreadyHitProps->begin(), config.alreadyHitProps->end());
-        if (config.alreadyHitRagdolls)
-            baseSegIgnore.insert(
-                baseSegIgnore.end(), config.alreadyHitRagdolls->begin(), config.alreadyHitRagdolls->end());
+        appendDeadRagdolls(baseSegIgnore, config.alreadyHitRagdolls);
         std::vector<MWWorld::Ptr> segIgnore;
         segIgnore.reserve(baseSegIgnore.size() + 8);
         std::vector<MWWorld::ConstPtr> sceneryIgnoreScratch;
@@ -2326,7 +2336,7 @@ namespace MWRender
                                     = dynamic_cast<const WeaponActorAnimation*>(world->getAnimation(hitObj));
                                 const bool guardActive
                                     = (targetStats.mBrutalBlockRaised
-                                          && !isGuardParryStillRaising(targetStats, targetAnim))
+                                          && !isGuardParryStillRaising(hitObj, targetStats, targetAnim))
                                     || targetStats.mBrutalBlockAttackBracing;
                                 hitGuardSurface = guardActive
                                     && (layer.hitPart == ESM::PRT_Shield || layer.hitPart == ESM::PRT_Weapon);
@@ -2474,7 +2484,8 @@ namespace MWRender
                             const auto* targetAnim
                                 = dynamic_cast<const WeaponActorAnimation*>(world->getAnimation(hit.mHitObject));
                             const bool guardActive
-                                = (targetStats.mBrutalBlockRaised && !isGuardParryStillRaising(targetStats, targetAnim))
+                                = (targetStats.mBrutalBlockRaised
+                                      && !isGuardParryStillRaising(hit.mHitObject, targetStats, targetAnim))
                                 || targetStats.mBrutalBlockAttackBracing;
                             hitGuardSurface = guardActive
                                 && (hit.mHitPart == ESM::PRT_Shield || hit.mHitPart == ESM::PRT_Weapon);

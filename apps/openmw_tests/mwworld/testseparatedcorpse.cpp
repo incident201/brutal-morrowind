@@ -9,6 +9,7 @@
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/formatversion.hpp>
 
+#include <apps/openmw/mwphysics/actor.hpp>
 #include <apps/openmw/mwworld/separatedcorpse.hpp>
 #include <apps/openmw/mwrender/cutlayout.hpp>
 
@@ -164,7 +165,9 @@ namespace
 
     TEST(SeparatedCorpseTest, RequiresADetachedPartAndACellPerDestination)
     {
-        for (unsigned bit : { 0u, 1u, 12u, 32u })
+        EXPECT_EQ(MWPhysics::Actor::LeftHandFragment & MWRender::CutLayout::All, 0u);
+        EXPECT_EQ(MWPhysics::Actor::RightHandFragment & MWRender::CutLayout::All, 0u);
+        for (unsigned bit : { 0u, 1u, 12u, 32u, MWPhysics::Actor::LeftHandFragment, MWPhysics::Actor::RightHandFragment })
         {
             auto record = example();
             record.destinations.emplace(bit, ESM::RefId::stringRefId("other room"));

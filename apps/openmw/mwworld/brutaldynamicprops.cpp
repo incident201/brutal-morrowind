@@ -38,6 +38,7 @@
 #include "../mwmechanics/combat.hpp"
 #include "../mwmechanics/creaturestats.hpp"
 
+#include "../mwphysics/actor.hpp"
 #include "../mwphysics/joltlayers.hpp"
 #include "../mwphysics/object.hpp"
 #include "../mwphysics/physicssystem.hpp"
@@ -552,6 +553,19 @@ namespace MWWorld
             : std::make_pair(osg::Vec3f(node->getPosition()), node->getAttitude());
         const osg::Vec3f local = inverseView * (origin - osg::Vec3f(camera->getViewPosition()));
         const auto localRotation = attitude * inverseView;
+
+        if (MWPhysics::Actor::isDetachedHandFragment(fragment))
+        {
+            // Detached wrist-wound hands belong to MWPhysics::Actor::mHands, not
+            // CutLayout/Ragdoll (BFRG). Drop the grip cleanly before changing cells
+            // so hand bits (64/128) never poison mSeparatedCorpses or save snapshots.
+            clearHeldVisual();
+            mPhysics->clearHeldObject();
+            dropGripAndNotify(original);
+            change();
+            updateSeparatedCorpses();
+            return;
+        }
 
         bool insertedSeparated = false;
         if (fragment)

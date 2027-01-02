@@ -227,7 +227,7 @@ namespace MWWorld
 
     void World::setFragmentCell(const Ptr& owner, unsigned bit, ESM::RefId cell)
     {
-        if (owner.isEmpty() || !owner.isInCell())
+        if (owner.isEmpty() || !owner.isInCell() || !(bit & MWRender::CutLayout::All))
             return;
         const auto id = owner.getCellRef().getRefNum();
         const auto source = owner.getCell()->getCell()->getId();
@@ -473,6 +473,9 @@ namespace MWWorld
             if (!owner.isEmpty() && !isCorpse(owner))
                 continue;
             auto record = previous;
+            std::erase_if(record.destinations, [](const auto& entry) {
+                return !(entry.first & MWRender::CutLayout::All);
+            });
             captureSeparatedCorpse(owner, record);
             std::erase_if(record.destinations, [&](const auto& entry) { return entry.second == record.ownerCell; });
             if (record.destinations.empty())

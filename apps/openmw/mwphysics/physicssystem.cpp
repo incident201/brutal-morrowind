@@ -3661,6 +3661,22 @@ namespace MWPhysics
         if (handActor && handActor->hasDetachedHands())
         {
             float bestDist2 = 20.f * 20.f;
+            if (ragdoll)
+            {
+                // Only route a projectile hit on a corpse to a detached hand when the hand
+                // is actually closer to the impact point than every resident corpse body.
+                const JPH::RVec3 jphHit(hitPosition.x(), hitPosition.y(), hitPosition.z());
+                for (const JPH::Body* body : ragdoll->getCollisionBodies())
+                {
+                    if (!body || !body->IsInBroadPhase())
+                        continue;
+                    if (target == heldObject && heldFragment != 0 && ragdoll->detachedFragment(body) == heldFragment)
+                        continue;
+                    const float d2 = JPH::Vec3(body->GetCenterOfMassPosition() - jphHit).LengthSq();
+                    if (d2 < bestDist2)
+                        bestDist2 = d2;
+                }
+            }
             hitHand = findNearestSeveredHand(*handActor, target, heldObject, heldFragment, hitPosition, bestDist2);
         }
         if (!hitHand && !ragdoll)

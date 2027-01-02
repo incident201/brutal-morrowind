@@ -1129,7 +1129,8 @@ namespace MWWorld
                 {
                     if (mWorldScene->isCellActive(*newCell))
                     {
-                        if (const unsigned bit = mPhysics->getHeldFragment())
+                        if (const unsigned bit = mPhysics->getHeldFragment();
+                            bit && !MWPhysics::Actor::isDetachedHandFragment(bit))
                             setFragmentCell(mPhysics->getHeldObject(), bit, newCell->getCell()->getId());
                         mWorldScene->changePlayerCell(*newCell, pos, false);
                     }
@@ -1153,7 +1154,8 @@ namespace MWWorld
                         captureSeparatedCorpse(ptr, it->second);
                         if (mPhysics->getHeldObject() == ptr)
                         {
-                            it->second.resumeGrip = mPhysics->getHeldFragment();
+                            const unsigned heldFrag = mPhysics->getHeldFragment();
+                            it->second.resumeGrip = MWPhysics::Actor::isDetachedHandFragment(heldFrag) ? 0u : heldFrag;
                             clearHeldVisual();
                             mPhysics->clearHeldObject();
                         }
@@ -1178,7 +1180,8 @@ namespace MWWorld
                         captureSeparatedCorpse(ptr, it->second);
                         if (mPhysics->getHeldObject() == ptr)
                         {
-                            it->second.resumeGrip = mPhysics->getHeldFragment();
+                            const unsigned heldFrag = mPhysics->getHeldFragment();
+                            it->second.resumeGrip = MWPhysics::Actor::isDetachedHandFragment(heldFrag) ? 0u : heldFrag;
                             clearHeldVisual();
                             mPhysics->clearHeldObject();
                         }
