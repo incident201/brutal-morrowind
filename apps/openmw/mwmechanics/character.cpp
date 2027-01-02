@@ -4391,6 +4391,13 @@ namespace MWMechanics
             }
 
             movement = vec;
+            {
+                const float moveYaw = mPtr.getRefData().getPosition().rot[2];
+                const osg::Vec2f moveFwd(std::sin(moveYaw), std::cos(moveYaw));
+                const osg::Vec2f moveRight(moveFwd.y(), -moveFwd.x());
+                const osg::Vec2f worldMove = (moveFwd * vec.y() + moveRight * vec.x()) * movementSettings.mSpeedFactor;
+                cls.getCreatureStats(mPtr).mBrutalLastMoveWorld = osg::Vec3f(worldMove.x(), worldMove.y(), 0.f);
+            }
             movementSettings.mPosition[0] = movementSettings.mPosition[1] = 0;
 
             // Can't reset jump state (mPosition[2]) here in full; we don't know for sure whether the PhysicsSystem will
@@ -4401,6 +4408,7 @@ namespace MWMechanics
         }
         else if (cls.getCreatureStats(mPtr).isDead())
         {
+            cls.getCreatureStats(mPtr).mBrutalLastMoveWorld = {};
             if (mDeathState != CharState_None && mAnimation && mAnimation->isRagdollPose()
                 && !cls.getCreatureStats(mPtr).isDeathAnimationFinished())
                 mBrutalSummonDeathElapsed += duration;

@@ -241,6 +241,8 @@ namespace MWMechanics
         MWWorld::SafePtr mBrutalWoundedFallAttacker;
         ESM::WristWound mWristWound;
         double mBrutalFleeUntil = 0.0;
+        bool mBrutalAiFleeing = false; // Transient: true while native AiCombat is actively fleeing.
+        osg::Vec3f mBrutalLastMoveWorld; // Transient: last frame's world XY movement intent before clear.
         // The player's lethal blow, consumed by the physical death handoff.
         osg::Vec3f mBrutalPlayerDeathPush;
         // Transient on-strike magic lethal handoff: holds instant enchantment kills
@@ -343,6 +345,7 @@ namespace MWMechanics
         MWWorld::SafePtr mBrutalAdrenalineFinisherVictimWeapon;
         osg::Vec3f mBrutalAdrenalineFinisherVictimPush;
         bool mBrutalAdrenalineFinisherVictimLethal = false;
+        bool mBrutalAdrenalineFinisherVictimBackHit = false;
         int mBrutalAdrenalineFinisherKills = 0;
         int mBrutalAttackKind = 1; // Transient observed stroke: 0 chop, 1 slash, 2 thrust.
         // Kinetic player gait chosen by Lua (0 = Morrowind run stance, 1 walk, 2 run, 3 sprint).

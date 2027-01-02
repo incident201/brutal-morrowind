@@ -1245,6 +1245,7 @@ namespace MWMechanics
         if (actorStats.isDead())
         {
             actorStats.mBrutalBlindCombatActive = false;
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             return true;
         }
@@ -1256,6 +1257,7 @@ namespace MWMechanics
             || target.getClass().getCreatureStats(target).isDead() || !target.getRefData().getBaseNode())
         {
             actorStats.mBrutalBlindCombatActive = false;
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             return true;
         }
@@ -1263,6 +1265,7 @@ namespace MWMechanics
         if (actor == target) // This should never happen.
         {
             actorStats.mBrutalBlindCombatActive = false;
+            actorStats.mBrutalAiFleeing = false;
             return true;
         }
 
@@ -1301,6 +1304,7 @@ namespace MWMechanics
             actorStats.setAttackingOrSpell(false);
             characterController.cancelNpcAttackWindup();
             storage.mFleeState = AiCombatStorage::FleeState_Idle;
+            actorStats.mBrutalAiFleeing = false;
             return false;
         }
 
@@ -1309,6 +1313,7 @@ namespace MWMechanics
             || actorStats.mBrutalBackstabVictim || actorStats.mBrutalGroundFinisherVictim
             || actorStats.mBrutalAdrenalineFinisherVictim)
         {
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             storage.stopAttack();
             actorStats.setAttackingOrSpell(false);
@@ -1343,6 +1348,7 @@ namespace MWMechanics
                     || (luaControls->mBrutalTakeCover && luaControls->mChanged)))
                 && characterController.startBrutalRangedDefense(target)))
         {
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             storage.stopAttack();
             actorStats.setAttackingOrSpell(false);
@@ -1353,6 +1359,7 @@ namespace MWMechanics
 
         if (characterController.isBrutalNpcActionActive())
         {
+            actorStats.mBrutalAiFleeing = false;
             actorStats.mBrutalNpcCombat.mFreeIdle = 0.f;
             if (storage.mDmCounter.ready() && characterController.isBrutalNpcActionOffensive())
             {
@@ -1395,6 +1402,7 @@ namespace MWMechanics
         if (!blockNativeActions && updateBrutalPickup(actor, target, characterController, storage, duration))
         {
             actorStats.mBrutalBlindCombatActive = false;
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             storage.mDmTargetGuardTime = 0.f;
             storage.mActionCooldown -= duration;
@@ -1705,6 +1713,7 @@ namespace MWMechanics
             storage.mDmTargetGuardTime = 0.f;
             updateFleeing(actor, target, duration, characterController.getSupportedMovementDirections(), storage);
         }
+        actorStats.mBrutalAiFleeing = storage.isFleeing() || storage.mBrutalFleeing;
         if (!blindTickedCooldown)
             storage.mActionCooldown -= duration;
 
@@ -1713,7 +1722,9 @@ namespace MWMechanics
             return false;
         storage.mDmImmediateAttack = false;
 
-        return attack(actor, target, storage, characterController);
+        const bool finished = attack(actor, target, storage, characterController);
+        actorStats.mBrutalAiFleeing = !finished && (storage.isFleeing() || storage.mBrutalFleeing);
+        return finished;
     }
 
     int AiCombat::executeBrutalExternalAI(const MWWorld::Ptr& actor, CharacterController& characterController,
@@ -1980,6 +1991,7 @@ namespace MWMechanics
 
         if (!usesNpcMelee(actor))
         {
+            actorStats.mBrutalAiFleeing = false;
             clearDefence();
             cancelBrutalPickup(actor, storage);
             return 0;
@@ -1993,6 +2005,7 @@ namespace MWMechanics
             storage.stopFleeing();
             storage.mBrutalFleeing = false;
         }
+        actorStats.mBrutalAiFleeing = false;
 
         if (actorStats.mBrutalGrab == CreatureStats::GrabPhase::Approach && target == getPlayer())
         {
@@ -3254,7 +3267,9 @@ namespace MWMechanics
 
         storage.stopAttack();
         storage.stopFleeing();
+        storage.mBrutalFleeing = false;
         storage.mBlind = {};
+        actorStats.mBrutalAiFleeing = false;
         actorStats.mBrutalBlindCombatActive = false;
         actorStats.mBrutalAdrenalineArrestCombat = false;
         actorStats.mBrutalHasLastKnownPlayerPos = false;

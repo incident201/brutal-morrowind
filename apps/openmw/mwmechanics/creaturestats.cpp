@@ -657,6 +657,8 @@ namespace MWMechanics
         mBrutalWoundedFallAttacker = {};
         mWristWound = {};
         mBrutalFleeUntil = 0.0;
+        mBrutalAiFleeing = false;
+        mBrutalLastMoveWorld = {};
         mBrutalBackstabTarget = {};
         mBrutalBackstabPhase = 0;
         mBrutalBackstabVictim = mBrutalSilentBackstab = mBrutalSuppressDeathCry = false;
@@ -745,6 +747,9 @@ namespace MWMechanics
         mBrutalAdrenalineFinisherVictimWeapon = {};
         mBrutalAdrenalineFinisherVictimPush = {};
         mBrutalAdrenalineFinisherVictimLethal = false;
+        mBrutalAdrenalineFinisherVictimBackHit = false;
+        mBrutalAiFleeing = false;
+        mBrutalLastMoveWorld = {};
         mBrutalAdrenalineFinisherKills = 0;
         mBrutalAttackKind = 1;
         mBrutalExternalControlLock = 0;

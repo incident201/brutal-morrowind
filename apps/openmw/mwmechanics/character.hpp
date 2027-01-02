@@ -305,6 +305,7 @@ namespace MWMechanics
             MWWorld::SafePtr mOffhandWeapon;
             float mLossGrace = 0.f;
             bool mThrowQueued = false;
+            bool mUsesAdrenaline = false;
         };
         BrutalDaggerThrowStance mDaggerThrowStance;
         enum class BrutalAdrenalineFinisherKind
@@ -331,6 +332,8 @@ namespace MWMechanics
             float mTotalDamage = 0.f;
             float mDealtDamage = 0.f;
             bool mLethal = false;
+            bool mUsesAdrenaline = true;
+            bool mBackHit = false;
             bool mImpaled = false;
             bool mKickStarted = false;
             bool mReleased = false;
@@ -659,12 +662,14 @@ namespace MWMechanics
         void onBackstabRelease();
         bool updateBackstabVictim(float duration);
         void releaseBackstabVictim(const MWWorld::Ptr& victim);
-        bool canEnterDaggerThrowStance() const;
-        bool isDaggerThrowVictimEligible(const MWWorld::Ptr& victim) const;
-        MWWorld::Ptr findDaggerThrowTarget(bool maintain, const MWWorld::Ptr& preferred = MWWorld::Ptr()) const;
+        bool canEnterDaggerThrowStance(bool* outHasAdrenaline = nullptr) const;
+        bool isDaggerThrowVictimEligible(
+            const MWWorld::Ptr& victim, bool hasAdrenaline, bool maintain = false, bool* outFleeBack = nullptr) const;
+        MWWorld::Ptr findDaggerThrowTarget(bool maintain, bool hasAdrenaline,
+            const MWWorld::Ptr& preferred = MWWorld::Ptr(), bool* outFleeBack = nullptr) const;
         bool updateDaggerThrowStance(float duration);
         void cancelDaggerThrowStance(bool playCancelAnim = false, bool resumeChargedHold = false);
-        bool startAdrenalineDaggerThrow(const MWWorld::Ptr& victim);
+        bool startAdrenalineDaggerThrow(const MWWorld::Ptr& victim, bool usesAdrenaline = true);
         bool canPlayAdrenalineFinisher(bool executing = false) const;
         MWWorld::Ptr findAdrenalineFinisherTarget(
             BrutalAdrenalineFinisherKind& outKind, osg::Vec3f& outGoal) const;
