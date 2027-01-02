@@ -5,6 +5,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <limits>
 
@@ -120,9 +122,16 @@ namespace Misc
 
         TEST_P(MiscToEulerAnglesZYXQuatTest, shouldReturnValueCloseTo)
         {
-            const osg::Vec3f result = toEulerAnglesZYX(GetParam().first);
-            EXPECT_THAT(result, Vec3fEq(GetParam().second, std::numeric_limits<float>::epsilon()))
-                << "toEulerAnglesZYX(" << GetParam().first << ") = " << result;
+            const auto& [quat, expected] = GetParam();
+            const osg::Vec3f result = toEulerAnglesZYX(quat);
+            // libm implementations can differ by one float step at pi and pi/2.
+            // Keep the absolute tolerance for angles close to zero.
+            for (int i = 0; i < 3; ++i)
+            {
+                const float tolerance = std::numeric_limits<float>::epsilon() * std::max(1.f, std::abs(expected[i]));
+                EXPECT_NEAR(result[i], expected[i], tolerance)
+                    << "toEulerAnglesZYX(" << quat << ") = " << result << ", axis " << i;
+            }
         }
 
         const std::pair<osg::Quat, osg::Vec3f> eulerAnglesZYXQuat[] = {

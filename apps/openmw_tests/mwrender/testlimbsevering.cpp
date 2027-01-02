@@ -5,6 +5,7 @@
 #include "apps/openmw/mwrender/cutsurface.hpp"
 #include "apps/openmw/mwrender/limbsevering.hpp"
 #include "apps/openmw/mwrender/renderprewarm.hpp"
+#include "apps/openmw_tests/scopedglcontext.hpp"
 #include <cmath>
 #include <components/esm3/loadarmo.hpp>
 #include <components/sceneutil/skeleton.hpp>
@@ -1255,6 +1256,8 @@ namespace
 
     TEST(ClippedRenderPrewarmTest, CutSurfaceAndCutRimAttachClippedDrawCallbacksAndComplete)
     {
+        [[maybe_unused]] TestingOpenMW::ScopedGLContext glContext;
+
         struct RestoreDecalsSetting
         {
             bool prev;

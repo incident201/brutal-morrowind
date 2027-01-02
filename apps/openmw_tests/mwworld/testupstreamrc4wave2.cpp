@@ -15,6 +15,7 @@
 #include <apps/openmw/mwworld/localscripts.hpp>
 #include <apps/openmw/mwworld/worldimp.hpp>
 #include <apps/openmw/mwworld/worldmodel.hpp>
+#include <apps/openmw_tests/scopedglcontext.hpp>
 #include <components/esm3/esmreader.hpp>
 #include <components/esm3/esmwriter.hpp>
 #include <components/esm3/loadcell.hpp>
@@ -254,6 +255,8 @@ namespace
     // -------------------------------------------------------------------------
     TEST(UpstreamRc4Wave2, CompositeMapRendererDropsFailedFboWithoutSpinning)
     {
+        [[maybe_unused]] TestingOpenMW::ScopedGLContext glContext;
+
         osg::ref_ptr<Terrain::CompositeMapRenderer> renderer = new Terrain::CompositeMapRenderer();
         renderer->setMinimumTimeAvailableForCompile(0.05);
 
