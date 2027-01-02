@@ -21,6 +21,7 @@ local FILTER_ID = 'BrutalMorrowind'
 local detected = false
 local hudOpen = false
 local nativeHudOpen = false
+local pendingOpenAck = false
 local filterRegistered = false
 local modifierRegistered = false
 
@@ -35,9 +36,9 @@ local function detectQuickLoot()
     return false
 end
 
-local function syncNative(open)
+local function syncNative(open, force)
     local nextOpen = open == true
-    if nextOpen and nativeHudOpen then
+    if not force and nextOpen and nativeHudOpen then
         return
     end
     nativeHudOpen = nextOpen
@@ -46,10 +47,13 @@ local function syncNative(open)
     end
 end
 
-local function setHudOpen(open)
+local function setHudOpen(open, force)
     local nextOpen = open == true
     hudOpen = nextOpen
-    syncNative(nextOpen)
+    if not nextOpen then
+        pendingOpenAck = false
+    end
+    syncNative(nextOpen, force)
 end
 
 local function shouldSuppressQuickLoot()
@@ -138,7 +142,10 @@ local function registerHooks()
             priority = -100,
             func = function()
                 if not I.UI.getMode() then
-                    setHudOpen(true)
+                    pendingOpenAck = true
+                    -- Force native true so a consecutive closeGUI(A) -> openGUI(B) switch
+                    -- queues player's true after global's delayed false in the same tick.
+                    setHudOpen(true, true)
                 end
             end,
         })
@@ -212,8 +219,19 @@ return {
                 return
             end
             local open = type(data) == 'table' and data.open == true
-            if open and (I.UI.getMode() or types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Fighting)) then
-                open = false
+            local uiOpen = I.UI.getMode() ~= nil
+            local fightingAllowed = types.Player.getControlSwitch(self, types.Player.CONTROL_SWITCH.Fighting)
+            if not open and pendingOpenAck and hudOpen and not uiOpen and not fightingAllowed then
+                -- Ignore a stale close event from the previous target after QuickLoot already
+                -- synchronously reopened on a new target in this cycle.
+                syncNative(true, true)
+                return
+            end
+            if open then
+                pendingOpenAck = false
+                if uiOpen or fightingAllowed then
+                    open = false
+                end
             end
             setHudOpen(open)
         end,
