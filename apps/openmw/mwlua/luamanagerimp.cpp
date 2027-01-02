@@ -1416,7 +1416,7 @@ namespace MWLua
             sol::table data = view.newTable();
             if (!attacker.isEmpty())
                 data["attacker"] = LObject(attacker);
-            if (!weapon.isEmpty())
+            if (!weapon.isEmpty() && weapon.getCellRef().getRefNum().isSet())
                 data["weapon"] = LObject(weapon);
             if (!ammo.isEmpty())
                 data["ammo"] = ammo.getCellRef().getRefId().serializeText();
@@ -1899,7 +1899,7 @@ namespace MWLua
             sol::table data = view.newTable();
             if (!attacker.isEmpty())
                 data["attacker"] = LObject(attacker);
-            if (!weapon.isEmpty())
+            if (!weapon.isEmpty() && weapon.getCellRef().getRefNum().isSet())
                 data["weapon"] = LObject(weapon);
             data["attackType"] = std::string(attackType);
             data["charged"] = charged;

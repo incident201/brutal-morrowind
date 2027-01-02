@@ -3473,22 +3473,42 @@ namespace MWWorld
                 || projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt);
         osg::Quat launchOrient = orient;
         bool alreadyConverged = false;
-        if (physical && missileAmmo && speed > 0.f && actor == MWMechanics::getPlayer()
+        if (physical && (missileAmmo || thrown) && speed > 0.f && actor == MWMechanics::getPlayer()
             && MWMechanics::brutalDmFirstPerson() && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
             const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
             const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, maxRange, true);
+            const auto* cam = mRendering->getCamera();
+            const osg::Vec3f camPos(cam->getViewPosition());
+            const osg::Vec3f camForward = cam->getOrient() * osg::Vec3f(0.f, 1.f, 0.f);
             const bool validTarget = aim.mHit
                 && (aim.mHitObject.isEmpty()
                     || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject()));
             osg::Vec3f targetPt;
+            float visualDist = maxRange;
+            const bool visualHitActor = validTarget && !aim.mHitObject.isEmpty() && aim.mHitObject.getClass().isActor();
             if (validTarget)
-                targetPt = aim.mHitPointWorld;
-            else
             {
-                const auto* cam = mRendering->getCamera();
-                targetPt = osg::Vec3f(cam->getViewPosition()) + cam->getOrient() * osg::Vec3f(0.f, 4096.f, 0.f);
+                targetPt = aim.mHitPointWorld;
+                visualDist = std::clamp((targetPt - camPos).length(), 1.f, maxRange);
+            }
+            else
+                targetPt = camPos + camForward * maxRange;
+            // Visual rays can slip between thin bones (e.g. a skeleton's ribcage) and land on a
+            // distant wall, leaving hand-to-crosshair parallax uncorrected. If an actor capsule
+            // sits directly under the crosshair in front of the visual hit, converge onto it.
+            if (!visualHitActor)
+            {
+                std::vector<MWWorld::ConstPtr> ignore{ actor };
+                if (const auto held = mPhysics->getHeldObject(); !held.isEmpty())
+                    ignore.push_back(held);
+                const auto actorAim = mPhysics->castRay(camPos, camPos + camForward * visualDist, ignore, {},
+                    MWPhysics::Layers::ACTOR, MWPhysics::Layers::PROJECTILE);
+                if (actorAim.mHit && !actorAim.mHitObject.isEmpty() && actorAim.mHitObject != actor
+                    && actorAim.mHitObject.getClass().isActor() && !actorAim.mHitObject.getClass().isNpc()
+                    && !actorAim.mHitObject.getClass().getCreatureStats(actorAim.mHitObject).isDead())
+                    targetPt = actorAim.mHitPos;
             }
             osg::Vec3f toAim = targetPt - worldPos;
             if (toAim.normalize() >= 20.f && toAim * forward > 0.80f)
@@ -3501,8 +3521,8 @@ namespace MWWorld
                     up.x(), up.y(), up.z(), 0.f, 0.f, 0.f, 0.f, 1.f);
                 launchOrient.set(mat);
                 forward = toAim;
+                alreadyConverged = true;
             }
-            alreadyConverged = true;
         }
         const osg::Vec3f sourcePos = worldPos - forward * 64.f;
 
@@ -3542,10 +3562,9 @@ namespace MWWorld
                 sourcePos, worldPos, launchIgnore, targetActors, launchMask, MWPhysics::Layers::PROJECTILE);
             shieldHit = mProjectileManager->checkLaunchShield(actor, sourcePos, worldPos, targetActors, result);
             if (!physical || !result.mHit || shieldHit || result.mHitObject.isEmpty()
-                || !result.mHitObject.getClass().isActor() || result.mHitObject == MWMechanics::getPlayer()
+                || !result.mHitObject.getClass().isNpc() || result.mHitObject == MWMechanics::getPlayer()
                 || result.mHitObject.getClass().getCreatureStats(result.mHitObject).isDead()
-                || MWMechanics::isPairedHitProtected(result.mHitObject)
-                || !MWMechanics::usesNpcMelee(result.mHitObject))
+                || MWMechanics::isPairedHitProtected(result.mHitObject))
                 break;
             auto* victimAnim = getAnimation(result.mHitObject);
             if (!victimAnim || victimAnim->findProjectileContact(result.mHitPos, forward))

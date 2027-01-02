@@ -648,45 +648,50 @@ namespace MWWorld
         const bool bolt = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Bolt;
         const bool arrow = projType && projectile.get<ESM::Weapon>()->mBase->mData.mType == ESM::WeaponType::Arrow;
         if (!selected && !alreadyConverged && speed > 0.f && actor == MWMechanics::getPlayer()
-            && MWMechanics::brutalDmFirstPerson() && (bolt || arrow || Settings::game().mBrutalDynamicProps)
+            && MWMechanics::brutalDmFirstPerson() && (bolt || arrow || state.mThrown)
             && MWMechanics::physicalProjectiles() && !MWBase::Environment::get().getWindowManager()->isGuiMode()
             && mRendering->getCamera()->getMode() == MWRender::Camera::Mode::FirstPerson)
         {
-            // Converge first-person bow/crossbow shots onto the exact visible point under the
-            // center crosshair for ALL solid surfaces (actors, containers, doors, walls, terrain),
-            // matching the drawn arrow's sightline so flight continues cleanly with no bend or snap.
+            // Converge first-person bow, crossbow, and thrown weapon shots onto the exact visible
+            // point under the center crosshair for ALL solid surfaces (actors, containers, doors,
+            // walls, props, terrain) so launches from the right hand/bow rail do not drift off-center
+            // into empty capsule space or graze limbs when aiming at a target's torso.
             const float maxRange = std::max(4096.f, static_cast<float>(Settings::game().mActorsProcessingRange));
             const auto aim = mRendering->castCameraToViewportRay(.5f, .5f, maxRange, true);
+            const auto* cam = mRendering->getCamera();
+            const osg::Vec3f camPos(cam->getViewPosition());
+            const osg::Vec3f camForward = cam->getOrient() * osg::Vec3f(0.f, 1.f, 0.f);
             const bool validTarget = aim.mHit
                 && (aim.mHitObject.isEmpty()
                     || (aim.mHitObject != actor && aim.mHitObject != mPhysics->getHeldObject()));
-            if (bolt || arrow)
+            osg::Vec3f targetPt;
+            float visualDist = maxRange;
+            const bool visualHitActor = validTarget && !aim.mHitObject.isEmpty() && aim.mHitObject.getClass().isActor();
+            if (validTarget)
             {
-                osg::Vec3f targetPt;
-                if (validTarget)
-                    targetPt = aim.mHitPointWorld;
-                else
-                {
-                    const auto* cam = mRendering->getCamera();
-                    targetPt = osg::Vec3f(cam->getViewPosition()) + cam->getOrient() * osg::Vec3f(0.f, 4096.f, 0.f);
-                }
-                auto direction = targetPt - pos;
-                const float dist = direction.normalize();
-                if (dist >= 20.f && (direction * state.mVelocity) > .80f * speed)
-                {
-                    state.mVelocity = direction * speed;
-                    converged = true;
-                }
+                targetPt = aim.mHitPointWorld;
+                visualDist = std::clamp((targetPt - camPos).length(), 1.f, maxRange);
             }
-            else if (validTarget && !aim.mHitObject.isEmpty()
-                && Settings::game().mBrutalDynamicProps && mPhysics->canHoldObject(aim.mHitObject))
+            else
+                targetPt = camPos + camForward * maxRange;
+            if (!visualHitActor)
             {
-                auto direction = aim.mHitPointWorld - pos;
-                if (direction.normalize() > 0.f && (direction * state.mVelocity) > .95f * speed)
-                {
-                    state.mVelocity = direction * speed;
-                    converged = true;
-                }
+                std::vector<MWWorld::ConstPtr> ignore{ actor };
+                if (const auto held = mPhysics->getHeldObject(); !held.isEmpty())
+                    ignore.push_back(held);
+                const auto actorAim = mPhysics->castRay(camPos, camPos + camForward * visualDist, ignore, {},
+                    MWPhysics::Layers::ACTOR, MWPhysics::Layers::PROJECTILE);
+                if (actorAim.mHit && !actorAim.mHitObject.isEmpty() && actorAim.mHitObject != actor
+                    && actorAim.mHitObject.getClass().isActor() && !actorAim.mHitObject.getClass().isNpc()
+                    && !actorAim.mHitObject.getClass().getCreatureStats(actorAim.mHitObject).isDead())
+                    targetPt = actorAim.mHitPos;
+            }
+            auto direction = targetPt - pos;
+            const float dist = direction.normalize();
+            if (dist >= 20.f && (direction * state.mVelocity) > .80f * speed)
+            {
+                state.mVelocity = direction * speed;
+                converged = true;
             }
         }
 
@@ -1974,11 +1979,10 @@ namespace MWWorld
             // broad collision capsule (no visible body mesh or shield contact), let the
             // real projectile keep flying past that actor instead of killing it mid-air
             // and spawning a tumbling/bouncing dynamic prop on their shoulder.
-            if (physical && !target.isEmpty() && target.getClass().isActor() && target != MWMechanics::getPlayer()
+            if (physical && !target.isEmpty() && target.getClass().isNpc() && target != MWMechanics::getPlayer()
                 && projectile->getHitType() == MWPhysics::ProjectileHitType::World
                 && !target.getClass().getCreatureStats(target).isDead()
                 && !MWMechanics::isPairedHitProtected(target)
-                && MWMechanics::usesNpcMelee(target)
                 && projectileState.mSkippedActors < 4)
             {
                 osg::Vec3f flight = projectileState.mVelocity;
@@ -2062,11 +2066,10 @@ namespace MWWorld
                 if (caster.isEmpty())
                     caster = target;
 
-                // Try to get a Ptr to the bow that was used. It might no longer exist.
+                // Try to get a Ptr to the bow or remaining thrown stack that was used. It might no longer exist.
                 MWWorld::ManualRef projectileRef(esmStore, impact.mIdArrow);
                 MWWorld::Ptr bow = projectileRef.getPtr();
-                if (!caster.isEmpty() && caster.getClass().hasInventoryStore(caster)
-                    && impact.mIdArrow != impact.mBowId)
+                if (!caster.isEmpty() && caster.getClass().hasInventoryStore(caster) && !impact.mBowId.empty())
                 {
                     MWWorld::InventoryStore& inv = caster.getClass().getInventoryStore(caster);
                     MWWorld::ContainerStoreIterator invIt = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedRight);

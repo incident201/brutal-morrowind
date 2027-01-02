@@ -3354,8 +3354,10 @@ namespace MWMechanics
             if (shieldHit)
                 return ProjectileOutcome::Missed;
 
-            // A humanoid's broad collision shape also covers empty space around the visible body.
-            if (flight && !contact && victim != getPlayer() && usesNpcMelee(victim) && world->getAnimation(victim))
+            // A humanoid NPC's broad collision shape also covers empty space around the visible body.
+            // Bipedal creatures (e.g. skeletons with open ribcage gaps) must not be skipped to 0 damage
+            // when a centered shot passes between bones.
+            if (flight && !contact && victim != getPlayer() && victim.getClass().isNpc() && world->getAnimation(victim))
             {
                 reduceWeaponCondition(damage, false, weapon, attacker);
                 MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0,
@@ -3366,9 +3368,13 @@ namespace MWMechanics
 
         reduceWeaponCondition(damage, validVictim, weapon, attacker);
 
+        const bool isThrown = !projectile.isEmpty() && projectile.getType() == ESM::Weapon::sRecordId
+            && getWeaponType(projectile.get<ESM::Weapon>()->mBase->mData.mType)->mWeaponClass
+                == ESM::WeaponType::Thrown;
+
         if (validVictim)
         {
-            if (weapon == projectile || Settings::game().mOnlyAppropriateAmmunitionBypassesResistance
+            if (weapon == projectile || isThrown || Settings::game().mOnlyAppropriateAmmunitionBypassesResistance
                 || isNormalWeapon(weapon))
                 resistNormalWeapon(victim, attacker, projectile, damage);
             applyWerewolfDamageMult(victim, projectile, damage);
@@ -3422,7 +3428,7 @@ namespace MWMechanics
                 damage *= 2.5f;
 
             const osg::Vec3f flightDirection = flight ? flight->second - flight->first : osg::Vec3f();
-            const bool thrownFinisher = finisherHit && weapon == projectile;
+            const bool thrownFinisher = finisherHit && (weapon == projectile || isThrown);
             const int part = contact && contact->mPart >= 0 ? contact->mPart : thrownFinisher ? ESM::PRT_Head : -1;
             MWBase::Environment::get().getLuaManager()->onHit(attacker, victim, weapon, projectile, 0, attackStrength,
                 attackWindUp, damage, true, impactPosition, true, MWMechanics::DamageSourceType::Ranged, attackId, finisherHit,
